@@ -24,7 +24,7 @@ import {
 import { loadConfig } from "@/platform/config"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
-import { listRunSamples } from "@/platform/db/usage"
+import { listRunSamples } from "@/tests/support/samples"
 import { defineAgent, manual } from "@/platform/define"
 import type { UsageResponse } from "@/platform/http/api-types"
 import { startServer, type HttpServer } from "@/platform/http/server"

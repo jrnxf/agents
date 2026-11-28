@@ -41,17 +41,30 @@ function toSample(row: SampleRow): UsageSample {
   }
 }
 
-/** The samples of one run, in the order of its event log. */
-export async function listRunSamples(
-  db: Db,
-  runId: string
-): Promise<UsageSample[]> {
-  const rows = await db.query<SampleRow>(
-    `SELECT * FROM usage_samples WHERE run_id = $1 ORDER BY seq`,
-    [runId]
-  )
-  return rows.map(toSample)
-}
+/** The query of latestWindowSamples. $1 is the pool, or null for all pools. */
+export const latestWindowSamplesSql = `WITH RECURSIVE names(name) AS (
+       (SELECT window_name FROM usage_samples
+        WHERE window_name IS NOT NULL
+        ORDER BY window_name LIMIT 1)
+       UNION ALL
+       SELECT (SELECT window_name FROM usage_samples
+               WHERE window_name > n.name
+               ORDER BY window_name LIMIT 1)
+       FROM names n WHERE n.name IS NOT NULL
+     )
+     SELECT s.*
+     FROM names n
+     CROSS JOIN LATERAL (
+       SELECT u.*
+       FROM usage_samples u
+       JOIN runs r ON r.id = u.run_id
+       WHERE u.window_name = n.name
+         AND ($1::text IS NULL OR r.pool = $1)
+       ORDER BY u.sampled_at DESC, u.seq DESC
+       LIMIT 1
+     ) s
+     WHERE n.name IS NOT NULL
+     ORDER BY s.window_name`
 
 /**
  * The newest sample of each named window, by window name. With `pool`, only
@@ -63,15 +76,12 @@ export async function latestWindowSamples(
   db: Db,
   filter: { pool?: RunPool } = {}
 ): Promise<UsageSample[]> {
-  const rows = await db.query<SampleRow>(
-    `SELECT DISTINCT ON (s.window_name) s.*
-     FROM usage_samples s
-     JOIN runs r ON r.id = s.run_id
-     WHERE s.window_name IS NOT NULL
-       AND ($1::text IS NULL OR r.pool = $1)
-     ORDER BY s.window_name, s.sampled_at DESC, s.seq DESC`,
-    [filter.pool ?? null]
-  )
+  // A loose scan lists the window names on the index, then one index probe
+  // for each name reads its newest sample. The cost follows the number of
+  // windows (a handful), not the number of samples ever stored.
+  const rows = await db.query<SampleRow>(latestWindowSamplesSql, [
+    filter.pool ?? null,
+  ])
   return rows.map(toSample)
 }
 

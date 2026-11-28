@@ -20,7 +20,8 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { appendEvents, createRun, getRun, setRunUsage } from "../db/runs"
-import { listRunSamples, sumCostByAgent } from "../db/usage"
+import { listRunSamples } from "@/tests/support/samples"
+import { latestWindowSamplesSql, sumCostByAgent } from "../db/usage"
 import type { UsageResponse } from "../http/api-types"
 import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
@@ -650,7 +651,7 @@ describe("the period of the spend", () => {
 })
 
 describe("the query of the newest samples", () => {
-  test("can read the samples in index order", async () => {
+  test("reads the samples through the window index", async () => {
     const own = createDb(
       await postgres.createDatabase().then(async (url) => {
         await migrate(url)
@@ -664,15 +665,14 @@ describe("the query of the newest samples", () => {
       await client.query("SET LOCAL enable_seqscan = off")
       await client.query("SET LOCAL enable_sort = off")
       const { rows } = await client.query<{ "QUERY PLAN": string }>(
-        `EXPLAIN SELECT DISTINCT ON (s.window_name) s.*
-         FROM usage_samples s
-         JOIN runs r ON r.id = s.run_id
-         WHERE s.window_name IS NOT NULL AND r.pool = 'plan'
-         ORDER BY s.window_name, s.sampled_at DESC, s.seq DESC`
+        `EXPLAIN ${latestWindowSamplesSql}`,
+        ["plan"]
       )
       const plan = rows.map((row) => row["QUERY PLAN"]).join("\n")
       expect(plan).toContain("run_events_usage_window_idx")
-      expect(plan).not.toContain("Sort")
+      // The old index of 0009 is gone.
+      expect(plan).not.toContain("run_events_usage_sample_idx")
+      expect(plan).not.toContain("Seq Scan on run_events")
     } finally {
       await client.query("ROLLBACK")
       client.release()

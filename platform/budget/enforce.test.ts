@@ -36,7 +36,7 @@ import {
   readEventsAfter,
   setRunUsage,
 } from "../db/runs"
-import { listRunSamples } from "../db/usage"
+import { listRunSamples } from "@/tests/support/samples"
 import type { Registry } from "../registry"
 import { createApprovals } from "../controls/approvals"
 import {

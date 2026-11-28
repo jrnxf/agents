@@ -36,6 +36,7 @@ describe("migrate", () => {
       "0013_budget_indexes",
       "0014_machine_schedule",
       "0015_push",
+      "0016_drop_usage_sample_index",
     ])
 
     const second = await migrate(postgres.url)
@@ -64,6 +65,7 @@ describe("migrate", () => {
         "0013_budget_indexes",
         "0014_machine_schedule",
         "0015_push",
+        "0016_drop_usage_sample_index",
       ])
     } finally {
       await pool.end()
