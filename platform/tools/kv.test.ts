@@ -11,7 +11,7 @@ import { createDb, type Db } from "../db/pool"
 import { createAgentStore, listStore } from "../db/store"
 import { defineAgent, manual, type ToolContext } from "../define"
 import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
-import { fetchLimits, createFetchTool } from "./fetch"
+import { createFetchTool, fetchLimits, fetchPage } from "./fetch"
 import { kv, kvLimits, memoryStore } from "./kv"
 
 let postgres: TestPostgres
@@ -188,6 +188,8 @@ describe("fetch tool", () => {
   })
   afterAll(() => server.stop(true))
   const base = `http://127.0.0.1:${server.port}`
+  // The test server is on the loopback address, so the tool must allow it.
+  const local = { allowHosts: ["127.0.0.1"] }
 
   test("is a read tool with named limits", () => {
     const tool = createFetchTool()
@@ -198,7 +200,7 @@ describe("fetch tool", () => {
   })
 
   test("returns status, type and body", async () => {
-    const result = await createFetchTool().handler(
+    const result = await createFetchTool(local).handler(
       { url: `${base}/page` },
       context
     )
@@ -211,7 +213,7 @@ describe("fetch tool", () => {
   })
 
   test("returns a non-2xx status as a result", async () => {
-    const result = await createFetchTool().handler(
+    const result = await createFetchTool(local).handler(
       { url: `${base}/missing` },
       context
     )
@@ -219,7 +221,7 @@ describe("fetch tool", () => {
   })
 
   test("cuts a body at the size limit", async () => {
-    const result = await createFetchTool({ maxBytes: 100 }).handler(
+    const result = await createFetchTool({ ...local, maxBytes: 100 }).handler(
       { url: `${base}/big` },
       context
     )
@@ -230,7 +232,7 @@ describe("fetch tool", () => {
   test("fails a call that passes the time limit", async () => {
     const started = Date.now()
     await expect(
-      createFetchTool({ timeoutMs: 100 }).handler(
+      createFetchTool({ ...local, timeoutMs: 100 }).handler(
         { url: `${base}/slow` },
         context
       )
@@ -252,8 +254,109 @@ describe("fetch tool", () => {
   test("uses an injected fetch function", async () => {
     const tool = createFetchTool({
       fetch: async () => new Response("injected"),
+      resolve: async () => ["93.184.216.34"],
     })
     const result = await tool.handler({ url: "https://example.com" }, context)
     expect(result.body).toBe("injected")
+  })
+
+  test("refuses the loopback address by default", async () => {
+    const result = createFetchTool().handler({ url: `${base}/page` }, context)
+    await expect(result).rejects.toThrow(
+      "web.fetch does not read private or loopback addresses: 127.0.0.1 resolves to 127.0.0.1. An agent can allow a host with allowHosts."
+    )
+  })
+
+  test("the default tool allows no host", async () => {
+    await expect(
+      fetchPage.handler({ url: `${base}/page` }, context)
+    ).rejects.toThrow(/private or loopback/)
+  })
+
+  test("refuses a host name that resolves to a private address", async () => {
+    const tool = createFetchTool({
+      fetch: async () => new Response("never"),
+      resolve: async () => ["10.0.0.7"],
+    })
+    await expect(
+      tool.handler({ url: "https://feeds.example.com/" }, context)
+    ).rejects.toThrow(/feeds\.example\.com resolves to 10\.0\.0\.7/)
+  })
+
+  test("reads a host name that the agent allows", async () => {
+    const tool = createFetchTool({
+      fetch: async () => new Response("inside"),
+      resolve: async () => ["192.168.1.20"],
+      allowHosts: ["feeds.example.com"],
+    })
+    const result = await tool.handler(
+      { url: "https://feeds.example.com/" },
+      context
+    )
+    expect(result.body).toBe("inside")
+  })
+
+  test("refuses a redirect from an allowed host to a blocked one", async () => {
+    const redirecting = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "http://192.168.1.20/secret" },
+        }),
+    })
+    try {
+      await expect(
+        createFetchTool(local).handler(
+          { url: `http://127.0.0.1:${redirecting.port}/` },
+          context
+        )
+      ).rejects.toThrow(/192\.168\.1\.20 resolves to 192\.168\.1\.20/)
+    } finally {
+      await redirecting.stop(true)
+    }
+  })
+
+  test("follows a redirect to an allowed local page", async () => {
+    const redirecting = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `${base}/page` },
+        }),
+    })
+    try {
+      const result = await createFetchTool(local).handler(
+        { url: `http://127.0.0.1:${redirecting.port}/` },
+        context
+      )
+      expect(result.body).toBe("hello page")
+    } finally {
+      await redirecting.stop(true)
+    }
+  })
+
+  test("keeps one time limit across redirects", async () => {
+    let count = 0
+    const tool = createFetchTool({
+      timeoutMs: 150,
+      resolve: async () => ["93.184.216.34"],
+      fetch: async (_url, init) => {
+        count += 1
+        await Bun.sleep(100)
+        init.signal.throwIfAborted()
+        return new Response(null, {
+          status: 302,
+          headers: { location: `/hop-${count}` },
+        })
+      },
+    })
+    await expect(
+      tool.handler({ url: "https://example.com/" }, context)
+    ).rejects.toThrow(/did not answer within 150 ms/)
+    expect(count).toBeLessThan(5)
   })
 })

@@ -4,6 +4,7 @@
 import { z } from "zod"
 
 import { defineTool } from "../define"
+import { createGuardedFetch, type Resolver } from "./address-guard"
 
 // The limits of one call. They live here and nowhere else.
 export const fetchLimits = {
@@ -70,7 +71,12 @@ export async function readBody(
 export function createFetchTool(options: FetchToolOptions = {}) {
   const maxBytes = options.maxBytes ?? fetchLimits.maxBytes
   const timeoutMs = options.timeoutMs ?? fetchLimits.timeoutMs
-  const doFetch = options.fetch ?? globalThis.fetch
+  const doFetch = createGuardedFetch({
+    tool: "web.fetch",
+    fetch: options.fetch,
+    resolve: options.resolve,
+    allowHosts: options.allowHosts,
+  })
   return defineTool({
     name: "web.fetch",
     description: `Read one web page or file with a GET request. It returns the status, the content type and the body. It cuts the body at ${maxBytes} bytes.`,
