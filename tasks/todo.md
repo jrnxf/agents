@@ -477,5 +477,47 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - A check shows that the fixture agents changed no file in `platform/` or `web/` (criterion 1).
   Verify: `bun run check` with no warning (criterion 28).
 
+## Round 4: the owner's UI picks (2026-11-28)
+
+The owner picked these in a review of mocks. The final mock page is outside the repository. The coordinator gives its path to each child.
+
+- [ ] **T46: The agent plan share and the API cap**
+  Spec: 5.10. Model: `claude-sonnet-5-5`. Depends: T33.
+  Files: `platform/budget/rules.ts`, `platform/budget/enforce.ts`, `platform/budget/samples.ts`, `platform/config.ts`, `platform/http/routes/usage.ts`, `platform/http/api-types.ts`, and their tests.
+  Acceptance:
+  - The plan-pool runs of all agents add their `total_cost_usd` for the current 7-day window. At `AGENT_PLAN_USD_PER_WEEK` (the dollar cap that stands for 20% of the plan), no plan-pool run starts. The owner can approve a run past the cap, as at the ceiling.
+  - `PLAN_CEILING` is the safety stop for the whole account, default 0.9.
+  - The API-pool runs of all agents add their cost for the month. At `API_CREDIT_MONTHLY_USD` (default 100), no API-pool run starts.
+  - `GET /api/usage` returns the agent plan dollars and their cap, and the API dollars and their cap.
+  Verify: `bun test platform/budget platform/http`.
+
+- [ ] **T47: Machine health and schedule routes**
+  Spec: 7. Model: `claude-sonnet-5-5`. Depends: T14, T21.
+  Files: `platform/machine/health.ts`, `platform/http/routes/machine.ts`, `platform/http/routes/schedule.ts`, and their tests.
+  Acceptance:
+  - `GET /api/machine` gives CPU, memory, disk of the data folder, Postgres, live runs against the limit, the queue, uptime and the version, with 24 hours of samples for sparklines.
+  - `GET /api/schedule` gives the next slot of each schedule, with the cron in words, and the missed slots. Pause, resume, skip the next slot and run now act on one schedule.
+  Verify: `bun test platform/machine platform/http`.
+
+- [ ] **T48: Runs, Schedule and Machine screens**
+  Spec: 7. Model: `claude-sonnet-5-5`. Depends: T38, T40, T47.
+  Files: `web/src/routes/runs.tsx`, `web/src/routes/schedule.tsx`, `web/src/routes/machine.tsx`, `e2e/screens.spec.ts`.
+  Acceptance:
+  - Runs: the run feed of all agents, with an agent column and filters (pick 2a A).
+  - Schedule: an "Up next" list with the countdown, the cron in words, pause, skip and run now, and the missed slots (pick 2b A).
+  - Machine: hero cards for CPU, memory and live runs, small cards for the rest, a 24 h sparkline on each card (pick 2c A2).
+  Verify: `bun run test:e2e -- screens`, and screenshots beside the mock.
+
+- [ ] **T49: One note field at an approval**
+  Spec: 7. Model: `claude-sonnet-5-5`. Depends: T28.
+  Files: `web/src/components/run/*`, `e2e/controls.spec.ts`.
+  Acceptance: the approval card has no note field. The composer sends the note with the answer (pick 6 A).
+  Verify: `bun run test:e2e -- controls`.
+
+Changes to open tasks from the same review:
+- T34: no sidebar card. The Usage row of the sidebar shows a ring with the percent of the agent plan cap, with the details on hover (pick 1 B). The screen shows the agent plan dollars against their cap, the API dollars against $100, and the safety stop.
+- T38: the sidebar items are Home, Runs, Schedule, Machine and Usage, then the agents. A "Search ⌘K" row sits at the top, in the style of the shadcn sidebar blocks. A 28 px plus button by the logo opens the start dialog at once, with no popover. The N key does the same when no field has focus. ⌘K opens a command menu with "Start a run", "Go to" and "Recent runs" (picks 2 C, 4 A2-a).
+- T40: the Source tab stays read only. The Source view does not wrap lines (pick 6 B).
+
 ### Checkpoint E: V1 complete
 - [ ] All criteria of spec 15 have a passing test or a named manual check. The owner deploys from `main` after merge. The 7-day digest run starts.
