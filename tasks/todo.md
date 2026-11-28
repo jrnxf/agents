@@ -386,7 +386,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   Verify: `bun test platform/notify`, and the manual check of criterion 22 on the phone of the owner.
 
 ### Checkpoint: notify
-- [ ] `bun run check` passes. `/code-review` on the module diff, findings fixed.
+- [x] `bun run check` passes. `/code-review` on the module diff, findings fixed.
 
 ## built-in tools
 

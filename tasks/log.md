@@ -57,3 +57,4 @@ One line for each finished task (runbook section 7).
 | T36 | `sonnet` | default | 9 | yes | none |
 | T48 | `sonnet+fable` | medium+high | 66 | yes | none |
 | T49 | `sonnet` | medium | 9 | yes | none |
+- Checkpoint notify: /code-review high found 10, 2 already fixed, 8 fixed by sonnet (9 min). check: 1219 unit, 89 e2e.
