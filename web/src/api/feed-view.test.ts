@@ -193,7 +193,7 @@ describe("toFeedItems", () => {
     expect(items.map((item) => item.key)).toEqual(["run-2", "run-1"])
   })
 
-  test("a run takes its day and time from the time that sorts it", () => {
+  test("a run takes its day from the time that sorts it, and shows its start time", () => {
     // The service pages by createdAt. A run queued at 23:58 that starts at
     // 00:03 sits between the runs that were created around it.
     const run = (number: number, created: number, started: number) =>
@@ -217,10 +217,10 @@ describe("toFeedItems", () => {
       "Yesterday, Thu 26 Nov",
       "Yesterday, Thu 26 Nov",
     ])
-    expect(items[2]?.time).toBe("23:58")
+    expect(items[2]?.time).toBe("00:03")
     if (items[2]?.kind !== "run") throw new Error("not a run")
     expect(items[2].run.day).toBe("2026-11-26")
-    expect(items[2].run.time).toBe("23:58")
+    expect(items[2].run.time).toBe("00:03")
   })
 
   test("a fold with no run gives no entry", () => {

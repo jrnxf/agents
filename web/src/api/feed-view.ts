@@ -81,16 +81,12 @@ function foldSpan(runs: readonly Run[]): string {
 
 /**
  * A run as the feed draws it. The service pages the feed by `createdAt`, so
- * the sort, the day head and the shown time all come from `createdAt`. A run
- * that starts after midnight stays on the day that it was queued.
+ * the sort and the day head come from `createdAt`. A run that starts after
+ * midnight stays on the day that it was queued. The shown time stays the
+ * start time, as the spec asks.
  */
 function toFeedRun(run: ApiRun, nowMs: number): Run {
-  const created = new Date(run.createdAt)
-  return {
-    ...toViewRun(run, nowMs),
-    day: localDay(created),
-    time: localTime(created),
-  }
+  return { ...toViewRun(run, nowMs), day: localDay(new Date(run.createdAt)) }
 }
 
 function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
