@@ -1,16 +1,10 @@
-// T29: replace with the phone approval page. This route holds the URL, so the
-// push link of spec 6 has a place to land.
+import { PhoneApproval } from "@/components/phone-approval"
+
+/**
+ * The phone approval screen. The push link of spec 6 lands here, outside the
+ * sidebar layout.
+ */
 export function ApprovalPage({ runId }: { runId: string }) {
-  return (
-    <div
-      data-screen="approve"
-      className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-2 px-6 text-sm"
-    >
-      <h1 className="text-base font-medium">Approval</h1>
-      <p className="text-muted-foreground">
-        The approval page for run <span className="font-mono">{runId}</span> is
-        not built yet.
-      </p>
-    </div>
-  )
+  // The stream keeps its state, so a new run id needs a new component.
+  return <PhoneApproval key={runId} runId={runId} />
 }

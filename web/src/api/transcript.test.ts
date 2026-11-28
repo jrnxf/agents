@@ -9,6 +9,7 @@ import {
   approvalCards,
   buildTranscript,
   contextTokens,
+  effectLines,
   foldTarget,
   foldedCount,
   formatAmount,
@@ -186,6 +187,38 @@ function asked(
     },
   })
 }
+
+describe("effectLines", () => {
+  test("each sentence of the effect is one line", () => {
+    expect(
+      effectLines("Sends 1 mail to the owner. Nothing else changes.")
+    ).toEqual(["Sends 1 mail to the owner.", "Nothing else changes."])
+  })
+
+  test("one sentence is one line", () => {
+    expect(effectLines("Writes a note to the notes of the owner.")).toEqual([
+      "Writes a note to the notes of the owner.",
+    ])
+  })
+
+  test("a line break starts a new line, and empty lines are gone", () => {
+    expect(effectLines("Creates 1 issue\n\n  notifies 2 watchers ")).toEqual([
+      "Creates 1 issue",
+      "notifies 2 watchers",
+    ])
+  })
+
+  test("a dot inside a number or before a small letter does not split", () => {
+    expect(
+      effectLines("Charges $1.50 for v2.1 of the plan. it stays.")
+    ).toEqual(["Charges $1.50 for v2.1 of the plan. it stays."])
+  })
+
+  test("no effect has no line", () => {
+    expect(effectLines(null)).toEqual([])
+    expect(effectLines("  ")).toEqual([])
+  })
+})
 
 describe("approvalCards", () => {
   test("a run with no call that waits has no card", () => {

@@ -163,6 +163,18 @@ export function approvalCards(
   return new Map([...cards].reverse())
 }
 
+/**
+ * The effect of a call as lines, for the list of the phone approval screen:
+ * one line for each sentence. A sentence ends at a line break, or at a full
+ * stop with a capital letter after it.
+ */
+export function effectLines(effect: string | null): string[] {
+  return (effect ?? "")
+    .split(/\n|(?<=[.!?])\s+(?=\p{Lu})/u)
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+}
+
 /* ------------------------------------------------------------------
    Items
 ------------------------------------------------------------------ */

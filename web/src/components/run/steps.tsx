@@ -353,7 +353,17 @@ function fieldValue(value: ApiJson): string {
 // As many lines of the body as the card shows before "Show more".
 const BODY_LINES = 2
 
-function ApprovalBody({ text }: { text: string }) {
+/**
+ * The start of the body of a call, with a control for the rest. The phone
+ * approval screen shows it too, with a larger control.
+ */
+export function ApprovalBody({
+  text,
+  toggleClassName,
+}: {
+  text: string
+  toggleClassName?: string
+}) {
   const [open, setOpen] = React.useState(false)
   const lines = text.split("\n")
   const more = lines.length - BODY_LINES
@@ -369,7 +379,10 @@ function ApprovalBody({ text }: { text: string }) {
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          className="mt-1 rounded-sm text-xs text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          className={cn(
+            "mt-1 rounded-sm text-xs text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+            toggleClassName
+          )}
         >
           {open ? "Show less" : `Show ${more} more lines`}
         </button>

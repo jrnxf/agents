@@ -298,7 +298,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - The composer: the queued steer line with remove, and the stop button while the field is empty and the run is live.
   Verify: `bun run test:e2e -- controls`, and screenshots beside the prototype.
 
-- [ ] **T29: Phone approval screen**
+- [x] **T29: Phone approval screen**
   Spec: 7 (Phone approval). Model: `claude-fable-5-2`, high. Depends: T28.
   Files: `web/src/routes/approval.tsx`, `web/src/components/phone-approval.tsx`, `e2e/phone-approval.spec.ts`.
   Acceptance:
