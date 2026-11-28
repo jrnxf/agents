@@ -96,7 +96,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - An integration test writes, reads and lists entries, and the store key follows `cwd`.
   Verify: `bun test platform/runtime/session-store.test.ts`.
 
-- [ ] **T08: Recorded SDK messages and the event mapper**
+- [x] **T08: Recorded SDK messages and the event mapper**
   Spec: 5.4, 13. Risk: U4. Model: `claude-opus-5-5`, high. Depends: T04.
   Files: `scripts/record-sdk.ts`, `tests/fixtures/sdk/*.jsonl`, `platform/runtime/events.ts`, `platform/runtime/map-events.ts`, `platform/runtime/map-events.test.ts`.
   Acceptance:
