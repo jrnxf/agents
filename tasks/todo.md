@@ -320,7 +320,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - A `write` call with a start and no result runs `reconcile`, or sets the run to `waiting` and asks the owner. A `write` tool never runs two times for one call, also with two equal calls in one turn.
   Verify: `bun test platform/runtime/ledger.test.ts`.
 
-- [ ] **T31: Recovery at start and the stop for a deploy**
+- [x] **T31: Recovery at start and the stop for a deploy**
   Spec: 5.5. Criteria: 7, 8, 9. Risk: R4. Model: `claude-opus-5-5`, high. Depends: T21, T30.
   Files: `platform/runs/recovery.ts`, `platform/runs/recovery.test.ts`, `platform/main.ts`, `tests/live/kill-resume.live.ts`.
   Acceptance:

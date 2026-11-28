@@ -465,12 +465,29 @@ function launch(
       removals.set(id, removal)
       return removal
     },
-    interrupt() {
+    interrupt(options = {}) {
+      if (options.now === true) return stopNow()
       if (interrupting) return interrupting
       if (!inputOpen) return Promise.resolve()
       interrupting = stop()
       return interrupting
     },
+  }
+
+  // The stop for a deploy. A graceful interrupt would end the turn in the
+  // transcript (aborted_streaming), and the model could then call a write
+  // again under a new id. The abort keeps the transcript as a crash leaves
+  // it. A stream with its input closed has its last result or a failure
+  // already, so it ends on its own and keeps that outcome.
+  async function stopNow(): Promise<void> {
+    if (ended) return
+    if (inputOpen) {
+      interrupted = true
+      settleInit(false)
+      closeInput()
+      abortController.abort()
+    }
+    await endedSignal
   }
 
   // The timer starts before the request, so a child that never answers the

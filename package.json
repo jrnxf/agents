@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
-    "start": "echo 'not set up yet'",
+    "start": "bun platform/main.ts",
     "db:migrate": "bun platform/db/migrate.ts",
     "typecheck": "tsc --noEmit -p platform/tsconfig.json && tsc --noEmit -p web/tsconfig.json",
     "lint": "eslint .",

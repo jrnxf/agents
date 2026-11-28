@@ -70,6 +70,7 @@ function createHub() {
     slots: () => ({ live: 0, queued: 0 }),
     idle: async () => undefined,
     close: async () => undefined,
+    suspend: async () => [],
   }
   return {
     executor,

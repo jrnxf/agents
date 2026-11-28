@@ -19,8 +19,13 @@
 // it works after a restart. The decider of each stream gives each answer to
 // one repeat call. platform/controls/approvals.ts stores the answers.
 //
-// What it leaves to later tasks: the recovery of `running` runs after a
-// crash (T31). SSE (T15) builds on subscribe() and subscribeAll().
+// Recovery (T31) is here too: recover() at the start of the service claims
+// each run that a crash or a stop for a deploy left in `running`, and
+// platform/runs/recovery.ts rebuilds its stream from the store before the
+// resume. suspend() is the stop for a deploy: it kills the live streams and
+// keeps their runs in `running` for that recovery.
+//
+// SSE (T15) builds on subscribe() and subscribeAll().
 
 import { randomUUID } from "node:crypto"
 
@@ -28,7 +33,6 @@ import { fromSdkName, type Agent } from "../define"
 import {
   claimResume,
   endRun,
-  listApprovals,
   listResumableRuns,
   openApprovals,
 } from "../db/approvals"
@@ -40,7 +44,6 @@ import {
   getRun,
   listRunsInState,
   moveRun,
-  readPendingNotes,
   setRunSession,
   setRunUsage,
   storeRunResult,
@@ -70,12 +73,13 @@ import type {
   SteerRemoval,
 } from "../runtime/runner"
 import {
+  answeredPrompt,
   approvalDecider,
   newApprovals,
-  resumePrompt,
   savedMapperState,
 } from "./approvals"
 import { interruptedCallNotes, runReruns } from "./interrupted"
+import { recoverRun } from "./recovery"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
@@ -156,20 +160,25 @@ function addUsage(a: Usage, b: Usage): Usage {
 }
 
 export type RecoverReport = {
+  /**
+   * The runs that a crash or a stop for a deploy left in `running`, in
+   * creation order. Each resumes from the store, or waits for the owner
+   * when a write call needs an answer first (spec 5.5, 5.6).
+   */
+  recovered: string[]
   /** The queued runs that start again, in creation order. */
   requeued: string[]
   /** The waiting runs that resume, as the owner answered while no executor ran. */
   resumed: string[]
-  /** Runs in `running` that this process does not run. Recovery (T31) owns them. */
-  leftRunning: string[]
 }
 
 export type Executor = {
   /** Creates a queued run and starts it when a slot is free. */
   submit(input: SubmitInput): Promise<RunRecord>
   /**
-   * For the start of the service: queues the `queued` runs again, and the
-   * resume of each `waiting` run whose approvals all have an answer.
+   * For the start of the service: queues the recovery of each `running`
+   * run, the `queued` runs again, and the resume of each `waiting` run
+   * whose approvals all have an answer. Call it before any submit.
    */
   recover(): Promise<RecoverReport>
   /**
@@ -188,7 +197,7 @@ export type Executor = {
   /**
    * Stops the process of a run that this executor runs, and resolves when
    * the run has ended. False when it has no such run, as a `waiting` run or
-   * a run that an earlier process left in `running`.
+   * a run in `running` that waits in the queue for its recovery.
    */
   interrupt(runId: string): Promise<boolean>
   /** Takes a run out of the queue. False when it is not in the queue. */
@@ -220,6 +229,14 @@ export type Executor = {
   idle(): Promise<void>
   /** Starts no more runs and waits for the live ones. */
   close(): Promise<void>
+  /**
+   * The stop for a deploy: starts no more runs, kills the live streams at
+   * once, and resolves when their runs let go. A run that the stop cut off
+   * stays in `running`, and recover() at the next start resumes it. A run
+   * that ended in the meantime keeps its end, and a cancel still wins.
+   * Returns the runs that held a slot.
+   */
+  suspend(): Promise<string[]>
 }
 
 export type ExecutorDeps = {
@@ -275,11 +292,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   const stopRequested = new Set<string>()
   // The queued ids that are resumes of waiting runs, not starts.
   const resuming = new Set<string>()
+  // The queued ids of runs that an earlier process left in `running`.
+  const recovering = new Set<string>()
   const ledger = createLedger(db)
   // Resumes asked for while the run still held its slot: the answer came
   // after the new wait was stored and before the stream let go.
   const resumeAfter = new Set<string>()
   let closed = false
+  // Set by suspend(): an interrupted stream keeps its run in `running`.
+  let suspending = false
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -344,6 +365,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           active.delete(id)
           stopRequested.delete(id)
           resuming.delete(id)
+          recovering.delete(id)
           if (resumeAfter.delete(id) && !closed) {
             resuming.add(id)
             queue.push(id)
@@ -558,6 +580,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       case "interrupted":
+        // The stop for a deploy cut the stream off. The run stays in
+        // `running`, and the next start recovers it. A cancel wins.
+        if (suspending && !stopRequested.has(run.id)) {
+          log(`The run ${run.id} stays running for the next start.`)
+          return
+        }
         await settleCancelled(run.id, "running")
         return
     }
@@ -642,16 +670,71 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (run.sessionId === null) return "The run has no session to resume."
     const mapperState = savedMapperState(run.mapperState)
     if (mapperState === null) return "The run has no valid saved stream state."
-    const approvals = await listApprovals(db, run.id)
-    const lastWait = Math.max(...approvals.map((approval) => approval.wait))
-    const notes = await readPendingNotes(db, run.id)
     return {
       sessionId: run.sessionId,
       mapperState,
-      prompt: resumePrompt(
-        approvals.filter((approval) => approval.wait === lastWait),
-        notes.map((note) => note.text)
-      ),
+      prompt: await answeredPrompt(db, run.id),
+    }
+  }
+
+  // A run that an earlier process left in `running`. The recovery rebuilds
+  // its stream from the store and says how it goes on. Never throws.
+  async function claimRecovered(runId: string): Promise<Claimed | null> {
+    const run = await getRun(db, runId)
+    // A cancel came first.
+    if (run === null || run.state !== "running") return null
+    const entry = registry.getAgent(run.agentId)
+    if (entry === undefined) {
+      await fail(
+        run,
+        `The agent "${run.agentId}" is not in the registry, so the run cannot resume.`,
+        null
+      )
+      return null
+    }
+    let plan: Awaited<ReturnType<typeof recoverRun>>
+    try {
+      plan = await recoverRun(db, entry, run)
+    } catch (error) {
+      await fail(
+        run,
+        `The run could not recover: ${describeError(error)}`,
+        null
+      )
+      return null
+    }
+    if (plan.kind !== "start" && plan.kind !== "fork") {
+      for (const event of plan.events) notifyEvent(run, event)
+    }
+    const usageBase = await usageBaseOf(run)
+    switch (plan.kind) {
+      case "start":
+        return { run, entry, resume: null, usageBase }
+      case "fork": {
+        const resume = forkOf(run)
+        if (typeof resume === "string") {
+          await fail(run, `The run could not resume: ${resume}`, null)
+          return null
+        }
+        return { run, entry, resume, usageBase }
+      }
+      case "resume":
+        return {
+          run: plan.run,
+          entry,
+          resume: {
+            sessionId: plan.sessionId,
+            mapperState: plan.mapperState,
+            prompt: plan.prompt,
+          },
+          usageBase,
+        }
+      case "waiting":
+        notifyState(plan.run)
+        return null
+      case "fail":
+        await fail(run, plan.message, null)
+        return null
     }
   }
 
@@ -661,6 +744,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // cannot start is failed or left, and the result is null.
   async function claim(runId: string): Promise<Claimed | null> {
     try {
+      if (recovering.has(runId)) return await claimRecovered(runId)
       const isResume = resuming.has(runId)
       let run: RunRecord
       try {
@@ -738,6 +822,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           resume = { ...resume, prompt }
         }
       }
+      // The stop for a deploy came during the claim. The run stays in
+      // `running`, and the next start recovers it.
+      if (suspending) return
       const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
       let handle: RunHandle
       try {
@@ -762,8 +849,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       handles.set(runId, handle)
       starting.get(runId)?.()
-      if (stopRequested.has(runId))
+      if (stopRequested.has(runId)) {
         await handle.interrupt().catch(() => undefined)
+      } else if (suspending) {
+        await handle.interrupt({ now: true }).catch(() => undefined)
+      }
       const streamError = await consume(run, handle, stream)
       let outcome: RunOutcome
       try {
@@ -859,6 +949,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     async recover() {
       return serial(async () => {
         const known = new Set([...queue, ...active.keys()])
+        // The runs that were live go first: they started before the rest.
+        const recovered = (await listRunsInState(db, "running"))
+          .filter((run) => !known.has(run.id))
+          .map((run) => run.id)
+        for (const id of recovered) {
+          recovering.add(id)
+          queue.push(id)
+        }
         const queued = (await listRunsInState(db, "queued")).filter(
           (run) => !known.has(run.id)
         )
@@ -870,17 +968,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           resuming.add(id)
           queue.push(id)
         }
-        const leftRunning = (await listRunsInState(db, "running"))
-          .filter((run) => !active.has(run.id))
-          .map((run) => run.id)
-        if (leftRunning.length > 0) {
-          // Recovery (T31) resumes these from the session store.
-          log(
-            `${leftRunning.length} run(s) were left in running and are not touched here: ${leftRunning.join(", ")}`
-          )
-        }
         pump()
-        return { requeued: queued.map((run) => run.id), resumed, leftRunning }
+        return {
+          recovered,
+          requeued: queued.map((run) => run.id),
+          resumed,
+        }
       })
     },
 
@@ -956,6 +1049,20 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       closed = true
       await tail
       await Promise.allSettled([...active.values()])
+    },
+
+    async suspend() {
+      closed = true
+      suspending = true
+      await tail
+      const held = [...active.keys()]
+      // A run whose claim is still going has no handle yet. execute() sees
+      // the flag and does not start its stream.
+      await Promise.allSettled(
+        [...handles.values()].map((handle) => handle.interrupt({ now: true }))
+      )
+      await Promise.allSettled([...active.values()])
+      return held
     },
   }
 }

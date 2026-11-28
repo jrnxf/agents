@@ -134,8 +134,14 @@ export type RunHandle = {
    * steer.remove event.
    */
   removeSteer(id: string): Promise<SteerRemoval>
-  /** Stops the run. The outcome is interrupted. */
-  interrupt(): Promise<void>
+  /**
+   * Stops the run. The outcome is interrupted. With `now`, the stop for a
+   * deploy: the child dies at once, with no SDK interrupt, so the CLI writes
+   * no end of the turn into the transcript and recovery (T31) resumes the
+   * session as a crash left it. A runner with no child treats it as a
+   * plain interrupt.
+   */
+  interrupt(options?: { now?: boolean }): Promise<void>
 }
 
 /** What a runner saw of one stream, for its outcome. */

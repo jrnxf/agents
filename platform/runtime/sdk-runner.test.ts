@@ -867,6 +867,35 @@ describe("SdkRunner", () => {
     expect(claude.log().some((entry) => entry.kind === "exit")).toBe(false)
   }, 10_000)
 
+  test("a stop for a deploy kills the child at once, with no SDK interrupt", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "hang" },
+    ])
+    // A grace time far above the test proves that the abort did not wait
+    // for it.
+    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
+      agent: plainAgent,
+      run: { id: "run-0024" },
+      context,
+    })
+    const started = Date.now()
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") void handle.interrupt({ now: true })
+    })
+    // The SDK sends SIGTERM 2 s after the abort.
+    expect(Date.now() - started).toBeLessThan(4_000)
+    expect(outcome.status).toBe("interrupted")
+    expect(outcome.result).toBeNull()
+    // No interrupt request, so the CLI writes no end of the turn into the
+    // transcript, and the next start resumes the session as it was.
+    expect(
+      claude.log().filter((entry) => entry.subtype === "interrupt")
+    ).toHaveLength(0)
+    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
+  }, 10_000)
+
   test("a child that never answers the interrupt request ends within the grace time and the SIGTERM delay", async () => {
     const claude = fake([
       { type: "wait_user" },

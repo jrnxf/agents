@@ -797,6 +797,23 @@ export async function readEventsAfter(
   return rows.map((row) => row.event)
 }
 
+/** One event of the log with the time that the log took it. */
+export type LoggedEvent = { event: StoredEvent; at: Date }
+
+/** The whole log of a run with the time of each event, for recovery (T31). */
+export async function readEventLog(
+  db: Db,
+  runId: string
+): Promise<LoggedEvent[]> {
+  const rows = await db.query<{ event: StoredEvent; created_at: Date }>(
+    `SELECT event, created_at FROM run_events
+     WHERE run_id = $1
+     ORDER BY seq`,
+    [runId]
+  )
+  return rows.map((row) => ({ event: row.event, at: row.created_at }))
+}
+
 const defaultPageSize = 50
 const maxPageSize = 200
 

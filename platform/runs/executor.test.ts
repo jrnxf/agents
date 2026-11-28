@@ -607,8 +607,7 @@ describe("submit", () => {
 })
 
 describe("recover", () => {
-  test("starts the queued runs in creation order and leaves running ones", async () => {
-    const lines: string[] = []
+  test("recovers the running runs first, then starts the queued runs in creation order", async () => {
     const queued: string[] = []
     for (let index = 0; index < 3; index++) {
       const run = await createRun(db, {
@@ -619,6 +618,7 @@ describe("recover", () => {
       })
       queued.push(run.id)
     }
+    // A run that a crash cut off before its first event.
     const crashed = await createRun(db, {
       agentId: "plain",
       trigger: manualTrigger,
@@ -630,20 +630,17 @@ describe("recover", () => {
     ])
 
     const watch = spy(fakeRunner(5))
-    const executor = makeExecutor(watch.runner, {
-      liveRunLimit: 1,
-      log: (line) => lines.push(line),
-    })
+    const executor = makeExecutor(watch.runner, { liveRunLimit: 1 })
     const report = await executor.recover()
     await executor.idle()
 
     expect(report.requeued).toEqual(queued)
-    expect(report.leftRunning).toContain(crashed.id)
-    expect(watch.starts.filter((id) => queued.includes(id))).toEqual(queued)
-    expect(watch.starts).not.toContain(crashed.id)
-    expect((await getRun(db, crashed.id))?.state).toBe("running")
-    expect(lines.some((line) => line.includes(crashed.id))).toBe(true)
-    for (const id of queued)
+    expect(report.recovered).toContain(crashed.id)
+    const order = watch.starts.filter(
+      (id) => id === crashed.id || queued.includes(id)
+    )
+    expect(order).toEqual([crashed.id, ...queued])
+    for (const id of [crashed.id, ...queued])
       expect((await getRun(db, id))?.state).toBe("succeeded")
   })
 

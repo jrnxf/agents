@@ -7,11 +7,14 @@ import { z } from "zod"
 
 import type { Agent, ApprovalView } from "../define"
 import {
+  listApprovals,
   takeAnswer,
   type ApprovalRecord,
   type NewApproval,
 } from "../db/approvals"
+import { getToolCall } from "../db/ledger"
 import type { Db } from "../db/pool"
+import { readPendingNotes } from "../db/runs"
 import type { Json, JsonObject } from "../runtime/events"
 import type { MapperState } from "../runtime/map-events"
 import { policyDecision } from "../runtime/policy"
@@ -121,6 +124,12 @@ export function denyReason(note: string | null): string {
  * The decider of a stream: the policy of the agent, then the answers of the
  * owner. Each answer is used one time for each call it covers. A call with
  * no answer defers and gets a new approval.
+ *
+ * A call id that the ledger has was allowed before: the ledger writes a
+ * call only after its decider allowed it. A resume after a crash can replay
+ * that call, and its answer is used up, so without this check the owner
+ * would get a second approval for one call. The ledger then gives the
+ * replay the recorded or settled result, and the handler does not run.
  */
 export function approvalDecider(
   db: Db,
@@ -130,6 +139,9 @@ export function approvalDecider(
   return async (call) => {
     const policy = policyDecision(agent, call.toolName)
     if (policy.decision === "allow") return policy
+    if ((await getToolCall(db, runId, call.toolUseId)) !== null) {
+      return { decision: "allow" }
+    }
     const answer = await takeAnswer(db, runId, {
       toolName: call.toolName,
       matchKey: matchKey(call.input),
@@ -168,6 +180,21 @@ export function resumePrompt(
     ...lateNotes.map((note) => `Note from the owner: ${note}`),
   ]
   return lines.join("\n\n")
+}
+
+/**
+ * The first user message of a resume after the answers of the owner, from
+ * the database only: the notes of the approvals of the last wait, and the
+ * notes that came after them.
+ */
+export async function answeredPrompt(db: Db, runId: string): Promise<string> {
+  const approvals = await listApprovals(db, runId)
+  const lastWait = Math.max(...approvals.map((approval) => approval.wait))
+  const notes = await readPendingNotes(db, runId)
+  return resumePrompt(
+    approvals.filter((approval) => approval.wait === lastWait),
+    notes.map((note) => note.text)
+  )
 }
 
 const mapperStateSchema = z.object({
