@@ -271,6 +271,9 @@ type StreamState = {
   lastStep: number | null
 }
 
+/** The tries of the recovery of one run at one start. */
+const recoveryAttempts = 3
+
 export function createExecutor(deps: ExecutorDeps): Executor {
   const { db, runner, registry, liveRunLimit } = deps
   const clock = deps.now ?? (() => new Date())
@@ -518,14 +521,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     // A steer that the model never read has an open steer event. After a
     // defer it becomes a note for the answer of the owner, with the same
-    // id. Else the run ended first, and the steer is dropped. Both come
-    // before the end marker of a cancel.
+    // id. After the stop for a deploy the run goes on at the next start, and
+    // the steer becomes a note for that resume. Else the run ended first,
+    // and the steer is dropped. All come before the end marker of a cancel.
+    const staysRunning =
+      outcome.status === "interrupted" &&
+      suspending &&
+      !stopRequested.has(run.id)
     if (outcome.undeliveredSteers.length > 0) {
       const ended = await appendServiceEvents(
         db,
         run.id,
         outcome.undeliveredSteers.map((steer) =>
-          outcome.status === "deferred"
+          outcome.status === "deferred" || staysRunning
             ? { type: "note" as const, id: steer.id, text: steer.text }
             : { type: "steer.drop" as const, id: steer.id }
         )
@@ -582,7 +590,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       case "interrupted":
         // The stop for a deploy cut the stream off. The run stays in
         // `running`, and the next start recovers it. A cancel wins.
-        if (suspending && !stopRequested.has(run.id)) {
+        if (staysRunning) {
           log(`The run ${run.id} stays running for the next start.`)
           return
         }
@@ -692,14 +700,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       )
       return null
     }
-    let plan: Awaited<ReturnType<typeof recoverRun>>
-    try {
-      plan = await recoverRun(db, entry, run)
-    } catch (error) {
-      await fail(
-        run,
-        `The run could not recover: ${describeError(error)}`,
-        null
+    // Each write of the recovery is safe to repeat, and an error at start is
+    // often one that goes away (a reset connection, a lock timeout). So the
+    // recovery tries again, and a run that still throws stays in `running`
+    // for the next start. It is not failed: a failed run cannot resume.
+    let plan: Awaited<ReturnType<typeof recoverRun>> | undefined
+    let lastError: unknown
+    for (let attempt = 1; attempt <= recoveryAttempts; attempt++) {
+      try {
+        plan = await recoverRun(db, entry, run)
+        break
+      } catch (error) {
+        lastError = error
+      }
+    }
+    if (plan === undefined) {
+      log(
+        `The run ${run.id} could not recover after ${recoveryAttempts} tries, and stays running for the next start: ${describeError(lastError)}`
       )
       return null
     }
@@ -798,10 +815,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const runId = run.id
     try {
       let resume = claimed
+      // The stop for a deploy came during the claim. The run stays in
+      // `running`, and the next start recovers it. This comes before the
+      // reruns: a write handler must not start when the process is about
+      // to exit, as the exit could cut it off.
+      if (suspending) return
       // A resume of this run, not a fork: the calls that a crash
       // interrupted get their reruns, and the model gets their results.
       if (resume !== null && resume.forkSession !== true) {
-        const reran = await runReruns(db, entry, runId)
+        const reran = await runReruns(db, entry, runId, () => suspending)
         if (reran.failure !== null) {
           await fail(
             run,
@@ -812,18 +834,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         }
         const notes = await interruptedCallNotes(
           db,
+          entry,
           runId,
           resume.mapperState.waitingTools.map((tool) => tool.toolUseId)
         )
-        if (notes !== "") {
-          const prompt = [notes, resume.prompt ?? ""]
+        if (notes.failure !== null) {
+          // The call failed in a tool that returns no errors, and the process
+          // died before the run could stop for it.
+          await fail(run, `An interrupted call failed: ${notes.failure}`, null)
+          return
+        }
+        if (notes.text !== "") {
+          const prompt = [notes.text, resume.prompt ?? ""]
             .filter((part) => part !== "")
             .join("\n\n")
           resume = { ...resume, prompt }
         }
       }
-      // The stop for a deploy came during the claim. The run stays in
-      // `running`, and the next start recovers it.
+      // The stop came while the reruns or the notes ran.
       if (suspending) return
       const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
       let handle: RunHandle

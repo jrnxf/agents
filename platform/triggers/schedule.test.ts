@@ -752,6 +752,54 @@ describe("startTriggers on a real queue", () => {
     }
   })
 
+  test("the hook of the start runs after the lock and before the first slot submits", async () => {
+    const { url, db } = await freshDatabase()
+    const registry = makeRegistry([dailyAt(3, "ordered", "10m")])
+    const order: string[] = []
+    const store = storingSubmit(db)
+    const submit: typeof store = async (input) => {
+      order.push("submit")
+      return store(input)
+    }
+
+    const first = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    await first.stop()
+    const down = new Date(Date.now() - 4 * MINUTE)
+    await db.query(
+      `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+      [down]
+    )
+    await writeHeartbeat(db, down)
+
+    const second = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+      beforeSlots: async () => {
+        // The slot of the outage is due, and the queue has not started.
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        order.push("recover")
+      },
+    })
+    try {
+      await waitFor(
+        "the late run",
+        async () => (await runsOf(db, "ordered"))[0],
+        20_000
+      )
+      expect(order).toEqual(["recover", "submit"])
+    } finally {
+      await second.stop()
+    }
+  })
+
   test("a stop past the window starts no run and stores a missed entry", async () => {
     const { url, db } = await freshDatabase()
     const registry = makeRegistry([dailyAt(30, "past", "10m")])

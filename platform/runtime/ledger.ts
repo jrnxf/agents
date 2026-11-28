@@ -7,7 +7,9 @@
 //
 // This file imports no SDK: the fake runner must load without it.
 
-import type { AnyTool, ToolContext } from "../define"
+import { z } from "zod"
+
+import type { Agent, AnyTool, ToolContext } from "../define"
 import {
   beginToolCall,
   finishToolCall,
@@ -18,6 +20,7 @@ import {
 } from "../db/ledger"
 import type { Db } from "../db/pool"
 import type { JsonObject } from "./events"
+import { toJsonObject } from "./policy"
 
 /** The store of the ledger. The service keeps it in Postgres. */
 export type ToolLedger = {
@@ -141,12 +144,23 @@ export type ToolResult = {
   failure: string | null
 }
 
-/** The text of a call that the ledger has, for the model. */
-export function recordedText(call: ToolCallRecord): ToolResult | null {
+/**
+ * The text of a call that the ledger has, for the model. A failed call of a
+ * tool that returns no errors fails the run again, as the first attempt did.
+ */
+export function recordedText(
+  call: ToolCallRecord,
+  tool: AnyTool
+): ToolResult | null {
   switch (call.state) {
     case "done":
-    case "failed":
       return { text: call.output ?? "", isError: call.isError, failure: null }
+    case "failed":
+      return {
+        text: call.output ?? "",
+        isError: call.isError,
+        failure: replayFailure(call, tool),
+      }
     case "not_applied":
       return {
         text: "An earlier attempt of this call was interrupted and did not take effect. It did not run again. Call the tool again if it is still needed.",
@@ -169,6 +183,15 @@ export function recordedText(call: ToolCallRecord): ToolResult | null {
     case "interrupted":
       return null
   }
+}
+
+/** The failure that a recorded failed call gives, null for a tool that returns errors. */
+export function replayFailure(
+  call: ToolCallRecord,
+  tool: AnyTool
+): string | null {
+  if (call.state !== "failed" || tool.returnErrors) return null
+  return call.error ?? failedText
 }
 
 export function abandonedText(note: string | null): string {
@@ -237,18 +260,64 @@ export type ToolCallInput = {
   parsed: unknown
 }
 
+/**
+ * The call of the model as the ledger takes it: `reason` off for an `ask`
+ * tool (the platform added it, and the handler must not see it), then the
+ * input parsed with the schema of the tool. Both runners use this one
+ * function. `error` is the text of an input that does not fit, for the model.
+ */
+export function prepareCall(
+  agent: Pick<Agent, "policy">,
+  tool: AnyTool,
+  toolUseId: string,
+  args: unknown
+): { call: ToolCallInput } | { error: string } {
+  const values: Record<string, unknown> =
+    typeof args === "object" && args !== null && !Array.isArray(args)
+      ? { ...args }
+      : {}
+  if (agent.policy[tool.name] === "ask") delete values.reason
+  const parsed = tool.input.safeParse(values)
+  if (!parsed.success) {
+    return { error: shortMessage(z.prettifyError(parsed.error)) }
+  }
+  return {
+    call: {
+      tool,
+      toolUseId,
+      input: toJsonObject(values),
+      parsed: parsed.data,
+    },
+  }
+}
+
 export type ToolCaller = (call: ToolCallInput) => Promise<ToolResult>
+
+// The calls that run in this process, for all streams. A stream can end
+// while a handler of an auto call still runs (the model called it with an
+// ask tool, and the ask deferred). The resumed stream is a new caller, and
+// its replay of that call id must join the run, not find a start with no
+// result.
+const running = new Map<string, Promise<ToolResult>>()
+
+/**
+ * Forgets the calls that run in this process. A test calls it to stand for
+ * the death of the process: a handler that never ends then belongs to a
+ * process that is gone, and the next stream does not join it.
+ */
+export function forgetRunningCalls(): void {
+  running.clear()
+}
 
 /**
  * The caller of the tools of one stream. A call id that is still running in
- * this stream joins that run. A call id that the ledger has from an earlier
+ * this process, in this stream or in an earlier one, joins that run. A call id that the ledger has from an earlier
  * stream gets its recorded result, except a read with no result, which runs
  * again. A write with a start and no result never runs here: recovery
  * (platform/runs/interrupted.ts) settles it first.
  */
 export function createToolCaller(input: ToolCallerInput): ToolCaller {
   const { ledger, run, agent } = input
-  const running = new Map<string, Promise<ToolResult>>()
 
   function failed(message: string): ToolResult {
     return { text: failedText, isError: true, failure: message }
@@ -300,7 +369,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     }
     if (begun.begun) return attempt(call, begun.call.attempt)
     const known = begun.call
-    const recorded = recordedText(known)
+    const recorded = recordedText(known, call.tool)
     if (recorded !== null) return recorded
     if (known.effect === "read") {
       // A read has no side effect, so a read with no result runs again.
@@ -324,12 +393,13 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
   }
 
   return (call) => {
-    const joined = running.get(call.toolUseId)
+    const key = `${run.id}\n${call.toolUseId}`
+    const joined = running.get(key)
     if (joined !== undefined) return joined
     const result = callOnce(call).finally(() => {
-      running.delete(call.toolUseId)
+      running.delete(key)
     })
-    running.set(call.toolUseId, result)
+    running.set(key, result)
     return result
   }
 }

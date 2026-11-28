@@ -17,7 +17,11 @@ import { migrate } from "./db/migrate"
 import { createDb, type Db } from "./db/pool"
 import { startServer, type HttpServer } from "./http/server"
 import { loadRegistry } from "./registry"
-import { createExecutor, type Executor } from "./runs/executor"
+import {
+  createExecutor,
+  type Executor,
+  type RecoverReport,
+} from "./runs/executor"
 import { createSdkRunner } from "./runtime/sdk-runner"
 import { PostgresSessionStore } from "./runtime/session-store"
 import { startTriggers, type Triggers } from "./triggers/queue"
@@ -87,15 +91,22 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       }),
     })
     // The lock comes before the recovery: a second process must not resume
-    // the runs that the first one runs.
+    // the runs that the first one runs. The recovery comes before the first
+    // slot: a due slot must not take the live slot of a recovered run.
+    const live = executor
+    const recovery: { report?: RecoverReport } = {}
     triggers = await startTriggers({
       databaseUrl: config.databaseUrl,
       db,
       registry,
       executor,
       log,
+      beforeSlots: async () => {
+        recovery.report = await live.recover()
+      },
     })
-    const report = await executor.recover()
+    const report = recovery.report
+    if (report === undefined) throw new Error("The recovery did not run.")
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
     }
@@ -104,7 +115,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       deps: { registry, db, executor },
       staticDir: options.staticDir,
     })
-    return running({
+    return serviceOf({
       db,
       executor,
       triggers,
@@ -120,7 +131,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   }
 }
 
-function running(parts: {
+/** The service over its parts. Exported for the test of the stop. */
+export function serviceOf(parts: {
   db: Db
   executor: Executor
   triggers: Triggers
@@ -134,14 +146,27 @@ function running(parts: {
     recovered: parts.recovered,
     stop() {
       stopped ??= (async () => {
+        // Each part stops, also when an earlier one failed: a part left
+        // running would keep a claude child alive. The first error comes
+        // out at the end.
+        const errors: unknown[] = []
+        const attempt = async <T>(work: () => Promise<T>) => {
+          try {
+            return await work()
+          } catch (error) {
+            errors.push(error)
+            return undefined
+          }
+        }
         // The queue stops first, so no slot starts a run during the stop.
-        await triggers.stop()
+        await attempt(() => triggers.stop())
         // A new run gets 503 from here. The live runs write to the pool, so
         // the pool closes after them.
-        const held = await executor.suspend()
-        await server.stop()
-        await db.close()
-        return held
+        const held = await attempt(() => executor.suspend())
+        await attempt(() => server.stop())
+        await attempt(() => db.close())
+        if (errors.length > 0) throw errors[0]
+        return held ?? []
       })()
       return stopped
     },

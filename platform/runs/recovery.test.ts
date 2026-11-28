@@ -50,7 +50,11 @@ import type {
   StoredEvent,
   StoredEventBody,
 } from "../runtime/events"
-import { createLedger, createToolCaller } from "../runtime/ledger"
+import {
+  createLedger,
+  createToolCaller,
+  forgetRunningCalls,
+} from "../runtime/ledger"
 import type { MapperState } from "../runtime/map-events"
 import type {
   ResumeRunInput,
@@ -88,6 +92,20 @@ async function freshDb(): Promise<Db> {
   db = createDb(url)
   opened.push(db)
   return db
+}
+
+// The database of the executor with a fault: a statement that matches
+// `fails` throws while `fails` returns true. The test of a crash or a
+// transient error uses it, and a fresh executor on the plain db stands for
+// the next start.
+function faulty(base: Db, fails: (text: string) => boolean): Db {
+  return {
+    ...base,
+    query: ((text: string, values?: unknown[]) => {
+      if (fails(text)) return Promise.reject(new Error("connection reset"))
+      return base.query(text, values)
+    }) as Db["query"],
+  }
 }
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }
@@ -217,6 +235,8 @@ async function killedCall(
   void callTool(runId, name, input, toolUseId)
   await entered.promise
   hooks.enter = null
+  // The process died: no stream of this process runs that call any more.
+  forgetRunningCalls()
 }
 
 function result(totalCostUsd: number): ResultEvent {
@@ -251,7 +271,13 @@ type Script = {
 
 // A runner that keeps the input of each stream. A stream ends at once with
 // a result, or with `hang` it waits for its interrupt.
-function scriptedRunner(options: { hang?: boolean } = {}): Script {
+function scriptedRunner(
+  options: {
+    hang?: boolean
+    /** The steers that the hanging stream never delivered. */
+    undelivered?: { id: string; text: string }[]
+  } = {}
+): Script {
   const starts: StartRunInput[] = []
   const resumes: ResumeRunInput[] = []
   const interrupts: ({ now?: boolean } | undefined)[] = []
@@ -271,7 +297,7 @@ function scriptedRunner(options: { hang?: boolean } = {}): Script {
           result: null,
           sessionId: session,
           mapperState: { ...state, nextSeq: state.nextSeq + 1 },
-          undeliveredSteers: [],
+          undeliveredSteers: options.undelivered ?? [],
         }))
       : Promise.resolve({
           status: "finished",
@@ -412,7 +438,29 @@ describe("the rebuild of a stream from its log", () => {
       { step: 4, kind: "tool", status: "error", durationMs: 100 },
       { step: 5, kind: "thinking", status: "stopped", durationMs: 300 },
     ])
-    expect(rebuilt.openSteers).toEqual(["steer-a"])
+    expect(rebuilt.openSteers).toEqual([
+      { id: "steer-a", text: "Also read the map." },
+    ])
+  })
+
+  test("carries a note since the last run.start, and no steer or note twice", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 } as StoredEvent,
+      { type: "steer", id: "steer-a", text: "Read the map.", seq: 2 },
+      { type: "note", id: "steer-a", text: "Read the map.", seq: 3 },
+      { type: "steer", id: "steer-b", text: "Hurry.", seq: 4 },
+      { type: "note", id: "steer-b", text: "Hurry.", seq: 5 },
+      { ...runStart(), resumed: true, seq: 6 } as StoredEvent,
+      { type: "steer", id: "steer-c", text: "Go on.", seq: 7 },
+      { type: "note", id: "steer-c", text: "Go on.", seq: 8 },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    const rebuilt = rebuildStream(log, null)
+
+    // The notes before the second run.start are in its transcript.
+    expect(rebuilt.carriedNotes).toEqual(["Go on."])
+    expect(rebuilt.openSteers).toEqual([])
   })
 
   test("keeps a newer cost baseline of the saved state, and has no session with no run.start", () => {
@@ -504,6 +552,136 @@ describe("recovery at start", () => {
     )
   })
 
+  test("a recorded failure of a tool that returns no errors fails the recovered run", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    await logged(runId, [runStart(), toolStart(1, "mail.send", "toolu_mail")])
+    // The handler threw and the ledger recorded it. The process died before
+    // the runner reported the failure.
+    hooks.enter = async () => {
+      throw new Error("SMTP refused the mail")
+    }
+    await callTool(
+      runId,
+      "mail.send",
+      { to: "crew@example.com", subject: "trip" },
+      "toolu_mail"
+    )
+    hooks.enter = null
+    const script = scriptedRunner()
+
+    await recovered(script.runner)
+
+    expect(script.resumes).toHaveLength(0)
+    const run = await getRun(db, runId)
+    expect(run?.state).toBe("failed")
+    expect(run?.failureMessage).toContain("SMTP refused the mail")
+  })
+
+  test("a call that the log never showed as a step still gets a note for the model", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    // The service died after the ledger wrote the start and the write took
+    // effect, and before the step.start event was stored.
+    await logged(runId, [runStart()])
+    await killedCall(runId, "notes.save", { title: "trip" }, "toolu_save", () =>
+      savedNotes.set("toolu_save", "trip")
+    )
+    const script = scriptedRunner()
+
+    await recovered(script.runner)
+
+    expect(script.resumes).toHaveLength(1)
+    expect(script.resumes[0]?.prompt).toContain("notes.save")
+    expect(script.resumes[0]?.prompt).toContain("Saved the note trip.")
+    expect(toolRuns).toHaveLength(1)
+  })
+
+  test("a transient database error during the recovery does not lose the run", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    await logged(runId, [runStart(), toolStart(1, "notes.read", "toolu_read")])
+    await callTool(runId, "notes.read", { title: "trip" }, "toolu_read")
+    let faults = 1
+    const flaky = faulty(db, (text) => {
+      const fails = faults > 0 && text.includes("FROM run_events")
+      if (fails) faults--
+      return fails
+    })
+    const script = scriptedRunner()
+    const executor = createExecutor({
+      db: flaky,
+      runner: script.runner,
+      registry,
+      liveRunLimit: 2,
+      log: () => undefined,
+    })
+
+    await executor.recover()
+    await executor.idle()
+    await executor.close()
+
+    expect(script.resumes).toHaveLength(1)
+    expect((await getRun(db, runId))?.state).toBe("succeeded")
+  })
+
+  test("a run whose recovery always throws stays running for the next start", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    await logged(runId, [runStart(), toolStart(1, "notes.read", "toolu_read")])
+    const broken = faulty(db, (text) => text.includes("FROM run_events"))
+    const lost = scriptedRunner()
+    const executor = createExecutor({
+      db: broken,
+      runner: lost.runner,
+      registry,
+      liveRunLimit: 2,
+      log: () => undefined,
+    })
+
+    await executor.recover()
+    await executor.idle()
+    await executor.close()
+
+    expect(lost.resumes).toHaveLength(0)
+    expect((await getRun(db, runId))?.state).toBe("running")
+
+    const next = scriptedRunner()
+    const { report } = await recovered(next.runner)
+
+    expect(report.recovered).toEqual([runId])
+    expect(next.resumes).toHaveLength(1)
+    expect((await getRun(db, runId))?.state).toBe("succeeded")
+  })
+
+  test("a crash while the steps end leaves no step open for good", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    await logged(runId, [
+      runStart(),
+      { type: "step.start", step: 1, kind: "text" },
+    ])
+    // The first start dies at the write of the step row.
+    const dying = faulty(db, (text) => text.includes("INSERT INTO run_steps"))
+    const first = createExecutor({
+      db: dying,
+      runner: scriptedRunner().runner,
+      registry,
+      liveRunLimit: 2,
+      log: () => undefined,
+    })
+    await first.recover()
+    await first.idle()
+    await first.close()
+
+    await recovered(scriptedRunner().runner)
+
+    const found = await getRunWithSteps(db, runId)
+    expect(found?.steps.map((step) => [step.step, step.status])).toEqual([
+      [1, "stopped"],
+    ])
+  })
+
   test("a killed write with no reconcile asks the owner, and the approval runs it one time", async () => {
     await freshDb()
     const runId = await runningRun()
@@ -548,7 +726,7 @@ describe("recovery at start", () => {
     expect((await getRun(db, runId))?.state).toBe("succeeded")
   })
 
-  test("ends the steps that the kill cut off, and drops the steers that the model never read", async () => {
+  test("ends the steps that the kill cut off, and carries the steers that the model never read", async () => {
     await freshDb()
     const runId = await runningRun()
     await logged(runId, [
@@ -578,8 +756,17 @@ describe("recovery at start", () => {
     expect(events.slice(0, 3)).toMatchObject([
       { type: "step.end", step: 1, kind: "tool", status: "done", seq: 6 },
       { type: "step.end", step: 2, kind: "text", status: "stopped", seq: 7 },
-      { type: "steer.drop", id: "steer-a", seq: 8 },
+      {
+        type: "note",
+        id: "steer-a",
+        text: "Also read the map.",
+        seq: 8,
+      },
     ])
+    // The steer is not lost: the first message of the resume carries it.
+    expect(script.resumes[0]?.prompt).toContain(
+      "Note from the owner: Also read the map."
+    )
     expect(script.resumes[0]?.mapperState).toMatchObject({
       nextSeq: 9,
       nextStep: 3,
@@ -588,7 +775,7 @@ describe("recovery at start", () => {
     const heard = notices
       .filter((notice) => notice.type === "event" && notice.runId === runId)
       .map((notice) => (notice.type === "event" ? notice.event.type : ""))
-    expect(heard.slice(0, 3)).toEqual(["step.end", "step.end", "steer.drop"])
+    expect(heard.slice(0, 3)).toEqual(["step.end", "step.end", "note"])
   })
 
   test("starts a run again that died before its first event", async () => {
@@ -737,6 +924,72 @@ describe("the stop for a deploy", () => {
     // The claim had sent its move before the stop, so the run is running,
     // and the next start finds it.
     expect((await getRun(db, run.id))?.state).toBe("running")
+  })
+
+  test("a stop that comes before the rerun of an approved write starts runs no handler", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    const mail = { to: "crew@example.com", subject: "trip" }
+    await logged(runId, [runStart(), toolStart(1, "mail.send", "toolu_mail")])
+    await killedCall(runId, "mail.send", mail, "toolu_mail")
+    await recovered(scriptedRunner().runner)
+    const [approval] = await listApprovals(db, runId)
+    if (approval === undefined) throw new Error("No rerun approval.")
+    await answerApproval(db, approval.id, { state: "approved", note: null })
+    const script = scriptedRunner()
+    const executor = executorWith(script.runner)
+
+    // The resume is queued, and the stop comes before its claim ends.
+    executor.resume(runId)
+    await executor.suspend()
+
+    // Only the killed attempt ran. The call stays asked, so the next start
+    // runs the approved rerun.
+    expect(toolRuns.map((run) => run.tool)).toEqual(["mail.send"])
+    expect(script.resumes).toHaveLength(0)
+    expect((await getToolCall(db, runId, "toolu_mail"))?.state).toBe("asked")
+    expect((await getRun(db, runId))?.state).toBe("running")
+
+    const next = scriptedRunner()
+    await recovered(next.runner)
+
+    expect(toolRuns.map((run) => run.tool)).toEqual(["mail.send", "mail.send"])
+    expect(next.resumes).toHaveLength(1)
+    expect((await getRun(db, runId))?.state).toBe("succeeded")
+  })
+
+  test("a steer that the model never read survives the stop and reaches the next stream one time", async () => {
+    await freshDb()
+    const hang = scriptedRunner({
+      hang: true,
+      undelivered: [{ id: "steer-a", text: "Also read the map." }],
+    })
+    const first = executorWith(hang.runner)
+    const live = deferred()
+    first.subscribeAll((notice) => {
+      if (notice.type === "event" && notice.event.type === "run.start") {
+        live.resolve()
+      }
+    })
+    const run = await first.submit({
+      agentId: writeAgent.id,
+      trigger: { kind: "manual" },
+    })
+    await live.promise
+    await first.suspend()
+
+    const stored = await readEventsAfter(db, run.id, 0)
+    expect(stored.map((event) => event.type)).toContain("note")
+    expect(stored.map((event) => event.type)).not.toContain("steer.drop")
+
+    const next = scriptedRunner()
+    await recovered(next.runner)
+
+    expect(next.resumes).toHaveLength(1)
+    expect(next.resumes[0]?.prompt).toContain(
+      "Note from the owner: Also read the map."
+    )
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
   })
 
   test("a cancel during the stop still ends the run as cancelled", async () => {

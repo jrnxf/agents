@@ -21,7 +21,7 @@ import type { Subprocess } from "bun"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter } from "@/platform/db/runs"
-import { stopBoundMs } from "@/platform/main"
+import { serviceOf, stopBoundMs } from "@/platform/main"
 import { recoveryPrompt } from "@/platform/runs/recovery"
 import type { FakeStep } from "@/tests/support/fake-claude"
 import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
@@ -167,3 +167,31 @@ test("SIGTERM stops a live run at once and exits, and the next start resumes the
   restarted.process.kill("SIGINT")
   expect(await restarted.process.exited).toBe(0)
 }, 30_000)
+
+test("a stop whose queue fails still stops the runs, the server and the pool", async () => {
+  const calls: string[] = []
+  const service = serviceOf({
+    db: { close: async () => void calls.push("db") } as unknown as Db,
+    executor: {
+      suspend: async () => {
+        calls.push("executor")
+        return ["run-1"]
+      },
+    } as unknown as Parameters<typeof serviceOf>[0]["executor"],
+    triggers: {
+      stop: async () => {
+        calls.push("triggers")
+        throw new Error("The queue did not stop.")
+      },
+    } as unknown as Parameters<typeof serviceOf>[0]["triggers"],
+    server: {
+      url: "http://127.0.0.1:1",
+      stop: async () => void calls.push("server"),
+    } as unknown as Parameters<typeof serviceOf>[0]["server"],
+    recovered: [],
+  })
+
+  await expect(service.stop()).rejects.toThrow("The queue did not stop.")
+
+  expect(calls).toEqual(["triggers", "executor", "server", "db"])
+})

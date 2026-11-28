@@ -521,6 +521,28 @@ async function upsertStepWith(
 }
 
 /**
+ * Writes a step end to the log and to its step row in one transaction, so a
+ * crash cannot leave the end in the log and the row open: the next rebuild
+ * of the log would not list that step again.
+ */
+export async function appendStepEnd(
+  db: Db,
+  runId: string,
+  event: Extract<StoredEvent, { type: "step.end" }>
+): Promise<void> {
+  await inTransaction(db, async (client) => {
+    const query = queryOf(client)
+    await appendEventsWith(query, runId, [event])
+    await upsertStepWith(query, runId, {
+      step: event.step,
+      kind: event.kind,
+      status: event.status,
+      durationMs: event.durationMs,
+    })
+  })
+}
+
+/**
  * Adds the tokens or the cost of a step to its row and changes nothing else.
  * The usage of a step can come after the end of the step, so this does not
  * need the kind or the status. Returns false when the step has no row.

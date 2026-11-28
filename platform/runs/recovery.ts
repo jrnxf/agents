@@ -14,19 +14,18 @@ import type { Agent } from "../define"
 import { listToolCalls } from "../db/ledger"
 import type { Db } from "../db/pool"
 import {
-  appendEvents,
   appendServiceEvents,
+  appendStepEnd,
   getRun,
   readEventLog,
   readEventsAfter,
   setRunSession,
-  upsertStep,
   type LoggedEvent,
   type RunRecord,
 } from "../db/runs"
 import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
 import type { MapperState } from "../runtime/map-events"
-import { answeredPrompt, savedMapperState } from "./approvals"
+import { answeredPrompt, resumePrompt, savedMapperState } from "./approvals"
 import { settleInterruptedCalls } from "./interrupted"
 
 /**
@@ -53,7 +52,12 @@ export type RebuiltStream = {
    */
   stepEnds: CutStep[]
   /** The steers that the model never read, in order. */
-  openSteers: string[]
+  openSteers: { id: string; text: string }[]
+  /**
+   * The notes after the last run.start: steers that an earlier stop or
+   * recovery carried over, and that no stream has read since.
+   */
+  carriedNotes: string[]
   /**
    * False when the owner answered after the last run.start: the claim of a
    * resume moved the run, and its stream never began.
@@ -93,7 +97,8 @@ export function rebuildStream(
   let cost: { totalUsd: number; seq: number } | null = null
   const open = new Map<number, OpenStep>()
   const stepOfTool = new Map<string, number>()
-  const steers: string[] = []
+  const steers: { id: string; text: string }[] = []
+  const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
 
   for (const { event, at } of log) {
@@ -135,12 +140,15 @@ export function rebuildStream(
         lastAnswerSeq = event.seq
         break
       case "steer":
-        steers.push(event.id)
+        steers.push({ id: event.id, text: event.text })
+        break
+      case "note":
+        notes.push({ seq: event.seq, text: event.text })
+        endedSteers.add(event.id)
         break
       case "steer.read":
       case "steer.remove":
       case "steer.drop":
-      case "note":
         endedSteers.add(event.id)
         break
       default:
@@ -194,7 +202,10 @@ export function rebuildStream(
       waitingTools,
     },
     stepEnds,
-    openSteers: steers.filter((id) => !endedSteers.has(id)),
+    openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
+    carriedNotes: notes
+      .filter((note) => note.seq > lastRunStartSeq)
+      .map((note) => note.text),
     streamedAfterAnswer: lastRunStartSeq > lastAnswerSeq,
   }
 }
@@ -259,24 +270,25 @@ export async function recoverRun(
   // The steps that the kill cut off end in the log and in their rows.
   let seq = rebuilt.mapperState.nextSeq
   for (const end of rebuilt.stepEnds) {
-    const event: StoredEvent = { type: "step.end", ...end, seq: seq++ }
-    await appendEvents(db, run.id, [event])
-    await upsertStep(db, run.id, {
-      step: end.step,
-      kind: end.kind,
-      status: end.status,
-      durationMs: end.durationMs,
-    })
+    await appendStepEnd(db, run.id, { type: "step.end", ...end, seq: seq++ })
   }
   await setRunSession(db, run.id, {
     sessionId: rebuilt.sessionId,
     mapperState: { ...rebuilt.mapperState, nextSeq: seq },
   })
+  // The run goes on, so a steer that the model never read is not lost: it
+  // becomes a note with the same id, and the first message of the resume
+  // carries it. The note closes the steer, so no later recovery reads it as
+  // open, and the model gets each steer one time.
   if (rebuilt.openSteers.length > 0) {
     await appendServiceEvents(
       db,
       run.id,
-      rebuilt.openSteers.map((id) => ({ type: "steer.drop" as const, id }))
+      rebuilt.openSteers.map((steer) => ({
+        type: "note" as const,
+        id: steer.id,
+        text: steer.text,
+      }))
     )
   }
   const settled = await settleInterruptedCalls(db, agent, run.id)
@@ -295,20 +307,27 @@ export async function recoverRun(
     run: current,
     sessionId: rebuilt.sessionId,
     mapperState,
-    prompt: await promptOf(db, run.id, rebuilt.streamedAfterAnswer),
+    prompt: await promptOf(db, run.id, rebuilt),
     events,
   }
 }
 
 // A stream that began has the notes of the owner in its transcript, so the
-// model gets only the line about the restart. A resume whose stream never
-// began gets the first message that it would have had.
+// model gets the line about the restart, and the steers that no stream read.
+// A resume whose stream never began gets the first message that it would
+// have had: the answered approvals and every note after the answer.
 async function promptOf(
   db: Db,
   runId: string,
-  streamedAfterAnswer: boolean
+  rebuilt: RebuiltStream
 ): Promise<string> {
-  if (streamedAfterAnswer) return recoveryPrompt
-  const answered = await answeredPrompt(db, runId)
-  return [answered, recoveryPrompt].filter((part) => part !== "").join("\n\n")
+  if (!rebuilt.streamedAfterAnswer) {
+    const answered = await answeredPrompt(db, runId)
+    return [answered, recoveryPrompt].filter((part) => part !== "").join("\n\n")
+  }
+  const carried = resumePrompt(
+    [],
+    [...rebuilt.carriedNotes, ...rebuilt.openSteers.map((steer) => steer.text)]
+  )
+  return [carried, recoveryPrompt].filter((part) => part !== "").join("\n\n")
 }

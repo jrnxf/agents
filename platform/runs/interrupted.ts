@@ -13,15 +13,18 @@ import {
   getToolCall,
   listAskedToolCalls,
   listOpenToolCalls,
+  listToolCalls,
   settleToolCall,
   type ToolCallRecord,
 } from "../db/ledger"
 import type { Db } from "../db/pool"
+import { readEventLog } from "../db/runs"
 import {
   abandonedText,
   endResult,
   failedText,
   outputText,
+  replayFailure,
   runHandler,
 } from "../runtime/ledger"
 import { approvalView } from "./approvals"
@@ -160,9 +163,15 @@ export async function settleInterruptedCalls(
 export async function runReruns(
   db: Db,
   agent: Agent,
-  runId: string
+  runId: string,
+  /**
+   * True when the service stops for a deploy. No rerun starts then: the call
+   * stays `asked` with its approval, and the next start runs it.
+   */
+  stopped: () => boolean = () => false
 ): Promise<{ failure: string | null }> {
   for (const asked of await listAskedToolCalls(db, runId)) {
+    if (stopped()) break
     const call = await claimRerun(db, runId, asked.toolUseId)
     if (call === null) {
       await abandonToolCall(db, runId, asked.toolUseId)
@@ -225,22 +234,59 @@ function noteOf(call: ToolCallRecord): string | null {
   }
 }
 
+// The calls of the ledger that the event log never showed as a step: the
+// service died after the ledger wrote the start and before the step.start
+// event was stored. They come from the last stream, so they started after
+// its run.start. A later stream began after them, and its model has their
+// notes already.
+async function unloggedCallIds(db: Db, runId: string): Promise<string[]> {
+  const log = await readEventLog(db, runId)
+  const logged = new Set<string>()
+  let lastStart: Date | null = null
+  for (const { event, at } of log) {
+    if (event.type === "run.start") lastStart = at
+    if (event.type === "step.start" && event.kind === "tool") {
+      logged.add(event.toolUseId)
+    }
+  }
+  return (await listToolCalls(db, runId))
+    .filter(
+      (call) =>
+        !logged.has(call.toolUseId) &&
+        (lastStart === null || call.startedAt >= lastStart)
+    )
+    .map((call) => call.toolUseId)
+}
+
 /**
  * The lines of the first message of a resume about the interrupted calls:
- * the recorded result of each call of `toolUseIds` that the ledger has. The
- * ids are the tool steps that the stream left open. An id with no ledger
- * row is a deferred call, and the approval covers it.
+ * the recorded result of each call of `toolUseIds` that the ledger has, and
+ * of each call that the ledger has and the log has no step for. The ids are
+ * the tool steps that the stream left open. An id with no ledger row is a
+ * deferred call, and the approval covers it.
+ *
+ * `failure` is set when a recorded call failed in a tool that returns no
+ * errors. The first attempt did not report its failure before the process
+ * died, so the run fails now, as it would have then.
  */
 export async function interruptedCallNotes(
   db: Db,
+  agent: Agent,
   runId: string,
   toolUseIds: readonly string[]
-): Promise<string> {
+): Promise<{ text: string; failure: string | null }> {
+  const ids = new Set([...toolUseIds, ...(await unloggedCallIds(db, runId))])
   const lines: string[] = []
-  for (const toolUseId of toolUseIds) {
+  let failure: string | null = null
+  for (const toolUseId of ids) {
     const call = await getToolCall(db, runId, toolUseId)
-    const note = call === null ? null : noteOf(call)
+    if (call === null) continue
+    const note = noteOf(call)
     if (note !== null) lines.push(note)
+    const tool = toolOf(agent, call)
+    if (failure === null && tool !== undefined) {
+      failure = replayFailure(call, tool)
+    }
   }
-  return lines.join("\n\n")
+  return { text: lines.join("\n\n"), failure }
 }

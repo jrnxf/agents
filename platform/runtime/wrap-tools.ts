@@ -17,11 +17,10 @@ import {
 import {
   createToolCaller,
   failedText,
-  shortMessage,
+  prepareCall,
   type ToolCaller,
   type ToolLedger,
 } from "./ledger"
-import { toJsonObject } from "./policy"
 
 // The CLI puts the tool_use_id of the model call in the `_meta` of each MCP
 // tools/call request (risk U1 in tasks/plan.md).
@@ -78,7 +77,6 @@ function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
       `The input of "${tool.name}" must be a Zod object to become an SDK tool.`
     )
   }
-  const asksReason = agent.policy[tool.name] === "ask"
 
   function failRun(toolUseId: string | null, message: string): CallToolResult {
     onToolFailure({ toolName: tool.name, toolUseId, message })
@@ -99,18 +97,10 @@ function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
           `The call of ${tool.name} came without a tool_use_id in _meta.`
         )
       }
-      const values: Record<string, unknown> = { ...args }
-      if (asksReason) delete values.reason
-      const parsed = tool.input.safeParse(values)
-      if (!parsed.success) {
-        return text(shortMessage(z.prettifyError(parsed.error)), true)
-      }
-      const result = await callTool({
-        tool,
-        toolUseId,
-        input: toJsonObject(values),
-        parsed: parsed.data,
-      })
+      const prepared = prepareCall(agent, tool, toolUseId, args)
+      // An input that does not fit is an error result, and the run goes on.
+      if ("error" in prepared) return text(prepared.error, true)
+      const result = await callTool(prepared.call)
       if (result.failure !== null) {
         onToolFailure({
           toolName: tool.name,

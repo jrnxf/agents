@@ -19,7 +19,7 @@ import { join } from "node:path"
 import type { Agent } from "../define"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
-import { createToolCaller, memoryLedger } from "./ledger"
+import { createToolCaller, memoryLedger, prepareCall } from "./ledger"
 import { createEventMapper, type EventMapper } from "./map-events"
 import { agentToolName, policyDecision, toJsonObject } from "./policy"
 import {
@@ -296,18 +296,11 @@ function play(
   const runCall = async (call: ToolCall): Promise<RunFailure | null> => {
     const tool = agent.tools.find((t) => t.name === call.toolName)
     if (tool === undefined) return null
-    const values = { ...call.input }
-    if (agent.policy[tool.name] === "ask") delete values.reason
+    const prepared = prepareCall(agent, tool, call.toolUseId, call.input)
     // An input that does not fit is an error result for the model in
     // wrap-tools, and the run goes on.
-    const parsed = tool.input.safeParse(values)
-    if (!parsed.success) return null
-    const result = await callTool({
-      tool,
-      toolUseId: call.toolUseId,
-      input: values,
-      parsed: parsed.data,
-    })
+    if ("error" in prepared) return null
+    const result = await callTool(prepared.call)
     if (result.failure === null) return null
     return {
       kind: "tool",

@@ -9,7 +9,8 @@
 // 2. Release the jobs of dead workers. With the lock held, every worker id in
 //    `queue_workers` belongs to a process that is gone (spec 5.5: only one
 //    service process exists). The queue keeps such a job locked for 4 hours.
-// 3. Read the last heartbeat.
+// 3. Read the last heartbeat, and run the hook `beforeSlots` (the recovery of
+//    the runs of the last process).
 // 4. Start the queue. Its cron backfills the slots inside the window and
 //    reports the time it started. The slots between the heartbeat and that
 //    time that the window does not cover become the missed entries.
@@ -67,6 +68,13 @@ export type TriggerOptions = {
   heartbeatMs?: number
   /** Milliseconds between two polls of the queue. The default is 2 000. */
   pollIntervalMs?: number
+  /**
+   * Runs once the lock is held and the dead workers are released, and
+   * before the queue starts. No slot submits a run before it ends, so the
+   * recovery of the executor goes first and the recovered runs keep their
+   * place in the queue for a live slot.
+   */
+  beforeSlots?: () => Promise<void>
   log?: (message: string) => void
 }
 
@@ -152,6 +160,7 @@ export async function startTriggers(
     workerId = `agents-${randomBytes(6).toString("hex")}`
     await recordWorker(db, workerId)
     const lastBeat = await readHeartbeat(db)
+    await options.beforeSlots?.()
 
     const events = new EventEmitter() as WorkerEvents
     const cronStarted = new Promise<Date>((resolve) => {

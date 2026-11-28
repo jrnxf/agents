@@ -42,6 +42,7 @@ import {
   createLedger,
   createToolCaller,
   failedText,
+  forgetRunningCalls,
   type ToolLedger,
 } from "./ledger"
 import type { MapperState } from "./map-events"
@@ -189,6 +190,8 @@ async function interruptedCall(
     .catch(() => undefined)
   await entered.promise
   hooks.enter = null
+  // The process died: no stream of this process runs that call any more.
+  forgetRunningCalls()
 }
 
 const mailInput = { to: "crew@example.com", subject: "trip" }
@@ -325,6 +328,46 @@ describe("the wrapper", () => {
     expect(runsOf("mail.send")).toHaveLength(1)
   })
 
+  test("a replay in a later stream joins a call that an earlier stream still runs", async () => {
+    const runId = await runningRun()
+    const release = deferred()
+    const entered = deferred()
+    hooks.enter = async () => {
+      entered.resolve()
+      await release.promise
+    }
+    const tool = writeAgent.tools.find((one) => one.name === "mail.send")
+    if (tool === undefined) throw new Error("no mail.send")
+    const call = {
+      tool,
+      toolUseId: "toolu_01",
+      input: mailInput,
+      parsed: mailInput,
+    }
+    const caller = () =>
+      createToolCaller({
+        ledger,
+        run: { id: runId },
+        agent: { id: writeAgent.id },
+      })
+
+    // The stream ended in a defer while the write still runs. The resumed
+    // stream has a new caller and replays the call id.
+    const first = caller()(call)
+    await entered.promise
+    const replay = caller()(call)
+    release.resolve()
+
+    const expected = {
+      text: "Sent the mail to crew@example.com.",
+      isError: false,
+      failure: null,
+    }
+    expect(await first).toEqual(expected)
+    expect(await replay).toEqual(expected)
+    expect(runsOf("mail.send")).toHaveLength(1)
+  })
+
   test("records a handler that throws, fails the run, and does not run it again", async () => {
     const runId = await runningRun()
     hooks.enter = async () => {
@@ -350,6 +393,29 @@ describe("the wrapper", () => {
       isError: true,
     })
     expect(again).toEqual(result)
+    expect(runsOf("mail.send")).toHaveLength(1)
+  })
+
+  test("a replay of a failed call of a tool that returns no errors fails the run again", async () => {
+    const runId = await runningRun()
+    hooks.enter = async () => {
+      throw new Error("SMTP refused the mail")
+    }
+    await stream(runId).call("mail.send", mailInput, "toolu_01")
+    hooks.enter = null
+    // The process died before the runner reported the failure. The next
+    // stream gets the same call id.
+    const resumed = stream(runId)
+    const again = await resumed.call("mail.send", mailInput, "toolu_01")
+
+    expect(again).toEqual({ isError: true, text: failedText })
+    expect(resumed.failures).toEqual([
+      {
+        toolName: "mail.send",
+        toolUseId: "toolu_01",
+        message: "SMTP refused the mail",
+      },
+    ])
     expect(runsOf("mail.send")).toHaveLength(1)
   })
 
@@ -440,7 +506,9 @@ describe("an interrupted call", () => {
     )
 
     const settled = await settleInterruptedCalls(db, writeAgent, runId)
-    const notes = await interruptedCallNotes(db, runId, ["toolu_01"])
+    const { text: notes } = await interruptedCallNotes(db, writeAgent, runId, [
+      "toolu_01",
+    ])
     const replay = await stream(runId).call(
       "notes.save",
       { title: "trip" },
@@ -465,7 +533,9 @@ describe("an interrupted call", () => {
     await interruptedCall(runId, "notes.save", { title: "trip" }, "toolu_01")
 
     const settled = await settleInterruptedCalls(db, writeAgent, runId)
-    const notes = await interruptedCallNotes(db, runId, ["toolu_01"])
+    const { text: notes } = await interruptedCallNotes(db, writeAgent, runId, [
+      "toolu_01",
+    ])
     const replay = await stream(runId).call(
       "notes.save",
       { title: "trip" },
@@ -485,12 +555,30 @@ describe("an interrupted call", () => {
     await interruptedCall(runId, "notes.read", { title: "trip" }, "toolu_01")
 
     const settled = await settleInterruptedCalls(db, writeAgent, runId)
-    const notes = await interruptedCallNotes(db, runId, ["toolu_01"])
+    const { text: notes } = await interruptedCallNotes(db, writeAgent, runId, [
+      "toolu_01",
+    ])
 
     expect(settled).toEqual({ next: "resume" })
     expect((await recorded(runId, "toolu_01")).state).toBe("interrupted")
     expect(notes).toContain("call it again")
     expect(await listApprovals(db, runId)).toEqual([])
+  })
+
+  test("the notes of a recorded failure of a tool that returns no errors give the failure", async () => {
+    const runId = await runningRun()
+    hooks.enter = async () => {
+      throw new Error("SMTP refused the mail")
+    }
+    await stream(runId).call("mail.send", mailInput, "toolu_01")
+    hooks.enter = null
+
+    const notes = await interruptedCallNotes(db, writeAgent, runId, [
+      "toolu_01",
+    ])
+
+    expect(notes.failure).toBe("SMTP refused the mail")
+    expect(notes.text).toContain("SMTP refused the mail")
   })
 
   test("a write with no reconcile sets the run to waiting and asks the owner", async () => {
