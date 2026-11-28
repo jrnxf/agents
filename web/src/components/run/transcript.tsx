@@ -9,7 +9,13 @@ import {
   MessageScrollerItem,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
-import { StepView, ThinkingLine, tokenize, type LiveState, type StepHandlers } from "./steps"
+import {
+  StepView,
+  ThinkingLine,
+  tokenize,
+  type LiveState,
+  type StepHandlers,
+} from "./steps"
 
 type Pos = { i: number; k: number; t: number }
 
@@ -31,7 +37,9 @@ export function usePlayback({
   onEnd?: () => void
 }) {
   const [pos, setPos] = React.useState<Pos>({ i: 0, k: 0, t: 0 })
-  const [steers, setSteers] = React.useState<{ after: number; text: string }[]>([])
+  const [steers, setSteers] = React.useState<{ after: number; text: string }[]>(
+    []
+  )
   const queuedRef = React.useRef(queued)
   queuedRef.current = queued
   const endRef = React.useRef(onEnd)
@@ -81,7 +89,8 @@ export function usePlayback({
       if (pos.k === 0) {
         delay = 100
         const total = step.playMs
-        fn = () => setPos({ i: pos.i, k: pos.t + 100 >= total ? 1 : 0, t: pos.t + 100 })
+        fn = () =>
+          setPos({ i: pos.i, k: pos.t + 100 >= total ? 1 : 0, t: pos.t + 100 })
       } else {
         delay = 450
         fn = next
@@ -100,13 +109,19 @@ export function usePlayback({
     items.push({ step: s })
     steers
       .filter((x) => x.after === idx)
-      .forEach((x, j) => items.push({ step: { id: `steer-${idx}-${j}`, kind: "user", text: x.text } }))
+      .forEach((x, j) =>
+        items.push({
+          step: { id: `steer-${idx}-${j}`, kind: "user", text: x.text },
+        })
+      )
   })
   const cur = script[pos.i]
   if (cur) {
     const seconds = pos.t / 1000
-    if (cur.kind === "text" || cur.kind === "reasoning") items.push({ step: cur, live: { tokens: pos.k, seconds } })
-    else if (cur.kind === "tool" && cur.playMs && pos.k === 0) items.push({ step: cur, live: { running: true, seconds } })
+    if (cur.kind === "text" || cur.kind === "reasoning")
+      items.push({ step: cur, live: { tokens: pos.k, seconds } })
+    else if (cur.kind === "tool" && cur.playMs && pos.k === 0)
+      items.push({ step: cur, live: { running: true, seconds } })
     else items.push({ step: cur })
   }
   return { items, done, current: cur }
@@ -128,11 +143,19 @@ export function Transcript({
   className?: string
   contentClassName?: string
 }) {
-  const all = [...base.map((step) => ({ step, live: undefined as LiveState | undefined })), ...(played ?? [])]
+  const all = [
+    ...base.map((step) => ({ step, live: undefined as LiveState | undefined })),
+    ...(played ?? []),
+  ]
   return (
     <MessageScroller className={cn("@container/tr", className)}>
       <MessageScrollerViewport aria-label="Run transcript" className="px-5">
-        <MessageScrollerContent className={cn("mx-auto w-full max-w-3xl gap-4 py-5", contentClassName)}>
+        <MessageScrollerContent
+          className={cn(
+            "mx-auto w-full max-w-3xl gap-4 py-5",
+            contentClassName
+          )}
+        >
           {all.map(({ step, live }) => (
             <MessageScrollerItem
               key={step.id}
@@ -146,7 +169,10 @@ export function Transcript({
             </MessageScrollerItem>
           ))}
           {thinking !== false && thinking !== undefined && (
-            <MessageScrollerItem messageId="thinking" className="[content-visibility:visible]">
+            <MessageScrollerItem
+              messageId="thinking"
+              className="[content-visibility:visible]"
+            >
               <ThinkingLine n={thinking} />
             </MessageScrollerItem>
           )}

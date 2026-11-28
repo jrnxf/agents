@@ -1,12 +1,7 @@
 // All data is invented. Nothing here comes from a real system.
 
 export type RunStatus =
-  | "running"
-  | "waiting"
-  | "failed"
-  | "succeeded"
-  | "cancelled"
-  | "scheduled"
+  "running" | "waiting" | "failed" | "succeeded" | "cancelled" | "scheduled"
 
 export type Pool = "plan" | "api"
 
@@ -15,7 +10,11 @@ export type Agent = {
   blurb: string
   file: string
   setup: boolean
-  trigger: { kind: "schedule" | "event" | "manual"; label: string; detail: string }
+  trigger: {
+    kind: "schedule" | "event" | "manual"
+    label: string
+    detail: string
+  }
   next: string
   nextSub: string
   pool: Pool
@@ -30,7 +29,12 @@ export type Agent = {
   mcp: { name: string; tools: number; note: string }[]
   kv: { key: string; value: string; updated: string }[]
   stripNote: string
-  input: { label: string; placeholder: string; example: string; required: boolean }
+  input: {
+    label: string
+    placeholder: string
+    example: string
+    required: boolean
+  }
 }
 
 export type StripState = "ok" | "fail" | "cancel" | "run" | "wait"
@@ -43,7 +47,11 @@ export const agents: Agent[] = [
     blurb: "Long research task with sources",
     file: "agents/deep-research.ts",
     setup: true,
-    trigger: { kind: "manual", label: "Manual start", detail: "You start it with a question." },
+    trigger: {
+      kind: "manual",
+      label: "Manual start",
+      detail: "You start it with a question.",
+    },
     next: "Running now",
     nextSub: "run #37",
     pool: "plan",
@@ -59,23 +67,44 @@ export const agents: Agent[] = [
       { tool: "fetch", rule: "auto", note: "Read only" },
       { tool: "memory.get", rule: "auto", note: "Key-value store" },
       { tool: "memory.set", rule: "auto", note: "Key-value store" },
-      { tool: "github.create_issue", rule: "ask", note: "Writes to acme/platform" },
+      {
+        tool: "github.create_issue",
+        rule: "ask",
+        note: "Writes to acme/platform",
+      },
     ],
     mcp: [
       { name: "search", tools: 2, note: "web_search, fetch" },
       { name: "github", tools: 1, note: "create_issue only" },
     ],
     kv: [
-      { key: "research/webhooks/notes", value: "3 notes, 1.4 kB", updated: "Fri 14:21" },
-      { key: "research/webhooks/sources", value: "11 URLs", updated: "Fri 14:21" },
-      { key: "research/queues/notes", value: "5 notes, 2.2 kB", updated: "Tue 16:40" },
-      { key: "prefs/source_rank", value: '"primary docs first"', updated: "12 Nov" },
+      {
+        key: "research/webhooks/notes",
+        value: "3 notes, 1.4 kB",
+        updated: "Fri 14:21",
+      },
+      {
+        key: "research/webhooks/sources",
+        value: "11 URLs",
+        updated: "Fri 14:21",
+      },
+      {
+        key: "research/queues/notes",
+        value: "5 notes, 2.2 kB",
+        updated: "Tue 16:40",
+      },
+      {
+        key: "prefs/source_rank",
+        value: '"primary docs first"',
+        updated: "12 Nov",
+      },
     ],
     stripNote: "5 passed, 1 cancelled",
     input: {
       label: "Question",
       placeholder: "What should the agent research?",
-      example: "Idempotency keys: how long do the major payment APIs keep them, and what happens on reuse?",
+      example:
+        "Idempotency keys: how long do the major payment APIs keep them, and what happens on reuse?",
       required: true,
     },
   },
@@ -87,7 +116,8 @@ export const agents: Agent[] = [
     trigger: {
       kind: "event",
       label: "CI run failed",
-      detail: "Webhook check_run.completed with conclusion failure, from acme/web-app.",
+      detail:
+        "Webhook check_run.completed with conclusion failure, from acme/web-app.",
     },
     next: "On the next event",
     nextSub: "last event 14:19",
@@ -103,17 +133,33 @@ export const agents: Agent[] = [
       { tool: "ci.get_run", rule: "auto", note: "Read only" },
       { tool: "ci.get_logs", rule: "auto", note: "Read only" },
       { tool: "github.search_issues", rule: "auto", note: "Read only" },
-      { tool: "github.create_issue", rule: "ask", note: "Writes to acme/web-app" },
+      {
+        tool: "github.create_issue",
+        rule: "ask",
+        note: "Writes to acme/web-app",
+      },
       { tool: "github.comment", rule: "ask", note: "Writes to acme/web-app" },
     ],
     mcp: [
-      { name: "github", tools: 3, note: "search_issues, create_issue, comment" },
+      {
+        name: "github",
+        tools: 3,
+        note: "search_issues, create_issue, comment",
+      },
       { name: "ci", tools: 2, note: "get_run, get_logs" },
     ],
     kv: [
       { key: "last_event_id", value: '"evt_9f31c2"', updated: "Fri 14:19" },
-      { key: "flaky/e2e-checkout", value: "3 of last 5 runs", updated: "Fri 14:20" },
-      { key: "flaky/unit-cart-totals", value: "1 of last 5 runs", updated: "Wed 09:12" },
+      {
+        key: "flaky/e2e-checkout",
+        value: "3 of last 5 runs",
+        updated: "Fri 14:20",
+      },
+      {
+        key: "flaky/unit-cart-totals",
+        value: "1 of last 5 runs",
+        updated: "Wed 09:12",
+      },
       { key: "issue_for/e2e-login", value: "#455", updated: "19 Nov" },
     ],
     stripNote: "8 passed, 1 failed",
@@ -129,7 +175,11 @@ export const agents: Agent[] = [
     blurb: "Morning summary of feeds and mail",
     file: "agents/daily-digest.ts",
     setup: true,
-    trigger: { kind: "schedule", label: "Daily at 07:00", detail: "Cron 0 7 * * * in Europe/Berlin." },
+    trigger: {
+      kind: "schedule",
+      label: "Daily at 07:00",
+      detail: "Cron 0 7 * * * in Europe/Berlin.",
+    },
     next: "Tomorrow 07:00",
     nextSub: "in 16h 38m",
     pool: "api",
@@ -149,7 +199,11 @@ export const agents: Agent[] = [
     ],
     mcp: [{ name: "mail", tools: 1, note: "send" }],
     kv: [
-      { key: "last_sent_at", value: '"2026-11-27T07:04:12+01:00"', updated: "Fri 07:04" },
+      {
+        key: "last_sent_at",
+        value: '"2026-11-27T07:04:12+01:00"',
+        updated: "Fri 07:04",
+      },
       { key: "seen_ids", value: "1,284 ids, 31 kB", updated: "Fri 07:03" },
       { key: "feeds", value: "9 URLs", updated: "3 Nov" },
       { key: "recipient", value: '"you@example.com"', updated: "1 Oct" },
@@ -218,19 +272,34 @@ export type Run = {
 
 export const TODAY = "2026-11-27"
 const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const MO = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+]
 const utc = (day: string) => new Date(`${day}T00:00:00Z`)
 export const addDays = (day: string, n: number) =>
   new Date(utc(day).getTime() + n * 86_400_000).toISOString().slice(0, 10)
 export const weekday = (day: string) => WD[utc(day).getUTCDay()]
 /** "27 Nov" */
-export const dayMonth = (day: string) => `${utc(day).getUTCDate()} ${MO[utc(day).getUTCMonth()]}`
+export const dayMonth = (day: string) =>
+  `${utc(day).getUTCDate()} ${MO[utc(day).getUTCMonth()]}`
 /** "Fri 27 Nov" */
 export const dayLabel = (day: string) => `${weekday(day)} ${dayMonth(day)}`
 /** "Fri 14:17" in this week, "12 Nov 16:20" before it. */
 export const startedLabel = (day: string, time: string) =>
   day >= "2026-11-21" ? `${weekday(day)} ${time}` : `${dayMonth(day)} ${time}`
-export const fmtDur = (secs: number) => `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`
+export const fmtDur = (secs: number) =>
+  `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`
 
 type Row = {
   n: number
@@ -260,43 +329,285 @@ const rows = (agent: string, trigger: Run["trigger"], list: Row[]): Run[] =>
 const NO_ACTION = "No action. The failure was a cancelled job"
 
 const ciRows: Row[] = [
-  { n: 210, day: "2026-11-26", time: "17:31", status: "succeeded", secs: 104, cost: "$0.06", summary: "Commented on issue #455", title: "CI run 4801 failed: e2e-login" },
-  { n: 209, day: "2026-11-26", time: "12:08", status: "succeeded", secs: 122, cost: "$0.06", summary: "Created issue #479", title: "CI run 4796 failed: lint" },
-  { n: 208, day: "2026-11-25", time: "16:50", status: "succeeded", secs: 41, cost: "$0.03", summary: NO_ACTION, title: "CI run 4788 failed: build" },
-  { n: 207, day: "2026-11-25", time: "09:12", status: "succeeded", secs: 130, cost: "$0.07", summary: "Created issue #476", title: "CI run 4779 failed: unit-cart-totals" },
-  { n: 206, day: "2026-11-24", time: "15:27", status: "succeeded", secs: 99, cost: "$0.06", summary: "Commented on issue #455", title: "CI run 4770 failed: e2e-login" },
-  { n: 205, day: "2026-11-24", time: "11:03", status: "cancelled", secs: 72, cost: "$0.04", summary: "You denied github.create_issue", title: "CI run 4764 failed: e2e-search" },
-  { n: 204, day: "2026-11-19", time: "10:52", status: "succeeded", secs: 38, cost: "$0.03", summary: NO_ACTION, title: "CI run 4741 failed: build", fold: "no action" },
-  { n: 203, day: "2026-11-19", time: "10:47", status: "succeeded", secs: 36, cost: "$0.03", summary: NO_ACTION, title: "CI run 4740 failed: build", fold: "no action" },
-  { n: 202, day: "2026-11-19", time: "10:41", status: "succeeded", secs: 40, cost: "$0.03", summary: NO_ACTION, title: "CI run 4739 failed: build", fold: "no action" },
-  { n: 201, day: "2026-11-12", time: "16:20", status: "succeeded", secs: 118, cost: "$0.06", summary: "Created issue #455", title: "CI run 4702 failed: e2e-login" },
-  { n: 200, day: "2026-11-12", time: "09:05", status: "succeeded", secs: 96, cost: "$0.05", summary: "Commented on issue #441", title: "CI run 4695 failed: unit-search-rank" },
-  { n: 199, day: "2026-11-05", time: "14:33", status: "succeeded", secs: 35, cost: "$0.03", summary: NO_ACTION, title: "CI run 4660 failed: deploy-preview", fold: "no action" },
-  { n: 198, day: "2026-11-05", time: "14:31", status: "succeeded", secs: 37, cost: "$0.03", summary: NO_ACTION, title: "CI run 4659 failed: deploy-preview", fold: "no action" },
-  { n: 197, day: "2026-11-05", time: "14:28", status: "succeeded", secs: 39, cost: "$0.03", summary: NO_ACTION, title: "CI run 4658 failed: deploy-preview", fold: "no action" },
-  { n: 196, day: "2026-11-05", time: "14:02", status: "succeeded", secs: 125, cost: "$0.07", summary: "Created issue #441", title: "CI run 4655 failed: unit-search-rank" },
-  { n: 195, day: "2026-10-29", time: "11:15", status: "succeeded", secs: 101, cost: "$0.06", summary: "Commented on issue #430", title: "CI run 4611 failed: e2e-signup" },
   {
-    n: 194, day: "2026-10-29", time: "08:40", status: "failed", secs: 93, cost: "$0.05",
-    summary: "github.search_issues hit the rate limit at step 6", title: "CI run 4608 failed: e2e-signup",
-    fail: { step: 6, tool: "github.search_issues", message: "returned 403. The rate limit was reached. 3 attempts failed." },
+    n: 210,
+    day: "2026-11-26",
+    time: "17:31",
+    status: "succeeded",
+    secs: 104,
+    cost: "$0.06",
+    summary: "Commented on issue #455",
+    title: "CI run 4801 failed: e2e-login",
+  },
+  {
+    n: 209,
+    day: "2026-11-26",
+    time: "12:08",
+    status: "succeeded",
+    secs: 122,
+    cost: "$0.06",
+    summary: "Created issue #479",
+    title: "CI run 4796 failed: lint",
+  },
+  {
+    n: 208,
+    day: "2026-11-25",
+    time: "16:50",
+    status: "succeeded",
+    secs: 41,
+    cost: "$0.03",
+    summary: NO_ACTION,
+    title: "CI run 4788 failed: build",
+  },
+  {
+    n: 207,
+    day: "2026-11-25",
+    time: "09:12",
+    status: "succeeded",
+    secs: 130,
+    cost: "$0.07",
+    summary: "Created issue #476",
+    title: "CI run 4779 failed: unit-cart-totals",
+  },
+  {
+    n: 206,
+    day: "2026-11-24",
+    time: "15:27",
+    status: "succeeded",
+    secs: 99,
+    cost: "$0.06",
+    summary: "Commented on issue #455",
+    title: "CI run 4770 failed: e2e-login",
+  },
+  {
+    n: 205,
+    day: "2026-11-24",
+    time: "11:03",
+    status: "cancelled",
+    secs: 72,
+    cost: "$0.04",
+    summary: "You denied github.create_issue",
+    title: "CI run 4764 failed: e2e-search",
+  },
+  {
+    n: 204,
+    day: "2026-11-19",
+    time: "10:52",
+    status: "succeeded",
+    secs: 38,
+    cost: "$0.03",
+    summary: NO_ACTION,
+    title: "CI run 4741 failed: build",
+    fold: "no action",
+  },
+  {
+    n: 203,
+    day: "2026-11-19",
+    time: "10:47",
+    status: "succeeded",
+    secs: 36,
+    cost: "$0.03",
+    summary: NO_ACTION,
+    title: "CI run 4740 failed: build",
+    fold: "no action",
+  },
+  {
+    n: 202,
+    day: "2026-11-19",
+    time: "10:41",
+    status: "succeeded",
+    secs: 40,
+    cost: "$0.03",
+    summary: NO_ACTION,
+    title: "CI run 4739 failed: build",
+    fold: "no action",
+  },
+  {
+    n: 201,
+    day: "2026-11-12",
+    time: "16:20",
+    status: "succeeded",
+    secs: 118,
+    cost: "$0.06",
+    summary: "Created issue #455",
+    title: "CI run 4702 failed: e2e-login",
+  },
+  {
+    n: 200,
+    day: "2026-11-12",
+    time: "09:05",
+    status: "succeeded",
+    secs: 96,
+    cost: "$0.05",
+    summary: "Commented on issue #441",
+    title: "CI run 4695 failed: unit-search-rank",
+  },
+  {
+    n: 199,
+    day: "2026-11-05",
+    time: "14:33",
+    status: "succeeded",
+    secs: 35,
+    cost: "$0.03",
+    summary: NO_ACTION,
+    title: "CI run 4660 failed: deploy-preview",
+    fold: "no action",
+  },
+  {
+    n: 198,
+    day: "2026-11-05",
+    time: "14:31",
+    status: "succeeded",
+    secs: 37,
+    cost: "$0.03",
+    summary: NO_ACTION,
+    title: "CI run 4659 failed: deploy-preview",
+    fold: "no action",
+  },
+  {
+    n: 197,
+    day: "2026-11-05",
+    time: "14:28",
+    status: "succeeded",
+    secs: 39,
+    cost: "$0.03",
+    summary: NO_ACTION,
+    title: "CI run 4658 failed: deploy-preview",
+    fold: "no action",
+  },
+  {
+    n: 196,
+    day: "2026-11-05",
+    time: "14:02",
+    status: "succeeded",
+    secs: 125,
+    cost: "$0.07",
+    summary: "Created issue #441",
+    title: "CI run 4655 failed: unit-search-rank",
+  },
+  {
+    n: 195,
+    day: "2026-10-29",
+    time: "11:15",
+    status: "succeeded",
+    secs: 101,
+    cost: "$0.06",
+    summary: "Commented on issue #430",
+    title: "CI run 4611 failed: e2e-signup",
+  },
+  {
+    n: 194,
+    day: "2026-10-29",
+    time: "08:40",
+    status: "failed",
+    secs: 93,
+    cost: "$0.05",
+    summary: "github.search_issues hit the rate limit at step 6",
+    title: "CI run 4608 failed: e2e-signup",
+    fail: {
+      step: 6,
+      tool: "github.search_issues",
+      message: "returned 403. The rate limit was reached. 3 attempts failed.",
+    },
   },
 ]
 
 const drRows: Row[] = [
-  { n: 35, day: "2026-11-26", time: "15:10", status: "succeeded", secs: 2480, cost: "13%", summary: "Report saved, 9 sources", title: "Rate limits: token bucket against sliding window" },
-  { n: 34, day: "2026-11-25", time: "13:30", status: "succeeded", secs: 3125, cost: "16%", summary: "Report saved, 14 sources", title: "Postgres advisory locks for job queues" },
-  { n: 33, day: "2026-11-24", time: "16:02", status: "succeeded", secs: 2028, cost: "11%", summary: "Report saved, 7 sources", title: "SSE against WebSocket for token streams" },
-  { n: 32, day: "2026-11-23", time: "10:15", status: "succeeded", secs: 2851, cost: "15%", summary: "Report saved, 12 sources", title: "Durable timers: how workflow engines sleep for days" },
-  { n: 31, day: "2026-11-18", time: "11:40", status: "succeeded", secs: 2210, cost: "12%", summary: "Report saved, 8 sources", title: "Outbox pattern: polling against log tailing" },
   {
-    n: 30, day: "2026-11-12", time: "14:05", status: "failed", secs: 3310, cost: "40%",
-    summary: "Stopped at the 40% plan budget at step 44", title: "Vector indexes: HNSW against IVF at 10 million rows",
-    fail: { step: 44, tool: "budget", message: "The run used 40% of the plan window. The platform stopped it." },
+    n: 35,
+    day: "2026-11-26",
+    time: "15:10",
+    status: "succeeded",
+    secs: 2480,
+    cost: "13%",
+    summary: "Report saved, 9 sources",
+    title: "Rate limits: token bucket against sliding window",
   },
-  { n: 29, day: "2026-11-10", time: "09:30", status: "succeeded", secs: 1930, cost: "10%", summary: "Report saved, 6 sources", title: "Cron in containers: missed fires and catch-up" },
-  { n: 28, day: "2026-11-04", time: "15:45", status: "succeeded", secs: 2640, cost: "14%", summary: "Report saved, 11 sources", title: "Webhooks: signature schemes of five vendors" },
-  { n: 27, day: "2026-10-28", time: "10:20", status: "succeeded", secs: 3480, cost: "18%", summary: "Report saved, 15 sources", title: "SQLite in production: write contention limits" },
+  {
+    n: 34,
+    day: "2026-11-25",
+    time: "13:30",
+    status: "succeeded",
+    secs: 3125,
+    cost: "16%",
+    summary: "Report saved, 14 sources",
+    title: "Postgres advisory locks for job queues",
+  },
+  {
+    n: 33,
+    day: "2026-11-24",
+    time: "16:02",
+    status: "succeeded",
+    secs: 2028,
+    cost: "11%",
+    summary: "Report saved, 7 sources",
+    title: "SSE against WebSocket for token streams",
+  },
+  {
+    n: 32,
+    day: "2026-11-23",
+    time: "10:15",
+    status: "succeeded",
+    secs: 2851,
+    cost: "15%",
+    summary: "Report saved, 12 sources",
+    title: "Durable timers: how workflow engines sleep for days",
+  },
+  {
+    n: 31,
+    day: "2026-11-18",
+    time: "11:40",
+    status: "succeeded",
+    secs: 2210,
+    cost: "12%",
+    summary: "Report saved, 8 sources",
+    title: "Outbox pattern: polling against log tailing",
+  },
+  {
+    n: 30,
+    day: "2026-11-12",
+    time: "14:05",
+    status: "failed",
+    secs: 3310,
+    cost: "40%",
+    summary: "Stopped at the 40% plan budget at step 44",
+    title: "Vector indexes: HNSW against IVF at 10 million rows",
+    fail: {
+      step: 44,
+      tool: "budget",
+      message: "The run used 40% of the plan window. The platform stopped it.",
+    },
+  },
+  {
+    n: 29,
+    day: "2026-11-10",
+    time: "09:30",
+    status: "succeeded",
+    secs: 1930,
+    cost: "10%",
+    summary: "Report saved, 6 sources",
+    title: "Cron in containers: missed fires and catch-up",
+  },
+  {
+    n: 28,
+    day: "2026-11-04",
+    time: "15:45",
+    status: "succeeded",
+    secs: 2640,
+    cost: "14%",
+    summary: "Report saved, 11 sources",
+    title: "Webhooks: signature schemes of five vendors",
+  },
+  {
+    n: 27,
+    day: "2026-10-28",
+    time: "10:20",
+    status: "succeeded",
+    secs: 3480,
+    cost: "18%",
+    summary: "Report saved, 15 sources",
+    title: "SQLite in production: write contention limits",
+  },
 ]
 
 /** One digest each day for five weeks. One failed. One day has no run. */
@@ -318,16 +629,32 @@ const ddRows: Row[] = (() => {
     const items = 6 + ((i * 7) % 13)
     if (day === "2026-11-23") {
       out.push({
-        n: n--, day, time: "07:00", status: "failed", secs: 302, cost: "$0.19",
-        summary: "mail.send timed out at step 9", title: `Digest for ${dayLabel(day)}`,
-        fail: { step: 9, tool: "mail.send", message: "timed out after 30 s. 3 attempts failed." },
+        n: n--,
+        day,
+        time: "07:00",
+        status: "failed",
+        secs: 302,
+        cost: "$0.19",
+        summary: "mail.send timed out at step 9",
+        title: `Digest for ${dayLabel(day)}`,
+        fail: {
+          step: 9,
+          tool: "mail.send",
+          message: "timed out after 30 s. 3 attempts failed.",
+        },
       })
       continue
     }
     out.push({
-      n: n--, day, time: "07:00", status: "succeeded",
-      secs: 190 + ((i * 53) % 95), cost: `$0.${14 + ((i * 5) % 9)}`,
-      summary: `Digest sent, ${items} items`, title: `Digest for ${dayLabel(day)}`, fold: "digest sent",
+      n: n--,
+      day,
+      time: "07:00",
+      status: "succeeded",
+      secs: 190 + ((i * 53) % 95),
+      cost: `$0.${14 + ((i * 5) % 9)}`,
+      summary: `Digest sent, ${items} items`,
+      title: `Digest for ${dayLabel(day)}`,
+      fold: "digest sent",
     })
   }
   return out
@@ -385,7 +712,11 @@ export const initialRuns: Run[] = [
     cost: "$0.04",
     tokens: "9,860",
     summary: "ci.get_logs returned 502 at step 3",
-    fail: { step: 3, tool: "ci.get_logs", message: "returned 502 Bad Gateway. 3 attempts failed." },
+    fail: {
+      step: 3,
+      tool: "ci.get_logs",
+      message: "returned 502 Bad Gateway. 3 attempts failed.",
+    },
     transcript: "ci211",
   },
   {
@@ -486,17 +817,43 @@ export type Step = {
   error?: { message: string; frames: string[] }
   reused?: boolean
   /** plan */
-  plan?: { title: string; done: number; items: { label: string; state: "done" | "running" | "pending" }[] }
+  plan?: {
+    title: string
+    done: number
+    items: { label: string; state: "done" | "running" | "pending" }[]
+  }
   /** group */
-  group?: { label: string; items: { icon: "search" | "fetch" | "memory" | "text"; label: string; dur: string }[] }
+  group?: {
+    label: string
+    items: {
+      icon: "search" | "fetch" | "memory" | "text"
+      label: string
+      dur: string
+    }[]
+  }
   /** Playback only: how long a tool call takes in the demo. */
   playMs?: number
 }
 
 export const sources: Source[] = [
-  { n: 1, host: "docs.example.com", title: "Webhook retries and the dead-letter queue", url: "https://docs.example.com/webhooks/retries" },
-  { n: 2, host: "blog.example.net", title: "Retry patterns we learned the hard way", url: "https://blog.example.net/retry-patterns" },
-  { n: 3, host: "eng.example.org", title: "Exponential backoff and jitter, measured", url: "https://eng.example.org/backoff-jitter" },
+  {
+    n: 1,
+    host: "docs.example.com",
+    title: "Webhook retries and the dead-letter queue",
+    url: "https://docs.example.com/webhooks/retries",
+  },
+  {
+    n: 2,
+    host: "blog.example.net",
+    title: "Retry patterns we learned the hard way",
+    url: "https://blog.example.net/retry-patterns",
+  },
+  {
+    n: 3,
+    host: "eng.example.org",
+    title: "Exponential backoff and jitter, measured",
+    url: "https://eng.example.org/backoff-jitter",
+  },
 ]
 
 const fetchInput = `{
@@ -515,7 +872,11 @@ export const dr37Task =
   "Webhook retries: backoff, jitter and dead-letter policy. Compare what the primary docs say with what our platform does. File an issue if we should change something."
 
 export const dr37Base: Step[] = [
-  { id: "m0", kind: "marker", text: "Started by hand · Fri 14:00 · Opus on plan limits" },
+  {
+    id: "m0",
+    kind: "marker",
+    text: "Started by hand · Fri 14:00 · Opus on plan limits",
+  },
   { id: "u0", kind: "user", text: dr37Task },
   {
     id: "p1",
@@ -528,11 +889,17 @@ export const dr37Base: Step[] = [
       title: "Plan: webhook retry policy",
       done: 3,
       items: [
-        { label: "Collect the retry schedules that vendors document", state: "done" },
+        {
+          label: "Collect the retry schedules that vendors document",
+          state: "done",
+        },
         { label: "Read our own retry code path and notes", state: "done" },
         { label: "Find where the sources disagree", state: "done" },
         { label: "Compare full jitter with equal jitter", state: "running" },
-        { label: "Write the report and file an issue if needed", state: "pending" },
+        {
+          label: "Write the report and file an issue if needed",
+          state: "pending",
+        },
       ],
     },
   },
@@ -675,7 +1042,10 @@ export const ci212Approval: NonNullable<Step["approval"]> = {
   question: "Create an issue in acme/web-app?",
   effect: "Creates 1 issue and notifies 2 watchers. Nothing else changes.",
   fields: [
-    { label: "Title", value: "CI: checkout e2e test fails on main (3 of last 5 runs)" },
+    {
+      label: "Title",
+      value: "CI: checkout e2e test fails on main (3 of last 5 runs)",
+    },
     { label: "Labels", value: "ci, flaky-test", mono: true },
   ],
   body: issueBody,
@@ -683,7 +1053,11 @@ export const ci212Approval: NonNullable<Step["approval"]> = {
 }
 
 export const ci212Base: Step[] = [
-  { id: "m0", kind: "marker", text: "Started by webhook · check_run.completed · Fri 14:17 · Haiku on API credits" },
+  {
+    id: "m0",
+    kind: "marker",
+    text: "Started by webhook · check_run.completed · Fri 14:17 · Haiku on API credits",
+  },
   {
     id: "s1",
     n: 1,
@@ -857,7 +1231,11 @@ export const ci212Denied: Step[] = [
 /* ---- ci-watcher #211: failed ---- */
 
 export const ci211Base: Step[] = [
-  { id: "m0", kind: "marker", text: "Started by webhook · check_run.completed · Fri 11:42 · Haiku on API credits" },
+  {
+    id: "m0",
+    kind: "marker",
+    text: "Started by webhook · check_run.completed · Fri 11:42 · Haiku on API credits",
+  },
   {
     id: "s1",
     n: 1,
@@ -951,8 +1329,16 @@ export const retryScript: Step[] = [
 /* ---- short transcripts for finished runs ---- */
 
 export const dr36Base: Step[] = [
-  { id: "m0", kind: "marker", text: "Started by hand · Fri 10:05 · Opus on plan limits" },
-  { id: "u0", kind: "user", text: "Queue consumers: at-least-once delivery and dedupe windows. Which window do the major queues document?" },
+  {
+    id: "m0",
+    kind: "marker",
+    text: "Started by hand · Fri 10:05 · Opus on plan limits",
+  },
+  {
+    id: "u0",
+    kind: "user",
+    text: "Queue consumers: at-least-once delivery and dedupe windows. Which window do the major queues document?",
+  },
   {
     id: "g1",
     kind: "group",
@@ -977,11 +1363,19 @@ export const dr36Base: Step[] = [
     tokens: "6,310 in · 204 out",
     text: "Two of the five docs give a dedupe window of 5 minutes. The other three give none. I will look for",
   },
-  { id: "m1", kind: "marker", text: "You cancelled the run at step 12 · Fri 10:17" },
+  {
+    id: "m1",
+    kind: "marker",
+    text: "You cancelled the run at step 12 · Fri 10:17",
+  },
 ]
 
 export const dd188Base: Step[] = [
-  { id: "m0", kind: "marker", text: "Started by schedule · daily at 07:00 · Haiku on API credits" },
+  {
+    id: "m0",
+    kind: "marker",
+    text: "Started by schedule · daily at 07:00 · Haiku on API credits",
+  },
   {
     id: "s1",
     n: 1,
@@ -1035,7 +1429,11 @@ export const dd188Base: Step[] = [
 ]
 
 export const genericBase = (run: Run): Step[] => [
-  { id: "m0", kind: "marker", text: `Started by ${run.trigger.toLowerCase()} · ${run.started}` },
+  {
+    id: "m0",
+    kind: "marker",
+    text: `Started by ${run.trigger.toLowerCase()} · ${run.started}`,
+  },
   {
     id: "g1",
     kind: "group",
@@ -1049,8 +1447,18 @@ export const genericBase = (run: Run): Step[] => [
       ],
     },
   },
-  { id: "s99", kind: "text", text: `${run.summary}.`, dur: "2.0s", cost: run.cost.startsWith("$") ? "$0.01" : "0.2%" },
-  { id: "m1", kind: "marker", text: `Run ended: ${run.status} · ${run.dur} · ${run.cost}` },
+  {
+    id: "s99",
+    kind: "text",
+    text: `${run.summary}.`,
+    dur: "2.0s",
+    cost: run.cost.startsWith("$") ? "$0.01" : "0.2%",
+  },
+  {
+    id: "m1",
+    kind: "marker",
+    text: `Run ended: ${run.status} · ${run.dur} · ${run.cost}`,
+  },
 ]
 
 export const manualScript = (agentId: string): Step[] =>

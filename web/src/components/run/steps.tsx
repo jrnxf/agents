@@ -36,7 +36,11 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
 } from "@/components/ui/code-block"
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@/components/ui/hover-card"
 import {
   Item,
   ItemActions,
@@ -81,7 +85,8 @@ export function tokenize(text: string) {
 function toolIcon(tool: string) {
   if (tool.includes("search")) return <SearchIcon />
   if (tool.startsWith("fetch") || tool.startsWith("rss")) return <GlobeIcon />
-  if (tool.startsWith("memory") || tool.startsWith("kv")) return <DatabaseIcon />
+  if (tool.startsWith("memory") || tool.startsWith("kv"))
+    return <DatabaseIcon />
   if (tool.startsWith("github")) return <GitPullRequestArrowIcon />
   if (tool.startsWith("ci")) return <WorkflowIcon />
   if (tool.startsWith("mail")) return <MailIcon />
@@ -94,21 +99,38 @@ function toolIcon(tool: string) {
    for per-step time and cost.
 ------------------------------------------------------------------ */
 
-function StepMeta({ step, live, onToggle, open }: { step: Step; live?: LiveState; open: boolean; onToggle?: () => void }) {
+function StepMeta({
+  step,
+  live,
+  onToggle,
+  open,
+}: {
+  step: Step
+  live?: LiveState
+  open: boolean
+  onToggle?: () => void
+}) {
   const streaming = live && (live.tokens !== undefined || live.running)
   const dur = streaming ? `${(live.seconds ?? 0).toFixed(1)}s` : step.dur
   return (
-    <div data-slot="step-meta" className="flex flex-col items-end gap-0.5 text-xs leading-5 text-muted-foreground num">
+    <div
+      data-slot="step-meta"
+      className="flex flex-col items-end gap-0.5 text-xs leading-5 text-muted-foreground num"
+    >
       {step.state === "approval" ? (
         <div className="whitespace-nowrap text-attn">{step.dur}</div>
       ) : (
         <div className="flex items-baseline justify-end whitespace-nowrap">
-          <span className={cn("w-16 text-right", streaming && "text-live")}>{dur}</span>
+          <span className={cn("w-16 text-right", streaming && "text-live")}>
+            {dur}
+          </span>
           <span className="w-16 text-right">{streaming ? "" : step.cost}</span>
         </div>
       )}
       {step.tokens && !streaming && !step.tokens.includes(" in · ") && (
-        <span className="text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground/80">{step.tokens}</span>
+        <span className="text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground/80">
+          {step.tokens}
+        </span>
       )}
       {step.tokens && !streaming && step.tokens.includes(" in · ") && (
         <button
@@ -118,10 +140,16 @@ function StepMeta({ step, live, onToggle, open }: { step: Step; live?: LiveState
           className="-mr-1 inline-flex items-center gap-0.5 rounded-sm pl-1 text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground/80 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           {step.tokens}
-          <ChevronRightIcon className={cn("size-3 transition-transform", open && "rotate-90")} />
+          <ChevronRightIcon
+            className={cn("size-3 transition-transform", open && "rotate-90")}
+          />
         </button>
       )}
-      {streaming && <span className="text-[0.6875rem] leading-4 text-live shimmer">streaming</span>}
+      {streaming && (
+        <span className="shimmer text-[0.6875rem] leading-4 text-live">
+          streaming
+        </span>
+      )}
     </div>
   )
 }
@@ -149,7 +177,7 @@ function StepShell({
       data-step={step.n}
       className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3 @xl/tr:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem]"
     >
-      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground/70 select-none num">
+      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground/70 num select-none">
         {step.n}
       </span>
       <div className="min-w-0">
@@ -158,12 +186,17 @@ function StepShell({
           <dl className="mt-2.5 grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border bg-subtle px-3 py-2.5 text-xs leading-5 text-muted-foreground">
             <dt>Input</dt>
             <dd>
-              <span className="text-foreground num">{tin?.replace(" in", "")} tokens.</span> The system prompt, the
-              task and every earlier step.
+              <span className="text-foreground num">
+                {tin?.replace(" in", "")} tokens.
+              </span>{" "}
+              The system prompt, the task and every earlier step.
             </dd>
             <dt>Output</dt>
             <dd>
-              <span className="text-foreground num">{tout?.replace(" out", "")} tokens.</span> The text of this step.
+              <span className="text-foreground num">
+                {tout?.replace(" out", "")} tokens.
+              </span>{" "}
+              The text of this step.
             </dd>
           </dl>
         )}
@@ -179,7 +212,12 @@ function StepShell({
         )}
       </div>
       <div className="hidden @xl/tr:block">
-        <StepMeta step={step} live={live} open={open} onToggle={() => setOpen((v) => !v)} />
+        <StepMeta
+          step={step}
+          live={live}
+          open={open}
+          onToggle={() => setOpen((v) => !v)}
+        />
       </div>
     </div>
   )
@@ -221,7 +259,15 @@ function Citation({ source }: { source: Source }) {
   )
 }
 
-function Prose({ text, cites, shown }: { text: string; cites?: Source[]; shown?: number }) {
+function Prose({
+  text,
+  cites,
+  shown,
+}: {
+  text: string
+  cites?: Source[]
+  shown?: number
+}) {
   const tokens = tokenize(text)
   const visible = shown === undefined ? tokens : tokens.slice(0, shown)
   const out: React.ReactNode[] = []
@@ -255,7 +301,9 @@ function CopyAction({ text }: { text: string }) {
       aria-label={copied ? "Copied" : "Copy text"}
       className="text-muted-foreground"
       onClick={() => {
-        navigator.clipboard?.writeText(text.replace(/\{\d+\}/g, "")).catch(() => {})
+        navigator.clipboard
+          ?.writeText(text.replace(/\{\d+\}/g, ""))
+          .catch(() => {})
         setCopied(true)
       }}
     >
@@ -268,9 +316,21 @@ function CopyAction({ text }: { text: string }) {
    Step kinds
 ------------------------------------------------------------------ */
 
-function IoBlock({ label, value, destructive }: { label: string; value: string; destructive?: boolean }) {
+function IoBlock({
+  label,
+  value,
+  destructive,
+}: {
+  label: string
+  value: string
+  destructive?: boolean
+}) {
   return (
-    <CodeBlock size="sm" variant={destructive ? "destructive" : "default"} className="bg-background">
+    <CodeBlock
+      size="sm"
+      variant={destructive ? "destructive" : "default"}
+      className="bg-background"
+    >
       <CodeBlockHeader>
         <CodeBlockTitle>{label}</CodeBlockTitle>
         <CodeBlockActions>
@@ -314,7 +374,10 @@ function ApprovalCard({ step, h }: { step: Step; h: StepHandlers }) {
         <ItemContent>
           <ItemTitle>{a.question}</ItemTitle>
           <ItemDescription className="line-clamp-none">
-            <span className="font-mono text-[0.8125rem] text-foreground">{step.tool}</span> · {a.effect}
+            <span className="font-mono text-[0.8125rem] text-foreground">
+              {step.tool}
+            </span>{" "}
+            · {a.effect}
           </ItemDescription>
         </ItemContent>
       </Item>
@@ -322,7 +385,14 @@ function ApprovalCard({ step, h }: { step: Step; h: StepHandlers }) {
         {a.fields.map((f) => (
           <React.Fragment key={f.label}>
             <dt className="text-muted-foreground">{f.label}</dt>
-            <dd className={cn("text-foreground", f.mono && "font-mono text-xs leading-5")}>{f.value}</dd>
+            <dd
+              className={cn(
+                "text-foreground",
+                f.mono && "font-mono text-xs leading-5"
+              )}
+            >
+              {f.value}
+            </dd>
           </React.Fragment>
         ))}
         <dt className="text-muted-foreground">Body</dt>
@@ -347,7 +417,9 @@ function ApprovalCard({ step, h }: { step: Step; h: StepHandlers }) {
           data-slot="approval-actions"
           className="flex flex-wrap items-center justify-end gap-2 border-t bg-subtle px-3.5 py-2.5"
         >
-          <span className="mr-auto text-xs text-muted-foreground">The run waits until you answer.</span>
+          <span className="mr-auto text-xs text-muted-foreground">
+            The run waits until you answer.
+          </span>
           <Button size="sm" variant="outline" onClick={h.onDeny}>
             Deny
           </Button>
@@ -364,7 +436,15 @@ function ApprovalCard({ step, h }: { step: Step; h: StepHandlers }) {
   )
 }
 
-function ToolStep({ step, live, h }: { step: Step; live?: LiveState; h: StepHandlers }) {
+function ToolStep({
+  step,
+  live,
+  h,
+}: {
+  step: Step
+  live?: LiveState
+  h: StepHandlers
+}) {
   if (live?.running) {
     return (
       <Trace>
@@ -398,7 +478,14 @@ function ToolStep({ step, live, h }: { step: Step; live?: LiveState; h: StepHand
                 <p className="text-destructive">{err.message}</p>
                 <ol>
                   {err.frames.map((f) => (
-                    <li key={f} className={f.includes("node_modules") ? undefined : "text-foreground"}>
+                    <li
+                      key={f}
+                      className={
+                        f.includes("node_modules")
+                          ? undefined
+                          : "text-foreground"
+                      }
+                    >
                       {f}
                     </li>
                   ))}
@@ -416,17 +503,25 @@ function ToolStep({ step, live, h }: { step: Step; live?: LiveState; h: StepHand
             data-slot="retry-actions"
             className="bg-card"
           >
-            <ItemMedia variant="icon" className="bg-destructive/10 text-destructive">
+            <ItemMedia
+              variant="icon"
+              className="bg-destructive/10 text-destructive"
+            >
               <RotateCcwIcon />
             </ItemMedia>
             <ItemContent>
               <ItemTitle>The run stopped at step {step.n}</ItemTitle>
               <ItemDescription>
-                Steps 1 to {step.n! - 1} are kept. A retry from this step reuses them.
+                Steps 1 to {step.n! - 1} are kept. A retry from this step reuses
+                them.
               </ItemDescription>
             </ItemContent>
             <ItemActions>
-              <Button size="sm" variant="outline" onClick={() => h.onRetry?.("start")}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => h.onRetry?.("start")}
+              >
                 Retry from the start
               </Button>
               <Button size="sm" onClick={() => h.onRetry?.("step")}>
@@ -456,9 +551,13 @@ function ToolStep({ step, live, h }: { step: Step; live?: LiveState; h: StepHand
           <TraceLine>
             <TraceIcon>{toolIcon(step.tool!)}</TraceIcon>
             <ToolTitle step={step} />
-            <TraceDescription className="hidden @md/tr:inline">{step.result}</TraceDescription>
+            <TraceDescription className="hidden @md/tr:inline">
+              {step.result}
+            </TraceDescription>
             {step.reused && (
-              <TraceDescription className="rounded-full border px-1.5 text-[0.6875rem] leading-4">reused</TraceDescription>
+              <TraceDescription className="rounded-full border px-1.5 text-[0.6875rem] leading-4">
+                reused
+              </TraceDescription>
             )}
           </TraceLine>
         </TraceCollapsibleTrigger>
@@ -481,9 +580,17 @@ function ReasoningStep({ step, live }: { step: Step; live?: LiveState }) {
       <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
         <TraceCollapsibleTrigger>
           <TraceLine status={running ? "running" : undefined}>
-            <TraceIcon>{running ? <LoaderCircleIcon className="animate-spin" /> : <BrainIcon />}</TraceIcon>
+            <TraceIcon>
+              {running ? (
+                <LoaderCircleIcon className="animate-spin" />
+              ) : (
+                <BrainIcon />
+              )}
+            </TraceIcon>
             <TraceTitle>
-              <span className="font-medium text-foreground">{running ? "Thinking" : "Thought"}</span>
+              <span className="font-medium text-foreground">
+                {running ? "Thinking" : "Thought"}
+              </span>
               {!running && <span className="ml-2">{text}</span>}
             </TraceTitle>
           </TraceLine>
@@ -497,7 +604,15 @@ function ReasoningStep({ step, live }: { step: Step; live?: LiveState }) {
   )
 }
 
-function TextStep({ step, live, tone }: { step: Step; live?: LiveState; tone?: Tone }) {
+function TextStep({
+  step,
+  live,
+  tone,
+}: {
+  step: Step
+  live?: LiveState
+  tone?: Tone
+}) {
   const streaming = live?.tokens !== undefined
   return (
     <Message>
@@ -512,10 +627,16 @@ function TextStep({ step, live, tone }: { step: Step; live?: LiveState; tone?: T
                 : "text-sm leading-6"
           )}
         >
-          <Prose text={step.text ?? ""} cites={step.cites} shown={streaming ? live!.tokens : undefined} />
+          <Prose
+            text={step.text ?? ""}
+            cites={step.cites}
+            shown={streaming ? live!.tokens : undefined}
+          />
           {streaming && <span className="caret" />}
         </p>
-        {!streaming && step.cites && step.cites.length > 0 && <SourcesLine sources={step.cites} />}
+        {!streaming && step.cites && step.cites.length > 0 && (
+          <SourcesLine sources={step.cites} />
+        )}
         {!streaming && (
           <MessageFooter className="absolute -bottom-6 -left-1.5 z-10 h-6 rounded-md bg-background px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100">
             <CopyAction text={step.text ?? ""} />
@@ -537,7 +658,8 @@ function SourcesLine({ sources }: { sources: Source[] }) {
               <GlobeIcon />
             </TraceIcon>
             <TraceTitle>
-              Used {sources.length} {sources.length === 1 ? "source" : "sources"}
+              Used {sources.length}{" "}
+              {sources.length === 1 ? "source" : "sources"}
             </TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
@@ -590,10 +712,24 @@ function PlanStep({ step }: { step: Step }) {
             {plan.items.map((it) => (
               <TraceLine
                 key={it.label}
-                status={it.state === "pending" ? "pending" : it.state === "running" ? "running" : undefined}
+                status={
+                  it.state === "pending"
+                    ? "pending"
+                    : it.state === "running"
+                      ? "running"
+                      : undefined
+                }
               >
-                <TraceIcon className={it.state === "running" ? "text-live" : undefined}>
-                  {it.state === "done" ? <CircleCheckIcon /> : it.state === "running" ? <CircleDotIcon /> : <CircleIcon />}
+                <TraceIcon
+                  className={it.state === "running" ? "text-live" : undefined}
+                >
+                  {it.state === "done" ? (
+                    <CircleCheckIcon />
+                  ) : it.state === "running" ? (
+                    <CircleDotIcon />
+                  ) : (
+                    <CircleIcon />
+                  )}
                 </TraceIcon>
                 <TraceTitle>{it.label}</TraceTitle>
               </TraceLine>
@@ -608,7 +744,12 @@ function PlanStep({ step }: { step: Step }) {
 /** AI Elements: Chain of Thought. A summary that opens into the steps. */
 function GroupStep({ step }: { step: Step }) {
   const g = step.group!
-  const icon = { search: <SearchIcon />, fetch: <FileTextIcon />, memory: <DatabaseIcon />, text: <PenLineIcon /> }
+  const icon = {
+    search: <SearchIcon />,
+    fetch: <FileTextIcon />,
+    memory: <DatabaseIcon />,
+    text: <PenLineIcon />,
+  }
   return (
     <Trace>
       <TraceCollapsible>
@@ -638,7 +779,15 @@ function GroupStep({ step }: { step: Step }) {
   )
 }
 
-export function StepView({ step, live, h }: { step: Step; live?: LiveState; h: StepHandlers }) {
+export function StepView({
+  step,
+  live,
+  h,
+}: {
+  step: Step
+  live?: LiveState
+  h: StepHandlers
+}) {
   if (step.kind === "marker") {
     return (
       <Marker variant="separator" className="text-xs">
@@ -659,7 +808,9 @@ export function StepView({ step, live, h }: { step: Step; live?: LiveState; h: S
   }
   return (
     <StepShell step={step} live={live}>
-      {step.kind === "text" && <TextStep step={step} live={live} tone={h.tone} />}
+      {step.kind === "text" && (
+        <TextStep step={step} live={live} tone={h.tone} />
+      )}
       {step.kind === "reasoning" && <ReasoningStep step={step} live={live} />}
       {step.kind === "tool" && <ToolStep step={step} live={live} h={h} />}
       {step.kind === "plan" && <PlanStep step={step} />}
@@ -672,7 +823,9 @@ export function StepView({ step, live, h }: { step: Step; live?: LiveState; h: S
 export function ThinkingLine({ n }: { n?: number }) {
   return (
     <div className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3">
-      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground/70 num">{n}</span>
+      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground/70 num">
+        {n}
+      </span>
       <Trace>
         <TraceLine status="running">
           <TraceIcon>

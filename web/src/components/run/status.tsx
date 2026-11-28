@@ -41,10 +41,21 @@ const iconTone: Record<RunStatus, string> = {
 }
 
 /** The icon alone. Running is a live pulse. Passed is a green check mark. */
-export function StatusIcon({ status, className }: { status: RunStatus; className?: string }) {
+export function StatusIcon({
+  status,
+  className,
+}: {
+  status: RunStatus
+  className?: string
+}) {
   if (status === "running") {
     return (
-      <span className={cn("flex size-4 shrink-0 items-center justify-center", className)}>
+      <span
+        className={cn(
+          "flex size-4 shrink-0 items-center justify-center",
+          className
+        )}
+      >
         <span className="live-dot" />
       </span>
     )
@@ -56,7 +67,13 @@ export function StatusIcon({ status, className }: { status: RunStatus; className
     cancelled: BanIcon,
     scheduled: ClockIcon,
   }[status]
-  return <Icon aria-hidden data-state-icon={status} className={cn("size-4 shrink-0", iconTone[status], className)} />
+  return (
+    <Icon
+      aria-hidden
+      data-state-icon={status}
+      className={cn("size-4 shrink-0", iconTone[status], className)}
+    />
+  )
 }
 
 /** Icon and word, no box. For rows and headers. */
@@ -101,8 +118,11 @@ export function StatusBadge({
         "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap",
         status === "running" && "border-transparent bg-live-soft text-live",
         status === "waiting" && "border-transparent bg-attn-soft text-attn",
-        status === "failed" && "border-transparent bg-destructive/10 text-destructive",
-        (status === "succeeded" || status === "cancelled" || status === "scheduled") &&
+        status === "failed" &&
+          "border-transparent bg-destructive/10 text-destructive",
+        (status === "succeeded" ||
+          status === "cancelled" ||
+          status === "scheduled") &&
           "border-border text-muted-foreground",
         className
       )}
@@ -122,12 +142,22 @@ const stripLabel: Record<StripState, string> = {
 }
 
 /** Recent runs as pass or fail, oldest first. */
-export function RunStrip({ states, className }: { states: StripState[]; className?: string }) {
+export function RunStrip({
+  states,
+  className,
+}: {
+  states: StripState[]
+  className?: string
+}) {
   if (states.length === 0) {
     return <span className="text-xs text-muted-foreground">No runs</span>
   }
   return (
-    <span className={cn("inline-flex items-center gap-[3px]", className)} role="img" aria-label="Recent runs">
+    <span
+      className={cn("inline-flex items-center gap-[3px]", className)}
+      role="img"
+      aria-label="Recent runs"
+    >
       {[...states].reverse().map((s, i) => (
         <span
           key={i}
@@ -146,9 +176,22 @@ export function RunStrip({ states, className }: { states: StripState[]; classNam
   )
 }
 
-export function TriggerIcon({ kind, className }: { kind: Agent["trigger"]["kind"]; className?: string }) {
-  const Icon = { schedule: ClockIcon, event: WebhookIcon, manual: PlayIcon }[kind]
-  return <Icon aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground", className)} />
+export function TriggerIcon({
+  kind,
+  className,
+}: {
+  kind: Agent["trigger"]["kind"]
+  className?: string
+}) {
+  const Icon = { schedule: ClockIcon, event: WebhookIcon, manual: PlayIcon }[
+    kind
+  ]
+  return (
+    <Icon
+      aria-hidden
+      className={cn("size-3.5 shrink-0 text-muted-foreground", className)}
+    />
+  )
 }
 
 export function Meter({
@@ -168,7 +211,10 @@ export function Meter({
       aria-valuenow={value}
       aria-valuemin={0}
       aria-valuemax={100}
-      className={cn("relative block h-1.5 w-full rounded-full bg-foreground/10", className)}
+      className={cn(
+        "relative block h-1.5 w-full rounded-full bg-foreground/10",
+        className
+      )}
     >
       <span
         className={cn(

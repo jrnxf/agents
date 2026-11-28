@@ -13,10 +13,22 @@ import {
 import { cn } from "@/lib/utils"
 import type { Agent, Run, RunStatus, Step } from "@/lib/data"
 import { Button } from "@/components/ui/button"
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@/components/ui/hover-card"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group"
 import { Kbd } from "@/components/ui/kbd"
-import { MessageScrollerProvider, useMessageScroller } from "@/components/ui/message-scroller"
+import {
+  MessageScrollerProvider,
+  useMessageScroller,
+} from "@/components/ui/message-scroller"
 import { Progress } from "@/components/ui/progress"
 import { Meter, StatusBadge } from "./status"
 import type { Tone } from "./steps"
@@ -43,7 +55,13 @@ export type RunViewProps = {
   onOpenAgent?: () => void
   /** Seconds since the page loaded. Drives the elapsed clock of a live run. */
   tick?: number
-  stats?: { tokens: string; context: number; contextLabel: string; planPct?: number; resets?: string }
+  stats?: {
+    tokens: string
+    context: number
+    contextLabel: string
+    planPct?: number
+    resets?: string
+  }
   tone?: Tone
   className?: string
 }
@@ -66,7 +84,11 @@ function Stat({ value, label }: { value: React.ReactNode; label: string }) {
 function ContextChip({ percent, label }: { percent: number; label: string }) {
   return (
     <HoverCard>
-      <HoverCardTrigger delay={10} closeDelay={100} render={<Button variant="outline" size="xs" className="num" />}>
+      <HoverCardTrigger
+        delay={10}
+        closeDelay={100}
+        render={<Button variant="outline" size="xs" className="num" />}
+      >
         {percent}% context
       </HoverCardTrigger>
       <HoverCardContent align="end" className="flex w-64 flex-col gap-3">
@@ -88,60 +110,94 @@ export function RunHeader({
   onCancel,
   onOpenAgent,
   tone,
-}: Pick<RunViewProps, "run" | "agent" | "tick" | "stats" | "onCancel" | "onOpenAgent" | "tone">) {
+}: Pick<
+  RunViewProps,
+  "run" | "agent" | "tick" | "stats" | "onCancel" | "onOpenAgent" | "tone"
+>) {
   const live = run.status === "running"
-  const elapsed = run.elapsed !== undefined && live ? clock(Math.max(0, run.elapsed + tick)) : run.dur.replace(" active", "")
+  const elapsed =
+    run.elapsed !== undefined && live
+      ? clock(Math.max(0, run.elapsed + tick))
+      : run.dur.replace(" active", "")
   return (
     <header data-slot="run-header" className="shrink-0 border-b px-5 pt-3 pb-3">
-     <div className="@container/rh mx-auto w-full max-w-3xl">
-      <div className="flex min-h-7 items-center gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground">
-          <button
-            type="button"
-            onClick={onOpenAgent}
-            className="truncate rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            {agent.id}
-          </button>
-          <span className="text-muted-foreground/50">/</span>
-          <span className="whitespace-nowrap text-foreground">run #{run.n}</span>
+      <div className="@container/rh mx-auto w-full max-w-3xl">
+        <div className="flex min-h-7 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground">
+            <button
+              type="button"
+              onClick={onOpenAgent}
+              className="truncate rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {agent.id}
+            </button>
+            <span className="text-muted-foreground/50">/</span>
+            <span className="whitespace-nowrap text-foreground">
+              run #{run.n}
+            </span>
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {stats && (
+              <ContextChip percent={stats.context} label={stats.contextLabel} />
+            )}
+            {(run.status === "running" || run.status === "waiting") &&
+              onCancel && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="text-muted-foreground"
+                  onClick={onCancel}
+                >
+                  <SquareIcon className="fill-current" />
+                  Cancel run
+                </Button>
+              )}
+          </div>
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {stats && <ContextChip percent={stats.context} label={stats.contextLabel} />}
-          {(run.status === "running" || run.status === "waiting") && onCancel && (
-            <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onCancel}>
-              <SquareIcon className="fill-current" />
-              Cancel run
-            </Button>
+        <h3
+          className={cn(
+            "mt-1 text-[0.9375rem] leading-6 font-medium tracking-[-0.005em] text-foreground",
+            tone === "serif" && "font-serif text-xl leading-7 font-normal",
+            tone === "mono" && "font-mono text-[0.8125rem] leading-5"
+          )}
+        >
+          {run.title}
+        </h3>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs leading-5">
+          <StatusBadge status={run.status} />
+          <Stat
+            value={elapsed}
+            label={
+              live ? "elapsed" : run.status === "waiting" ? "active" : "total"
+            }
+          />
+          {(stats?.tokens || run.tokens) && (
+            <Stat value={stats?.tokens ?? run.tokens} label="tokens" />
+          )}
+          {agent.pool === "api" ? (
+            <Stat value={run.cost} label="API credits" />
+          ) : (
+            <span className="inline-flex items-center gap-2 whitespace-nowrap text-muted-foreground">
+              <span>
+                <span className="font-medium text-foreground num">
+                  {run.cost}
+                </span>{" "}
+                of plan window
+              </span>
+              <Meter
+                value={stats?.planPct ?? parseInt(run.cost)}
+                cap={40}
+                className="w-16"
+              />
+              {stats?.resets && (
+                <span className="hidden @2xl/rh:inline">
+                  resets {stats.resets}
+                </span>
+              )}
+            </span>
           )}
         </div>
       </div>
-      <h3
-        className={cn(
-          "mt-1 text-[0.9375rem] leading-6 font-medium tracking-[-0.005em] text-foreground",
-          tone === "serif" && "font-serif text-xl leading-7 font-normal",
-          tone === "mono" && "font-mono text-[0.8125rem] leading-5"
-        )}
-      >
-        {run.title}
-      </h3>
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs leading-5">
-        <StatusBadge status={run.status} />
-        <Stat value={elapsed} label={live ? "elapsed" : run.status === "waiting" ? "active" : "total"} />
-        {(stats?.tokens || run.tokens) && <Stat value={stats?.tokens ?? run.tokens} label="tokens" />}
-        {agent.pool === "api" ? (
-          <Stat value={run.cost} label="API credits" />
-        ) : (
-          <span className="inline-flex items-center gap-2 whitespace-nowrap text-muted-foreground">
-            <span>
-              <span className="font-medium text-foreground num">{run.cost}</span> of plan window
-            </span>
-            <Meter value={stats?.planPct ?? parseInt(run.cost)} cap={40} className="w-16" />
-            {stats?.resets && <span className="hidden @2xl/rh:inline">resets {stats.resets}</span>}
-          </span>
-        )}
-      </div>
-     </div>
     </header>
   )
 }
@@ -187,7 +243,10 @@ export function Composer({
     >
       <InputGroup className="rounded-xl bg-card shadow-xs">
         {queued && (
-          <InputGroupAddon align="block-start" className="justify-start border-b px-3 py-2">
+          <InputGroupAddon
+            align="block-start"
+            className="justify-start border-b px-3 py-2"
+          >
             {/* Custom: a queued steer message. AI Elements "Queue" is the agent's todo list. */}
             <span
               data-slot="queued-steer"
@@ -195,11 +254,17 @@ export function Composer({
             >
               <CornerDownLeftIcon className="size-3.5 shrink-0" />
               <span className="shrink-0">
-                {waiting ? "Note for your answer" : `Queued for step ${nextStep ?? "next"}`}
+                {waiting
+                  ? "Note for your answer"
+                  : `Queued for step ${nextStep ?? "next"}`}
               </span>
               <span className="truncate text-foreground">"{queued}"</span>
             </span>
-            <InputGroupButton size="icon-xs" aria-label="Remove the queued message" onClick={onUnqueue}>
+            <InputGroupButton
+              size="icon-xs"
+              aria-label="Remove the queued message"
+              onClick={onUnqueue}
+            >
               <XIcon />
             </InputGroupButton>
           </InputGroupAddon>
@@ -237,7 +302,11 @@ export function Composer({
             aria-label={stop ? "Cancel the run" : "Send"}
             title={stop ? "Cancel the run" : "Send"}
           >
-            {stop ? <SquareIcon className="size-3 fill-current" /> : <ArrowUpIcon />}
+            {stop ? (
+              <SquareIcon className="size-3 fill-current" />
+            ) : (
+              <ArrowUpIcon />
+            )}
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
@@ -273,16 +342,27 @@ function PinnedBar({
       <span
         className={cn(
           "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
-          kind === "approval" ? "bg-attn-soft text-attn" : "bg-destructive/10 text-destructive"
+          kind === "approval"
+            ? "bg-attn-soft text-attn"
+            : "bg-destructive/10 text-destructive"
         )}
       >
         {kind === "approval" ? <ShieldQuestionIcon /> : <CircleXIcon />}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[0.8125rem] leading-5 font-medium">{title}</div>
-        <div className="truncate text-xs leading-4 text-muted-foreground">{detail}</div>
+        <div className="truncate text-[0.8125rem] leading-5 font-medium">
+          {title}
+        </div>
+        <div className="truncate text-xs leading-4 text-muted-foreground">
+          {detail}
+        </div>
       </div>
-      <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={onJump}>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="shrink-0 text-muted-foreground"
+        onClick={onJump}
+      >
         <ArrowDownToLineIcon />
         <span className="hidden @md/composer:inline">Jump to step {stepN}</span>
       </Button>
@@ -316,8 +396,12 @@ function Dock(props: RunViewProps & { pending?: Step; nextStep?: number }) {
             <ShieldQuestionIcon />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[0.8125rem] leading-5 font-medium">{pending.approval.question}</div>
-            <div className="truncate text-xs leading-4 text-muted-foreground">{pending.approval.effect}</div>
+            <div className="truncate text-[0.8125rem] leading-5 font-medium">
+              {pending.approval.question}
+            </div>
+            <div className="truncate text-xs leading-4 text-muted-foreground">
+              {pending.approval.effect}
+            </div>
           </div>
           <Button variant="outline" size="sm" onClick={props.onDeny}>
             Deny
@@ -326,7 +410,12 @@ function Dock(props: RunViewProps & { pending?: Step; nextStep?: number }) {
             Approve
           </Button>
         </div>
-        <Composer status="waiting" queued={queued} onSteer={props.onSteer} onUnqueue={props.onUnqueue} />
+        <Composer
+          status="waiting"
+          queued={queued}
+          onSteer={props.onSteer}
+          onUnqueue={props.onUnqueue}
+        />
       </div>
     )
   }
@@ -337,12 +426,19 @@ function Dock(props: RunViewProps & { pending?: Step; nextStep?: number }) {
           <CircleXIcon />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[0.8125rem] leading-5 font-medium">The run failed at step {pending.n}</div>
+          <div className="truncate text-[0.8125rem] leading-5 font-medium">
+            The run failed at step {pending.n}
+          </div>
           <div className="truncate text-xs leading-4 text-muted-foreground">
-            Steps 1 to {pending.n! - 1} are kept. A retry from step {pending.n} reuses them.
+            Steps 1 to {pending.n! - 1} are kept. A retry from step {pending.n}{" "}
+            reuses them.
           </div>
         </div>
-        <Button variant="outline" size="sm" onClick={() => props.onRetry?.("start")}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => props.onRetry?.("start")}
+        >
           Retry from the start
         </Button>
         <Button size="sm" onClick={() => props.onRetry?.("step")}>
@@ -379,7 +475,9 @@ function RunViewInner(props: RunViewProps) {
   const { scrollToMessage } = useMessageScroller()
 
   const all = [...base, ...items.map((x) => x.step)]
-  const pending = [...all].reverse().find((s) => s.state === "approval" || s.state === "error")
+  const pending = [...all]
+    .reverse()
+    .find((s) => s.state === "approval" || s.state === "error")
   const lastN = [...all].reverse().find((s) => s.n !== undefined)?.n ?? 0
   const nextStep = current?.n !== undefined ? current.n + 1 : lastN + 1
 
@@ -388,9 +486,14 @@ function RunViewInner(props: RunViewProps) {
   const [inView, setInView] = React.useState(true)
   React.useEffect(() => {
     if (!anchor) return
-    const root = anchor.closest<HTMLElement>("[data-slot=message-scroller-viewport]")
+    const root = anchor.closest<HTMLElement>(
+      "[data-slot=message-scroller-viewport]"
+    )
     const io = new IntersectionObserver(
-      ([entry]) => setInView(!!entry && entry.isIntersecting && entry.intersectionRatio >= 0.6),
+      ([entry]) =>
+        setInView(
+          !!entry && entry.isIntersecting && entry.intersectionRatio >= 0.6
+        ),
       { root, threshold: [0, 0.6, 1] }
     )
     io.observe(anchor)
@@ -398,17 +501,26 @@ function RunViewInner(props: RunViewProps) {
   }, [anchor])
 
   const actionable =
-    pending && ((run.status === "waiting" && pending.state === "approval") || (run.status === "failed" && pending.state === "error"))
-  const showBar = controls === "inline-pinned" && actionable && anchor && !inView
-  const showComposer = controls === "inline-pinned" && (run.status === "running" || run.status === "waiting")
-  const showDock = controls === "dock" && (run.status === "running" || actionable)
+    pending &&
+    ((run.status === "waiting" && pending.state === "approval") ||
+      (run.status === "failed" && pending.state === "error"))
+  const showBar =
+    controls === "inline-pinned" && actionable && anchor && !inView
+  const showComposer =
+    controls === "inline-pinned" &&
+    (run.status === "running" || run.status === "waiting")
+  const showDock =
+    controls === "dock" && (run.status === "running" || actionable)
 
   return (
     <div
       data-slot="run-view"
       data-controls={controls}
       data-run-status={run.status}
-      className={cn("flex h-full min-h-0 min-w-0 flex-col bg-background", props.className)}
+      className={cn(
+        "flex h-full min-h-0 min-w-0 flex-col bg-background",
+        props.className
+      )}
     >
       <RunHeader
         run={run}
@@ -422,7 +534,9 @@ function RunViewInner(props: RunViewProps) {
       <Transcript
         base={base}
         played={items}
-        thinking={props.live && run.status === "running" && done ? lastN + 1 : false}
+        thinking={
+          props.live && run.status === "running" && done ? lastN + 1 : false
+        }
         handlers={{
           controls: controls === "dock" ? "dock" : "inline",
           onApprove: props.onApprove,
@@ -445,10 +559,21 @@ function RunViewInner(props: RunViewProps) {
             {showBar && pending && (
               <PinnedBar
                 kind={pending.state === "approval" ? "approval" : "failed"}
-                title={pending.approval?.question ?? `The run failed at step ${pending.n}`}
-                detail={pending.approval?.effect ?? `Steps 1 to ${pending.n! - 1} are kept.`}
+                title={
+                  pending.approval?.question ??
+                  `The run failed at step ${pending.n}`
+                }
+                detail={
+                  pending.approval?.effect ??
+                  `Steps 1 to ${pending.n! - 1} are kept.`
+                }
                 stepN={pending.n}
-                onJump={() => scrollToMessage(pending.id, { align: "end", behavior: "smooth" })}
+                onJump={() =>
+                  scrollToMessage(pending.id, {
+                    align: "end",
+                    behavior: "smooth",
+                  })
+                }
                 onApprove={props.onApprove}
                 onDeny={props.onDeny}
                 onRetry={props.onRetry}
@@ -464,7 +589,9 @@ function RunViewInner(props: RunViewProps) {
                 onStop={props.onCancel}
               />
             )}
-            {showDock && <Dock {...props} pending={pending} nextStep={nextStep} />}
+            {showDock && (
+              <Dock {...props} pending={pending} nextStep={nextStep} />
+            )}
           </div>
         </div>
       )}
