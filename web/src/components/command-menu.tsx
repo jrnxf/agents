@@ -91,7 +91,14 @@ function ItemBody({ item }: { item: Item }) {
   )
 }
 
-function MenuBody({ close }: { close: () => void }) {
+function MenuBody({
+  close,
+  onOpenDialog,
+}: {
+  close: () => void
+  /** The item that runs opens another dialog, which takes the focus. */
+  onOpenDialog: () => void
+}) {
   const navigate = useNavigate()
   const { openFor } = useStartDialog()
   const agents = useAgents().data
@@ -157,6 +164,7 @@ function MenuBody({ close }: { close: () => void }) {
   }, [agents, recent.runs, recentPending, openedAt, navigate, openFor])
 
   const run = (item: Item) => {
+    if (item.kind === "start") onOpenDialog()
     close()
     item.act()
   }
@@ -236,24 +244,33 @@ export function CommandMenu({
   // Nothing in the page is the trigger of this menu, so the menu keeps the
   // element that had the focus, and gives the focus back when it closes.
   const from = React.useRef<HTMLElement | null>(null)
+  // An item that opens another dialog hands the focus to it. The menu then
+  // gives nothing back, so it cannot take the focus from the new dialog.
+  const handedOff = React.useRef(false)
   React.useLayoutEffect(() => {
     if (open && document.activeElement instanceof HTMLElement) {
       from.current = document.activeElement
+      handedOff.current = false
     }
   }, [open])
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
       <CommandDialogPopup
         finalFocus={() =>
-          from.current?.isConnected && from.current !== document.body
-            ? from.current
-            : true
+          handedOff.current
+            ? false
+            : from.current?.isConnected && from.current !== document.body
+              ? from.current
+              : true
         }
         aria-label="Command menu"
         data-slot="command-menu"
         className="max-h-[min(44rem,100%)] max-w-110 overflow-hidden rounded-[0.875rem] shadow-xl before:hidden **:data-[slot=scroll-area-viewport]:data-has-overflow-y:pe-0"
       >
-        <MenuBody close={() => onOpenChange(false)} />
+        <MenuBody
+          close={() => onOpenChange(false)}
+          onOpenDialog={() => (handedOff.current = true)}
+        />
       </CommandDialogPopup>
     </CommandDialog>
   )

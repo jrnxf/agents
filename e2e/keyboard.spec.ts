@@ -241,6 +241,32 @@ test.describe("the command menu", () => {
     ).toHaveAttribute("aria-checked", "true")
   })
 
+  test("a start item hands the focus to the dialog, so the typing lands in its input", async ({
+    page,
+  }) => {
+    await seedScreens(page)
+    await openScreen(page, screenNamed("home"), ids)
+    // The focus rests on the search row, which the menu would give it back to.
+    await page.locator("[data-slot=search-row]").focus()
+    await page.keyboard.press(chord)
+    await page.keyboard.type("ask-agent")
+    await page
+      .getByRole("option", { name: /Start a run of ask-agent/ })
+      .first()
+      .waitFor()
+    await page.keyboard.press("Enter")
+    const dialog = page.getByRole("dialog", { name: /Start a run/ })
+    await expect(dialog).toBeVisible()
+    const input = dialog.getByRole("textbox")
+    await expect(input).toBeFocused()
+    // The menu closes with an animation. Its return of the focus, if any,
+    // comes at the end of it, so the typing waits past that end.
+    await page.waitForTimeout(600)
+    await page.keyboard.type("check the notes")
+    await expect(input).toHaveValue("check the notes")
+    await expect(input).toBeFocused()
+  })
+
   test("the search row opens it with Enter and with Space", async ({
     page,
   }) => {
