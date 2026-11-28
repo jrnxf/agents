@@ -12,10 +12,10 @@ import type {
 } from "@platform/http/api-types"
 
 import { aboutDuration, averageSeconds, homeAgentRow } from "./home-view"
-import { usd } from "./usage-view"
 import {
   AT_BUDGET,
   budgetLine,
+  formatCost,
   localDay,
   localTime,
   startedLabel,
@@ -194,7 +194,7 @@ export function budgetCard(
       entry.pool === "plan" ? "Claude Max plan limits" : "monthly API credits"
     }`,
     used: budget
-      ? `${usd(budget.spentUsd)} ${periodWords(budget)}, estimate`
+      ? `${formatCost(budget.spentUsd)} ${periodWords(budget)}, estimate`
       : "",
     limit: budgetLine(entry),
     percent:

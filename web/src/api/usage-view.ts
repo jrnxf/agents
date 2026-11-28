@@ -36,10 +36,6 @@ export function ringOf(usage: UsageResponse): RingState {
   return { source: "none", percent: null }
 }
 
-export function usd(value: number): string {
-  return `$${value.toFixed(2)}`
-}
-
 export function wholePercent(fraction: number): string {
   return `${Math.round(fraction * 100)}%`
 }

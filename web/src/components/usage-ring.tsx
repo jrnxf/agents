@@ -5,11 +5,11 @@ import type { UsageResponse } from "@platform/http/api-types"
 import { cn } from "cn"
 
 import { useUsage } from "@/api/queries"
+import { formatCost } from "@/api/view"
 import {
   resetLabel,
   ringOf,
   sevenDayWindow,
-  usd,
   wholePercent,
   type RingState,
 } from "@/api/usage-view"
@@ -97,15 +97,16 @@ function UsageDetails({
               {ring.percent}%
             </span>
             <span className="text-muted-foreground">
-              {usd(agentShare.spentUsd)} of {usd(agentShare.capUsd ?? 0)}
+              {formatCost(agentShare.spentUsd)} of{" "}
+              {formatCost(agentShare.capUsd ?? 0)}
             </span>
           </div>
           <Meter value={ring.percent ?? 0} className="my-1.5" />
         </>
       ) : (
         <p className="mt-1.5 mb-1.5 text-muted-foreground">
-          {usd(agentShare.spentUsd)} spent. No agent share cap is set. Set
-          AGENT_PLAN_USD_PER_WEEK.
+          {formatCost(agentShare.spentUsd)} spent. No agent share cap is set.
+          Set AGENT_PLAN_USD_PER_WEEK.
         </p>
       )}
       <Line label="Account week">
@@ -115,7 +116,7 @@ function UsageDetails({
       </Line>
       <hr className="-mx-3 my-2.5 border-border" />
       <Line label="API, this month">
-        {usd(usage.api.spentUsd)} of {usd(apiCap)}
+        {formatCost(usage.api.spentUsd)} of {formatCost(apiCap)}
       </Line>
       <Meter
         value={apiCap > 0 ? (usage.api.spentUsd / apiCap) * 100 : 0}
@@ -137,7 +138,7 @@ export function UsageNavLink({
   className: string
   active: boolean
 }) {
-  const { data: usage } = useUsage()
+  const { data: usage, isError } = useUsage()
   const ring = usage === undefined ? null : ringOf(usage)
   const link = (
     <Link
@@ -156,10 +157,17 @@ export function UsageNavLink({
         className="ml-auto flex h-5 items-center gap-1.5 text-[0.6875rem] text-muted-foreground num"
       >
         {ring === null ? (
-          <>
-            <Skeleton className="size-3.5 rounded-full" />
-            <Skeleton className="h-3 w-6" />
-          </>
+          isError ? (
+            // The read failed and no data came before it: a plain row.
+            <b className="min-w-6 text-right text-xs font-medium text-foreground">
+              -
+            </b>
+          ) : (
+            <>
+              <Skeleton className="size-3.5 rounded-full" />
+              <Skeleton className="h-3 w-6" />
+            </>
+          )
         ) : (
           <>
             <UsageRing percent={ring.percent} />

@@ -179,3 +179,30 @@ test("the real service gives the Usage screen its cap and its budgets", async ({
   await expect(page.locator("[data-budget=ask-agent]")).toBeVisible()
   await expect(page.locator("[data-slot=usage-ring]")).toContainText("%")
 })
+
+test("a failed usage read leaves a plain Usage row, not a skeleton for ever", async ({
+  page,
+}) => {
+  await page.route("**/api/usage", (route) =>
+    route.fulfill({ status: 500, json: { error: "down" } })
+  )
+  await page.goto("/")
+  const ring = page.locator("[data-slot=usage-ring]")
+  // The query tries again a few times before it gives up.
+  await expect(ring).toHaveText("-", { timeout: 20_000 })
+  await expect(ring.locator("svg")).toHaveCount(0)
+  await expect(ring.locator("[data-slot=skeleton]")).toHaveCount(0)
+})
+
+test("a cost under one cent shows its third digit on the Usage screen", async ({
+  page,
+}) => {
+  await page.route("**/api/usage", (route) => {
+    const body = usageBody(20)
+    const [first] = body.budgets
+    if (first !== undefined) first.spentUsd = 0.004
+    return route.fulfill({ json: body })
+  })
+  await page.goto("/usage")
+  await expect(page.locator("[data-budget=ask-agent]")).toContainText("$0.004")
+})

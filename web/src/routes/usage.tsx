@@ -3,8 +3,8 @@ import type { ApiAgentBudget, UsageResponse } from "@platform/http/api-types"
 import { cn } from "cn"
 
 import { useSuspenseUsage } from "@/api/queries"
-import { resetLabel, usd, wholePercent } from "@/api/usage-view"
-import { AT_BUDGET } from "@/api/view"
+import { resetLabel, ringOf, wholePercent } from "@/api/usage-view"
+import { AT_BUDGET, formatCost } from "@/api/view"
 import { Meter } from "@/components/run/status"
 import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
 
@@ -37,10 +37,8 @@ function monthDays(usage: UsageResponse, now: Date) {
 function PlanCard({ usage }: { usage: UsageResponse }) {
   const { agentShare } = usage.plan
   const capped = agentShare.capUsd !== null && agentShare.capUsd > 0
-  const agentPercent =
-    capped && agentShare.capUsd !== null
-      ? Math.round((agentShare.spentUsd / agentShare.capUsd) * 100)
-      : 0
+  const ring = ringOf(usage)
+  const agentPercent = ring.source === "agents" ? (ring.percent ?? 0) : 0
   return (
     <section data-panel="plan-window" className="rounded-xl border bg-card p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -67,7 +65,7 @@ function PlanCard({ usage }: { usage: UsageResponse }) {
         ) : (
           <>
             <span className="text-3xl font-medium tracking-tight num">
-              {usd(agentShare.spentUsd)}
+              {formatCost(agentShare.spentUsd)}
             </span>
             <span className="text-[0.8125rem] text-muted-foreground">
               spent by agents
@@ -78,7 +76,7 @@ function PlanCard({ usage }: { usage: UsageResponse }) {
       {capped && <Meter value={agentPercent} className="mt-3 h-2" />}
       <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground num">
         {capped
-          ? `${usd(agentShare.spentUsd)} of the ${usd(agentShare.capUsd ?? 0)} cap, at API prices. The cost is an estimate.`
+          ? `${formatCost(agentShare.spentUsd)} of the ${formatCost(agentShare.capUsd ?? 0)} cap, at API prices. The cost is an estimate.`
           : "No agent share cap is set. Set AGENT_PLAN_USD_PER_WEEK."}
       </p>
     </section>
@@ -100,15 +98,15 @@ function ApiCard({ usage }: { usage: UsageResponse }) {
       </div>
       <div className="mt-3 flex items-baseline gap-2">
         <span className="text-3xl font-medium tracking-tight num">
-          {usd(api.spentUsd)}
+          {formatCost(api.spentUsd)}
         </span>
         <span className="text-[0.8125rem] text-muted-foreground num">
-          of {usd(api.monthlyCreditUsd)}
+          of {formatCost(api.monthlyCreditUsd)}
         </span>
       </div>
       <Meter value={percent} className="mt-3 h-2" />
       <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground num">
-        New API runs hold at {usd(api.monthlyCreditUsd)} for the month.
+        New API runs hold at {formatCost(api.monthlyCreditUsd)} for the month.
       </p>
     </section>
   )
@@ -139,7 +137,7 @@ function SafetyLine({ usage }: { usage: UsageResponse }) {
 }
 
 function budgetLine(b: ApiAgentBudget) {
-  return `${usd(b.limitUsd)} each ${b.period}`
+  return `${formatCost(b.limitUsd)} each ${b.period}`
 }
 
 export function UsageScreen() {
@@ -151,7 +149,7 @@ export function UsageScreen() {
     <div data-screen="usage" className="flex h-full min-h-0 flex-col">
       <PageHeader
         title="Usage"
-        sub={`Agents ${usd(agentShare.spentUsd)}${capped ? ` of ${usd(agentShare.capUsd ?? 0)}` : ""} · API ${usd(usage.api.spentUsd)} of ${usd(usage.api.monthlyCreditUsd)}`}
+        sub={`Agents ${formatCost(agentShare.spentUsd)}${capped ? ` of ${formatCost(agentShare.capUsd ?? 0)}` : ""} · API ${formatCost(usage.api.spentUsd)} of ${formatCost(usage.api.monthlyCreditUsd)}`}
       />
       <div className="@container/usage min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
         <div className="grid items-start gap-3 @2xl/usage:grid-cols-2">
@@ -197,7 +195,9 @@ export function UsageScreen() {
                 </span>
                 <span className="min-w-0">
                   <span className="flex flex-wrap justify-between gap-x-2 text-xs num">
-                    <span className="text-foreground">{usd(b.spentUsd)}</span>
+                    <span className="text-foreground">
+                      {formatCost(b.spentUsd)}
+                    </span>
                     <span className="text-muted-foreground">
                       of {budgetLine(b)}
                     </span>
