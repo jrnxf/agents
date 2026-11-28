@@ -369,7 +369,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
 
 - [ ] **T35: Channel interface and the first channel**
   Spec: 5.12. Model: `claude-sonnet-5-5`. Depends: T12, C4.
-  Files: `platform/notify/channel.ts`, `platform/notify/web-push.ts`, `platform/db/migrations/0011_push.sql`, `platform/http/routes/push.ts`, `platform/notify/web-push.test.ts`.
+  Files: `platform/notify/channel.ts`, `platform/notify/web-push.ts`, `platform/db/migrations/0014_push.sql (the next free number: node-pg-migrate rejects a file that sorts before an applied one)`, `platform/http/routes/push.ts`, `platform/notify/web-push.test.ts`.
   Acceptance:
   - One interface: send a notification with a title, a body and a URL. A second channel (Pushover, or APNs later) joins with no change to the callers.
   - Web Push: VAPID from the environment, an encrypted payload of 4 KB or less, subscriptions stored and removed by the routes, a subscription deleted on 404 or 410.
