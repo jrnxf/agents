@@ -459,7 +459,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - A test with a local SMTP server reads the mail.
   Verify: `bun test agents/tools/mail.test.ts`.
 
-- [ ] **T44: The `daily-digest` agent**
+- [x] **T44: The `daily-digest` agent**
   Spec: 8. Criterion: 26. Assumptions: A2, A3. Model: `claude-sonnet-5-5`. Depends: T21, T42, T43.
   Files: `agents/daily-digest.ts`, `agents/digest-prompt.ts`, `tests/digest.test.ts`, `tests/live/digest.live.ts`.
   Acceptance:

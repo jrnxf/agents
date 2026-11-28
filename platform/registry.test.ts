@@ -19,16 +19,17 @@ async function failure(folder: string): Promise<string> {
 }
 
 describe("the real agents folder", () => {
-  test("holds the three later agents as placeholders in spec order", async () => {
+  test("holds the digest and the three later agents as placeholders in spec order", async () => {
     const registry = await loadRegistry(join(import.meta.dir, "../agents"))
     const list = registry.list()
     expect(list.map((entry) => [entry.id, entry.kind])).toEqual([
+      ["daily-digest", "agent"],
       ["event-watcher", "placeholder"],
       ["long-research", "placeholder"],
       ["coding-agent", "placeholder"],
     ])
-    const orders = list.map((entry) =>
-      entry.kind === "placeholder" ? entry.order : 0
+    const orders = list.flatMap((entry) =>
+      entry.kind === "placeholder" ? [entry.order] : []
     )
     expect(orders).toEqual([2, 3, 4])
     for (const entry of list)
@@ -84,7 +85,7 @@ describe("loadRegistry", () => {
     expect(registry.source("missing")).toBeUndefined()
   })
 
-  test("skips test files and subfolders", async () => {
+  test("skips test files, prompt files and subfolders", async () => {
     // The throwing files prove that the loader never imports them. A
     // `.test.ts` file cannot live in the fixtures, because bun test runs it.
     const folder = await mkdtemp(join(tmpdir(), "registry-"))
@@ -95,6 +96,7 @@ describe("loadRegistry", () => {
         'export default { kind: "placeholder", id: "plain", description: "x", order: 1 }\n'
       await writeFile(join(folder, "ok.ts"), entry)
       await writeFile(join(folder, "ok.test.ts"), boom)
+      await writeFile(join(folder, "ok-prompt.ts"), boom)
       await writeFile(join(folder, "notes.md"), boom)
       await mkdir(join(folder, "tools"))
       await writeFile(join(folder, "tools", "helper.ts"), boom)

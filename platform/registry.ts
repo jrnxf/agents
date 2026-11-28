@@ -55,7 +55,10 @@ export async function loadRegistry(folder: string): Promise<Registry> {
           entry.isFile() &&
           entry.name.endsWith(".ts") &&
           !entry.name.endsWith(".d.ts") &&
-          !entry.name.endsWith(".test.ts")
+          !entry.name.endsWith(".test.ts") &&
+          // The prompt text of an agent, such as digest-prompt.ts. It is not
+          // an agent, so it has no default export.
+          !entry.name.endsWith("-prompt.ts")
       )
       .map((entry) => entry.name)
       .sort()
