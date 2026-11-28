@@ -752,8 +752,7 @@ export function AgentScreen({ agentId }: { agentId: string }) {
       </div>
     )
   }
-  const trigger =
-    "flex-none px-0.5 text-[0.8125rem] group-data-horizontal/tabs:after:-bottom-0.5!"
+  const trigger = "flex-none text-[0.8125rem]"
   return (
     <div
       data-screen="agent"
@@ -766,8 +765,8 @@ export function AgentScreen({ agentId }: { agentId: string }) {
         onValueChange={(v) => setTab(String(v))}
         className="min-h-0 flex-1 gap-0"
       >
-        <div className="shrink-0 border-b px-6 pt-1">
-          <TabsList variant="line" className="h-9 gap-4 p-0">
+        <div className="shrink-0 border-b px-4">
+          <TabsList variant="underline">
             <TabsTrigger value="runs" className={trigger}>
               Runs
               <span className="text-xs font-normal text-muted-foreground num">
