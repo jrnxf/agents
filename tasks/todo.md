@@ -84,7 +84,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   Verify: `bun test platform/registry.test.ts`.
 
 ### Checkpoint: foundation
-- [ ] `bun run check` passes. `/code-review` on the module diff, findings fixed.
+- [x] `bun run check` passes. `/code-review` on the module diff, findings fixed.
 
 ## runner
 
