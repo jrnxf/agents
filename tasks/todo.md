@@ -376,7 +376,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - An integration test sends to a local HTTPS push endpoint (`web-push` 4.0.0 sends only to `https`, see the C4 result) and reads the request. If C4 failed, the channel is Pushover and the test reads its POST, with the `url` at 512 characters or less.
   Verify: `bun test platform/notify`.
 
-- [ ] **T36: The callers and the installable web app**
+- [x] **T36: The callers and the installable web app**
   Spec: 5.12. Criterion: 22. Assumption: A10. Model: `claude-sonnet-5-5`. Depends: T33, T35.
   Files: `platform/notify/notifier.ts`, `platform/notify/notifier.test.ts`, `web/public/manifest.webmanifest`, `web/public/sw.js`, `web/src/components/notifications-button.tsx`.
   Acceptance:
