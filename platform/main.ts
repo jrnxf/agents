@@ -100,6 +100,16 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         executable: options.executable,
       }),
     })
+    // The notifications of spec 5.12. The notifier listens before the
+    // triggers and the recovery start, so a recovered run that fails or asks
+    // an approval at once sends its push. With no VAPID keys push is off.
+    if (config.push !== undefined) {
+      notifier = startNotifier({
+        source: executor,
+        channel: createWebPushChannel({ db, vapid: config.push, log }),
+        log,
+      })
+    }
     // The lock comes before the recovery: a second process must not resume
     // the runs that the first one runs. The recovery comes before the first
     // slot: a due slot must not take the live slot of a recovered run.
@@ -119,15 +129,6 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     if (report === undefined) throw new Error("The recovery did not run.")
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
-    }
-    // The notifications of spec 5.12. With no VAPID keys push is off and
-    // nothing listens.
-    if (config.push !== undefined) {
-      notifier = startNotifier({
-        source: executor,
-        channel: createWebPushChannel({ db, vapid: config.push, log }),
-        log,
-      })
     }
     const version = await readVersion()
     sampler = startMachineSampler({
