@@ -294,6 +294,7 @@ The first channel is Web Push, sent by the service itself:
 | `GET /api/usage` | Plan window, API credits, budgets |
 | `GET /api/events` | SSE for live state of all runs |
 | `POST /api/push/subscriptions`, `DELETE /api/push/subscriptions` | Store a Web Push subscription of a device, remove it |
+| `GET /api/push/key` | The public VAPID key for the browser, or null when push is off |
 | `POST /hooks/:agent` | Webhook trigger |
 
 ### 5.15 Host
