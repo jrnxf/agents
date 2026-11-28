@@ -15,11 +15,18 @@ export const fetchLimits = {
 /** The fetch function. Tests inject one. The default is the global fetch. */
 export type FetchFunction = (
   url: string,
-  init: { signal: AbortSignal }
+  init: { signal: AbortSignal; redirect?: "manual" }
 ) => Promise<Response>
 
 export type FetchToolOptions = {
   fetch?: FetchFunction
+  /** Tests inject one. The default asks the system resolver. */
+  resolve?: Resolver
+  /**
+   * Host names and IP addresses that the tool may read although they are
+   * private or loopback. The default allows none.
+   */
+  allowHosts?: readonly string[]
   maxBytes?: number
   timeoutMs?: number
 }
