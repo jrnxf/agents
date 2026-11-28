@@ -468,7 +468,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - The live test runs once on the API pool with a small model.
   Verify: `bun test tests/digest.test.ts && bun run test:live -- digest`.
 
-- [ ] **T45: Operator notes and the release check**
+- [x] **T45: Operator notes and the release check**
   Spec: 5.15, 16. Criteria: 1, 27, 28. Model: `claude-sonnet-5-5`. Depends: T44.
   Files: `docs/host.md`, `docs/decisions/0001-plan-decisions.md`, `docs/release.md`, `.env.example`.
   Acceptance:
