@@ -20,6 +20,7 @@ import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
+import { deliver } from "./webhook"
 
 const origin = "https://agents.example.com"
 const secret = "test-secret-value"
@@ -166,6 +167,51 @@ async function runCount(agentId: string): Promise<number> {
 
 const good = JSON.stringify({ event: "pushed", count: 2 })
 
+describe("deliver", () => {
+  const input = { event: "pushed", count: 2 }
+
+  test("a failed write of the run id keeps the claim, and a repeat finds the run", async () => {
+    const before = await runCount("any-body")
+    const failing: Db = {
+      ...db,
+      query: ((text: string, values?: unknown[]) =>
+        text.includes("UPDATE webhook_deliveries")
+          ? Promise.reject(new Error("The database dropped the write."))
+          : db.query(text, values)) as Db["query"],
+    }
+    const logged: string[] = []
+    const first = await deliver({
+      db: failing,
+      executor,
+      agentId: "any-body",
+      deliveryId: "id-write-fails",
+      input,
+      log: (message) => logged.push(message),
+    })
+    expect(first.kind).toBe("started")
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain("delivery id was not stored")
+    expect(await runCount("any-body")).toBe(1 + before)
+
+    // The claim is old and has no run id, so the stale rule would take it.
+    await db.query(
+      "UPDATE webhook_deliveries SET claimed_at = now() - interval '1 hour' WHERE delivery_id = 'id-write-fails'"
+    )
+    const second = await deliver({
+      db,
+      executor,
+      agentId: "any-body",
+      deliveryId: "id-write-fails",
+      input,
+    })
+    expect(second.kind).toBe("repeat")
+    if (first.kind === "started" && second.kind === "repeat") {
+      expect(second.run.id).toBe(first.run.id)
+    }
+    expect(await runCount("any-body")).toBe(1 + before)
+  })
+})
+
 describe("POST /hooks/:agent", () => {
   test("a signed request starts one run with the body as input", async () => {
     const response = await hook(good, { delivery: "d-first" })
@@ -284,15 +330,30 @@ describe("POST /hooks/:agent", () => {
     expect((await errorOf(response)).message).toContain("x-delivery-id")
   })
 
-  test("an unknown agent, a placeholder, a missing secret and a missing trigger all answer the same 404", async () => {
+  test("an unknown agent, a placeholder, a missing secret and a missing trigger all answer the same 401 without a valid signature", async () => {
     const answers = []
-    for (const agent of ["nope", "later", "free-hook", "manual-only"]) {
-      const response = await hook(good, {
-        agent,
-        key: agent === "manual-only" ? "other-secret" : secret,
-      })
-      expect(response.status).toBe(404)
-      answers.push(await response.text())
+    for (const agent of [
+      "webhook-agent",
+      "nope",
+      "later",
+      "free-hook",
+      "manual-only",
+    ]) {
+      // No signature, a wrong one and one made with a guessed secret.
+      const tries: Options[] = [
+        { agent, signature: null },
+        { agent, key: "wrong" },
+        { agent, key: secret },
+        // The secret of manual-only is its own, and it has no webhook trigger.
+        { agent, key: "other-secret" },
+      ]
+      for (const options of tries) {
+        const response = await hook(good, options)
+        // The real agent takes its own secret, so this one is the exception.
+        if (agent === "webhook-agent" && options.key === secret) continue
+        expect(response.status).toBe(401)
+        answers.push(await response.text())
+      }
     }
     // The text names no agent, so it does not tell which ids exist.
     expect(new Set(answers).size).toBe(1)

@@ -91,29 +91,41 @@ export function checkInput(
  */
 export async function deliver(deps: {
   db: Db
-  executor: Executor
+  executor: Pick<Executor, "submit">
   agentId: string
   deliveryId: string
   input: Json
+  log?: (message: string) => void
 }): Promise<DeliveryResult> {
   const { db, executor, agentId, deliveryId } = deps
+  const log = deps.log ?? ((message: string) => console.warn(message))
   const claim = await claimDelivery(db, agentId, deliveryId)
   if (!claim.claimed) {
     const run = claim.runId === null ? null : await getRun(db, claim.runId)
     // The first request holds the claim and has not set its run yet.
     return run === null ? { kind: "in_progress" } : { kind: "repeat", run }
   }
+  let run: RunRecord
   try {
-    const run = await executor.submit({
+    run = await executor.submit({
       agentId,
       trigger: { kind: "webhook", detail: { deliveryId } },
       input: deps.input,
     })
-    await setDeliveryRun(db, agentId, deliveryId, run.id)
-    return { kind: "started", run }
   } catch (error) {
     // No run started, so the sender may send the same delivery again.
-    await releaseDelivery(db, agentId, deliveryId)
+    await releaseDelivery(db, agentId, deliveryId, claim.token)
     throw error
   }
+  // The run exists from here on, so the claim stays whatever happens. The
+  // delivery id is in the detail of the run, and a repeat finds the run there
+  // when the write of the run id fails.
+  try {
+    await setDeliveryRun(db, agentId, deliveryId, run.id)
+  } catch (error) {
+    log(
+      `The run ${run.id} started, but its delivery id was not stored: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  return { kind: "started", run }
 }

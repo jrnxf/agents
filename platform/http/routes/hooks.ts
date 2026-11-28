@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto"
+
 import type { Registry } from "@/platform/registry"
 
 import type { Json } from "../../runtime/events"
@@ -14,10 +16,24 @@ import type { RunResponse } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { readRawBody, toApiRun } from "./runs"
 
-// One answer for every reason that the route cannot serve an agent, so a
-// stranger cannot learn which agent ids exist, which have a webhook trigger
-// and which have a secret.
+// A run that the executor rejects as not startable answers like an unknown
+// agent, as before.
 const notFound = () => new HttpError(404, "not_found", "Not found.")
+
+const unauthorized = () =>
+  new HttpError(
+    401,
+    "unauthorized",
+    "The signature is missing or does not match."
+  )
+
+// The header of an agent that has no webhook trigger. The name is the default
+// of `webhook()`, and no signature can match here anyway.
+const defaultSignatureHeader = "x-signature-256"
+
+// A secret for the check of a request to an agent without one. It is random
+// for each process and never leaves it.
+const unknownSecret = randomBytes(32).toString("hex")
 
 export function hookRoutes(deps: {
   registry: Registry
@@ -39,23 +55,23 @@ export function hookRoutes(deps: {
         const secret = Object.hasOwn(deps.webhookSecrets, agentId)
           ? deps.webhookSecrets[agentId]
           : undefined
-        if (!agent || !trigger || secret === undefined) throw notFound()
 
-        // The raw bytes are signed, so they are checked before any parse.
+        // The raw bytes are signed, so they are checked before any parse. A
+        // request without a valid signature gets one answer for every agent
+        // id, whether the agent exists, has a webhook trigger or has a secret,
+        // so a stranger cannot learn which ids exist. The check runs against a
+        // secret that nobody knows when the agent has none, so the time is the
+        // same too. An agent that is not real never gets past this line.
         const raw = await readRawBody(request)
-        if (
-          !verifySignature(
-            secret,
-            raw,
-            request.headers.get(trigger.signatureHeader)
+        const real = trigger !== undefined && secret !== undefined
+        const signed = verifySignature(
+          real ? secret : unknownSecret,
+          raw,
+          request.headers.get(
+            trigger?.signatureHeader ?? defaultSignatureHeader
           )
-        ) {
-          throw new HttpError(
-            401,
-            "unauthorized",
-            "The signature is missing or does not match."
-          )
-        }
+        )
+        if (!signed || !real) throw unauthorized()
 
         const deliveryId = validateDeliveryId(
           trigger,

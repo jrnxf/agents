@@ -71,11 +71,13 @@ export function StartDialog() {
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
   if (!agent) return null
 
-  // A refusal of the input shows at the field. Other failures show below.
+  // A refusal of the input shows at the field. Other failures show below,
+  // and so does a refusal of an agent that has no field to show it at.
   const refused =
     start.error instanceof ApiRequestError && start.error.status === 400
-  const fieldError = refused ? start.error?.message : undefined
-  const otherError = refused ? undefined : start.error?.message
+  const atField = refused && takesInput
+  const fieldError = atField ? start.error?.message : undefined
+  const otherError = atField ? undefined : start.error?.message
 
   const submit = () => {
     if (start.isPending) return

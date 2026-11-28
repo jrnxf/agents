@@ -27,9 +27,14 @@ const DAY = 24 * 60 * MINUTE
 const OFFSET_WINDOW_START = Date.UTC(2026, 0, 1)
 const OFFSET_WINDOW_END = Date.UTC(2037, 0, 1)
 
-// The sample year of the period. Fixed, so that a definition does not change
-// its verdict with the date.
-const PERIOD_YEAR = 2026
+// The years that the period samples. Four years hold a leap year, so a
+// yearly schedule and a schedule of 29 February show their gaps. A schedule
+// with fewer than two slots in them is sampled to the end of the offset
+// window, and one that still has fewer has no period. Fixed years, so that a
+// definition does not change its verdict with the date.
+const PERIOD_FIRST_YEAR = 2026
+const PERIOD_YEARS = 4
+const PERIOD_LAST_YEAR = new Date(OFFSET_WINDOW_END).getUTCFullYear() - 1
 
 const formatters = new Map<string, Intl.DateTimeFormat>()
 
@@ -196,6 +201,71 @@ function instantOfWall(segments: Segment[], wall: number): number {
   return wall - (segments[0]?.offset ?? 0)
 }
 
+export type LocalSlot = { at: number; key: string }
+
+/**
+ * The slots of a schedule with `start <= slot < before`, as UTC minutes, in
+ * order. It gives the same answer as `matchSlot` on every minute of the range
+ * and walks the days, hours and minutes of the expression instead of each minute. A repeated
+ * local time gives one slot for each pass (the key is the same). A skipped
+ * local time gives the slot of `matchSlot` at the minute of the change.
+ */
+export function slotsInRange(
+  expression: string,
+  timeZone: string,
+  start: number,
+  before: number
+): LocalSlot[] {
+  const first = Math.ceil(start / MINUTE) * MINUTE
+  if (first >= before) return []
+  const segments = segmentsOf(timeZone)
+  // The segments that the range touches, each with its own end.
+  const touched = segments
+    .map((segment, index) => ({
+      from: index === 0 ? -Infinity : segment.from,
+      to: segments[index + 1]?.from ?? Infinity,
+      offset: segment.offset,
+    }))
+    .filter((segment) => segment.from < before && segment.to > first)
+  const found = new Map<number, string>()
+  const offsets = touched.map((segment) => segment.offset)
+  const fields = fieldsOf(expression)
+  const [minuteField = "*", hourField = "*"] = fields
+  const dayCron = wallCron(`0 0 ${fields.slice(2).join(" ")}`)
+  const minutes = minuteList(minuteField)
+  const hours = hourList(hourField)
+  // The wall times of the range: the instants move by the offsets of the zone.
+  const wallStart = first + Math.min(...offsets)
+  const wallEnd = before + Math.max(...offsets)
+  const firstDay = Math.floor(wallStart / DAY) * DAY
+  for (let day = firstDay; day < wallEnd; day += DAY) {
+    if (!dayCron.match(new Date(day))) continue
+    for (const hour of hours) {
+      for (const minute of minutes) {
+        const wall = day + (hour * 60 + minute) * MINUTE
+        for (const segment of touched) {
+          const instant = wall - segment.offset
+          if (
+            instant >= Math.max(first, segment.from) &&
+            instant < Math.min(before, segment.to)
+          ) {
+            found.set(instant, keyOfWall(wall, timeZone))
+          }
+        }
+      }
+    }
+  }
+  // A skipped local time runs at the change, and `matchSlot` knows which.
+  for (const segment of touched) {
+    if (segment.from < first || segment.from >= before) continue
+    const match = matchSlot(expression, timeZone, new Date(segment.from))
+    if (match) found.set(segment.from, match.key)
+  }
+  return [...found]
+    .map(([at, key]) => ({ at, key }))
+    .sort((a, b) => a.at - b.at)
+}
+
 function minuteList(field: string): number[] {
   const cron = wallCron(`${field} * * * *`)
   const base = Date.UTC(2026, 0, 1)
@@ -240,9 +310,9 @@ export function utcCandidateLine(expression: string, timeZone: string): string {
 }
 
 // The period of a schedule: the shortest time between two consecutive slots
-// over the year 2026, counted in real time. The short day of a spring change
-// counts, and slots that run together at a change count once. A schedule with
-// fewer than two slots in that year has no period (Infinity).
+// over the sample years, counted in real time. The short day of a spring
+// change counts, and slots that run together at a change count once. A
+// schedule with fewer than two slots in the years has no period (Infinity).
 export function schedulePeriodMs(expression: string, timeZone: string): number {
   const fields = fieldsOf(expression)
   const [minuteField = "*", hourField = "*"] = fields
@@ -251,22 +321,29 @@ export function schedulePeriodMs(expression: string, timeZone: string): number {
   const hours = hourList(hourField)
   const segments = segmentsOf(timeZone)
   let previous: number | null = null
+  let slots = 0
   let shortest = Infinity
-  const yearStart = Date.UTC(PERIOD_YEAR, 0, 1)
-  const yearEnd = Date.UTC(PERIOD_YEAR + 1, 0, 1)
-  for (let day = yearStart; day < yearEnd; day += DAY) {
-    if (!dayCron.match(new Date(day))) continue
-    for (const hour of hours) {
-      for (const minute of minutes) {
-        const instant = instantOfWall(
-          segments,
-          day + hour * 60 * MINUTE + minute * MINUTE
-        )
-        if (previous !== null && instant !== previous) {
-          shortest = Math.min(shortest, instant - previous)
+  for (let year = PERIOD_FIRST_YEAR; year <= PERIOD_LAST_YEAR; year++) {
+    if (year >= PERIOD_FIRST_YEAR + PERIOD_YEARS && slots >= 2) break
+    const yearStart = Date.UTC(year, 0, 1)
+    const yearEnd = Date.UTC(year + 1, 0, 1)
+    for (let day = yearStart; day < yearEnd; day += DAY) {
+      if (!dayCron.match(new Date(day))) continue
+      for (const hour of hours) {
+        for (const minute of minutes) {
+          const instant = instantOfWall(
+            segments,
+            day + hour * 60 * MINUTE + minute * MINUTE
+          )
+          if (previous === null || instant !== previous) slots++
+          if (previous !== null && instant !== previous) {
+            shortest = Math.min(shortest, instant - previous)
+          }
+          previous = instant
         }
-        previous = instant
       }
+      // No gap is shorter than a minute.
+      if (shortest <= MINUTE) return shortest
     }
   }
   return shortest

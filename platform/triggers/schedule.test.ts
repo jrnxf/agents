@@ -8,6 +8,8 @@ import { createDb, type Db } from "../db/pool"
 import { createRun, listRuns, type RunRecord } from "../db/runs"
 import { listMissedSlots, readHeartbeat, writeHeartbeat } from "../db/triggers"
 import type { Registry } from "../registry"
+import { makeWorkerUtils } from "graphile-worker"
+
 import { startTriggers } from "./queue"
 import {
   crontabFor,
@@ -104,6 +106,11 @@ async function runsOf(db: Db, agentId: string): Promise<RunRecord[]> {
   return (await listRuns(db, agentId)).runs
 }
 
+// A clock a few seconds after an ISO time: the job runs just after its slot.
+function soonAfter(iso: string): () => Date {
+  return () => new Date(Date.parse(iso) + 5_000)
+}
+
 function minuteOf(instant: number): number {
   return Math.floor(instant / MINUTE) * MINUTE
 }
@@ -153,6 +160,13 @@ describe("crontabFor", () => {
     expect(lines[1]).toContain("fill=30m")
   })
 
+  test("a line caps the attempts of its jobs", () => {
+    const line = crontabFor(
+      makeRegistry([makeAgent({ id: "capped", cron: "0 7 * * *" })])
+    )
+    expect(line).toContain("&max=4 ")
+  })
+
   test("an agent without a schedule adds no line", () => {
     const agent = defineAgent({
       id: "manual-only",
@@ -182,6 +196,7 @@ describe("handleSlot", () => {
       db,
       registry: makeRegistry([agent]),
       submit: storingSubmit(db),
+      now: soonAfter("2026-06-10T05:00:00.000Z"),
     }
 
     const outcome = await handleSlot(deps, {
@@ -210,6 +225,7 @@ describe("handleSlot", () => {
       db,
       registry: makeRegistry([agent]),
       submit: storingSubmit(db),
+      now: soonAfter("2026-06-10T06:00:00.000Z"),
     }
     // 06:00 UTC is 08:00 in Berlin in June.
     const outcome = await handleSlot(deps, {
@@ -228,6 +244,7 @@ describe("handleSlot", () => {
       db,
       registry: makeRegistry([agent]),
       submit: storingSubmit(db),
+      now: soonAfter("2026-06-10T07:00:00.000Z"),
     }
     await handleSlot(deps, {
       agentId: "daily",
@@ -245,6 +262,7 @@ describe("handleSlot", () => {
       db,
       registry: makeRegistry([agent]),
       submit: storingSubmit(db),
+      now: soonAfter("2026-06-10T07:00:00.000Z"),
     }
     const payload = (backfilled: boolean) => ({
       agentId: "daily",
@@ -272,16 +290,22 @@ describe("handleSlot", () => {
       submit: storingSubmit(db),
     }
     // 02:30 happens twice on 2026-10-25: at 00:30Z (CEST) and at 01:30Z (CET).
-    const first = await handleSlot(deps, {
-      agentId: "autumn",
-      index: 1,
-      _cron: { ts: "2026-10-25T00:30:00.000Z", backfilled: false },
-    })
-    const second = await handleSlot(deps, {
-      agentId: "autumn",
-      index: 1,
-      _cron: { ts: "2026-10-25T01:30:00.000Z", backfilled: false },
-    })
+    const first = await handleSlot(
+      { ...deps, now: soonAfter("2026-10-25T00:30:00.000Z") },
+      {
+        agentId: "autumn",
+        index: 1,
+        _cron: { ts: "2026-10-25T00:30:00.000Z", backfilled: false },
+      }
+    )
+    const second = await handleSlot(
+      { ...deps, now: soonAfter("2026-10-25T01:30:00.000Z") },
+      {
+        agentId: "autumn",
+        index: 1,
+        _cron: { ts: "2026-10-25T01:30:00.000Z", backfilled: false },
+      }
+    )
     expect([first, second]).toEqual(["started", "duplicate"])
     expect(await runsOf(db, "autumn")).toHaveLength(1)
   })
@@ -297,6 +321,7 @@ describe("handleSlot", () => {
       db,
       registry: makeRegistry([agent]),
       submit: storingSubmit(db),
+      now: soonAfter("2026-10-25T01:30:00.000Z"),
     }
     const outcome = await handleSlot(deps, {
       agentId: "autumn",
@@ -317,6 +342,7 @@ describe("handleSlot", () => {
       db,
       registry: makeRegistry([agent]),
       submit: storingSubmit(db),
+      now: soonAfter("2026-03-29T01:00:00.000Z"),
     }
     // 02:30 does not exist on 2026-03-29. The slot runs at 01:00Z (03:00).
     const outcome = await handleSlot(deps, {
@@ -347,16 +373,119 @@ describe("handleSlot", () => {
           db,
           registry,
           submit: () => Promise.reject(new Error("The executor is closed.")),
+          now: soonAfter("2026-06-10T07:00:00.000Z"),
         },
         payload
       )
     ).rejects.toThrow("The executor is closed.")
     expect(await runsOf(db, "daily")).toHaveLength(0)
     const outcome = await handleSlot(
-      { db, registry, submit: storingSubmit(db) },
+      {
+        db,
+        registry,
+        submit: storingSubmit(db),
+        now: soonAfter("2026-06-10T07:00:00.000Z"),
+      },
       payload
     )
     expect(outcome).toBe("started")
+  })
+
+  test("a job older than the catch-up window starts nothing and stores a missed entry", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({
+      id: "stale",
+      cron: "0 7 * * *",
+      timeZone: "UTC",
+      catchUp: "10m",
+    })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+      // A job that a crashed worker held, or a retry after a long backoff.
+      now: () => new Date("2026-06-10T07:30:00.000Z"),
+    }
+    const payload = {
+      agentId: "stale",
+      index: 1,
+      _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled: false },
+    }
+    expect(await handleSlot(deps, payload)).toBe("missed")
+    expect(await runsOf(db, "stale")).toHaveLength(0)
+    const entries = await listMissedSlots(db, "stale")
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      slotCount: 1,
+      firstSlot: "2026-06-10T07:00[UTC]",
+      lastSlot: "2026-06-10T07:00[UTC]",
+    })
+    // A second delivery of the job stores no second entry and starts no run.
+    expect(await handleSlot(deps, payload)).toBe("duplicate")
+    // The claim of a missed slot has no takeover time.
+    const [claim] = await db.query<{ taken: boolean }>(
+      "SELECT claimed_at = 'infinity' AS taken FROM schedule_slots"
+    )
+    expect(claim?.taken).toBe(true)
+    expect(await listMissedSlots(db, "stale")).toHaveLength(1)
+    expect(await runsOf(db, "stale")).toHaveLength(0)
+  })
+
+  test("a job inside the window that runs more than a minute after its slot is late", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({
+      id: "slow",
+      cron: "0 7 * * *",
+      timeZone: "UTC",
+      catchUp: "10m",
+    })
+    const registry = makeRegistry([agent])
+    const submit = storingSubmit(db)
+    await handleSlot(
+      { db, registry, submit, now: () => new Date("2026-06-10T07:02:00.000Z") },
+      {
+        agentId: "slow",
+        index: 1,
+        _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled: false },
+      }
+    )
+    await handleSlot(
+      { db, registry, submit, now: () => new Date("2026-06-11T07:00:30.000Z") },
+      {
+        agentId: "slow",
+        index: 1,
+        _cron: { ts: "2026-06-11T07:00:00.000Z", backfilled: false },
+      }
+    )
+    const details = (await runsOf(db, "slow"))
+      .toSorted((a, b) => a.number - b.number)
+      .map((run) => run.trigger.detail)
+    expect(details[0]).toMatchObject({ late: true })
+    expect(details[1]).toMatchObject({ late: false })
+  })
+
+  test("a failed write of the run id keeps the claim, and no second run starts after the takeover time", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({ id: "kept", cron: "0 7 * * *", timeZone: "UTC" })
+    const registry = makeRegistry([agent])
+    const payload = {
+      agentId: "kept",
+      index: 1,
+      _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled: false },
+    }
+    const now = soonAfter("2026-06-10T07:00:00.000Z")
+    // The run exists, but its id is not in the claim (the write failed).
+    await handleSlot({ db, registry, submit: storingSubmit(db), now }, payload)
+    await db.query("UPDATE schedule_slots SET run_id = NULL")
+    await db.query(
+      "UPDATE schedule_slots SET claimed_at = now() - interval '1 hour'"
+    )
+    const outcome = await handleSlot(
+      { db, registry, submit: storingSubmit(db), now },
+      payload
+    )
+    expect(outcome).toBe("duplicate")
+    expect(await runsOf(db, "kept")).toHaveLength(1)
   })
 
   test("an agent that is gone or has no such schedule starts nothing", async () => {
@@ -366,6 +495,7 @@ describe("handleSlot", () => {
       db,
       registry: makeRegistry([agent]),
       submit: storingSubmit(db),
+      now: soonAfter("2026-06-10T07:00:00.000Z"),
     }
     const at = { ts: "2026-06-10T07:00:00.000Z", backfilled: false }
     expect(
@@ -430,6 +560,42 @@ describe("recordMissedSlots", () => {
       slotCount: 1,
       firstSlot: "2026-06-12T07:00[Europe/Berlin]",
     })
+  })
+
+  test("a slot with a live job in the queue is not missed, and a dead job is", async () => {
+    const { url, db } = await freshDatabase()
+    const utils = await makeWorkerUtils({ connectionString: url })
+    try {
+      const registry = makeRegistry([agent])
+      const addJob = (ts: string) =>
+        utils.addJob(
+          "schedule",
+          { agentId: "morning", index: 1, _cron: { ts, backfilled: false } },
+          { maxAttempts: 4 }
+        )
+      // 06-11 waits in the queue. 06-12 failed for good (attempts used up).
+      await addJob("2026-06-11T05:00:00.000Z")
+      await addJob("2026-06-12T05:00:00.000Z")
+      await db.query(
+        `UPDATE graphile_worker._private_jobs
+         SET attempts = max_attempts, last_error = 'failed'
+         WHERE payload->'_cron'->>'ts' = '2026-06-12T05:00:00.000Z'`
+      )
+      const entries = await recordMissedSlots(
+        { db, registry },
+        {
+          lastBeat: new Date("2026-06-10T10:00:00Z"),
+          now: new Date("2026-06-13T05:30:00Z"),
+        }
+      )
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({
+        slotCount: 1,
+        firstSlot: "2026-06-12T07:00[Europe/Berlin]",
+      })
+    } finally {
+      await utils.release()
+    }
   })
 
   test("a stop that skipped no slot, or only slots inside the window, stores nothing", async () => {
@@ -695,6 +861,104 @@ describe("startTriggers on a real queue", () => {
     } finally {
       await second.stop()
     }
+  })
+
+  test("a job of a dead worker for a slot past the window gives one missed entry, and no run", async () => {
+    const { url, db } = await freshDatabase()
+    const slot = new Date(minuteOf(Date.now()) - 30 * MINUTE)
+    const registry = makeRegistry([dailyAt(30, "twice-seen", "10m")])
+    const submit = storingSubmit(db)
+    const first = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    const deadWorker = first.workerId
+    await first.stop()
+    // The service was down since an hour ago. The job of the slot of 30
+    // minutes ago was locked by the worker that died.
+    const down = new Date(Date.now() - 60 * MINUTE)
+    await db.query(
+      `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+      [down]
+    )
+    await writeHeartbeat(db, down)
+    await db.query(
+      `SELECT graphile_worker.add_job('schedule', $1::json, null, now(), 4)`,
+      [
+        JSON.stringify({
+          agentId: "twice-seen",
+          index: 1,
+          _cron: { ts: slot.toISOString(), backfilled: false },
+        }),
+      ]
+    )
+    await db.query(
+      `UPDATE graphile_worker._private_jobs
+       SET locked_by = $1, locked_at = now(), attempts = 1`,
+      [deadWorker]
+    )
+    await db.query(
+      "INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING",
+      [deadWorker]
+    )
+
+    const second = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    try {
+      await waitFor(
+        "the job to finish",
+        async () => {
+          const jobs = await db.query(
+            `SELECT 1 FROM graphile_worker._private_jobs
+             WHERE payload->>'agentId' = 'twice-seen'`
+          )
+          return jobs.length === 0
+        },
+        20_000
+      )
+      // The scan skipped the slot, because its job was still in the queue.
+      expect(second.missed).toEqual([])
+      const entries = await listMissedSlots(db, "twice-seen")
+      expect(entries.reduce((sum, entry) => sum + entry.slotCount, 0)).toBe(1)
+      expect(await runsOf(db, "twice-seen")).toHaveLength(0)
+    } finally {
+      await second.stop()
+    }
+  })
+
+  test("a start that fails keeps the old heartbeat, also after the stop", async () => {
+    const { url, db } = await freshDatabase()
+    const down = new Date(Date.now() - 2 * 3_600_000)
+    await writeHeartbeat(db, down)
+    // A schedule that the queue cannot parse makes the start fail after the
+    // dead workers are released.
+    const broken = makeAgent({ id: "broken", cron: "0 7 * * *" })
+    const registry = makeRegistry([
+      {
+        ...broken,
+        triggers: broken.triggers.map((trigger) =>
+          trigger.kind === "schedule"
+            ? { ...trigger, cron: "not a cron" }
+            : trigger
+        ),
+      },
+    ])
+    await expect(
+      startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit: storingSubmit(db) },
+      })
+    ).rejects.toThrow()
+    expect((await readHeartbeat(db))?.getTime()).toBe(down.getTime())
   })
 
   test("a second service on the same database is refused", async () => {

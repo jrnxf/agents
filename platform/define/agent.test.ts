@@ -257,6 +257,30 @@ describe("schedule catch-up window", () => {
   })
 })
 
+describe("schedule catch-up window of a rare schedule", () => {
+  const yearly = (catchUp: string, cron: string) =>
+    schedule({ cron, timeZone: "UTC", catchUp })
+
+  test("a yearly schedule refuses a window of 400 days and takes one of 300", () => {
+    expect(
+      failure(() =>
+        defineAgent({ ...base, triggers: [yearly("400d", "0 0 1 1 *")] })
+      )
+    ).toContain("triggers[0].catchUp")
+    expect(() =>
+      defineAgent({ ...base, triggers: [yearly("300d", "0 0 1 1 *")] })
+    ).not.toThrow()
+  })
+
+  test("a schedule of 29 February refuses a window of four years", () => {
+    expect(
+      failure(() =>
+        defineAgent({ ...base, triggers: [yearly("1500d", "0 0 29 2 *")] })
+      )
+    ).toContain("triggers[0].catchUp")
+  })
+})
+
 describe("triggers", () => {
   test("schedule accepts exact zone names only", () => {
     const ok = { cron: "0 7 * * *", catchUp: "12h" }

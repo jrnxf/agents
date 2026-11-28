@@ -1,7 +1,7 @@
 // The queries of the schedule triggers (spec 5.5, 5.9): the heartbeat, the
 // worker ids of the queue, the unique key of a slot and the missed entries.
-// The queue keeps its own tables in the `graphile_worker` schema, and this
-// module does not read them.
+// The queue keeps its own tables in the `graphile_worker` schema. This module
+// reads only its pending jobs (`pendingJobPayloads`).
 
 import { Client } from "pg"
 
@@ -89,25 +89,32 @@ export async function forgetWorkers(
 }
 
 /**
- * Takes the slot of an agent. True when this call took it, false when a run
- * or a recent claim holds it. The primary key makes two calls at once safe. A
- * claim that has no run after 5 minutes is the trace of a crash between the
- * claim and the start, so the next call takes it over.
+ * Takes the slot of an agent. Returns the token of the claim when this call
+ * took it, and null when a run or a recent claim holds it. The primary key
+ * makes two calls at once safe. A claim that has no run after 5 minutes is the
+ * trace of a crash between the claim and the start, so the next call takes it
+ * over with a new token. A slot that has a run already (the write of the run
+ * id failed) is not taken over.
  */
 export async function claimSlot(
   db: Db,
   agentId: string,
   slotKey: string
-): Promise<boolean> {
-  const rows = await db.query(
+): Promise<string | null> {
+  const rows = await db.query<{ claim_token: string }>(
     `INSERT INTO schedule_slots (agent_id, slot_key) VALUES ($1, $2)
-     ON CONFLICT (agent_id, slot_key) DO UPDATE SET claimed_at = now()
+     ON CONFLICT (agent_id, slot_key) DO UPDATE
+       SET claimed_at = now(), claim_token = gen_random_uuid()
        WHERE schedule_slots.run_id IS NULL
          AND schedule_slots.claimed_at < now() - interval '5 minutes'
-     RETURNING slot_key`,
+         AND NOT EXISTS (
+           SELECT 1 FROM runs
+           WHERE runs.agent_id = $1 AND runs.trigger_kind = 'schedule'
+             AND runs.trigger_detail->>'slot' = $2)
+     RETURNING claim_token`,
     [agentId, slotKey]
   )
-  return rows.length === 1
+  return rows[0]?.claim_token ?? null
 }
 
 export async function setSlotRun(
@@ -122,15 +129,39 @@ export async function setSlotRun(
   )
 }
 
-/** Gives a claim back, for a start that failed. */
+/**
+ * Gives a claim back, for a start that failed. It deletes the claim that
+ * `token` made and only while it has no run, so a job whose claim another job
+ * took over cannot delete the claim of the new owner.
+ */
 export async function releaseSlot(
   db: Db,
   agentId: string,
-  slotKey: string
+  slotKey: string,
+  token: string
 ): Promise<void> {
   await db.query(
-    "DELETE FROM schedule_slots WHERE agent_id = $1 AND slot_key = $2",
-    [agentId, slotKey]
+    `DELETE FROM schedule_slots
+     WHERE agent_id = $1 AND slot_key = $2 AND claim_token = $3
+       AND run_id IS NULL`,
+    [agentId, slotKey, token]
+  )
+}
+
+/**
+ * Marks a claim as a missed slot: no run starts for it and the claim is never
+ * taken over. The `infinity` time keeps the 5 minute takeover rule away.
+ */
+export async function markSlotMissed(
+  db: Db,
+  agentId: string,
+  slotKey: string,
+  token: string
+): Promise<void> {
+  await db.query(
+    `UPDATE schedule_slots SET claimed_at = 'infinity'
+     WHERE agent_id = $1 AND slot_key = $2 AND claim_token = $3`,
+    [agentId, slotKey, token]
   )
 }
 
@@ -147,6 +178,32 @@ export async function claimedSlotKeys(
     [agentId, slotKeys]
   )
   return new Set(rows.map((row) => row.slot_key))
+}
+
+/**
+ * The payloads of the jobs of a task that still wait, run or can retry. A
+ * job on its last attempt has `attempts` equal to `max_attempts` and is
+ * locked, so the lock counts too. This reads the tables of the queue, which
+ * is the only place that knows its pending jobs.
+ */
+export async function pendingJobPayloads(
+  db: Db,
+  taskIdentifier: string
+): Promise<unknown[]> {
+  // The queue makes its schema on its first start.
+  const [exists] = await db.query<{ found: boolean }>(
+    "SELECT to_regclass('graphile_worker._private_jobs') IS NOT NULL AS found"
+  )
+  if (!exists?.found) return []
+  const rows = await db.query<{ payload: unknown }>(
+    `SELECT jobs.payload
+     FROM graphile_worker._private_jobs AS jobs
+     JOIN graphile_worker._private_tasks AS tasks ON tasks.id = jobs.task_id
+     WHERE tasks.identifier = $1
+       AND (jobs.locked_at IS NOT NULL OR jobs.attempts < jobs.max_attempts)`,
+    [taskIdentifier]
+  )
+  return rows.map((row) => row.payload)
 }
 
 export type MissedSlots = {
@@ -225,7 +282,8 @@ export async function listMissedSlots(
 }
 
 export type DeliveryClaim =
-  | { claimed: true }
+  // `token` identifies this claim, for `releaseDelivery`.
+  | { claimed: true; token: string }
   // The delivery is known. `runId` is null while the first request still
   // starts its run.
   | { claimed: false; runId: string | null }
@@ -233,24 +291,38 @@ export type DeliveryClaim =
 /**
  * Takes a webhook delivery id of an agent. A claim that has no run after 5
  * minutes is the trace of a crash between the claim and the start, so the
- * next call takes it over, as claimSlot does for a schedule slot.
+ * next call takes it over, as claimSlot does for a schedule slot. A delivery
+ * that has a run (found by the delivery id in the detail of the run) is never
+ * taken over, also when the write of the run id failed.
  */
 export async function claimDelivery(
   db: Db,
   agentId: string,
   deliveryId: string
 ): Promise<DeliveryClaim> {
-  const taken = await db.query(
+  const taken = await db.query<{ claim_token: string }>(
     `INSERT INTO webhook_deliveries (agent_id, delivery_id) VALUES ($1, $2)
-     ON CONFLICT (agent_id, delivery_id) DO UPDATE SET claimed_at = now()
+     ON CONFLICT (agent_id, delivery_id) DO UPDATE
+       SET claimed_at = now(), claim_token = gen_random_uuid()
        WHERE webhook_deliveries.run_id IS NULL
          AND webhook_deliveries.claimed_at < now() - interval '5 minutes'
-     RETURNING delivery_id`,
+         AND NOT EXISTS (
+           SELECT 1 FROM runs
+           WHERE runs.agent_id = $1 AND runs.trigger_kind = 'webhook'
+             AND runs.trigger_detail->>'deliveryId' = $2)
+     RETURNING claim_token`,
     [agentId, deliveryId]
   )
-  if (taken.length === 1) return { claimed: true }
+  const token = taken[0]?.claim_token
+  if (token !== undefined) return { claimed: true, token }
   const rows = await db.query<{ run_id: string | null }>(
-    "SELECT run_id FROM webhook_deliveries WHERE agent_id = $1 AND delivery_id = $2",
+    `SELECT COALESCE(
+       run_id,
+       (SELECT runs.id FROM runs
+        WHERE runs.agent_id = $1 AND runs.trigger_kind = 'webhook'
+          AND runs.trigger_detail->>'deliveryId' = $2
+        ORDER BY runs.created_at LIMIT 1)) AS run_id
+     FROM webhook_deliveries WHERE agent_id = $1 AND delivery_id = $2`,
     [agentId, deliveryId]
   )
   return { claimed: false, runId: rows[0]?.run_id ?? null }
@@ -268,14 +340,20 @@ export async function setDeliveryRun(
   )
 }
 
-/** Gives a claim back, for a start that failed, so the sender may retry. */
+/**
+ * Gives a claim back, for a start that failed, so the sender may retry. Only
+ * the claim that `token` made, and only while it has no run.
+ */
 export async function releaseDelivery(
   db: Db,
   agentId: string,
-  deliveryId: string
+  deliveryId: string,
+  token: string
 ): Promise<void> {
   await db.query(
-    "DELETE FROM webhook_deliveries WHERE agent_id = $1 AND delivery_id = $2 AND run_id IS NULL",
-    [agentId, deliveryId]
+    `DELETE FROM webhook_deliveries
+     WHERE agent_id = $1 AND delivery_id = $2 AND claim_token = $3
+       AND run_id IS NULL`,
+    [agentId, deliveryId, token]
   )
 }

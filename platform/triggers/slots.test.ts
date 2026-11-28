@@ -304,7 +304,19 @@ describe("schedulePeriodMs", () => {
     expect(schedulePeriodMs("* * * * *", "Asia/Kolkata")).toBe(60_000)
   })
 
-  test("a schedule with fewer than two slots in the sample year has no period", () => {
-    expect(schedulePeriodMs("0 0 29 2 *", "UTC")).toBe(Infinity)
+  test("a yearly schedule has a period of a year, so a long catch-up fails", () => {
+    const DAY = 24 * HOUR
+    expect(schedulePeriodMs("0 0 1 1 *", "UTC")).toBe(365 * DAY)
+    expect(schedulePeriodMs("0 0 1 1 *", "UTC")).toBeLessThan(400 * DAY)
+  })
+
+  test("a leap-day schedule has a period of four years", () => {
+    const DAY = 24 * HOUR
+    expect(schedulePeriodMs("0 0 29 2 *", "UTC")).toBe(1461 * DAY)
+    expect(schedulePeriodMs("0 0 29 2 *", "UTC")).toBeLessThan(1500 * DAY)
+  })
+
+  test("a schedule that never matches has no period", () => {
+    expect(schedulePeriodMs("0 0 31 2 *", "UTC")).toBe(Infinity)
   })
 })

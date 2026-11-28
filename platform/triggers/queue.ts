@@ -9,10 +9,13 @@
 // 2. Release the jobs of dead workers. With the lock held, every worker id in
 //    `queue_workers` belongs to a process that is gone (spec 5.5: only one
 //    service process exists). The queue keeps such a job locked for 4 hours.
-// 3. Read the last heartbeat, then write a new one.
+// 3. Read the last heartbeat.
 // 4. Start the queue. Its cron backfills the slots inside the window and
 //    reports the time it started. The slots between the heartbeat and that
 //    time that the window does not cover become the missed entries.
+// 5. Write a new heartbeat, only after the missed entries are stored. A start
+//    that fails before this step leaves the old heartbeat, so the next start
+//    still sees the whole outage. The stop writes one only after this step.
 import { EventEmitter } from "node:events"
 import { randomBytes } from "node:crypto"
 
@@ -110,6 +113,8 @@ export async function startTriggers(
   // the stop is the last one.
   let beating: Promise<void> = Promise.resolve()
   let workerId: string | undefined
+  // True once the first heartbeat of this start is written.
+  let started = false
   let stopped: Promise<void> | undefined
 
   const stop = (): Promise<void> => {
@@ -121,8 +126,9 @@ export async function startTriggers(
       } finally {
         await pool.end()
         // The last heartbeat is the moment of the stop, so a short stop
-        // shows no gap to the next start.
-        await writeHeartbeat(db, new Date()).catch(() => undefined)
+        // shows no gap to the next start. A start that failed has stored no
+        // heartbeat, and the stop keeps the old one, so the outage stays.
+        if (started) await writeHeartbeat(db, new Date()).catch(() => undefined)
         if (workerId) await forgetWorkers(db, [workerId]).catch(() => undefined)
         await lock.release()
       }
@@ -146,7 +152,6 @@ export async function startTriggers(
     workerId = `agents-${randomBytes(6).toString("hex")}`
     await recordWorker(db, workerId)
     const lastBeat = await readHeartbeat(db)
-    await writeHeartbeat(db, new Date())
 
     const events = new EventEmitter() as WorkerEvents
     const cronStarted = new Promise<Date>((resolve) => {
@@ -192,6 +197,8 @@ export async function startTriggers(
     const missed = lastBeat
       ? await recordMissedSlots({ db, registry }, { lastBeat, now: start })
       : []
+    await writeHeartbeat(db, new Date())
+    started = true
 
     timer = setInterval(() => {
       beating = beating.then(() =>

@@ -114,3 +114,34 @@ test("the dialog from the Agent screen has the agent picked, and Escape closes i
   await expect(dialog).toBeHidden()
   await expect(page).toHaveURL(/\/agents\/echo$/)
 })
+
+test("a refusal for an agent with no input field shows in the dialog", async ({
+  page,
+}) => {
+  await page.route("**/api/runs", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: { code: "bad_request", message: "The service refused it." },
+          }),
+        })
+      : route.continue()
+  )
+  await page.goto("/")
+  await page
+    .locator("aside")
+    .getByRole("button", { name: "Start a run" })
+    .click()
+  const dialog = page.locator("[data-slot=start-dialog]")
+  await dialog.getByRole("radio", { name: /fixture-agent/ }).click()
+  await expect(dialog.getByRole("textbox")).toHaveCount(0)
+  await dialog.getByRole("button", { name: /Start run/ }).click()
+
+  await expect(dialog.getByRole("alert")).toContainText(
+    "The service refused it."
+  )
+  await expect(dialog).toBeVisible()
+  await expect(page).not.toHaveURL(runUrl)
+})
