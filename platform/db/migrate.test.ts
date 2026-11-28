@@ -17,7 +17,7 @@ describe("migrate", () => {
 
   test("applies the migration files in order, then applies nothing", async () => {
     const first = await migrate(postgres.url)
-    expect(first).toEqual(["0001_init"])
+    expect(first).toEqual(["0001_init", "0002_sessions"])
 
     const second = await migrate(postgres.url)
     expect(second).toEqual([])
@@ -30,7 +30,10 @@ describe("migrate", () => {
       const { rows } = await pool.query<{ name: string }>(
         "SELECT name FROM pgmigrations ORDER BY id"
       )
-      expect(rows.map((row) => row.name)).toEqual(["0001_init"])
+      expect(rows.map((row) => row.name)).toEqual([
+        "0001_init",
+        "0002_sessions",
+      ])
     } finally {
       await pool.end()
     }

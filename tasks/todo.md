@@ -88,7 +88,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 ## runner
 
-- [ ] **T07: Postgres session store**
+- [x] **T07: Postgres session store**
   Spec: 5.5, T2, T3. Model: `claude-opus-5-5`, high. Depends: T03.
   Files: `platform/runtime/session-store.ts`, `platform/db/migrations/0002_sessions.sql`, `platform/runtime/session-store.test.ts`.
   Acceptance:
