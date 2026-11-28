@@ -209,7 +209,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   Verify: `bun run test:e2e`.
 
 ### Checkpoint A: a manual run streams in the browser
-- [ ] `bun run check` passes, with `test:e2e`. `/code-review` on the module diff, findings fixed. Report to the owner.
+- [x] `bun run check` passes, with `test:e2e`. `/code-review` on the module diff, findings fixed. Report to the owner.
 
 ## triggers
 
