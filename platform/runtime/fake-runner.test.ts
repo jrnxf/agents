@@ -313,24 +313,70 @@ describe("FakeRunner", () => {
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
   })
 
-  test("a steer with no model call after it is in the events before the last result", async () => {
+  test("a steer with no model call after it is reported as not delivered, as in the SDK runner", async () => {
     const handle = runner({ recordings: "text" }).start({
       agent: plainAgent,
       run: { id: "run-0010" },
       context,
     })
-    let sent = false
+    let steered: { id: string } | null = null
     const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "text.delta" && !sent) {
-        sent = true
-        handle.steer("Make it short.")
+      if (event.type === "text.delta" && steered === null) {
+        steered = handle.steer("Make it short.")
       }
     })
     expect(outcome.status).toBe("finished")
-    const types = events.map((event) => event.type)
-    expect(types.indexOf("steer")).toBeGreaterThan(-1)
-    expect(types.indexOf("steer")).toBeLessThan(types.indexOf("result"))
-    expect(withoutSteers(events)).toEqual(mapped("text"))
+    expect(events.some((event) => event.type === "steer")).toBe(false)
+    expect(outcome.undeliveredSteers).toEqual([
+      {
+        id: (steered as { id: string } | null)?.id ?? "",
+        text: "Make it short.",
+      },
+    ])
+    expect(events).toEqual(mapped("text"))
+  })
+
+  test("an interrupt does not drop a queued steer: the outcome names it", async () => {
+    const handle = runner({ recordings: "tool-call" }).start({
+      agent: demoAgent,
+      run: { id: "run-0015" },
+      context,
+    })
+    let steered: { id: string } | null = null
+    let interrupt: Promise<void> | null = null
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "tool.input" && steered === null) {
+        steered = handle.steer("Stop and say hi.")
+        interrupt = handle.interrupt()
+      }
+    })
+    await interrupt
+    expect(outcome.status).toBe("interrupted")
+    expect(outcome.undeliveredSteers).toEqual([
+      {
+        id: (steered as { id: string } | null)?.id ?? "",
+        text: "Stop and say hi.",
+      },
+    ])
+  })
+
+  test("two interrupts at once give the same promise", async () => {
+    const handle = runner({ recordings: "text", delayMs: 60_000 }).start({
+      agent: plainAgent,
+      run: { id: "run-0016" },
+      context,
+    })
+    let first: Promise<void> | null = null
+    let second: Promise<void> | null = null
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") {
+        first = handle.interrupt()
+        second = handle.interrupt()
+      }
+    })
+    expect(first).not.toBeNull()
+    expect(second).toBe(first)
+    expect(outcome.status).toBe("interrupted")
   })
 
   test("an interrupt stops the playback and ends the run as interrupted", async () => {

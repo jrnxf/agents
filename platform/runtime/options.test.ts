@@ -212,6 +212,18 @@ describe("buildQueryOptions", () => {
     expect(text).not.toMatch(/at most|one tool|one call|per message|parallel/i)
   })
 
+  test("the system prompt has no double period when the description ends with one", () => {
+    const dotted = defineAgent({ ...base, description: "Morning summary." })
+    const text = String(
+      buildQueryOptions(input({ agent: dotted })).systemPrompt
+    )
+    expect(text).toContain('"daily-digest": Morning summary.\n')
+    expect(text).not.toContain("..")
+    expect(String(buildQueryOptions(input()).systemPrompt)).toContain(
+      "Morning summary of feeds.\n"
+    )
+  })
+
   test("the output format comes from the result schema of the agent", () => {
     const options = buildQueryOptions(input())
     expect(options.outputFormat).toEqual({
@@ -248,6 +260,29 @@ describe("buildQueryOptions", () => {
       expect(output.permissionDecision).toBe("deny")
       expect(output.permissionDecisionReason).toContain(name)
     }
+  })
+
+  test("a call whose input the hook cannot read is denied, and the decider never sees it", async () => {
+    const seen: unknown[] = []
+    const options = buildQueryOptions(
+      input({
+        hooks: policyHooks(agent, {
+          decide: (call) => {
+            seen.push(call)
+            return { decision: "allow" }
+          },
+        }),
+      })
+    )
+    for (const bad of ["text", [1, 2], { a: undefined }, { a: () => 1 }]) {
+      const output = await decide(options, "mcp__rss__fetch", bad)
+      expect(output.permissionDecision).toBe("deny")
+      expect(output.permissionDecisionReason).toContain("mcp__rss__fetch")
+    }
+    expect(seen).toEqual([])
+    // An input that is missing is an empty one, as before.
+    const empty = await decide(options, "mcp__rss__fetch", undefined)
+    expect(empty.permissionDecision).toBe("allow")
   })
 
   test("a failing hook blocks the call instead of letting it run", () => {

@@ -560,6 +560,71 @@ describe("SdkRunner", () => {
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
   })
 
+  test("a steer is in the events at the next model call, with the same seq rules as the fake runner", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0014" },
+      context,
+    })
+    let steered: { id: string } | null = null
+    const { events, outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") steered = handle.steer("Also the sea.")
+    })
+    expect(events.filter((event) => event.type === "steer")).toEqual([
+      {
+        type: "steer",
+        id: (steered as { id: string } | null)?.id ?? "",
+        text: "Also the sea.",
+        seq: expect.any(Number),
+      },
+    ])
+    const types = events.map((event) => event.type)
+    expect(types.indexOf("steer")).toBeGreaterThan(types.indexOf("run.start"))
+    expect(types.indexOf("steer")).toBeLessThan(types.indexOf("step.start"))
+    const seqs = events.filter(isStored).map((event) => event.seq)
+    expect(seqs).toEqual(seqs.map((_, i) => i + 1))
+    expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
+    expect(outcome.undeliveredSteers).toEqual([])
+  })
+
+  test("a steer that no model call follows is reported as not delivered", async () => {
+    // The CLI wrote its last result after the steer was accepted and before
+    // the pump read it. The message starts no model call, so it is not in
+    // the events, and the outcome names it.
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 5 },
+      { type: "sleep", ms: 300 },
+      { type: "fixture", file: "text.jsonl", from: 5 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0015" },
+      context,
+    })
+    let steered: { id: string } | null = null
+    const { events, outcome } = await drain(handle, (event) => {
+      if (event.type === "text.delta" && steered === null) {
+        steered = handle.steer("Make it short.")
+      }
+    })
+    expect(outcome.status).toBe("finished")
+    expect(events.some((event) => event.type === "steer")).toBe(false)
+    expect(outcome.undeliveredSteers).toEqual([
+      {
+        id: (steered as { id: string } | null)?.id ?? "",
+        text: "Make it short.",
+      },
+    ])
+    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
+  })
+
   test("an interrupt stops the live run through the SDK, with no abort", async () => {
     const claude = fake([
       { type: "wait_user" },
@@ -609,4 +674,97 @@ describe("SdkRunner", () => {
     expect(outcome.result).toBeNull()
     expect(claude.log().some((entry) => entry.kind === "exit")).toBe(false)
   }, 10_000)
+
+  test("a child that never answers the interrupt request ends within the grace time and the SIGTERM delay", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "ignore_interrupts" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "hang" },
+    ])
+    const handle = runner(claude, { interruptGraceMs: 200 }).start({
+      agent: plainAgent,
+      run: { id: "run-0016" },
+      context,
+    })
+    const started = Date.now()
+    let interrupting: Promise<void> | null = null
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") interrupting = handle.interrupt()
+    })
+    await interrupting
+    // The T24 target is 5 s.
+    expect(Date.now() - started).toBeLessThan(4_000)
+    expect(outcome.status).toBe("interrupted")
+    expect(
+      claude.log().filter((entry) => entry.subtype === "interrupt")
+    ).toHaveLength(1)
+  }, 10_000)
+
+  test("two interrupts at once share one call and one grace timer", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_interrupt", result: interruptResult() },
+    ])
+    const graceMs = 54_321
+    const timers: unknown[] = []
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: []) => {
+      if (ms === graceMs) timers.push(ms)
+      return realSetTimeout(fn, ms, ...rest)
+    }) as typeof setTimeout
+    try {
+      const handle = runner(claude, { interruptGraceMs: graceMs }).start({
+        agent: plainAgent,
+        run: { id: "run-0017" },
+        context,
+      })
+      let first: Promise<void> | null = null
+      let second: Promise<void> | null = null
+      const { outcome } = await drain(handle, (event) => {
+        if (event.type === "run.start") {
+          first = handle.interrupt()
+          second = handle.interrupt()
+        }
+      })
+      expect(first).not.toBeNull()
+      expect(second).toBe(first)
+      await first
+      expect(outcome.status).toBe("interrupted")
+      expect(timers).toHaveLength(1)
+      expect(
+        claude.log().filter((entry) => entry.subtype === "interrupt")
+      ).toHaveLength(1)
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+  })
+
+  test("an interrupt after the run ended starts no grace timer", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl" },
+    ])
+    const graceMs = 65_432
+    const timers: unknown[] = []
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: []) => {
+      if (ms === graceMs) timers.push(ms)
+      return realSetTimeout(fn, ms, ...rest)
+    }) as typeof setTimeout
+    try {
+      const handle = runner(claude, { interruptGraceMs: graceMs }).start({
+        agent: plainAgent,
+        run: { id: "run-0018" },
+        context,
+      })
+      const { outcome } = await drain(handle)
+      await handle.interrupt()
+      expect(outcome.status).toBe("finished")
+      expect(timers).toEqual([])
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+  })
 })

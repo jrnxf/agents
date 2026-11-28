@@ -19,6 +19,7 @@ import {
   query,
   type Options,
   type Query,
+  type SDKMessage,
   type SDKResultMessage,
   type SDKUserMessage,
   type SessionStore,
@@ -28,12 +29,8 @@ import type { Credentials } from "./env"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
 import { createEventMapper } from "./map-events"
-import {
-  buildQueryOptions,
-  policyDecision,
-  policyHooks,
-  prepareRunDirs,
-} from "./options"
+import { buildQueryOptions, policyHooks, prepareRunDirs } from "./options"
+import { policyDecision } from "./policy"
 import {
   createEventChannel,
   RunNotLiveError,
@@ -46,6 +43,7 @@ import {
   type StartRunInput,
   type ToolCall,
   type ToolDecider,
+  type UndeliveredSteer,
 } from "./runner"
 
 export type SdkRunnerDeps = {
@@ -91,6 +89,12 @@ function isLastResult(result: SDKResultMessage): boolean {
   return (result.queued_turn_count ?? 0) === 0
 }
 
+function isModelCallStart(message: SDKMessage): boolean {
+  return (
+    message.type === "stream_event" && message.event.type === "message_start"
+  )
+}
+
 function userMessage(
   text: string,
   extra: Partial<SDKUserMessage> = {}
@@ -129,6 +133,16 @@ function launch(
   let lastResult: ResultEvent | null = null
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
+  // Set when the pump ends. Nothing starts a timer after it.
+  let ended = false
+  let interrupting: Promise<void> | null = null
+  // The steers that wait for a model call. The pump moves each one into the
+  // events at the next message_start, which is the point where the CLI
+  // takes a "next" message into the context. The mapper gives the seq, so
+  // only the pump may call it.
+  const pendingSteers: UndeliveredSteer[] = []
+  let settleEnded: () => void = () => {}
+  const endedSignal = new Promise<void>((resolve) => (settleEnded = resolve))
 
   let settleInit: (ok: boolean) => void = () => {}
   const initVerdict = new Promise<boolean>((resolve) => (settleInit = resolve))
@@ -163,7 +177,11 @@ function launch(
     return verdict
   }
 
-  const outcomeBase = () => ({ sessionId, mapperState: mapper.state() })
+  const outcomeBase = () => ({
+    sessionId,
+    mapperState: mapper.state(),
+    undeliveredSteers: [...pendingSteers],
+  })
 
   let run: Query
   try {
@@ -236,6 +254,12 @@ function launch(
             abortController.abort()
           }
         }
+        // The seq of a steer is the one before the model call that takes it.
+        if (isModelCallStart(message)) {
+          for (const steer of pendingSteers.splice(0)) {
+            channel.push(mapper.steer(steer))
+          }
+        }
         for (const event of mapper.map(message)) {
           if (event.type === "result") lastResult = event
           channel.push(event)
@@ -246,9 +270,11 @@ function launch(
     } catch (error) {
       return error
     } finally {
+      ended = true
       settleInit(false)
       closeInput()
       clearTimeout(graceTimer)
+      settleEnded()
       channel.close()
     }
   }
@@ -273,25 +299,39 @@ function launch(
       // "next" lets the current tool calls end, and the message starts the
       // next model call (spec 5.8).
       prompt.push(userMessage(text, { priority: "next", uuid: id }))
+      pendingSteers.push({ id, text })
+      // T25: a steer that arrives after the CLI wrote its last result, and
+      // before the pump reads it, is accepted here and the CLI may start an
+      // extra turn for it. The outcome lists it in undeliveredSteers. A
+      // cancel_async_message control request would take it back.
       return { id }
     },
-    async interrupt() {
-      if (!inputOpen) return
-      interrupted = true
-      settleInit(false)
-      // The SDK interrupt ends the turn in the CLI, and the eager store
-      // flush keeps the transcript so far. The abort is the fallback for a
-      // child that does not answer.
-      try {
-        await run.interrupt()
-      } catch {
-        abortController.abort()
-      }
-      closeInput()
-      graceTimer = setTimeout(
-        () => abortController.abort(),
-        deps.interruptGraceMs ?? defaultInterruptGraceMs
-      )
+    interrupt() {
+      if (interrupting) return interrupting
+      if (!inputOpen) return Promise.resolve()
+      interrupting = stop()
+      return interrupting
     },
+  }
+
+  // The timer starts before the request, so a child that never answers the
+  // interrupt still dies: the abort ends the input, and the SDK sends
+  // SIGTERM 2 s later.
+  async function stop(): Promise<void> {
+    interrupted = true
+    settleInit(false)
+    const graceOver = new Promise<void>((resolve) => {
+      if (ended) return resolve()
+      graceTimer = setTimeout(() => {
+        abortController.abort()
+        resolve()
+      }, deps.interruptGraceMs ?? defaultInterruptGraceMs)
+    })
+    // The SDK interrupt ends the turn in the CLI, and the eager store
+    // flush keeps the transcript so far. The abort is the fallback for a
+    // child that does not answer.
+    const answered = run.interrupt().catch(() => abortController.abort())
+    await Promise.race([answered, graceOver, endedSignal])
+    closeInput()
   }
 }

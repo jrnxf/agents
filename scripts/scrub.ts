@@ -31,6 +31,11 @@ function prefixedPattern(prefix: string): RegExp {
   )
 }
 
+/** The folder name that the CLI makes from a path. */
+export function encodePath(path: string): string {
+  return path.replace(/[^A-Za-z0-9]/g, "-")
+}
+
 export function inventedUuid(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
 }
@@ -116,10 +121,23 @@ function redactFields(value: unknown): unknown {
  */
 export function createScrubber(options: {
   paths: readonly PathRule[]
+  /** The facts of this machine. The default reads them. */
+  local?: LocalFacts
 }): (value: unknown) => unknown {
   const uuids = new Map<string, string>()
   const ids = new Map<string, Map<string, string>>()
-  const rules = [...options.paths].sort((a, b) => b.real.length - a.real.length)
+  // The CLI names the folder of a session after the whole path, with "-" for
+  // every character that is not a letter or a digit. A name with a "-" in
+  // it cannot be found by a pattern, so the encoded forms come from the
+  // facts of the machine.
+  const local = options.local ?? localFacts()
+  const rules = [
+    ...options.paths,
+    { real: encodePath(local.home), invented: "-home-user" },
+    { real: encodePath(local.temp), invented: "-home-user-tmp" },
+  ]
+    .filter((rule) => rule.real.length > 1)
+    .sort((a, b) => b.real.length - a.real.length)
 
   const mapUuid = (real: string): string => {
     if (inventedUuidPattern.test(real)) return real
@@ -206,6 +224,14 @@ export function findLeaks(
   for (const literal of [local.home, local.temp]) {
     if (literal.length > 1 && text.includes(literal)) {
       leaks.push(`path: holds a local folder of this machine`)
+    }
+  }
+  for (const literal of [local.home, local.temp]) {
+    const encoded = encodePath(literal)
+    if (encoded.length > 1 && text.includes(encoded)) {
+      leaks.push(
+        "path: holds the encoded form of a local folder of this machine"
+      )
     }
   }
   // The user name counts only as a path part, so that a common word in a

@@ -4,9 +4,7 @@
 // missing tool means that the child does not run the agent we defined.
 
 import { toSdkName, type Agent } from "../define"
-
-// The SDK tool that carries the structured result of a run.
-const structuredOutputTool = "StructuredOutput"
+import { structuredOutputTool } from "./policy"
 
 export type InitCheck =
   | { ok: true }

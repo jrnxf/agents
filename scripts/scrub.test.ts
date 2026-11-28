@@ -89,6 +89,26 @@ describe("createScrubber", () => {
     })
   })
 
+  test("replaces the whole encoded form of a home with a dash in its name and of the temp dir", () => {
+    const local = {
+      home: ["", "Users", "some-one"].join("/"),
+      temp: ["", "private", "var", "folders", "ab", "xy-z", "T"].join("/"),
+      username: "some-one",
+    }
+    const scrub = createScrubber({ paths: [], local })
+    const out = scrub({
+      home: "-Users-some-one--claude-projects-x",
+      project: "-Users-some-one-code-my-app",
+      temp: "-private-var-folders-ab-xy-z-T-record-sdk-AbC123",
+    })
+    expect(out).toEqual({
+      home: "-home-user--claude-projects-x",
+      project: "-home-user-code-my-app",
+      temp: "-home-user-tmp-record-sdk-AbC123",
+    })
+    expect(findLeaks(JSON.stringify(out), local)).toEqual([])
+  })
+
   test("replaces email addresses and account fields", () => {
     const scrub = createScrubber({ paths: [] })
     const out = scrub({
@@ -184,6 +204,24 @@ describe("findLeaks", () => {
     expect(leaks.join("\n")).toContain("email")
     expect(leaks.join("\n")).toContain("uuid")
     expect(leaks.join("\n")).toContain("tool id")
+  })
+
+  test("reports the encoded form of a home and of the temp dir", () => {
+    const linux = {
+      home: "/home/jr-nxf",
+      temp: "/var/tmp-area/x-y",
+      username: "someone",
+    }
+    expect(
+      findLeaks(JSON.stringify({ k: "-home-jr-nxf-code" }), linux)
+    ).toEqual([
+      "path: holds the encoded form of a local folder of this machine",
+    ])
+    expect(
+      findLeaks(JSON.stringify({ k: "-var-tmp-area-x-y-run" }), linux)
+    ).toEqual([
+      "path: holds the encoded form of a local folder of this machine",
+    ])
   })
 
   test("accepts invented values", () => {

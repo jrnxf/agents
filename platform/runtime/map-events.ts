@@ -17,7 +17,6 @@ import type {
 
 import type {
   Json,
-  JsonObject,
   PlatformEvent,
   RateLimitSampleEvent,
   StepKind,
@@ -26,6 +25,7 @@ import type {
   StoredEventBody,
   TokenCounts,
 } from "./events"
+import { toJsonObject } from "./policy"
 
 export type MapperState = {
   nextSeq: number
@@ -376,6 +376,8 @@ export function createEventMapper(options: {
         toolUseId: deferred.id,
         input: toJsonObject(deferred.input),
       })
+      // A block that the defer cuts off has no stop of its own.
+      if (block && block.kind !== "tool") endStep(block, "stopped")
       for (const [id, other] of tools) {
         if (id !== deferred.id) endStep(other, "dropped")
       }
@@ -562,13 +564,6 @@ function resultText(content: ToolResultContent): string {
 function toJson(value: unknown): Json {
   if (value === undefined) return null
   return JSON.parse(JSON.stringify(value)) as Json
-}
-
-function toJsonObject(value: unknown): JsonObject {
-  const json = toJson(value)
-  return json !== null && typeof json === "object" && !Array.isArray(json)
-    ? json
-    : {}
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

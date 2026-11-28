@@ -64,11 +64,21 @@ export type RunFailure =
   /** The child failed or ended with no result. */
   | { kind: "process"; message: string }
 
+/** A steer that got an id and never entered the context of the model. */
+export type UndeliveredSteer = { id: string; text: string }
+
 type OutcomeBase = {
   /** The session of the stream, null when the child never reported one. */
   sessionId: string | null
   /** Saved with the run, for the resume after a defer. */
   mapperState: MapperState
+  /**
+   * The steers that steer() accepted and that no model call followed, for
+   * example because the last result came first. They are in no steer event,
+   * so the caller must show or resend them. Empty for a run with no such
+   * steer.
+   */
+  undeliveredSteers: UndeliveredSteer[]
 }
 
 export type RunOutcome = OutcomeBase &
@@ -98,7 +108,9 @@ export type RunHandle = {
   outcome: Promise<RunOutcome>
   /**
    * Gives the run a new user message for its next turn. Throws
-   * RunNotLiveError when the run takes no more input.
+   * RunNotLiveError when the run takes no more input. The steer event comes
+   * at the next model call. A steer that no model call follows is in the
+   * undeliveredSteers of the outcome.
    */
   steer(text: string): { id: string }
   /** Stops the run. The outcome is interrupted. */
@@ -109,6 +121,7 @@ export type RunHandle = {
 export type StreamEnd = {
   sessionId: string | null
   mapperState: MapperState
+  undeliveredSteers: UndeliveredSteer[]
   /** The first failure of the run, which is its reason. */
   failure: RunFailure | null
   interrupted: boolean
@@ -124,7 +137,11 @@ export type StreamEnd = {
  * a real one does.
  */
 export function streamOutcome(end: StreamEnd): RunOutcome {
-  const base = { sessionId: end.sessionId, mapperState: end.mapperState }
+  const base = {
+    sessionId: end.sessionId,
+    mapperState: end.mapperState,
+    undeliveredSteers: end.undeliveredSteers,
+  }
   const { failure, lastResult } = end
   if (failure !== null) {
     return { ...base, status: "failed", failure, result: lastResult }

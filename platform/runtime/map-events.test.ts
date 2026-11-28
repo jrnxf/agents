@@ -497,6 +497,22 @@ describe("three ask calls in one turn", () => {
   })
 })
 
+describe("defer with an open text block", () => {
+  test("the text step ends as stopped, as it does at a result with no defer", () => {
+    // The text of a model call that the defer cuts off: its block has no stop.
+    const open = load("text").slice(0, 5)
+    const deferred = load("defer-allow.start").at(-1)
+    if (!deferred) throw new Error("no deferred result")
+    const mapper = createEventMapper({ now: () => 1_000 })
+    const events = [...open, deferred].flatMap((m) => mapper.map(m))
+    expect(ends(events)).toEqual([
+      expect.objectContaining({ kind: "text", status: "stopped" }),
+    ])
+    const types = events.map((e) => e.type)
+    expect(types.indexOf("step.end")).toBeLessThan(types.indexOf("result"))
+  })
+})
+
 describe("error result", () => {
   const { events } = play("error-max-turns")
 

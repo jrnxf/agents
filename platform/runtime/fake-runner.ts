@@ -15,10 +15,11 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { fromSdkName, type Agent, type ToolName } from "../define"
-import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
+import type { Agent } from "../define"
+import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
 import { createEventMapper, type EventMapper } from "./map-events"
+import { agentToolName, policyDecision, toJsonObject } from "./policy"
 import {
   createEventChannel,
   RunNotLiveError,
@@ -30,7 +31,6 @@ import {
   type StartRunInput,
   type ToolCall,
   type ToolDecider,
-  type ToolDecision,
 } from "./runner"
 
 // The message type of the mapper, so that this file needs no SDK import.
@@ -96,30 +96,6 @@ async function load(dir: string, name: string): Promise<SdkMessage[]> {
     .map((line) => JSON.parse(line) as SdkMessage)
 }
 
-// The same rule as the default decider of the SDK runner (options.ts),
-// which this file cannot import: options.ts loads the SDK.
-function policyDecision(agent: Agent, toolName: ToolName): ToolDecision {
-  return agent.policy[toolName] === "auto"
-    ? { decision: "allow" }
-    : { decision: "defer" }
-}
-
-function agentToolName(agent: Agent, sdkName: string): ToolName | null {
-  try {
-    const name = fromSdkName(sdkName)
-    return Object.hasOwn(agent.policy, name) ? name : null
-  } catch {
-    return null
-  }
-}
-
-function toJsonObject(value: unknown): JsonObject {
-  const json: unknown = JSON.parse(JSON.stringify(value ?? {}))
-  return json !== null && typeof json === "object" && !Array.isArray(json)
-    ? (json as JsonObject)
-    : {}
-}
-
 // The result that ends an interrupted turn, in the shape that the SDK
 // runner test uses (terminal_reason aborted_streaming). The cut query costs
 // nothing here, so the total stays at the saved baseline.
@@ -166,8 +142,11 @@ function play(
   let failure: RunFailure | null = null
   let lastResult: ResultEvent | null = null
   const deferred: ToolCall[] = []
+  // The steers that wait for a model call. Those left at the end of the
+  // stream are in the outcome, as in the SDK runner.
   const steers: { id: string; text: string }[] = []
   let wake: () => void = () => {}
+  let interrupting: Promise<void> | null = null
 
   const push = (events: PlatformEvent[]) => {
     for (const event of events) {
@@ -237,7 +216,7 @@ function play(
         if (interrupted) break
         // A steer enters the context at the next model call, as priority
         // "next" does in the SDK runner.
-        if (isModelCallStart(message) || index === lastResultAt) flushSteers()
+        if (isModelCallStart(message)) flushSteers()
         // The input of the SDK runner closes at the last result.
         if (index === lastResultAt) live = false
         push(mapper.map(message))
@@ -280,6 +259,7 @@ function play(
       interrupted,
       lastResult,
       deferred,
+      undeliveredSteers: [...steers],
       thrown,
     })
   )
@@ -293,12 +273,14 @@ function play(
       steers.push({ id, text })
       return { id }
     },
-    async interrupt() {
-      if (!live) return
+    interrupt() {
+      if (interrupting) return interrupting
+      if (!live) return Promise.resolve()
       live = false
       interrupted = true
       wake()
-      await done
+      interrupting = done.then(() => {})
+      return interrupting
     },
   }
 }

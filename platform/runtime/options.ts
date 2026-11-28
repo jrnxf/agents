@@ -9,19 +9,12 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
-import {
-  fromSdkName,
-  type Agent,
-  type PromptContext,
-  type ToolName,
-} from "../define"
+import type { Agent, PromptContext } from "../define"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
-import type { ToolCall, ToolDecider, ToolDecision } from "./runner"
+import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
+import type { ToolCall, ToolDecider } from "./runner"
 import { wrapTools, type ToolFailure } from "./wrap-tools"
-
-// The SDK tool that carries the structured result of a run.
-const structuredOutputTool = "StructuredOutput"
 
 export type RunDirs = {
   /** The config dir of the service, shared by all agents. */
@@ -76,14 +69,6 @@ function decision(
   }
 }
 
-// The default decider: the policy of the agent on the first pass (spec
-// 5.7). An `ask` call defers, and the service stores its approval.
-export function policyDecision(agent: Agent, toolName: ToolName): ToolDecision {
-  return agent.policy[toolName] === "auto"
-    ? { decision: "allow" }
-    : { decision: "defer" }
-}
-
 export type PolicyControl = {
   /**
    * Holds a call until the runner has checked the tools of the child. A
@@ -97,15 +82,6 @@ export type PolicyControl = {
 // The tool input comes from the child, so it passes a schema before a
 // decider sees it.
 const toolInput = z.record(z.string(), z.json())
-
-function agentToolName(agent: Agent, sdkName: string): ToolName | null {
-  try {
-    const name = fromSdkName(sdkName)
-    return Object.hasOwn(agent.policy, name) ? name : null
-  } catch {
-    return null
-  }
-}
 
 // A tool that the agent does not define never runs.
 export function policyHooks(
@@ -130,10 +106,18 @@ export function policyHooks(
       )
     }
     const parsed = toolInput.safeParse(input.tool_input ?? {})
+    // A call with an input that the schema rejects cannot be judged, so it
+    // fails closed: the decider never sees an empty stand-in.
+    if (!parsed.success) {
+      return decision(
+        "deny",
+        `The input of ${input.tool_name} is not a JSON object.`
+      )
+    }
     const verdict = await decide({
       toolName,
       toolUseId: input.tool_use_id,
-      input: parsed.success ? (parsed.data as JsonObject) : {},
+      input: parsed.data as JsonObject,
     })
     return verdict.decision === "deny"
       ? decision("deny", verdict.reason)
@@ -146,7 +130,7 @@ export function policyHooks(
 // No line limits the calls of a turn (spec 5.7).
 export function systemPrompt(agent: Agent): string {
   return [
-    `You are the agent "${agent.id}": ${agent.description}.`,
+    `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
     "You run unattended. No person reads your replies while you work.",
     "Use only the tools you have. Some tools ask the owner first, so a call can wait for an answer.",
   ].join("\n")

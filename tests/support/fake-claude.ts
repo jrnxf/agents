@@ -35,6 +35,11 @@ export type FakeStep =
    * the result of an interrupt.
    */
   | { type: "wait_interrupt"; result: unknown }
+  /**
+   * From here on, read interrupt requests and never answer them, as a child
+   * that hangs in a turn.
+   */
+  | { type: "ignore_interrupts" }
   /** Never end, and ignore the end of stdin, as a child that hangs. */
   | { type: "hang" }
   /** Wait a number of milliseconds. */
@@ -77,6 +82,7 @@ let ended = false
 let endWaiter: (() => void) | null = null
 let finished = false
 let hanging = false
+let answerInterrupts = true
 const pending = new Map<string, (response: Json) => void>()
 let hookIds: string[] = []
 let nextRequest = 1
@@ -127,7 +133,7 @@ function onLine(line: string): void {
   }
   if (request.subtype === "interrupt") {
     interrupted = true
-    respond(requestId, { still_queued: [] })
+    if (answerInterrupts) respond(requestId, { still_queued: [] })
     interruptWaiter?.()
     return
   }
@@ -249,6 +255,9 @@ async function play(): Promise<void> {
           await new Promise<void>((resolve) => (interruptWaiter = resolve))
         }
         print(step.result)
+        break
+      case "ignore_interrupts":
+        answerInterrupts = false
         break
       case "hang":
         hanging = true
