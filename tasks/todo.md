@@ -57,7 +57,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - `node-pg-migrate` runs on Bun. If it does not, the task uses the fallback runner of P2 and records why.
   Verify: `bun test platform/db`.
 
-- [ ] **T04: `defineTool` and tool names**
+- [x] **T04: `defineTool` and tool names**
   Spec: 5.6, 6. Model: `claude-sonnet-5-5`. Depends: T01.
   Files: `platform/define/tool.ts`, `platform/define/names.ts`, `platform/define/tool.test.ts`.
   Acceptance:
