@@ -3,13 +3,18 @@
 // moves the run through the lifecycle. It knows only the Runner interface, so
 // the service can pass the SDK runner or the fake one.
 //
-// What it leaves to later tasks: the resume of a `waiting` run (T26), cancel
-// and steer (T24, T25), and the recovery of `running` runs after a crash
+// Cancel (T24) is here too: interrupt() stops a live run, dequeue() takes a
+// queued one out, and settleCancelled() writes the end. platform/controls/
+// cancel.ts decides which of them a cancel needs.
+//
+// What it leaves to later tasks: the resume of a `waiting` run (T26), steer
+// (T25), and the recovery of `running` runs after a crash
 // (T30). SSE (T15) builds on subscribe() and subscribeAll().
 
 import { fromSdkName, type Agent } from "../define"
 import {
   addStepMetrics,
+  appendCancelMarker,
   createRun,
   listRunsInState,
   moveRun,
@@ -89,6 +94,22 @@ export type Executor = {
   subscribe(runId: string, listener: (event: PlatformEvent) => void): () => void
   /** Hears the events and the state changes of all runs. Returns the stop. */
   subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
+  /**
+   * Stops the process of a run that this executor runs, and resolves when
+   * the run has ended. False when it has no such run, as a `waiting` run or
+   * a run that an earlier process left in `running`.
+   */
+  interrupt(runId: string): Promise<boolean>
+  /** Takes a run out of the queue. False when it is not in the queue. */
+  dequeue(runId: string): boolean
+  /**
+   * Ends a run as cancelled with the end marker, and tells the listeners.
+   * Throws InvalidRunMoveError when the run has ended already.
+   */
+  settleCancelled(
+    runId: string,
+    from: "queued" | "running" | "waiting"
+  ): Promise<RunRecord>
   /** The runs that hold a slot and the runs that wait for one. */
   slots(): { live: number; queued: number }
   /** Resolves when no run holds a slot and no run waits. */
@@ -139,6 +160,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   const runListeners = new Map<string, Set<(event: PlatformEvent) => void>>()
   const allListeners = new Set<(notice: ExecutorNotice) => void>()
   const idleWaiters: (() => void)[] = []
+  const handles = new Map<string, RunHandle>()
+  // A cancel that came before the runner had a handle, as for a run that the
+  // pump just took out of the queue.
+  const stopRequested = new Set<string>()
   let closed = false
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
@@ -192,6 +217,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         .then((work) => (work === null ? undefined : execute(work)))
         .finally(() => {
           active.delete(id)
+          stopRequested.delete(id)
           pump()
           settleIdle()
         })
@@ -358,9 +384,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         notifyState(await moveRun(db, run.id, "waiting"))
         return
       case "interrupted":
-        notifyState(await moveRun(db, run.id, "cancelled"))
+        await settleCancelled(run.id, "running")
         return
     }
+  }
+
+  async function settleCancelled(
+    runId: string,
+    from: "queued" | "running" | "waiting"
+  ): Promise<RunRecord> {
+    // The move first: it throws for a run that has ended, and then no marker
+    // is written. The marker comes before the state notice, so a stream
+    // sends it before its end.
+    const cancelled = await moveRun(db, runId, "cancelled")
+    const marker = await appendCancelMarker(db, runId, from)
+    notifyEvent(cancelled, marker)
+    notifyState(cancelled)
+    return cancelled
   }
 
   type Claimed = { run: RunRecord; entry: Agent }
@@ -417,6 +457,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         return
       }
+      handles.set(runId, handle)
+      if (stopRequested.has(runId))
+        await handle.interrupt().catch(() => undefined)
       const streamError = await consume(run, handle, stream)
       let outcome: RunOutcome
       try {
@@ -440,6 +483,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           `The run ${runId} could not be marked failed: ${describeError(secondError)}`
         )
       }
+    } finally {
+      handles.delete(runId)
     }
   }
 
@@ -523,6 +568,28 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         allListeners.delete(listener)
       }
     },
+
+    async interrupt(runId) {
+      const done = active.get(runId)
+      if (done === undefined) return false
+      stopRequested.add(runId)
+      await handles
+        .get(runId)
+        ?.interrupt()
+        .catch(() => undefined)
+      await done
+      return true
+    },
+
+    dequeue(runId) {
+      const index = queue.indexOf(runId)
+      if (index === -1) return false
+      queue.splice(index, 1)
+      settleIdle()
+      return true
+    },
+
+    settleCancelled,
 
     slots: () => ({ live: active.size, queued: queue.length }),
 

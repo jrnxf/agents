@@ -22,6 +22,7 @@ import {
   runStateOf,
   toolArgument,
 } from "@/api/transcript"
+import { useCancelRun } from "@/api/queries"
 import { runStatusOf } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import {
@@ -151,6 +152,7 @@ function RunHeader({
 }) {
   const totals = liveTotals(run, view)
   const context = contextTokens(view.steps)
+  const cancel = useCancelRun(run.id)
   const cost = formatAmount(totals.costUsd)
   const costKnown =
     totals.costUsd > 0 || !(state === "running" || state === "queued")
@@ -174,12 +176,12 @@ function RunHeader({
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {context !== null && <ContextChip tokens={context} />}
             {(state === "running" || state === "waiting") && (
-              // T24: wire
               <Button
                 variant="ghost"
                 size="xs"
                 className="text-muted-foreground"
-                disabled
+                disabled={cancel.isPending}
+                onClick={() => cancel.mutate()}
               >
                 <SquareIcon className="fill-current" />
                 Cancel run
@@ -218,8 +220,15 @@ function RunHeader({
    The submit button is Stop while the run is live and the field is empty.
 ------------------------------------------------------------------ */
 
-function Composer({ state }: { state: "running" | "waiting" }) {
+function Composer({
+  runId,
+  state,
+}: {
+  runId: string
+  state: "running" | "waiting"
+}) {
   const waiting = state === "waiting"
+  const cancel = useCancelRun(runId)
   return (
     <form onSubmit={(event) => event.preventDefault()}>
       <InputGroup className="rounded-xl bg-card shadow-xs">
@@ -244,13 +253,14 @@ function Composer({ state }: { state: "running" | "waiting" }) {
             <Kbd>Shift</Kbd>
             <Kbd>Enter</Kbd> new line
           </span>
-          {/* T24: wire (the stop of a live run). T25: wire (send) */}
+          {/* T25: wire (send) */}
           <InputGroupButton
-            type="submit"
+            type={waiting ? "submit" : "button"}
             size="icon-sm"
             variant={waiting ? "default" : "outline"}
             className="ml-auto size-7 rounded-full"
-            disabled
+            disabled={waiting || cancel.isPending}
+            onClick={waiting ? undefined : () => cancel.mutate()}
             aria-label={waiting ? "Send" : "Cancel the run"}
             title={waiting ? "Send" : "Cancel the run"}
           >
@@ -483,7 +493,7 @@ function RunViewInner({
                 }
               />
             )}
-            {live && <Composer state={state} />}
+            {live && <Composer runId={run.id} state={state} />}
           </div>
         </div>
       )}

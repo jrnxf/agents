@@ -180,6 +180,19 @@ export type SteerEvent = {
   text: string
 }
 
+/**
+ * The end marker of a cancelled run (spec 5.8). The service writes it, not
+ * the runner: a queued run and a waiting run have no stream. It comes after
+ * the last event of the stream, so the transcript ends with it.
+ */
+export type RunCancelEvent = {
+  type: "run.cancel"
+  /** The state the run was in when the owner cancelled it. */
+  from: "queued" | "running" | "waiting"
+  /** The last step the run had, or null when it had none. */
+  step: number | null
+}
+
 export type StoredEventBody =
   | RunStartEvent
   | StepStartEvent
@@ -193,6 +206,7 @@ export type StoredEventBody =
   | ResultEvent
   | MirrorErrorEvent
   | SteerEvent
+  | RunCancelEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }

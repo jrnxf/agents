@@ -17,6 +17,7 @@ import {
 } from "../runs/lifecycle"
 import type {
   Json,
+  RunCancelEvent,
   StepKind,
   StepStatus,
   StoredEvent,
@@ -521,6 +522,44 @@ export async function appendEvents(
     ]
   )
   return rows.length
+}
+
+/**
+ * Appends the end marker of a cancelled run after its last event, with the
+ * next seq and the last step of the run. The caller makes sure that no stream
+ * of the run writes any more.
+ */
+export async function appendCancelMarker(
+  db: Db,
+  runId: string,
+  from: RunCancelEvent["from"]
+): Promise<StoredEvent> {
+  return inTransaction(db, async (client) => {
+    // The run row lock orders this write against any other writer of the run.
+    const locked = await client.query(
+      "SELECT 1 FROM runs WHERE id = $1 FOR UPDATE",
+      [runId]
+    )
+    if (locked.rows.length === 0) throw new RunNotFoundError(runId)
+    const last = await client.query<{ seq: number; step: number | null }>(
+      `SELECT
+         (SELECT COALESCE(MAX(seq), 0) FROM run_events WHERE run_id = $1) AS seq,
+         (SELECT MAX(step) FROM run_steps WHERE run_id = $1) AS step`,
+      [runId]
+    )
+    const seq = (last.rows[0]?.seq ?? 0) + 1
+    const event: StoredEvent = {
+      type: "run.cancel",
+      from,
+      step: last.rows[0]?.step ?? null,
+      seq,
+    }
+    await client.query(
+      "INSERT INTO run_events (run_id, seq, type, event) VALUES ($1, $2, $3, $4::json)",
+      [runId, seq, event.type, JSON.stringify(event)]
+    )
+    return event
+  })
 }
 
 /** The events with a seq above `afterSeq`, in order. The replay of SSE (T15). */

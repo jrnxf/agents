@@ -254,7 +254,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 ## controls
 
-- [ ] **T24: Cancel**
+- [x] **T24: Cancel**
   Spec: 5.8. Criterion: 12. Model: `claude-sonnet-5-5`. Depends: T14.
   Files: `platform/controls/cancel.ts`, `platform/http/routes/controls.ts`, `tests/fixtures/agents/slow-tool.ts`, `platform/controls/cancel.test.ts`.
   Acceptance:

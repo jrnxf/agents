@@ -232,7 +232,12 @@ function runDuration(run: ApiRun): string | null {
 
 // The line after the last step of a run that ended. A failed run has none:
 // its failed step, or the failure item, says what happened.
-function endMarker(run: ApiRun, costUsd: number, now: number): string | null {
+function endMarker(
+  run: ApiRun,
+  costUsd: number,
+  cancelledAtStep: number | null,
+  now: number
+): string | null {
   if (run.endedAt === null) return null
   if (run.state === "succeeded") {
     return ["Run finished", runDuration(run), formatAmount(costUsd)]
@@ -240,7 +245,8 @@ function endMarker(run: ApiRun, costUsd: number, now: number): string | null {
       .join(" · ")
   }
   if (run.state === "cancelled") {
-    return `You cancelled the run · ${timeLabel(run.endedAt, now)}`
+    const at = cancelledAtStep === null ? "" : ` at step ${cancelledAtStep}`
+    return `You cancelled the run${at} · ${timeLabel(run.endedAt, now)}`
   }
   return null
 }
@@ -300,7 +306,12 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
     items.push({ type: "failure", id: "failure", message: run.failureMessage })
   }
-  const end = endMarker(run, liveTotals(run, view).costUsd, now)
+  const end = endMarker(
+    run,
+    liveTotals(run, view).costUsd,
+    view.cancelledAtStep,
+    now
+  )
   if (end !== null) items.push({ type: "marker", id: "end", text: end })
   return items
 }

@@ -94,6 +94,8 @@ export type RunView = {
   totalCostUsd: number
   /** The messages that the owner steered in, in order. */
   steers: RunSteer[]
+  /** The step the owner cancelled the run at. Null for none, or no step yet. */
+  cancelledAtStep: number | null
   /** True after the `end` frame. The stream is closed and stays closed. */
   ended: boolean
 }
@@ -108,6 +110,7 @@ export function initialRunView(): RunView {
     result: null,
     totalCostUsd: 0,
     steers: [],
+    cancelledAtStep: null,
     ended: false,
   }
 }
@@ -355,6 +358,8 @@ function applyStored(
         steers: [...view.steers, { id: event.id, text: event.text, afterStep }],
       }
     }
+    case "run.cancel":
+      return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "rate_limit.sample":
     case "mirror_error":
       // Not part of the transcript. Only the seq moves.
@@ -459,6 +464,7 @@ const runEventNames = [
   "result",
   "mirror_error",
   "steer",
+  "run.cancel",
   "text.delta",
   "thinking.delta",
   "end",

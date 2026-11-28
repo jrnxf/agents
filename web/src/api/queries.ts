@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query"
 import type {
   AgentListResponse,
+  CancelRunResponse,
   AgentResponse,
   RunDetailResponse,
   RunListResponse,
@@ -113,6 +114,28 @@ export function useStartRun() {
       api.post<RunResponse>("/api/runs", request),
     onSuccess: ({ run }) => {
       void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
+    },
+  })
+}
+
+/** Cancels a run. The run row, and the feeds that show it, load again. */
+export function useCancelRun(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      api.post<CancelRunResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/cancel`
+      ),
+    onSettled: (data) => {
+      void client.invalidateQueries({ queryKey: keys.run(runId) })
+      if (data !== undefined) {
+        void client.invalidateQueries({
+          queryKey: keys.agentRuns(data.run.agentId),
+        })
+      } else {
+        // A failed cancel (409: the run ended first) still changes the lists.
+        void client.invalidateQueries({ queryKey: keys.allAgentRuns })
+      }
     },
   })
 }

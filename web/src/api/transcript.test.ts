@@ -372,6 +372,25 @@ describe("buildTranscript", () => {
     })
   })
 
+  test("a cancelled run says the step it was cancelled at", () => {
+    const items = build(
+      apiRun({
+        state: "cancelled",
+        endedAt: new Date(2026, 10, 27, 14, 17, 0).toISOString(),
+      }),
+      view({
+        steps: steps(2),
+        state: "cancelled",
+        cancelledAtStep: 2,
+        ended: true,
+      })
+    )
+    expect(items.at(-1)).toMatchObject({
+      type: "marker",
+      text: "You cancelled the run at step 2 · Fri 14:17",
+    })
+  })
+
   test("a failed run marks its failed step", () => {
     const items = build(
       apiRun({

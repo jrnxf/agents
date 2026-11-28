@@ -133,6 +133,8 @@ export type ApiStep = {
 // POST /api/runs. `input` is the text of the input of the manual trigger.
 export type StartRunRequest = { agentId: string; input?: string }
 export type RunResponse = { run: ApiRun }
+// POST /api/runs/:id/cancel. The run is `cancelled` in the answer.
+export type CancelRunResponse = { run: ApiRun }
 export type RunDetailResponse = { run: ApiRun; steps: ApiStep[] }
 // Slots that the service did not run because it was down past the catch-up
 // window (spec 5.9). One entry for each stop that skipped slots of the agent.

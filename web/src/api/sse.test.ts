@@ -616,6 +616,18 @@ describe("reduceRunView deltas", () => {
   })
 })
 
+describe("reduceRunView cancel", () => {
+  test("the cancel marker sets the state and keeps the step it came at", () => {
+    const view = play([
+      stored(runStart),
+      stored({ seq: 2, type: "run.cancel", from: "running", step: 3 }),
+    ])
+    expect(view.state).toBe("cancelled")
+    expect(view.cancelledAtStep).toBe(3)
+    expect(view.lastSeq).toBe(2)
+  })
+})
+
 describe("reduceRunView end", () => {
   test("end sets the final state and closes the open block", () => {
     const view = play(

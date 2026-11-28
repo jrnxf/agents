@@ -10,6 +10,7 @@ import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
 import { checkRequest, guardPolicy } from "./guards"
 import { agentRoutes } from "./routes/agents"
+import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { runRoutes } from "./routes/runs"
@@ -61,6 +62,7 @@ export function defaultRoutes(
   return [
     ...agentRoutes(deps),
     ...runRoutes(deps),
+    ...controlRoutes(deps),
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
   ]
