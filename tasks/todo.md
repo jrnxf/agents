@@ -213,7 +213,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 ## triggers
 
-- [ ] **T20: Slot matching in a time zone**
+- [x] **T20: Slot matching in a time zone**
   Spec: 5.9. Plan: P5. Criterion: 2. Assumption: A4. Model: `claude-sonnet-5-5`. Depends: T05.
   Files: `platform/triggers/slots.ts`, `platform/triggers/slots.test.ts`.
   Acceptance:

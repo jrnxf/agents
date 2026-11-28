@@ -3,6 +3,7 @@ import { z } from "zod"
 import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
 import type { AnyTool } from "./tool"
+import { schedulePeriodMs } from "../triggers/slots"
 import type { Trigger } from "./triggers"
 
 export type Pool = "plan" | "api"
@@ -98,6 +99,23 @@ function assertBudget(definition: AgentDefinition): void {
   }
 }
 
+// Spec 5.9: a late run must not reach the next slot, or two runs of one agent
+// would compete for the same window. The period of an irregular schedule is
+// its shortest gap (see schedulePeriodMs).
+function assertCatchUp(id: string, triggers: readonly Trigger[]): void {
+  for (const [index, trigger] of triggers.entries()) {
+    if (trigger.kind !== "schedule") continue
+    const period = schedulePeriodMs(trigger.cron, trigger.timeZone)
+    if (trigger.catchUpMs >= period) {
+      fail(
+        id,
+        `triggers[${index}].catchUp`,
+        `"${trigger.catchUp}" must be shorter than the period of the schedule ("${trigger.cron}" in ${trigger.timeZone} has a shortest gap of ${Math.round(period / 60_000)} minutes)`
+      )
+    }
+  }
+}
+
 function resolvePolicy(
   definition: AgentDefinition
 ): Record<ToolName, PolicyRule> {
@@ -133,6 +151,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
   if (definition.triggers.length === 0) {
     fail(id, "triggers", "an agent needs at least one trigger")
   }
+  assertCatchUp(id, definition.triggers)
   assertBudget(definition)
   const maxTurns: unknown = definition.limits?.maxTurns
   if (!Number.isInteger(maxTurns) || (maxTurns as number) < 1) {

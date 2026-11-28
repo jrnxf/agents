@@ -224,6 +224,39 @@ describe("defineAgent hardening", () => {
   })
 })
 
+describe("schedule catch-up window", () => {
+  const daily = (catchUp: string, cron = "0 7 * * *") =>
+    schedule({ cron, timeZone: "America/New_York", catchUp })
+
+  test("a window shorter than the period is accepted", () => {
+    expect(() =>
+      defineAgent({ ...base, triggers: [daily("22h")] })
+    ).not.toThrow()
+  })
+
+  test("a window as long as the shortest gap fails and names agent and field", () => {
+    // The spring day is 23 hours long in this zone.
+    const message = failure(() =>
+      defineAgent({ ...base, triggers: [manual(), daily("23h")] })
+    )
+    expect(message).toContain("daily-digest")
+    expect(message).toContain("triggers[1].catchUp")
+    expect(message).toContain("shorter than the period")
+  })
+
+  test("an irregular schedule uses its shortest gap", () => {
+    const irregular = "0 9,10 * * 1-5"
+    expect(() =>
+      defineAgent({ ...base, triggers: [daily("30m", irregular)] })
+    ).not.toThrow()
+    expect(
+      failure(() =>
+        defineAgent({ ...base, triggers: [daily("1h", irregular)] })
+      )
+    ).toContain("triggers[0].catchUp")
+  })
+})
+
 describe("triggers", () => {
   test("schedule accepts exact zone names only", () => {
     const ok = { cron: "0 7 * * *", catchUp: "12h" }
