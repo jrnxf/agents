@@ -33,6 +33,7 @@ import {
   createRun,
   getRun,
   moveRun,
+  readEventsAfter,
   setRunUsage,
 } from "../db/runs"
 import { listRunSamples } from "../db/usage"
@@ -1303,6 +1304,209 @@ describe("the checks at the steps of a live stream", () => {
     api.close()
     plan.close()
     enforcer.close()
+  })
+})
+
+describe("review findings of the budget", () => {
+  const call = (toolUseId: string) => ({
+    toolName: "demo.read_note" as const,
+    toolUseId,
+    input: {},
+  })
+  const allow = () => ({ decision: "allow" as const })
+  const costEvent = (usd: number): StoredEvent => ({
+    type: "cost",
+    seq: 1,
+    queryCostUsd: usd,
+    totalCostUsd: usd,
+    steps: [],
+    estimate: true,
+  })
+
+  test("a second close of an old stream keeps the meters of a newer stream", async () => {
+    const db = await freshDb()
+    const first = enforcerOf(db)
+    const run1 = await liveRun(db, planAsk)
+    const run2 = await liveRun(db, planAsk)
+    const s1 = first.enforcer.openStream(run1, planAsk, allow)
+    s1.close()
+    const s2 = first.enforcer.openStream(run2, planAsk, allow)
+    // The executor closes a stream in finish() and again in its finally.
+    s1.close()
+    s2.observe(costEvent(6))
+    // 6 USD of a live stream is over the 5 USD budget.
+    expect(await s2.decide(call("a"))).toEqual({ decision: "defer" })
+    s2.close()
+    first.enforcer.close()
+  })
+
+  test("a second close of an old stream keeps the pool meters of a newer stream", async () => {
+    const db = await freshDb()
+    const { enforcer } = enforcerOf(db, { agentPlanUsdPerWeek: 5 })
+    const run1 = await liveRun(db, planAsk)
+    const run2 = await liveRun(db, planAsk)
+    const s1 = enforcer.openStream(run1, planAsk, allow)
+    s1.close()
+    const s2 = enforcer.openStream(run2, planAsk, allow)
+    s1.close()
+    s2.observe(costEvent(6))
+    // The streams of the pool spent 6 USD, over the cap of 5 USD.
+    const run3 = await liveRun(db, planText)
+    const check = await enforcer.checkStart(run3, planText)
+    expect(check.kind).toBe("hold")
+    s2.close()
+    enforcer.close()
+  })
+
+  test("a later sample of the window that is not rejected clears the rejection", () => {
+    const meter = createMeter("claude-haiku-4-5")
+    const sample = (
+      window: string,
+      status: string,
+      resetsAt: number
+    ): StoredEvent => ({
+      type: "rate_limit.sample",
+      seq: 1,
+      window,
+      utilization: 1,
+      resetsAt,
+      status,
+    })
+    meter.observe(sample("five_hour", "rejected", 100))
+    meter.observe(sample("seven_day", "allowed", 200))
+    // Another window does not clear it.
+    expect(meter.rejection()?.window).toBe("five_hour")
+    meter.observe(sample("five_hour", "allowed", 300))
+    expect(meter.rejection()).toBeNull()
+  })
+
+  test("a rejection that a later sample cleared is not a pause", async () => {
+    const db = await freshDb()
+    const run = await liveRun(db, planText)
+    const { enforcer } = enforcerOf(db)
+    const stream = enforcer.openStream(run, planText, allow)
+    const sample = (status: string, seq: number): StoredEvent => ({
+      type: "rate_limit.sample",
+      seq,
+      window: "five_hour",
+      utilization: 1,
+      resetsAt: Math.floor(Date.now() / 1000) + 60,
+      status,
+    })
+    stream.observe(sample("rejected", 1))
+    stream.observe(sample("allowed", 2))
+    const stop = stream.stop({
+      status: "failed",
+      sessionId: "s",
+      failure: { kind: "process", message: "exit 1" },
+    } as unknown as RunOutcome)
+    expect(stop).toBeNull()
+    stream.close()
+    enforcer.close()
+  })
+
+  test("arm waits by the injected clock", async () => {
+    const db = await freshDb()
+    const run = await liveRun(db, planText)
+    await openApprovals(db, run.id, [
+      {
+        kind: "budget",
+        toolName: "budget",
+        toolUseId: "budget:rejected",
+        input: { budget: "rejected" },
+        matchKey: "budget:rejected",
+        reason: null,
+        question: "q",
+        effect: "e",
+        fields: [],
+        body: null,
+        calls: 1,
+        resumeAt: new Date(Date.now() - 3_600_000 + 400),
+      },
+    ])
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No approval.")
+    // The injected clock runs one hour behind the real clock.
+    const { enforcer, answered } = enforcerOf(db, {
+      now: () => new Date(Date.now() - 3_600_000),
+    })
+    enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
+    await Bun.sleep(150)
+    expect(answered).toEqual([])
+    await waitFor(async () => answered.length === 1, "the pause ended")
+    enforcer.close()
+  })
+})
+
+describe("the executor and a failing budget read", () => {
+  test("a run whose start check throws is held and checked again", async () => {
+    const real = await freshDb()
+    let failures = 1
+    const bad = shaky(real, {
+      query: (text) => {
+        if (failures > 0 && text.includes("usage_samples")) {
+          failures -= 1
+          throw new Error("db blip")
+        }
+      },
+    })
+    const executor = createExecutor({
+      db: bad,
+      runner: fakeRunner(),
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      budget: {
+        planCeiling: 0.9,
+        apiCreditMonthlyUsd: 100,
+        retryMs: 50,
+      },
+    })
+    opened.executors.push(executor)
+    const run = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(real, run.id, "succeeded")
+  })
+})
+
+describe("the steers of a run that the plan paused", () => {
+  test("stay as notes, as the run resumes on the same session", async () => {
+    const db = await freshDb()
+    const dir = await rejectionFixtures(Math.floor(Date.now() / 1000) + 2)
+    const runner = createFakeRunner({
+      fixtureDir: dir,
+      recordings: { start: "rejected", resumes: ["text"] },
+      deltaDelayMs: 40,
+    })
+    const executor = makeExecutor(db, runner)
+    let steered: { id: string } | null = null
+    let runId = ""
+    executor.subscribeAll((notice) => {
+      if (
+        notice.type === "event" &&
+        notice.event.type === "text.delta" &&
+        steered === null
+      ) {
+        runId = notice.runId
+        steered = { id: "pending" }
+        void executor.steer(notice.runId, "Make it short.").then((result) => {
+          steered = result
+        })
+      }
+    })
+    const run = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "waiting")
+    expect(runId).toBe(run.id)
+    const stored = await readEventsAfter(db, run.id, 0)
+    const types = stored.map((event) => event.type)
+    expect(types).toContain("steer")
+    expect(types).not.toContain("steer.drop")
+    expect(types).toContain("note")
   })
 })
 

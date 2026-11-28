@@ -115,7 +115,8 @@ export function createMeter(model: string): Meter {
   // Only the first step of a model call has the prompt tokens (map-events.ts),
   // so the later steps of the call take the price class of that first step.
   let longPrompt = false
-  let rejected: Rejection | null = null
+  // The windows whose latest sample rejected the query, by window name.
+  const rejected = new Map<string, Rejection>()
   return {
     observe(event) {
       switch (event.type) {
@@ -134,19 +135,25 @@ export function createMeter(model: string): Meter {
         case "rate_limit.sample": {
           // Only the status of a window says that it rejected the query.
           // overageStatus is not read: every recording names it "rejected".
-          if (event.status !== "rejected") break
-          // The window that resets last holds the run the longest.
-          const later =
-            rejected === null ||
+          const key = event.window ?? ""
+          if (event.status !== "rejected") {
+            // A later sample of the same window that is open again ends its
+            // rejection. A failure after it has another cause.
+            rejected.delete(key)
+            break
+          }
+          // A rejected sample with no later reset time keeps the one before.
+          const before = rejected.get(key)
+          if (
+            before === undefined ||
             (event.resetsAt !== null &&
-              (rejected.resetsAt === null ||
-                event.resetsAt > rejected.resetsAt))
-          if (later) {
-            rejected = {
+              (before.resetsAt === null || event.resetsAt > before.resetsAt))
+          ) {
+            rejected.set(key, {
               window: event.window,
               utilization: event.utilization,
               resetsAt: event.resetsAt,
-            }
+            })
           }
           break
         }
@@ -156,7 +163,20 @@ export function createMeter(model: string): Meter {
     },
     usd: () => settled + pending,
     settledUsd: () => settled,
-    rejection: () => rejected,
+    rejection() {
+      // The window that resets last holds the run the longest.
+      let latest: Rejection | null = null
+      for (const entry of rejected.values()) {
+        if (
+          latest === null ||
+          (entry.resetsAt !== null &&
+            (latest.resetsAt === null || entry.resetsAt > latest.resetsAt))
+        ) {
+          latest = entry
+        }
+      }
+      return latest
+    },
   }
 }
 
@@ -538,12 +558,12 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
     const { id, resumeAt } = approval
     if (closed || resumeAt === null) return
     clearTimeout(timers.get(id))
-    const delay = Math.max(0, resumeAt.getTime() - Date.now())
+    const delay = Math.max(0, resumeAt.getTime() - now().getTime())
     const timer = setTimeout(
       () => {
         timers.delete(id)
         // A long pause takes more than one timer.
-        if (resumeAt.getTime() > Date.now()) {
+        if (resumeAt.getTime() > now().getTime()) {
           arm(approval)
           return
         }
@@ -612,6 +632,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         toolUseId: string
       } | null = null
       const deferredIds = new Set<string>()
+      let closedStream = false
       const hasAsked = () => asked !== null
       // The approved reasons load once for the stream. A failed load is not
       // kept, so the next call tries again.
@@ -700,10 +721,22 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         },
         settledUsd: () => meter.settledUsd(),
         close() {
+          // The executor closes a stream when its spend is in the run row,
+          // and again when the run ends. The second call must not touch
+          // the meters of a newer stream of the same agent.
+          if (closedStream) return
+          closedStream = true
           meters.delete(meter)
-          if (meters.size === 0) live.delete(agent.id)
+          if (meters.size === 0 && live.get(agent.id) === meters) {
+            live.delete(agent.id)
+          }
           poolMeters.delete(meter)
-          if (poolMeters.size === 0) livePool.delete(agent.pool)
+          if (
+            poolMeters.size === 0 &&
+            livePool.get(agent.pool) === poolMeters
+          ) {
+            livePool.delete(agent.pool)
+          }
         },
       }
     },

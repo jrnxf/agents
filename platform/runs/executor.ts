@@ -267,6 +267,8 @@ export type ExecutorDeps = {
     planCeiling: number
     agentPlanUsdPerWeek?: number
     apiCreditMonthlyUsd: number
+    /** The wait before a held run is checked again after a failed read of the budget. Default 5 seconds. */
+    retryMs?: number
   }
   now?: () => Date
   log?: (message: string) => void
@@ -636,12 +638,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       outcome.status === "interrupted" &&
       suspending &&
       !stopRequested.has(run.id)
+    // A pause for the plan limit resumes on the same session, so its steers
+    // stay as notes for that resume too.
+    const pauses = outcome.status === "failed" && budgetStop !== null
     if (outcome.undeliveredSteers.length > 0) {
       const ended = await appendServiceEvents(
         db,
         run.id,
         outcome.undeliveredSteers.map((steer) =>
-          outcome.status === "deferred" || staysRunning
+          outcome.status === "deferred" || staysRunning || pauses
             ? { type: "note" as const, id: steer.id, text: steer.text }
             : { type: "steer.drop" as const, id: steer.id }
         )
@@ -904,17 +909,31 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return null
       }
       if (!isResume && enforcer !== null) {
-        const queued = await getRun(db, runId)
-        const agent =
-          queued === null ? undefined : registry.getAgent(queued.agentId)
-        if (queued !== null && queued.state === "queued" && agent) {
-          const check = await enforcer.checkStart(queued, agent)
-          if (check.kind === "hold") {
-            parked.push(runId)
-            if (check.notice !== null) notifyBudget(queued, check.notice)
-            scheduleRecheck(check.recheckAt)
-            return null
+        try {
+          const queued = await getRun(db, runId)
+          const agent =
+            queued === null ? undefined : registry.getAgent(queued.agentId)
+          if (queued !== null && queued.state === "queued" && agent) {
+            const check = await enforcer.checkStart(queued, agent)
+            if (check.kind === "hold") {
+              parked.push(runId)
+              if (check.notice !== null) notifyBudget(queued, check.notice)
+              scheduleRecheck(check.recheckAt)
+              return null
+            }
           }
+        } catch (error) {
+          // A database error must not lose the run: it stays `queued`, with
+          // no stream, and nothing would pick it up before a restart. Hold
+          // it and check it again.
+          log(
+            `The budget of the run ${runId} could not be read: ${describeError(error)}`
+          )
+          parked.push(runId)
+          scheduleRecheck(
+            new Date(clock().getTime() + (deps.budget?.retryMs ?? 5000))
+          )
+          return null
         }
       }
       let run: RunRecord
