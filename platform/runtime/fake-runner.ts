@@ -37,6 +37,15 @@ import {
 type SdkMessage = Parameters<EventMapper["map"]>[0]
 type ResultMessage = Extract<SdkMessage, { type: "result" }>
 
+function isTextDelta(message: SdkMessage): boolean {
+  if (message.type !== "stream_event") return false
+  const { event } = message
+  return (
+    event.type === "content_block_delta" &&
+    (event.delta.type === "text_delta" || event.delta.type === "thinking_delta")
+  )
+}
+
 /** The recordings of one run, by name: a file `<name>.jsonl` in the dir. */
 export type FakeRecordings = {
   /** The first stream of the run. */
@@ -55,6 +64,12 @@ export type FakeRunnerDeps = {
   fixtureDir?: string
   /** Milliseconds between two messages. 0, the default, plays at once. */
   delayMs?: number
+  /**
+   * Milliseconds before a text or thinking delta. The default is `delayMs`.
+   * A tall value with a small `delayMs` makes the text stream for long
+   * while the run as a whole stays short.
+   */
+  deltaDelayMs?: number
   /** Milliseconds, for the step durations. The default is Date.now. */
   now?: () => number
 }
@@ -212,7 +227,10 @@ function play(
       const lastResultAt = template === null ? -1 : messages.indexOf(template)
 
       for (const [index, message] of messages.entries()) {
-        await pause(index === 0 ? 0 : (deps.delayMs ?? 0))
+        const delay = isTextDelta(message)
+          ? (deps.deltaDelayMs ?? deps.delayMs ?? 0)
+          : (deps.delayMs ?? 0)
+        await pause(index === 0 ? 0 : delay)
         if (interrupted) break
         // A steer enters the context at the next model call, as priority
         // "next" does in the SDK runner.

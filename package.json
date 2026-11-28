@@ -16,12 +16,13 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "bun test --pass-with-no-tests",
-    "test:e2e": "echo 'not set up yet'",
+    "test:e2e": "bunx --bun playwright test",
     "test:live": "bun test ./tests/live/smoke.live.ts",
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/bun": "1.4.5",
     "@types/pg": "8.23.1",

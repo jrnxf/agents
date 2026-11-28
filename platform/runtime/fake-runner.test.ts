@@ -455,6 +455,32 @@ describe("FakeRunner", () => {
     expect(performance.now() - cut).toBeLessThan(1_000)
   })
 
+  test("a delta delay spaces the text and thinking deltas only", async () => {
+    const deltas = load("text").filter(
+      (m) =>
+        m.type === "stream_event" &&
+        m.event.type === "content_block_delta" &&
+        (m.event.delta.type === "text_delta" ||
+          m.event.delta.type === "thinking_delta")
+    ).length
+    expect(deltas).toBeGreaterThan(3)
+    const deltaDelayMs = 20
+    const started = performance.now()
+    const { outcome } = await drain(
+      runner({ recordings: "text", delayMs: 0, deltaDelayMs }).start({
+        agent: plainAgent,
+        run: { id: "run-0015" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("finished")
+    const elapsed = performance.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(deltas * (deltaDelayMs - 1))
+    // The other messages have no delay, so the run is far from one delay for
+    // each line.
+    expect(elapsed).toBeLessThan(load("text").length * deltaDelayMs)
+  })
+
   test("the module loads no part of the Agent SDK", () => {
     const transpiler = new Bun.Transpiler({ loader: "ts" })
     const seen = new Set<string>()

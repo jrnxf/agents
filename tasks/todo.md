@@ -199,7 +199,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - The look matches the prototype in light and dark themes.
   Verify: `bun run build`, and screenshots of a live and a finished run beside the prototype.
 
-- [ ] **T19: Browser tests against the fake runner**
+- [x] **T19: Browser tests against the fake runner**
   Spec: 13. Criteria: 14, 15. Assumption: A8. Risk: U5. Model: `claude-sonnet-5-5`. Depends: T18. Needs the owner: the go to install Chromium.
   Files: `playwright.config.ts`, `e2e/support/service.ts`, `e2e/run-view.spec.ts`, `package.json`.
   Acceptance:
