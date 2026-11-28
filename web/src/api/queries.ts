@@ -25,6 +25,7 @@ import type {
   StartRunRequest,
   SteerRunRequest,
   SteerRunResponse,
+  UsageResponse,
 } from "@platform/http/api-types"
 
 import { ApiRequestError, api } from "./client"
@@ -58,6 +59,7 @@ export const keys = {
   // The prefixes of all stored run data, for a refresh after a gap.
   allAgentRuns: ["agents", "runs"] as const,
   allRuns: ["runs"] as const,
+  usage: ["usage"] as const,
 }
 
 // The query options are shared by the route loaders, which fetch before a
@@ -66,6 +68,11 @@ export const agentsQuery = queryOptions({
   queryKey: keys.agents,
   queryFn: ({ signal }) => api.get<AgentListResponse>("/api/agents", signal),
   select: (data) => data.agents,
+})
+
+export const usageQuery = queryOptions({
+  queryKey: keys.usage,
+  queryFn: ({ signal }) => api.get<UsageResponse>("/api/usage", signal),
 })
 
 export const agentQuery = (id: string) =>
@@ -126,6 +133,15 @@ export function useAgents() {
 /** The agent list for a screen under a route loader that fetched it. */
 export function useSuspenseAgents() {
   return useSuspenseQuery(agentsQuery)
+}
+
+/** The usage for the sidebar ring. It loads again each half minute. */
+export function useUsage() {
+  return useQuery({ ...usageQuery, refetchInterval: 30_000 })
+}
+
+export function useSuspenseUsage() {
+  return useSuspenseQuery(usageQuery)
 }
 
 export function useSuspenseAgent(id: string) {

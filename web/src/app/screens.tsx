@@ -77,7 +77,7 @@ export function SectionLabel({
   )
 }
 
-function Mono({
+export function Mono({
   children,
   className,
 }: {
@@ -96,7 +96,7 @@ function Mono({
   )
 }
 
-const rowFocus =
+export const rowFocus =
   "outline-none transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
 
 export function PageHeader({
@@ -796,147 +796,6 @@ export function AgentScreen({ agentId }: { agentId: string }) {
           </p>
         </TabsContent>
       </Tabs>
-    </div>
-  )
-}
-
-/* ------------------------------------------------------------------
-   Usage
------------------------------------------------------------------- */
-
-export function UsageScreen({ bare }: { bare?: boolean }) {
-  const navigate = useNavigate()
-  const { data: apiAgents } = useSuspenseAgents()
-  const agents = React.useMemo(() => apiAgents.map(toViewAgent), [apiAgents])
-  const live = agents.filter((a) => a.setup)
-  return (
-    <div data-screen="usage" className="flex h-full min-h-0 flex-col">
-      <PageHeader
-        title="Usage"
-        sub={bare ? undefined : "Plan limits and API credits"}
-      />
-      <div className="@container/usage min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
-        {/* T34: replace with the API. The two cards below show invented numbers. */}
-        <div className="grid gap-3 @2xl/usage:grid-cols-2">
-          <section
-            data-panel="plan-window"
-            className="rounded-xl border bg-card p-4"
-          >
-            <div className="flex items-baseline justify-between">
-              <h4 className="text-[0.8125rem] font-medium">Plan window</h4>
-              <span className="text-xs text-muted-foreground num">
-                resets at 17:40, in 3h 18m
-              </span>
-            </div>
-            <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-3xl font-medium tracking-tight num">
-                18%
-              </span>
-              <span className="text-[0.8125rem] text-muted-foreground">
-                in use by agents
-              </span>
-            </div>
-            <Meter value={18} cap={50} className="mt-3 h-2" />
-            <div className="mt-1.5 flex justify-between text-xs text-muted-foreground num">
-              <span>0%</span>
-              <span className="ml-[calc(50%-3.5rem)]">agent budget 50%</span>
-              <span>100%</span>
-            </div>
-            <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground">
-              Agents can use up to 50% of each 5-hour window. The other half
-              stays free for your interactive work.
-            </p>
-          </section>
-
-          <section
-            data-panel="api-credits"
-            className="rounded-xl border bg-card p-4"
-          >
-            <div className="flex items-baseline justify-between">
-              <h4 className="text-[0.8125rem] font-medium">
-                API credits, November
-              </h4>
-              <span className="text-xs text-muted-foreground num">
-                27 of 30 days
-              </span>
-            </div>
-            <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-3xl font-medium tracking-tight num">
-                $6.42
-              </span>
-              <span className="text-[0.8125rem] text-muted-foreground num">
-                of $100.00
-              </span>
-            </div>
-            <Meter value={6.42} className="mt-3 h-2" />
-            <div className="mt-1.5 flex justify-between text-xs text-muted-foreground num">
-              <span>$0</span>
-              <span>$100</span>
-            </div>
-            <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground num">
-              At the rate of this month, November ends at $7.13. That is $0.24
-              for each day.
-            </p>
-          </section>
-        </div>
-
-        <SectionLabel className="mt-7">Budget for each agent</SectionLabel>
-        <div className="mt-2 overflow-hidden rounded-xl border">
-          <div className="grid grid-cols-[minmax(0,0.9fr)_5.5rem_minmax(0,1.4fr)_minmax(0,1.3fr)] gap-x-4 border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground">
-            <span>Agent</span>
-            <span>Pays with</span>
-            <span>Used of budget</span>
-            <span className="hidden @2xl/usage:block">At the budget</span>
-          </div>
-          <div className="divide-y">
-            {agents.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() =>
-                  void navigate({
-                    to: "/agents/$agentId",
-                    params: { agentId: a.id },
-                  })
-                }
-                className={cn(
-                  "grid w-full grid-cols-[minmax(0,0.9fr)_5.5rem_minmax(0,1.4fr)_minmax(0,1.3fr)] items-center gap-x-4 px-3.5 py-2.5 text-left text-[0.8125rem] leading-5",
-                  rowFocus,
-                  !a.setup && "text-muted-foreground"
-                )}
-              >
-                <Mono className={a.setup ? undefined : "text-muted-foreground"}>
-                  {a.id}
-                </Mono>
-                <span className="text-muted-foreground">
-                  {a.pool === "plan" ? "Plan limits" : "API credits"}
-                </span>
-                <span className="min-w-0">
-                  {a.setup ? (
-                    <>
-                      <span className="flex flex-wrap justify-between gap-x-2 text-xs num">
-                        <span className="text-foreground">{a.used}</span>
-                        <span className="text-muted-foreground">
-                          of {a.budget}
-                        </span>
-                      </span>
-                      <Meter value={a.usedPct} className="mt-1" />
-                    </>
-                  ) : (
-                    "Not set up yet"
-                  )}
-                </span>
-                <span className="hidden text-xs leading-[1.125rem] text-muted-foreground @2xl/usage:block">
-                  {a.atLimit}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="mt-3 text-xs leading-5 text-muted-foreground">
-          {live.length} agents are set up. Budgets are set in each agent file.
-        </p>
-      </div>
     </div>
   )
 }

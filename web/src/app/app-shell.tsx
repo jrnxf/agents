@@ -1,20 +1,16 @@
 import * as React from "react"
 import { Link, Outlet, useRouterState } from "@tanstack/react-router"
-import {
-  BotIcon,
-  ChartNoAxesColumnIcon,
-  HouseIcon,
-  PlusIcon,
-} from "lucide-react"
+import { BotIcon, HouseIcon, PlusIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, toViewAgent } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Meter, StatusIcon } from "@/components/run/status"
+import { StatusIcon } from "@/components/run/status"
 import { LiveRunsProvider, useLive } from "./live-runs"
 import { StartDialog } from "@/components/start-dialog"
+import { UsageNavLink } from "@/components/usage-ring"
 import { SectionLabel } from "./screens"
 import { StartDialogProvider, useStartDialog } from "./start-dialog-state"
 
@@ -29,35 +25,6 @@ function Brand() {
       </span>
       <span className="text-sm font-semibold tracking-tight">agents</span>
     </div>
-  )
-}
-
-function UsageFoot({ active }: { active: boolean }) {
-  return (
-    <Link
-      to="/usage"
-      data-nav="usage"
-      data-active={active}
-      className="m-2 mt-auto rounded-lg border bg-background p-3 text-left text-xs leading-5 transition-colors outline-none hover:border-foreground/25 focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:border-foreground/40"
-    >
-      {/* T34: replace with the API. These numbers are invented. */}
-      <span className="flex justify-between">
-        <span className="text-muted-foreground">Plan window</span>
-        <span className="font-medium num">18%</span>
-      </span>
-      <Meter value={18} cap={50} className="mt-1" />
-      <span className="mt-0.5 block text-[0.6875rem] text-muted-foreground num">
-        resets at 17:40
-      </span>
-      <span className="mt-2 flex justify-between">
-        <span className="text-muted-foreground">API credits, Nov</span>
-        <span className="font-medium num">$6.42</span>
-      </span>
-      <Meter value={6.42} className="mt-1" />
-      <span className="mt-0.5 block text-[0.6875rem] text-muted-foreground num">
-        of $100.00
-      </span>
-    </Link>
   )
 }
 
@@ -98,15 +65,7 @@ function Sidebar() {
             </span>
           )}
         </Link>
-        <Link
-          to="/usage"
-          data-nav="usage"
-          data-active={pathname === "/usage"}
-          className={navRow}
-        >
-          <ChartNoAxesColumnIcon className="size-4 text-muted-foreground" />
-          Usage
-        </Link>
+        <UsageNavLink className={navRow} active={pathname === "/usage"} />
       </nav>
       <SectionLabel className="mt-5 px-4">Agents</SectionLabel>
       <nav className="mt-1 flex flex-col gap-0.5 px-2">
@@ -154,7 +113,6 @@ function Sidebar() {
           Start a run
         </Button>
       </div>
-      <UsageFoot active={pathname === "/usage"} />
     </aside>
   )
 }

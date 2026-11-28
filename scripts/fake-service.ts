@@ -175,6 +175,8 @@ export async function startFakeService(
       DATABASE_URL: postgres.url,
       PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
       LISTEN_PORT: String(port),
+      // The Usage screen needs a cap to show the agent plan dollars against.
+      AGENT_PLAN_USD_PER_WEEK: "20",
     })
     await migrate(config.databaseUrl)
     const registry = await loadRegistry(

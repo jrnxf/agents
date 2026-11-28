@@ -15,18 +15,19 @@ import {
   recentQuery,
   runQuery,
   sourceQuery,
+  usageQuery,
 } from "@/api/queries"
 import { Shell } from "@/app/app-shell"
+import { AgentScreen, HomeScreen, PageHeader, ScreenError } from "@/app/screens"
 import {
-  AgentScreen,
-  HomeScreen,
-  PageHeader,
-  ScreenError,
-  UsageScreen,
-} from "@/app/screens"
-import { AgentSkeleton, HomeSkeleton, RunSkeleton } from "@/app/skeletons"
+  AgentSkeleton,
+  HomeSkeleton,
+  RunSkeleton,
+  UsageSkeleton,
+} from "@/app/skeletons"
 import { ApprovalPage } from "@/routes/approval"
 import { RunPage } from "@/routes/run"
+import { UsageScreen } from "@/routes/usage"
 
 const rootRoute = createRootRoute({ component: Outlet })
 
@@ -122,8 +123,15 @@ const runRoute = createRoute({
 const usageRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/usage",
-  loader: () => queryClient.ensureQueryData(agentsQuery),
-  component: () => <UsageScreen />,
+  loader: () => queryClient.ensureQueryData(usageQuery),
+  pendingComponent: UsageSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Usage" />
+      <ScreenError error={error} what="the usage" missing="No usage found." />
+    </div>
+  ),
+  component: UsageScreen,
 })
 
 const approveRoute = createRoute({

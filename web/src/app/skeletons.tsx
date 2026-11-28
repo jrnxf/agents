@@ -143,3 +143,48 @@ export function RunSkeleton() {
     </div>
   )
 }
+
+function UsageCardSkeleton() {
+  return (
+    <div className="rounded-xl border bg-card p-4">
+      <div className="flex items-baseline justify-between">
+        <Skeleton className="h-3.5 w-32" />
+        <Skeleton className="h-3 w-24" />
+      </div>
+      <div className="mt-3 flex items-baseline gap-2">
+        <Skeleton className="h-8 w-20" />
+        <Skeleton className="h-3.5 w-32" />
+      </div>
+      <Skeleton className="mt-3 h-2 w-full rounded-full" />
+      <div className="mt-3 border-t pt-3">
+        <Skeleton className="h-3 w-3/4" />
+      </div>
+    </div>
+  )
+}
+
+export function UsageSkeleton() {
+  return (
+    <div data-screen="usage" aria-busy className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Usage" sub={<Skeleton className="h-3.5 w-56" />} />
+      <div className="@container/usage min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
+        <div className="grid items-start gap-3 @2xl/usage:grid-cols-2">
+          <UsageCardSkeleton />
+          <UsageCardSkeleton />
+        </div>
+        <Skeleton className="mt-3 h-3 w-96 max-w-full" />
+        <SectionLabel className="mt-7">Budget for each agent</SectionLabel>
+        <div className="mt-2 overflow-hidden rounded-xl border">
+          <div className="border-b bg-subtle px-3.5 py-1.5 text-xs">&nbsp;</div>
+          <div className="divide-y">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="px-3.5 py-2.5">
+                <TwoLines top="w-48" bottom="w-full" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

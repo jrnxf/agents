@@ -90,7 +90,7 @@ function toViewTrigger(trigger: ApiTrigger | undefined): Agent["trigger"] {
   }
 }
 
-const AT_BUDGET = {
+export const AT_BUDGET = {
   ask: "The agent asks you before it goes on.",
   queue: "New runs queue until the budget resets.",
 } as const

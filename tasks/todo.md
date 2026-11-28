@@ -352,7 +352,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - A rejection by the plan pauses the run until the reset time of the window.
   Verify: `bun test platform/budget`.
 
-- [ ] **T34: Usage screen and the sidebar card**
+- [x] **T34: Usage screen and the sidebar card**
   Spec: 7 (Usage). Model: `claude-sonnet-5-5`. Depends: T19, T32.
   Files: `web/src/routes/usage.tsx`, `web/src/components/usage-card.tsx`, `e2e/usage.spec.ts`.
   Acceptance:
