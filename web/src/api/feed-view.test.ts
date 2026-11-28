@@ -193,6 +193,36 @@ describe("toFeedItems", () => {
     expect(items.map((item) => item.key)).toEqual(["run-2", "run-1"])
   })
 
+  test("a run takes its day and time from the time that sorts it", () => {
+    // The service pages by createdAt. A run queued at 23:58 that starts at
+    // 00:03 sits between the runs that were created around it.
+    const run = (number: number, created: number, started: number) =>
+      apiRun({
+        number,
+        createdAt: iso(created),
+        startedAt: iso(started),
+        endedAt: iso(started + 60_000),
+      })
+    const items = toFeedItems(
+      [
+        { kind: "run", run: run(3, at(27, 0, 1), at(27, 0, 1)) },
+        { kind: "run", run: run(2, at(26, 23, 59), at(26, 23, 59)) },
+        { kind: "run", run: run(1, at(26, 23, 58), at(27, 0, 3)) },
+      ],
+      now
+    )
+    expect(items.map((item) => item.key)).toEqual(["run-3", "run-2", "run-1"])
+    expect(items.map((item) => feedHead(item, "2026-11-27"))).toEqual([
+      "Today, Fri 27 Nov",
+      "Yesterday, Thu 26 Nov",
+      "Yesterday, Thu 26 Nov",
+    ])
+    expect(items[2]?.time).toBe("23:58")
+    if (items[2]?.kind !== "run") throw new Error("not a run")
+    expect(items[2].run.day).toBe("2026-11-26")
+    expect(items[2].run.time).toBe("23:58")
+  })
+
   test("a fold with no run gives no entry", () => {
     expect(toFeedItems([{ kind: "fold", label: "x", runs: [] }], now)).toEqual(
       []

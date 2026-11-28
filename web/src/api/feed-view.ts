@@ -79,11 +79,25 @@ function foldSpan(runs: readonly Run[]): string {
   return days.size === runs.length ? "one each day" : ""
 }
 
+/**
+ * A run as the feed draws it. The service pages the feed by `createdAt`, so
+ * the sort, the day head and the shown time all come from `createdAt`. A run
+ * that starts after midnight stays on the day that it was queued.
+ */
+function toFeedRun(run: ApiRun, nowMs: number): Run {
+  const created = new Date(run.createdAt)
+  return {
+    ...toViewRun(run, nowMs),
+    day: localDay(created),
+    time: localTime(created),
+  }
+}
+
 function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
   switch (entry.kind) {
     case "run":
     case "queued": {
-      const run = toViewRun(entry.run, nowMs)
+      const run = toFeedRun(entry.run, nowMs)
       const placed = {
         key: run.id,
         agent: run.agent,
@@ -97,7 +111,7 @@ function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
         : [{ kind: "queued", ...placed, reason: entry.reason }]
     }
     case "fold": {
-      const runs = entry.runs.map((run) => toViewRun(run, nowMs))
+      const runs = entry.runs.map((run) => toFeedRun(run, nowMs))
       const newest = runs[0]
       const oldest = runs[runs.length - 1]
       const first = entry.runs[0]
