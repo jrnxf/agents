@@ -126,7 +126,7 @@ test("Approve at the card runs the call, and the run goes on", async ({
   expect(answer).toMatchObject({ state: "approved", note: null })
 })
 
-test("Deny with a note sends the note with the answer", async ({
+test("Deny sends the note of the composer with the answer", async ({
   page,
   request,
 }) => {
@@ -135,7 +135,11 @@ test("Deny with a note sends the note with the answer", async ({
   await expect(view).toHaveAttribute("data-run-state", "waiting")
 
   const card = cards.first()
-  await card.getByRole("textbox", { name: "Note for the agent" }).fill(denyNote)
+  // The card has no note field. The composer holds the note.
+  await expect(card.getByRole("textbox")).toHaveCount(0)
+  const composer = page.getByRole("textbox", { name: "Note for your answer" })
+  await expect(composer).toHaveAttribute("placeholder", /with your answer/)
+  await composer.fill(denyNote)
   await card.getByRole("button", { name: "Deny" }).click()
 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
@@ -402,4 +406,58 @@ test("the pinned bar of a failed run retries from the failed step", async ({
       new RegExp(`^Retry of run #${run.number} from step 4 · `)
     )
   ).toBeVisible()
+})
+
+test("the pinned bar sends the note of the composer too", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize(shortWindow)
+  const run = await startRun(request, "ask-agent")
+  const { view, transcript } = await openRun(page, run.id)
+  await expect(view).toHaveAttribute("data-run-state", "waiting")
+  await page
+    .getByRole("textbox", { name: "Note for your answer" })
+    .fill(denyNote)
+  await scrollToStart(page, transcript)
+  const bar = page.locator("[data-slot=pinned-bar]")
+  await bar.getByRole("button", { name: "Deny" }).click()
+  await expect(view).toHaveAttribute("data-run-state", "succeeded")
+  const answer = (await storedEvents(request, run.id)).find(
+    (event) => event.type === "approval.update"
+  )
+  expect(answer).toMatchObject({ state: "denied", note: denyNote })
+})
+
+test("Deny and Approve sit on one row at 390 px", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const run = await startRun(request, "ask-agent")
+  const { view, cards } = await openRun(page, run.id)
+  await expect(view).toHaveAttribute("data-run-state", "waiting")
+  const deny = await cards
+    .first()
+    .getByRole("button", { name: "Deny" })
+    .boundingBox()
+  const approve = await cards
+    .first()
+    .getByRole("button", { name: "Approve" })
+    .boundingBox()
+  expect(deny).not.toBeNull()
+  expect(approve).not.toBeNull()
+  expect(Math.abs((deny?.y ?? 0) - (approve?.y ?? 99))).toBeLessThan(2)
+})
+
+test("the composer clears after an answer, while the run still waits", async ({
+  page,
+  request,
+}) => {
+  const run = await startRun(request, "ask-agent", "two")
+  const { view, cards } = await openRun(page, run.id)
+  await expect(cards).toHaveCount(2)
+  const composer = page.getByRole("textbox", { name: "Note for your answer" })
+  await composer.fill(denyNote)
+  await cards.nth(0).getByRole("button", { name: "Approve" }).click()
+  await expect(cards.nth(0)).toHaveAttribute("data-approval-state", "approved")
+  await expect(view).toHaveAttribute("data-run-state", "waiting")
+  await expect(composer).toHaveValue("")
 })

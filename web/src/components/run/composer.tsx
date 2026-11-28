@@ -15,6 +15,7 @@ import {
   InputGroupTextarea,
 } from "@/components/ui/input-group"
 import { Kbd } from "@/components/ui/kbd"
+import { useRunControls } from "./controls"
 
 /**
  * Custom: one message that waits for the model. AI Elements "Queue" is the
@@ -80,7 +81,7 @@ export function Composer({
   const cancel = useCancelRun(runId)
   const steer = useSteerRun(runId)
   const remove = useRemoveSteer(runId)
-  const [text, setText] = React.useState("")
+  const { draft: text, setDraft: setText } = useRunControls()
   const empty = text.trim() === ""
   const stop = !waiting && empty
   // The button has nothing to do: no text to send, or its request is on its
@@ -149,7 +150,7 @@ export function Composer({
           aria-label={waiting ? "Note for your answer" : "Steer the run"}
           placeholder={
             waiting
-              ? "Add a note. The agent reads it with your answer."
+              ? "Add a note. It goes with your answer."
               : "Steer the run. The agent reads your message at its next step."
           }
           className="min-h-9 px-3 pt-2.5 pb-1 text-sm"

@@ -55,7 +55,6 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item"
-import { Input } from "@/components/ui/input"
 import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Message, MessageContent, MessageFooter } from "@/components/ui/message"
 import {
@@ -487,24 +486,13 @@ function ApprovalCard({
         </dl>
       )}
       {state === "pending" ? (
-        <div className="flex flex-col gap-2.5 border-t bg-subtle px-3.5 py-2.5">
-          <Input
-            aria-label="Note for the agent"
-            placeholder="Add a note for the agent (optional)"
-            value={id === null ? "" : controls.noteOf(id)}
-            onChange={(event) => {
-              if (id !== null) controls.setNote(id, event.target.value)
-            }}
-            disabled={busy}
-            // The phone keeps the 16 px of Input, so it does not zoom in.
-            className="bg-background md:text-[0.8125rem]"
-          />
+        <div className="border-t bg-subtle px-3.5 py-2.5">
           <div
             ref={anchorRef}
             data-slot="approval-actions"
-            className="flex flex-wrap items-center justify-end gap-2"
+            className="flex items-center justify-end gap-2 [&>button]:shrink-0"
           >
-            <span className="mr-auto text-xs text-muted-foreground">
+            <span className="mr-auto min-w-0 text-xs text-muted-foreground">
               The run waits until you answer.
             </span>
             <Button

@@ -9,14 +9,15 @@ export type RetryFrom = RetryRunRequest["from"]
 
 /**
  * The answers and the retries of one run. A card at its step and the pinned
- * bar show the same control, so both read one state: a note typed at the
- * card goes with an answer from the bar, and a failed answer shows at both.
+ * bar show the same control, so both read one state: a failed answer shows
+ * at both. The note of an answer is the text of the composer, so a note
+ * typed there goes with an answer from the card or from the bar.
  */
 export type RunControls = {
-  /** The note that the owner typed for an open approval. */
-  noteOf(approvalId: string): string
-  setNote(approvalId: string, note: string): void
-  /** Sends the answer with the typed note. One answer is on its way at a time. */
+  /** The text of the composer. While an approval waits, it is the note. */
+  draft: string
+  setDraft(text: string): void
+  /** Sends the answer with the draft as its note. One answer is on its way at a time. */
   answer(approvalId: string, decision: Decision): void
   answering: { approvalId: string; decision: Decision } | null
   /** Why the last answer did not count, for example a 409: an answer came first. */
@@ -39,18 +40,21 @@ export function RunControlsProvider({
   const navigate = useNavigate()
   const answer = useAnswerApproval(runId)
   const retry = useRetryRun(runId)
-  const [notes, setNotes] = React.useState<Record<string, string>>({})
+  const [draft, setDraft] = React.useState("")
 
   const { mutate: sendAnswer, isPending: answerPending } = answer
   const { mutate: sendRetry, isPending: retryPending } = retry
   const controls: RunControls = {
-    noteOf: (approvalId) => notes[approvalId] ?? "",
-    setNote: (approvalId, note) =>
-      setNotes((current) => ({ ...current, [approvalId]: note })),
+    draft,
+    setDraft,
     answer(approvalId, decision) {
       if (answerPending) return
-      const note = (notes[approvalId] ?? "").trim()
-      sendAnswer({ approvalId, decision, ...(note === "" ? {} : { note }) })
+      const note = draft.trim()
+      sendAnswer(
+        { approvalId, decision, ...(note === "" ? {} : { note }) },
+        // The composer keeps its text when the answer fails.
+        { onSuccess: () => setDraft("") }
+      )
     },
     answering:
       answer.isPending && answer.variables !== undefined
