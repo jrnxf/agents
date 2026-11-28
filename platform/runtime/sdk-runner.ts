@@ -36,6 +36,7 @@ import {
 import type { Credentials } from "./env"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
+import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
 import { buildQueryOptions, policyHooks, prepareRunDirs } from "./options"
 import { policyDecision } from "./policy"
@@ -330,6 +331,7 @@ function launch(
         sourceEnv: deps.sourceEnv,
         sessionStore: deps.sessionStore,
         abortController,
+        ledger: input.ledger ?? memoryLedger(),
         onToolFailure: (toolFailure) => {
           // The input stays open until stop() sends the interrupt.
           failure ??= { kind: "tool", ...toolFailure }

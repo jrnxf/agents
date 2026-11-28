@@ -12,9 +12,16 @@ import {
   effectiveInputSchema,
   type Agent,
   type AnyTool,
-  type ToolContext,
   type ToolName,
 } from "../define"
+import {
+  createToolCaller,
+  failedText,
+  shortMessage,
+  type ToolCaller,
+  type ToolLedger,
+} from "./ledger"
+import { toJsonObject } from "./policy"
 
 // The CLI puts the tool_use_id of the model call in the `_meta` of each MCP
 // tools/call request (risk U1 in tasks/plan.md).
@@ -29,28 +36,16 @@ export type ToolFailure = {
 export type WrapToolsInput = {
   agent: Agent
   run: { id: string }
+  /** Each call goes through the ledger (spec 5.6). */
+  ledger: ToolLedger
   // The runner records the failure, stops the turn and ends the run as
   // failed (spec 5.3). The wrapper does not abort: an abort ends the input
   // of the child, and the runner then cannot interrupt the turn.
   onToolFailure: (failure: ToolFailure) => void
 }
 
-const messageLimit = 300
-const failedText = "The tool call failed, and the run stops."
-
 function text(value: string, isError = false): CallToolResult {
   return { content: [{ type: "text", text: value }], isError }
-}
-
-// The first line only, so no stack trace or long detail reaches the model or
-// the record.
-function shortMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error)
-  const line = raw.split("\n", 1)[0]?.trim() ?? ""
-  const message = line === "" ? "The tool failed with no message." : line
-  return message.length > messageLimit
-    ? `${message.slice(0, messageLimit - 1)}…`
-    : message
 }
 
 function toolUseIdOf(extra: unknown): string | null {
@@ -59,12 +54,6 @@ function toolUseIdOf(extra: unknown): string | null {
   if (typeof meta !== "object" || meta === null) return null
   const id: unknown = Reflect.get(meta, toolUseIdMetaKey)
   return typeof id === "string" && id !== "" ? id : null
-}
-
-function output(value: unknown): string {
-  if (typeof value === "string") return value
-  if (value === undefined) return "Done."
-  return JSON.stringify(value)
 }
 
 function serverPart(name: ToolName): string {
@@ -79,8 +68,8 @@ function toolPart(name: ToolName): string {
   return part
 }
 
-function wrapTool(input: WrapToolsInput, tool: AnyTool) {
-  const { agent, run, onToolFailure } = input
+function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
+  const { agent, onToolFailure } = input
   const schema = effectiveInputSchema(agent, tool)
   // `tool()` takes a raw shape. An object schema is also what the MCP
   // tools/list result needs.
@@ -90,12 +79,6 @@ function wrapTool(input: WrapToolsInput, tool: AnyTool) {
     )
   }
   const asksReason = agent.policy[tool.name] === "ask"
-  // AnyTool takes `never` so that tools of every schema fit in one list. The
-  // input is parsed with `tool.input` before this call.
-  const handler = tool.handler as (
-    input: unknown,
-    context: ToolContext
-  ) => unknown
 
   function failRun(toolUseId: string | null, message: string): CallToolResult {
     onToolFailure({ toolName: tool.name, toolUseId, message })
@@ -122,17 +105,20 @@ function wrapTool(input: WrapToolsInput, tool: AnyTool) {
       if (!parsed.success) {
         return text(shortMessage(z.prettifyError(parsed.error)), true)
       }
-      const context: ToolContext = {
-        run: { id: run.id },
-        agent: { id: agent.id },
-        toolCall: { id: toolUseId },
+      const result = await callTool({
+        tool,
+        toolUseId,
+        input: toJsonObject(values),
+        parsed: parsed.data,
+      })
+      if (result.failure !== null) {
+        onToolFailure({
+          toolName: tool.name,
+          toolUseId,
+          message: result.failure,
+        })
       }
-      try {
-        return text(output(await handler(parsed.data, context)))
-      } catch (error) {
-        if (tool.returnErrors) return text(shortMessage(error), true)
-        return failRun(toolUseId, shortMessage(error))
-      }
+      return text(result.text, result.isError)
     }
   )
 }
@@ -143,11 +129,16 @@ function wrapTool(input: WrapToolsInput, tool: AnyTool) {
 export function wrapTools(
   input: WrapToolsInput
 ): Record<string, McpSdkServerConfigWithInstance> {
+  const callTool = createToolCaller({
+    ledger: input.ledger,
+    run: input.run,
+    agent: { id: input.agent.id },
+  })
   const groups = new Map<string, ReturnType<typeof wrapTool>[]>()
   for (const tool of input.agent.tools) {
     const server = serverPart(tool.name)
     const group = groups.get(server) ?? []
-    group.push(wrapTool(input, tool))
+    group.push(wrapTool(input, callTool, tool))
     groups.set(server, group)
   }
   const servers: Record<string, McpSdkServerConfigWithInstance> = {}

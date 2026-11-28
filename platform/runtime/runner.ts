@@ -5,6 +5,7 @@
 
 import type { Agent, PromptContext, ToolName } from "../define"
 import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
+import type { ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
 
 /** One call of an agent tool, as the policy hook sees it. */
@@ -34,6 +35,12 @@ export type StartRunInput = {
   run: { id: string }
   context: PromptContext
   decide?: ToolDecider
+  /**
+   * The ledger of the tool calls (spec 5.6). The executor passes the one in
+   * Postgres. The default keeps the ledger of one stream in memory, for the
+   * tests of the runners.
+   */
+  ledger?: ToolLedger
 }
 
 /** A new stream of a run after a defer, from the state that the last one saved. */

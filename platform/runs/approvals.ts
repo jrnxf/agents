@@ -153,7 +153,14 @@ export function resumePrompt(
 ): string {
   const lines = [
     ...answered
-      .filter((approval) => approval.state === "approved" && approval.note)
+      // The note of a rerun goes with the result of the call, in the notes
+      // of interrupted.ts.
+      .filter(
+        (approval) =>
+          approval.kind === "call" &&
+          approval.state === "approved" &&
+          approval.note
+      )
       .map(
         (approval) =>
           `The owner approved ${approval.toolName}. Note from the owner: ${approval.note}`

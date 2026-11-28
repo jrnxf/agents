@@ -11,6 +11,7 @@ import {
   type ToolContext,
 } from "@/platform/define"
 
+import { memoryLedger } from "./ledger"
 import { toolUseIdMetaKey, wrapTools, type ToolFailure } from "./wrap-tools"
 
 type Call = { input: unknown; context: ToolContext }
@@ -95,6 +96,7 @@ function setup() {
   const servers = wrapTools({
     agent,
     run,
+    ledger: memoryLedger(),
     onToolFailure: (failure) => failures.push(failure),
   })
   async function connect(server: string): Promise<Client> {

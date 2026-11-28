@@ -14,6 +14,7 @@ import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
 import type { ToolCall, ToolDecider } from "./runner"
+import type { ToolLedger } from "./ledger"
 import { wrapTools, type ToolFailure } from "./wrap-tools"
 
 export type RunDirs = {
@@ -49,6 +50,8 @@ export type QueryOptionsInput = {
   sourceEnv: Record<string, string | undefined>
   sessionStore: SessionStore
   abortController: AbortController
+  /** The ledger of the tool calls of the run (spec 5.6). */
+  ledger: ToolLedger
   onToolFailure: (failure: ToolFailure) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
@@ -160,6 +163,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     mcpServers: wrapTools({
       agent,
       run: input.run,
+      ledger: input.ledger,
       onToolFailure: input.onToolFailure,
     }),
     hooks: input.hooks ?? policyHooks(agent),

@@ -26,9 +26,17 @@ import {
   type RunRecord,
 } from "./runs"
 
+/**
+ * A call approval asks before an `ask` call runs (spec 5.7). A rerun
+ * approval asks if an interrupted write call runs again (spec 5.6). Only a
+ * call approval answers a repeat call of the model.
+ */
+export type ApprovalKind = "call" | "rerun"
+
 export type ApprovalRecord = {
   id: string
   runId: string
+  kind: ApprovalKind
   /** The wait of the run that opened it: 1 for the first wait. */
   wait: number
   step: number | null
@@ -53,6 +61,8 @@ export type ApprovalRecord = {
 
 /** An approval to open, with the view of the tool already built. */
 export type NewApproval = {
+  /** The default is "call". */
+  kind?: ApprovalKind
   toolName: string
   toolUseId: string
   input: JsonObject
@@ -68,6 +78,7 @@ export type NewApproval = {
 type ApprovalRow = {
   id: string
   run_id: string
+  kind: ApprovalKind
   wait: number
   step: number | null
   tool_name: string
@@ -90,6 +101,7 @@ function toApproval(row: ApprovalRow): ApprovalRecord {
   return {
     id: row.id,
     runId: row.run_id,
+    kind: row.kind,
     wait: row.wait,
     step: row.step,
     toolName: row.tool_name,
@@ -130,66 +142,76 @@ export async function openApprovals(
   runId: string,
   approvals: readonly NewApproval[]
 ): Promise<{ run: RunRecord; events: StoredEvent[] }> {
-  return inTransaction(db, async (client) => {
-    await lockRunIn(client, runId)
-    const last = await client.query<{ wait: number }>(
-      "SELECT COALESCE(MAX(wait), 0) AS wait FROM approvals WHERE run_id = $1",
-      [runId]
-    )
-    const wait = (last.rows[0]?.wait ?? 0) + 1
-    const opened: ApprovalRecord[] = []
-    for (const [index, approval] of approvals.entries()) {
-      const { rows } = await client.query<ApprovalRow>(
-        `INSERT INTO approvals
+  return inTransaction(db, (client) =>
+    openApprovalsIn(client, runId, approvals)
+  )
+}
+
+/** openApprovals in a transaction of the caller. */
+export async function openApprovalsIn(
+  client: PoolClient,
+  runId: string,
+  approvals: readonly NewApproval[]
+): Promise<{ run: RunRecord; events: StoredEvent[] }> {
+  await lockRunIn(client, runId)
+  const last = await client.query<{ wait: number }>(
+    "SELECT COALESCE(MAX(wait), 0) AS wait FROM approvals WHERE run_id = $1",
+    [runId]
+  )
+  const wait = (last.rows[0]?.wait ?? 0) + 1
+  const opened: ApprovalRecord[] = []
+  for (const [index, approval] of approvals.entries()) {
+    const { rows } = await client.query<ApprovalRow>(
+      `INSERT INTO approvals
            (run_id, wait, position, step, tool_name, tool_use_id, input,
-            match_key, reason, question, effect, fields, body, calls)
+            match_key, reason, question, effect, fields, body, calls, kind)
          VALUES ($1, $2, $3,
            (SELECT step FROM run_steps WHERE run_id = $1 AND tool_use_id = $4
             ORDER BY step DESC LIMIT 1),
-           $5, $4, $6::json, $7, $8, $9, $10, $11::json, $12, $13)
+           $5, $4, $6::json, $7, $8, $9, $10, $11::json, $12, $13, $14)
          RETURNING *`,
-        [
-          runId,
-          wait,
-          index + 1,
-          approval.toolUseId,
-          approval.toolName,
-          JSON.stringify(approval.input),
-          approval.matchKey,
-          approval.reason,
-          approval.question,
-          approval.effect,
-          JSON.stringify(approval.fields),
-          approval.body,
-          approval.calls,
-        ]
-      )
-      const row = rows[0]
-      if (!row) throw new Error("The insert of the approval returned no row.")
-      opened.push(toApproval(row))
-    }
-    const events = await appendServiceEventsIn(
-      client,
-      runId,
-      opened.map((approval) => ({
-        type: "approval" as const,
-        id: approval.id,
-        step: approval.step,
-        toolName: approval.toolName,
-        toolUseId: approval.toolUseId,
-        input: approval.input,
-        reason: approval.reason,
-        question: approval.question,
-        effect: approval.effect,
-        fields: approval.fields,
-        body: approval.body,
-        calls: approval.calls,
-        state: "pending" as const,
-      }))
+      [
+        runId,
+        wait,
+        index + 1,
+        approval.toolUseId,
+        approval.toolName,
+        JSON.stringify(approval.input),
+        approval.matchKey,
+        approval.reason,
+        approval.question,
+        approval.effect,
+        JSON.stringify(approval.fields),
+        approval.body,
+        approval.calls,
+        approval.kind ?? "call",
+      ]
     )
-    const run = await moveRunIn(client, runId, "waiting")
-    return { run, events }
-  })
+    const row = rows[0]
+    if (!row) throw new Error("The insert of the approval returned no row.")
+    opened.push(toApproval(row))
+  }
+  const events = await appendServiceEventsIn(
+    client,
+    runId,
+    opened.map((approval) => ({
+      type: "approval" as const,
+      id: approval.id,
+      step: approval.step,
+      toolName: approval.toolName,
+      toolUseId: approval.toolUseId,
+      input: approval.input,
+      reason: approval.reason,
+      question: approval.question,
+      effect: approval.effect,
+      fields: approval.fields,
+      body: approval.body,
+      calls: approval.calls,
+      state: "pending" as const,
+    }))
+  )
+  const run = await moveRunIn(client, runId, "waiting")
+  return { run, events }
 }
 
 /**
@@ -208,6 +230,7 @@ export async function takeAnswer(
      WHERE id = (
        SELECT id FROM approvals
        WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
+         AND kind = 'call'
          AND state IN ('approved', 'denied') AND uses < calls
        ORDER BY (tool_use_id = $4) DESC, wait, position
        LIMIT 1

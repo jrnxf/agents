@@ -20,7 +20,7 @@
 // one repeat call. platform/controls/approvals.ts stores the answers.
 //
 // What it leaves to later tasks: the recovery of `running` runs after a
-// crash (T30). SSE (T15) builds on subscribe() and subscribeAll().
+// crash (T31). SSE (T15) builds on subscribe() and subscribeAll().
 
 import { randomUUID } from "node:crypto"
 
@@ -52,6 +52,7 @@ import {
 } from "../db/runs"
 import type { Db } from "../db/pool"
 import type { Registry } from "../registry"
+import { createLedger } from "../runtime/ledger"
 import {
   isStored,
   type Json,
@@ -74,6 +75,7 @@ import {
   resumePrompt,
   savedMapperState,
 } from "./approvals"
+import { interruptedCallNotes, runReruns } from "./interrupted"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
@@ -158,7 +160,7 @@ export type RecoverReport = {
   requeued: string[]
   /** The waiting runs that resume, as the owner answered while no executor ran. */
   resumed: string[]
-  /** Runs in `running` that this process does not run. T30 owns them. */
+  /** Runs in `running` that this process does not run. Recovery (T31) owns them. */
   leftRunning: string[]
 }
 
@@ -273,6 +275,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   const stopRequested = new Set<string>()
   // The queued ids that are resumes of waiting runs, not starts.
   const resuming = new Set<string>()
+  const ledger = createLedger(db)
   // Resumes asked for while the run still held its slot: the answer came
   // after the new wait was stored and before the stream let go.
   const resumeAfter = new Set<string>()
@@ -705,11 +708,36 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function execute({
     run,
     entry,
-    resume,
+    resume: claimed,
     usageBase,
   }: Claimed): Promise<void> {
     const runId = run.id
     try {
+      let resume = claimed
+      // A resume of this run, not a fork: the calls that a crash
+      // interrupted get their reruns, and the model gets their results.
+      if (resume !== null && resume.forkSession !== true) {
+        const reran = await runReruns(db, entry, runId)
+        if (reran.failure !== null) {
+          await fail(
+            run,
+            `The rerun of an interrupted call failed: ${reran.failure}`,
+            null
+          )
+          return
+        }
+        const notes = await interruptedCallNotes(
+          db,
+          runId,
+          resume.mapperState.waitingTools.map((tool) => tool.toolUseId)
+        )
+        if (notes !== "") {
+          const prompt = [notes, resume.prompt ?? ""]
+            .filter((part) => part !== "")
+            .join("\n\n")
+          resume = { ...resume, prompt }
+        }
+      }
       const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
       let handle: RunHandle
       try {
@@ -718,6 +746,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run: { id: run.id },
           context: { now: clock(), input: run.input },
           decide: approvalDecider(db, entry, run.id),
+          ledger,
         }
         handle =
           resume === null
@@ -753,7 +782,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         await fail(run, `The run failed: ${describeError(error)}`, null)
       } catch (secondError) {
-        // The database is out. The run stays as it is, and T30 finds it.
+        // The database is out. The run stays as it is, and recovery (T31) finds it.
         log(
           `The run ${runId} could not be marked failed: ${describeError(secondError)}`
         )
@@ -845,7 +874,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           .filter((run) => !active.has(run.id))
           .map((run) => run.id)
         if (leftRunning.length > 0) {
-          // T30 resumes these from the session store.
+          // Recovery (T31) resumes these from the session store.
           log(
             `${leftRunning.length} run(s) were left in running and are not touched here: ${leftRunning.join(", ")}`
           )

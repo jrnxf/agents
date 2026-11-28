@@ -27,6 +27,7 @@ import {
 } from "@/platform/define"
 
 import { MissingCredentialError } from "./env"
+import { memoryLedger } from "./ledger"
 import {
   buildQueryOptions,
   policyHooks,
@@ -100,6 +101,7 @@ function input(overrides: Partial<QueryOptionsInput> = {}): QueryOptionsInput {
     sourceEnv: source,
     sessionStore: store,
     abortController: new AbortController(),
+    ledger: memoryLedger(),
     onToolFailure: () => {},
     ...overrides,
   }

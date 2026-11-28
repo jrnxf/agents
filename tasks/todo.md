@@ -311,9 +311,9 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 ## resume
 
-- [ ] **T30: Tool call ledger**
+- [x] **T30: Tool call ledger**
   Spec: 5.6, T4. Criterion: 7. Risk: U1. Model: `claude-opus-5-5`, high. Depends: T26.
-  Files: `platform/runtime/ledger.ts`, `platform/db/migrations/0006_ledger.sql`, `platform/runtime/ledger.test.ts`, `tests/fixtures/agents/write-tool.ts`.
+  Files: `platform/runtime/ledger.ts`, `platform/db/migrations/0008_ledger.sql`, `platform/runtime/ledger.test.ts`, `tests/fixtures/agents/write-tool.ts`.
   Acceptance:
   - The wrapper records the start before the handler, and the result after it.
   - After a resume, the model gets the recorded result of an interrupted call.

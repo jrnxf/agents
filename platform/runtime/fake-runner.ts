@@ -19,6 +19,7 @@ import { join } from "node:path"
 import type { Agent } from "../define"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
+import { createToolCaller, memoryLedger } from "./ledger"
 import { createEventMapper, type EventMapper } from "./map-events"
 import { agentToolName, policyDecision, toJsonObject } from "./policy"
 import {
@@ -284,29 +285,35 @@ function play(
     return allowed
   }
 
-  // Runs one allowed call. Returns the failure when the handler threw and
-  // the tool does not return its errors.
+  const callTool = createToolCaller({
+    ledger: input.ledger ?? memoryLedger(),
+    run: input.run,
+    agent: { id: agent.id },
+  })
+
+  // Runs one allowed call through the ledger, as wrap-tools does. Returns
+  // the failure when the call fails the run.
   const runCall = async (call: ToolCall): Promise<RunFailure | null> => {
     const tool = agent.tools.find((t) => t.name === call.toolName)
     if (tool === undefined) return null
-    try {
-      // The handler takes `never` in AnyTool. The schema of the tool makes
-      // the input fit, as in wrap-tools.
-      await tool.handler(tool.input.parse(call.input) as never, {
-        run: input.run,
-        agent: { id: agent.id },
-        toolCall: { id: call.toolUseId },
-      })
-      return null
-    } catch (error) {
-      if (tool.returnErrors) return null
-      const text = error instanceof Error ? error.message : String(error)
-      return {
-        kind: "tool",
-        toolName: call.toolName,
-        toolUseId: call.toolUseId,
-        message: text.split("\n")[0] || "The tool failed with no message.",
-      }
+    const values = { ...call.input }
+    if (agent.policy[tool.name] === "ask") delete values.reason
+    // An input that does not fit is an error result for the model in
+    // wrap-tools, and the run goes on.
+    const parsed = tool.input.safeParse(values)
+    if (!parsed.success) return null
+    const result = await callTool({
+      tool,
+      toolUseId: call.toolUseId,
+      input: values,
+      parsed: parsed.data,
+    })
+    if (result.failure === null) return null
+    return {
+      kind: "tool",
+      toolName: call.toolName,
+      toolUseId: call.toolUseId,
+      message: result.failure,
     }
   }
 

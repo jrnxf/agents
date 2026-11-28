@@ -1,0 +1,335 @@
+// The tool call ledger (spec 5.6). Both runners call each tool handler
+// through `createToolCaller`, so each call has a start record before its
+// handler runs and a result record after it. The ledger keys on the
+// tool_use_id of the model call (risk U1), never on the input, so two equal
+// calls of one turn are two calls, and a call id that comes again gets the
+// recorded result and does not run again.
+//
+// This file imports no SDK: the fake runner must load without it.
+
+import type { AnyTool, ToolContext } from "../define"
+import {
+  beginToolCall,
+  finishToolCall,
+  restartReadCall,
+  type NewToolCall,
+  type ToolCallEnd,
+  type ToolCallRecord,
+} from "../db/ledger"
+import type { Db } from "../db/pool"
+import type { JsonObject } from "./events"
+
+/** The store of the ledger. The service keeps it in Postgres. */
+export type ToolLedger = {
+  /**
+   * Writes the start of a call. `begun` is false when the ledger has the
+   * call id already, and then `call` is the row that it has.
+   */
+  begin(call: NewToolCall): Promise<{ begun: boolean; call: ToolCallRecord }>
+  /** Starts the next attempt of a read with no result. Null when taken. */
+  restartRead(
+    runId: string,
+    toolUseId: string,
+    attempt: number
+  ): Promise<ToolCallRecord | null>
+  /** Writes the result of an attempt. Null when the attempt is not open. */
+  finish(
+    runId: string,
+    toolUseId: string,
+    attempt: number,
+    end: ToolCallEnd
+  ): Promise<ToolCallRecord | null>
+}
+
+export function createLedger(db: Db): ToolLedger {
+  return {
+    begin: (call) => beginToolCall(db, call),
+    restartRead: (runId, toolUseId, attempt) =>
+      restartReadCall(db, runId, toolUseId, attempt),
+    finish: (runId, toolUseId, attempt, end) =>
+      finishToolCall(db, runId, toolUseId, attempt, end),
+  }
+}
+
+/**
+ * A ledger in memory, for a runner that has no database: the tests of the
+ * runners and the fake service. It keeps the rules of the Postgres one.
+ */
+export function memoryLedger(): ToolLedger {
+  const calls = new Map<string, ToolCallRecord>()
+  const key = (runId: string, toolUseId: string) => `${runId}\n${toolUseId}`
+  return {
+    async begin(call) {
+      const known = calls.get(key(call.runId, call.toolUseId))
+      if (known !== undefined) return { begun: false, call: { ...known } }
+      const record: ToolCallRecord = {
+        ...call,
+        attempt: 1,
+        state: "started",
+        source: null,
+        output: null,
+        isError: false,
+        error: null,
+        note: null,
+        startedAt: new Date(),
+        endedAt: null,
+      }
+      calls.set(key(call.runId, call.toolUseId), record)
+      return { begun: true, call: { ...record } }
+    },
+    async restartRead(runId, toolUseId, attempt) {
+      const known = calls.get(key(runId, toolUseId))
+      if (
+        known === undefined ||
+        known.attempt !== attempt ||
+        known.effect !== "read" ||
+        (known.state !== "started" && known.state !== "interrupted")
+      ) {
+        return null
+      }
+      Object.assign(known, {
+        attempt: attempt + 1,
+        state: "started",
+        startedAt: new Date(),
+        endedAt: null,
+      })
+      return { ...known }
+    },
+    async finish(runId, toolUseId, attempt, end) {
+      const known = calls.get(key(runId, toolUseId))
+      if (
+        known === undefined ||
+        known.attempt !== attempt ||
+        known.state !== "started"
+      ) {
+        return null
+      }
+      Object.assign(known, { ...end, endedAt: new Date() })
+      return { ...known }
+    },
+  }
+}
+
+const messageLimit = 300
+
+/** The text that the model gets for a call that fails the run. */
+export const failedText = "The tool call failed, and the run stops."
+
+// The first line only, so no stack trace or long detail reaches the model or
+// the record.
+export function shortMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  const line = raw.split("\n", 1)[0]?.trim() ?? ""
+  const message = line === "" ? "The tool failed with no message." : line
+  return message.length > messageLimit
+    ? `${message.slice(0, messageLimit - 1)}…`
+    : message
+}
+
+/** The text of a handler result for the model. */
+export function outputText(value: unknown): string {
+  if (typeof value === "string") return value
+  if (value === undefined) return "Done."
+  return JSON.stringify(value)
+}
+
+/** What the model gets for one call. */
+export type ToolResult = {
+  text: string
+  isError: boolean
+  /** Set when the call fails the run. The runner stops the run with it. */
+  failure: string | null
+}
+
+/** The text of a call that the ledger has, for the model. */
+export function recordedText(call: ToolCallRecord): ToolResult | null {
+  switch (call.state) {
+    case "done":
+    case "failed":
+      return { text: call.output ?? "", isError: call.isError, failure: null }
+    case "not_applied":
+      return {
+        text: "An earlier attempt of this call was interrupted and did not take effect. It did not run again. Call the tool again if it is still needed.",
+        isError: true,
+        failure: null,
+      }
+    case "abandoned":
+      return {
+        text: abandonedText(call.note),
+        isError: true,
+        failure: null,
+      }
+    case "asked":
+      return {
+        text: "An earlier attempt of this call was interrupted, and its result is not known. The owner decides if it runs again.",
+        isError: true,
+        failure: null,
+      }
+    case "started":
+    case "interrupted":
+      return null
+  }
+}
+
+export function abandonedText(note: string | null): string {
+  const text =
+    "An earlier attempt of this call was interrupted, and its result is not known. The owner chose not to run it again."
+  return note === null ? text : `${text} Note from the owner: ${note}`
+}
+
+/** Runs a handler and turns its result or its throw into a ledger end. */
+export async function runHandler(
+  tool: AnyTool,
+  input: unknown,
+  context: ToolContext
+): Promise<ToolCallEnd> {
+  // AnyTool takes `never` so that tools of every schema fit in one list. The
+  // caller parses the input with `tool.input` first.
+  const handler = tool.handler as (
+    input: unknown,
+    context: ToolContext
+  ) => unknown
+  try {
+    const value = await handler(input, context)
+    return {
+      state: "done",
+      source: "handler",
+      output: outputText(value),
+      isError: false,
+      error: null,
+    }
+  } catch (error) {
+    const message = shortMessage(error)
+    return {
+      state: "failed",
+      source: "handler",
+      output: tool.returnErrors ? message : failedText,
+      isError: true,
+      error: message,
+    }
+  }
+}
+
+/** The result for the model of a handler end. */
+export function endResult(tool: AnyTool, end: ToolCallEnd): ToolResult {
+  return {
+    text: end.output,
+    isError: end.isError,
+    failure:
+      end.state === "failed" && !tool.returnErrors
+        ? (end.error ?? failedText)
+        : null,
+  }
+}
+
+export type ToolCallerInput = {
+  ledger: ToolLedger
+  run: { id: string }
+  agent: { id: string }
+}
+
+export type ToolCallInput = {
+  tool: AnyTool
+  toolUseId: string
+  /** The input of the model without `reason`, as the ledger stores it. */
+  input: JsonObject
+  /** The input after `tool.input` parsed it, for the handler. */
+  parsed: unknown
+}
+
+export type ToolCaller = (call: ToolCallInput) => Promise<ToolResult>
+
+/**
+ * The caller of the tools of one stream. A call id that is still running in
+ * this stream joins that run. A call id that the ledger has from an earlier
+ * stream gets its recorded result, except a read with no result, which runs
+ * again. A write with a start and no result never runs here: recovery
+ * (platform/runs/interrupted.ts) settles it first.
+ */
+export function createToolCaller(input: ToolCallerInput): ToolCaller {
+  const { ledger, run, agent } = input
+  const running = new Map<string, Promise<ToolResult>>()
+
+  function failed(message: string): ToolResult {
+    return { text: failedText, isError: true, failure: message }
+  }
+
+  async function attempt(
+    call: ToolCallInput,
+    attemptNumber: number
+  ): Promise<ToolResult> {
+    const context: ToolContext = {
+      run: { id: run.id },
+      agent: { id: agent.id },
+      toolCall: { id: call.toolUseId },
+    }
+    const end = await runHandler(call.tool, call.parsed, context)
+    let finished: ToolCallRecord | null
+    try {
+      finished = await ledger.finish(run.id, call.toolUseId, attemptNumber, end)
+    } catch (error) {
+      // The handler ran, but its result is not recorded. The call stays
+      // open, so recovery treats its result as not known.
+      return failed(
+        `The result of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
+      )
+    }
+    if (finished === null) {
+      return failed(
+        `The ledger did not take the result of ${call.tool.name}, as the call is not open any more.`
+      )
+    }
+    return endResult(call.tool, end)
+  }
+
+  async function callOnce(call: ToolCallInput): Promise<ToolResult> {
+    let begun: { begun: boolean; call: ToolCallRecord }
+    try {
+      begun = await ledger.begin({
+        runId: run.id,
+        toolUseId: call.toolUseId,
+        toolName: call.tool.name,
+        effect: call.tool.effect,
+        input: call.input,
+      })
+    } catch (error) {
+      // No start record, so the handler must not run.
+      return failed(
+        `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
+      )
+    }
+    if (begun.begun) return attempt(call, begun.call.attempt)
+    const known = begun.call
+    const recorded = recordedText(known)
+    if (recorded !== null) return recorded
+    if (known.effect === "read") {
+      // A read has no side effect, so a read with no result runs again.
+      let restarted: ToolCallRecord | null
+      try {
+        restarted = await ledger.restartRead(
+          run.id,
+          call.toolUseId,
+          known.attempt
+        )
+      } catch (error) {
+        return failed(
+          `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
+        )
+      }
+      if (restarted !== null) return attempt(call, restarted.attempt)
+    }
+    return failed(
+      `The call ${call.toolUseId} of ${call.tool.name} has a start record and no result, so it does not run again.`
+    )
+  }
+
+  return (call) => {
+    const joined = running.get(call.toolUseId)
+    if (joined !== undefined) return joined
+    const result = callOnce(call).finally(() => {
+      running.delete(call.toolUseId)
+    })
+    running.set(call.toolUseId, result)
+    return result
+  }
+}
