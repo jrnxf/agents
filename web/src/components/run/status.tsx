@@ -196,11 +196,14 @@ export function TriggerIcon({
 
 export function Meter({
   value,
+  label,
   cap,
   className,
   tone = "neutral",
 }: {
   value: number
+  /** The name of the meter, for a screen reader. */
+  label: string
   cap?: number
   className?: string
   tone?: "neutral" | "live"
@@ -208,6 +211,7 @@ export function Meter({
   return (
     <span
       role="meter"
+      aria-label={label}
       aria-valuenow={value}
       aria-valuemin={0}
       aria-valuemax={100}

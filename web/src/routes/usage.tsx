@@ -73,7 +73,13 @@ function PlanCard({ usage }: { usage: UsageResponse }) {
           </>
         )}
       </div>
-      {capped && <Meter value={agentPercent} className="mt-3 h-2" />}
+      {capped && (
+        <Meter
+          value={agentPercent}
+          label="Agents on the plan"
+          className="mt-3 h-2"
+        />
+      )}
       <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground num">
         {capped
           ? `${formatCost(agentShare.spentUsd)} of the ${formatCost(agentShare.capUsd ?? 0)} cap, at API prices. The cost is an estimate.`
@@ -104,7 +110,11 @@ function ApiCard({ usage }: { usage: UsageResponse }) {
           of {formatCost(api.monthlyCreditUsd)}
         </span>
       </div>
-      <Meter value={percent} className="mt-3 h-2" />
+      <Meter
+        value={percent}
+        label="API credits this month"
+        className="mt-3 h-2"
+      />
       <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground num">
         New API runs hold at {formatCost(api.monthlyCreditUsd)} for the month.
       </p>
@@ -203,6 +213,7 @@ export function UsageScreen() {
                     </span>
                   </span>
                   <Meter
+                    label={`Budget of ${b.agentId}`}
                     value={b.limitUsd > 0 ? (b.spentUsd / b.limitUsd) * 100 : 0}
                     className="mt-1"
                   />

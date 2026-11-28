@@ -65,7 +65,7 @@ export function SectionLabel({
     >
       {children}
       {count !== undefined && (
-        <span className="text-muted-foreground/70 num">{count}</span>
+        <span className="text-muted-foreground num">{count}</span>
       )}
     </h4>
   )

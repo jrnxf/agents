@@ -101,7 +101,11 @@ function UsageDetails({
               {formatCost(agentShare.capUsd ?? 0)}
             </span>
           </div>
-          <Meter value={ring.percent ?? 0} className="my-1.5" />
+          <Meter
+            value={ring.percent ?? 0}
+            label="Agents on the plan"
+            className="my-1.5"
+          />
         </>
       ) : (
         <p className="mt-1.5 mb-1.5 text-muted-foreground">
@@ -119,6 +123,7 @@ function UsageDetails({
         {formatCost(usage.api.spentUsd)} of {formatCost(apiCap)}
       </Line>
       <Meter
+        label="API credits this month"
         value={apiCap > 0 ? (usage.api.spentUsd / apiCap) * 100 : 0}
         className="mt-1.5"
       />

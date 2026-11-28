@@ -48,6 +48,8 @@ const colorReplacements = {
     "#6a737d": "var(--muted-foreground)",
     "#586069": "var(--muted-foreground)",
     "#032f62": "#22863a",
+    // The orange of the theme is 3.5:1 on white. This one is 5.3:1.
+    "#e36209": "#b54a00",
   },
   "github-dark": {
     "#e1e4e8": "var(--foreground)",

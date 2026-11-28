@@ -138,7 +138,7 @@ function StepMeta({ meta }: { meta: Meta }) {
         </div>
       )}
       {meta.tokens && !live && !meta.onToggle && (
-        <span className="text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground/80">
+        <span className="text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground">
           {meta.tokens}
         </span>
       )}
@@ -147,7 +147,7 @@ function StepMeta({ meta }: { meta: Meta }) {
           type="button"
           onClick={meta.onToggle}
           aria-expanded={meta.open}
-          className="-mr-1 inline-flex items-center gap-0.5 rounded-sm pl-1 text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground/80 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="-mr-1 inline-flex items-center gap-0.5 rounded-sm pl-1 text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           {meta.tokens}
           <ChevronRightIcon
@@ -213,7 +213,7 @@ function StepShell({
       data-step={n}
       className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3 @xl/tr:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem]"
     >
-      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground/70 num select-none">
+      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground num select-none">
         {n}
       </span>
       <div className="min-w-0">
@@ -1043,7 +1043,7 @@ export function UserRow({ text, note }: { text: string; note?: string }) {
 export function ThinkingLine({ n }: { n?: number }) {
   return (
     <div className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3">
-      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground/70 num">
+      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground num">
         {n}
       </span>
       <Trace>

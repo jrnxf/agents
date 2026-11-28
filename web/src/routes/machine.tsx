@@ -261,7 +261,17 @@ export function MachineScreen() {
         title="Machine"
         sub={`updated ${agoWords(now - dataUpdatedAt)}`}
       />
-      <div className={cn(machinePane, "overflow-y-auto")}>
+      {/* The cards have no control, so the pane takes the focus itself. Then
+          the arrow keys scroll it. */}
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label="Host metrics"
+        className={cn(
+          machinePane,
+          "overflow-y-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        )}
+      >
         <Cards data={data} />
       </div>
     </div>

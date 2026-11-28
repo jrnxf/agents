@@ -245,7 +245,7 @@ export function CommandShortcut({
   return (
     <kbd
       className={cn(
-        "ms-auto font-sans text-xs font-medium tracking-widest text-muted-foreground/72",
+        "ms-auto font-sans text-xs font-medium tracking-widest text-muted-foreground",
         className
       )}
       data-slot="command-shortcut"

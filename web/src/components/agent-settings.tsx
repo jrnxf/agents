@@ -227,7 +227,11 @@ export function BudgetPanel({
         {pending ? (
           <Skeleton className="mt-1.5 h-1.5 w-full rounded-full" />
         ) : (
-          <Meter value={card.percent} className="mt-1.5" />
+          <Meter
+            value={card.percent}
+            label={`${card.title} budget`}
+            className="mt-1.5"
+          />
         )}
         <p className="mt-2.5 border-t pt-2.5 text-xs leading-5 text-muted-foreground">
           At the budget:{" "}
