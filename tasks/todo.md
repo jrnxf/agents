@@ -367,7 +367,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 Gate C4 comes first. Its result picks the first channel of T35.
 
-- [ ] **T35: Channel interface and the first channel**
+- [x] **T35: Channel interface and the first channel**
   Spec: 5.12. Model: `claude-sonnet-5-5`. Depends: T12, C4.
   Files: `platform/notify/channel.ts`, `platform/notify/web-push.ts`, a push migration with the next free number (node-pg-migrate rejects a file that sorts before an applied one), `platform/http/routes/push.ts`, `platform/notify/web-push.test.ts`.
   Acceptance:
