@@ -1,0 +1,84 @@
+// The queries of the usage budget (spec 5.10). The logic is in
+// platform/budget/samples.ts. The samples are the `rate_limit.sample` events
+// of the event log, through the view of 0009_usage.sql.
+
+import type { Db } from "./pool"
+import type { RunPool } from "./runs"
+
+/** One window of one rate_limit_event. */
+export type UsageSample = {
+  runId: string
+  seq: number
+  /** The window name, such as "seven_day". Null when the event named none. */
+  window: string | null
+  /** A fraction from 0 to 1. Null when the event held no value. */
+  utilization: number | null
+  resetsAt: Date | null
+  status: string
+  /** When the event log stored the event. */
+  sampledAt: Date
+}
+
+type SampleRow = {
+  run_id: string
+  seq: number
+  window_name: string | null
+  utilization: number | null
+  resets_at: Date | null
+  status: string
+  sampled_at: Date
+}
+
+function toSample(row: SampleRow): UsageSample {
+  return {
+    runId: row.run_id,
+    seq: row.seq,
+    window: row.window_name,
+    utilization: row.utilization,
+    resetsAt: row.resets_at,
+    status: row.status,
+    sampledAt: row.sampled_at,
+  }
+}
+
+/** The samples of one run, in the order of its event log. */
+export async function listRunSamples(
+  db: Db,
+  runId: string
+): Promise<UsageSample[]> {
+  const rows = await db.query<SampleRow>(
+    `SELECT * FROM usage_samples WHERE run_id = $1 ORDER BY seq`,
+    [runId]
+  )
+  return rows.map(toSample)
+}
+
+/** The newest sample of each named window, by window name. */
+export async function latestWindowSamples(db: Db): Promise<UsageSample[]> {
+  const rows = await db.query<SampleRow>(
+    `SELECT DISTINCT ON (window_name) *
+     FROM usage_samples
+     WHERE window_name IS NOT NULL
+     ORDER BY window_name, sampled_at DESC, seq DESC`
+  )
+  return rows.map(toSample)
+}
+
+/**
+ * The sum of the run cost of each agent in one pool, for the runs created in
+ * [from, to). The cost is an estimate (risk R8). An agent with no run is not
+ * in the map.
+ */
+export async function sumCostByAgent(
+  db: Db,
+  range: { pool: RunPool; from: Date; to: Date }
+): Promise<Map<string, number>> {
+  const rows = await db.query<{ agent_id: string; cost_usd: string }>(
+    `SELECT agent_id, sum(cost_usd) AS cost_usd
+     FROM runs
+     WHERE pool = $1 AND created_at >= $2 AND created_at < $3
+     GROUP BY agent_id`,
+    [range.pool, range.from, range.to]
+  )
+  return new Map(rows.map((row) => [row.agent_id, Number(row.cost_usd)]))
+}

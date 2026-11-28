@@ -40,3 +40,4 @@ One line for each finished task (runbook section 7).
 | T29 | `claude-fable-5-2` | high | 15 | yes | none |
 | T30 | `claude-opus-5-5` | high | 28 | yes | none |
 | T31 | `claude-opus-5-5` | high | 29 | yes | none |
+| T32 | `claude-opus-5-5` | high | 11 | yes | none |

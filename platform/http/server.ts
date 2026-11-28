@@ -14,6 +14,7 @@ import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { runRoutes } from "./routes/runs"
+import { usageRoutes } from "./routes/usage"
 import {
   errorResponse,
   HttpError,
@@ -56,7 +57,10 @@ export type HttpServer = {
 // edits nothing else.
 export function defaultRoutes(
   deps: ServerDeps,
-  config: Pick<Config, "webhookSecrets">,
+  config: Pick<
+    Config,
+    "webhookSecrets" | "planCeiling" | "apiCreditMonthlyUsd"
+  >,
   streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
 ): Route[] {
   return [
@@ -65,6 +69,13 @@ export function defaultRoutes(
     ...controlRoutes(deps),
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
+    ...usageRoutes({
+      ...deps,
+      settings: {
+        planCeiling: config.planCeiling,
+        apiCreditMonthlyUsd: config.apiCreditMonthlyUsd,
+      },
+    }),
   ]
 }
 

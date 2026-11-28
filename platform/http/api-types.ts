@@ -237,6 +237,71 @@ export type RunListResponse = {
   missed: ApiMissedSlots[]
 }
 
+// GET /api/usage (spec 5.10). Every dollar value is a sum of `total_cost_usd`,
+// which the SDK calls a client-side estimate (risk R8), so each one carries
+// `costIsEstimate`.
+
+// One plan window, from the newest rate_limit_event that named it. Only the
+// windows that this stable source gave are here (risk R5): check C2 saw only
+// `seven_day`.
+export type ApiPlanWindow = {
+  // The name in the event, such as "seven_day".
+  name: string
+  // The used share of the window, a fraction from 0 to 1. It moves in
+  // whole-percent steps, and the other sessions of the owner move it too.
+  // Null when the event held no value.
+  utilization: number | null
+  // "allowed", "allowed_warning" or "rejected", as the event gives it.
+  status: string
+  // ISO 8601, in UTC. Null when the event gave no reset time.
+  resetsAt: string | null
+  // ISO 8601, in UTC. When the service stored the event.
+  sampledAt: string
+  // The window reset after the sample, so the value is old.
+  expired: boolean
+}
+
+export type ApiAgentBudget = {
+  agentId: string
+  pool: "plan" | "api"
+  // The plan pool counts each 7-day window, the API pool each month.
+  period: "week" | "month"
+  limitUsd: number
+  atBudget: ApiAtBudget
+  // The sum of the run cost of this agent in this pool in the period.
+  spentUsd: number
+  costIsEstimate: true
+  // ISO 8601, in UTC. The period is [periodStart, periodEnd).
+  periodStart: string
+  periodEnd: string
+  // True when the week is the 7-day window of the plan. False for a month,
+  // and for the last 7 days when no current plan window is known.
+  periodFollowsPlan: boolean
+}
+
+export type UsageResponse = {
+  plan: {
+    windows: ApiPlanWindow[]
+    // The share of each plan window that all agents together can use.
+    ceiling: number
+    // The only source in V1. The experimental usage call is not used.
+    source: "rate_limit_event"
+  }
+  api: {
+    // The API credits of the month from the config (risk R11). Null when the
+    // config sets none.
+    monthlyCreditUsd: number | null
+    // The sum of the run cost of the API pool in the month, all agents.
+    spentUsd: number
+    costIsEstimate: true
+    // ISO 8601, in UTC: the calendar month in UTC.
+    periodStart: string
+    periodEnd: string
+  }
+  // One entry for each agent of the registry, placeholders left out.
+  budgets: ApiAgentBudget[]
+}
+
 // The two SSE streams (spec 5.4). Each frame has an `event:` name and a JSON
 // `data:` line. Only the stored events of a run have an `id:`, and it is
 // their seq, so a delta never moves Last-Event-ID.

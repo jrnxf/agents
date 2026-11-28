@@ -334,9 +334,9 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 ## budget
 
-- [ ] **T32: Usage samples and the usage route**
+- [x] **T32: Usage samples and the usage route**
   Spec: 5.10. Risks: R1 (result of C3), R5 (result of C2), R8, R11. Model: `claude-opus-5-5`, high. Depends: T14.
-  Files: `platform/budget/samples.ts`, `platform/db/migrations/0007_usage.sql`, `platform/http/routes/usage.ts`, `platform/budget/samples.test.ts`, `tests/live/usage.live.ts`.
+  Files: `platform/budget/samples.ts`, `platform/db/migrations/0009_usage.sql`, `platform/http/routes/usage.ts`, `platform/budget/samples.test.ts`, `tests/live/usage.live.ts`.
   Acceptance:
   - Each `rate_limit_event` stores a sample of each window that it carries: the typed `utilization` first, `unifiedWindows` second (C2). A recorded fixture of the C2 event shape covers it. Each run stores its `total_cost_usd`, labelled as an estimate.
   - The experimental usage call is optional. The service works without it.
@@ -369,7 +369,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
 
 - [ ] **T35: Channel interface and the first channel**
   Spec: 5.12. Model: `claude-sonnet-5-5`. Depends: T12, C4.
-  Files: `platform/notify/channel.ts`, `platform/notify/web-push.ts`, `platform/db/migrations/0008_push.sql`, `platform/http/routes/push.ts`, `platform/notify/web-push.test.ts`.
+  Files: `platform/notify/channel.ts`, `platform/notify/web-push.ts`, `platform/db/migrations/0010_push.sql`, `platform/http/routes/push.ts`, `platform/notify/web-push.test.ts`.
   Acceptance:
   - One interface: send a notification with a title, a body and a URL. A second channel (Pushover, or APNs later) joins with no change to the callers.
   - Web Push: VAPID from the environment, an encrypted payload of 4 KB or less, subscriptions stored and removed by the routes, a subscription deleted on 404 or 410.
@@ -392,7 +392,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
 
 - [ ] **T37: Key-value store and `fetch`**
   Spec: 3, 6, 5.14. Model: `claude-sonnet-5-5`. Depends: T30.
-  Files: `platform/tools/kv.ts`, `platform/tools/fetch.ts`, `platform/db/migrations/0009_store.sql`, `platform/tools/kv.test.ts`, `platform/http/routes/agents.ts`.
+  Files: `platform/tools/kv.ts`, `platform/tools/fetch.ts`, `platform/db/migrations/0011_store.sql`, `platform/tools/kv.test.ts`, `platform/http/routes/agents.ts`.
   Acceptance:
   - `kv.get` and `kv.set` read and write the store of the agent of the run, and nothing else.
   - `fetch` is a `read` tool with a size limit and a time limit.
