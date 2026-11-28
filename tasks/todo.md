@@ -74,7 +74,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - Each `ask` tool gets a required `reason` field in its input schema.
   Verify: `bun test platform/define`.
 
-- [ ] **T06: Agent registry and the placeholder agents**
+- [x] **T06: Agent registry and the placeholder agents**
   Spec: 6, 15 criterion 1. Assumption: A11. Model: `claude-sonnet-5-5`. Depends: T05.
   Files: `platform/registry.ts`, `platform/registry.test.ts`, `agents/event-watcher.ts`, `agents/long-research.ts`, `agents/coding-agent.ts`.
   Acceptance:

@@ -1,0 +1,111 @@
+import { readdir } from "node:fs/promises"
+import { join, resolve } from "node:path"
+
+import type { Agent, AgentEntry, Placeholder } from "@/platform/define"
+
+export type Registry = {
+  // Real agents first (by id), then placeholders by `order`, so the build
+  // order of spec 2 shows up in the Console.
+  list(): readonly AgentEntry[]
+  agents(): readonly Agent[]
+  get(id: string): AgentEntry | undefined
+  getAgent(id: string): Agent | undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+// The definers freeze and tag their results. This check guards against a
+// file that exports some other value as its default.
+function isAgentEntry(value: unknown): value is AgentEntry {
+  if (!isRecord(value)) return false
+  if (typeof value.id !== "string" || typeof value.description !== "string") {
+    return false
+  }
+  if (value.kind === "placeholder") return typeof value.order === "number"
+  if (value.kind === "agent") {
+    return (
+      Array.isArray(value.triggers) &&
+      Array.isArray(value.tools) &&
+      isRecord(value.policy) &&
+      typeof value.prompt === "function"
+    )
+  }
+  return false
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export async function loadRegistry(folder: string): Promise<Registry> {
+  const root = resolve(folder)
+  let names: string[]
+  try {
+    const dirents = await readdir(root, { withFileTypes: true })
+    names = dirents
+      .filter(
+        (entry) =>
+          entry.isFile() &&
+          entry.name.endsWith(".ts") &&
+          !entry.name.endsWith(".test.ts")
+      )
+      .map((entry) => entry.name)
+      .sort()
+  } catch (error) {
+    throw new Error(
+      `Agent folder "${folder}" cannot be read: ${describeError(error)}`,
+      { cause: error }
+    )
+  }
+
+  const entries = new Map<string, { entry: AgentEntry; file: string }>()
+  for (const file of names) {
+    let module: unknown
+    try {
+      module = await import(join(root, file))
+    } catch (error) {
+      throw new Error(
+        `Agent file ${file} failed to load: ${describeError(error)}`,
+        { cause: error }
+      )
+    }
+    const value = isRecord(module) ? module.default : undefined
+    if (value === undefined) {
+      throw new Error(`Agent file ${file} has no default export`)
+    }
+    if (!isAgentEntry(value)) {
+      throw new Error(
+        `Agent file ${file}: the default export is not an AgentEntry. Use defineAgent or definePlaceholder.`
+      )
+    }
+    const known = entries.get(value.id)
+    if (known) {
+      throw new Error(
+        `Agent id "${value.id}" is used by both ${known.file} and ${file}`
+      )
+    }
+    entries.set(value.id, { entry: value, file })
+  }
+
+  const all = [...entries.values()].map((item) => item.entry)
+  const agents = all
+    .filter((entry): entry is Agent => entry.kind === "agent")
+    .sort((a, b) => a.id.localeCompare(b.id))
+  const placeholders = all
+    .filter((entry): entry is Placeholder => entry.kind === "placeholder")
+    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+  const list: readonly AgentEntry[] = [...agents, ...placeholders]
+  const byId = new Map(list.map((entry) => [entry.id, entry]))
+
+  return {
+    list: () => list,
+    agents: () => agents,
+    get: (id) => byId.get(id),
+    getAgent: (id) => {
+      const entry = byId.get(id)
+      return entry?.kind === "agent" ? entry : undefined
+    },
+  }
+}
