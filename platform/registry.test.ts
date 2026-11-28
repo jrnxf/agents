@@ -71,6 +71,19 @@ describe("loadRegistry", () => {
     expect(registry.getAgent("fixture-early")).toBeUndefined()
   })
 
+  test("keeps the file of each entry under the folder name", async () => {
+    const registry = await loadRegistry(fixtures)
+    const source = registry.source("fixture-agent")
+    expect(source?.path).toBe("agents/fixture-agent.ts")
+    expect(source?.text).toBe(
+      await Bun.file(join(fixtures, "fixture-agent.ts")).text()
+    )
+    expect(registry.source("fixture-early")?.path).toBe(
+      "agents/fixture-placeholder-early.ts"
+    )
+    expect(registry.source("missing")).toBeUndefined()
+  })
+
   test("skips test files and subfolders", async () => {
     // The throwing files prove that the loader never imports them. A
     // `.test.ts` file cannot live in the fixtures, because bun test runs it.

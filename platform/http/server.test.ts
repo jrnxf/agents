@@ -10,7 +10,12 @@ import { createDb, type Db } from "../db/pool"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 
-import type { ApiAgent, ApiError, ApiPlaceholder } from "./api-types"
+import type {
+  AgentSourceResponse,
+  ApiAgent,
+  ApiError,
+  ApiPlaceholder,
+} from "./api-types"
 import { json } from "./router"
 import { startServer, type HttpServer } from "./server"
 
@@ -135,6 +140,7 @@ describe("agent routes", () => {
       kind: "agent",
       id: "fixture-agent",
       description: "A valid agent for the registry tests.",
+      file: "agents/fixture-agent.ts",
       model: "haiku",
       pool: "api",
       budget: { usdPerMonth: 1, atBudget: "queue" },
@@ -157,8 +163,41 @@ describe("agent routes", () => {
       kind: "placeholder",
       id: "fixture-early",
       description: "A placeholder that sorts first.",
+      file: "agents/fixture-placeholder-early.ts",
       order: 1,
     })
+  })
+
+  test("GET /api/agents/:id/source returns the loaded file", async () => {
+    const response = await fetch(`${base}/api/agents/fixture-agent/source`)
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as AgentSourceResponse
+    expect(body.path).toBe("agents/fixture-agent.ts")
+    expect(body.language).toBe("typescript")
+    expect(body.text).toBe(
+      await Bun.file(
+        join(import.meta.dir, "../../tests/fixtures/agents/fixture-agent.ts")
+      ).text()
+    )
+  })
+
+  test("the source of an unknown id gives a JSON 404", async () => {
+    const response = await fetch(`${base}/api/agents/nope/source`)
+    expect(response.status).toBe(404)
+    expect(await errorOf(response)).toEqual({
+      error: { code: "not_found", message: 'No agent with id "nope".' },
+    })
+  })
+
+  test("a path in the id cannot reach another file", async () => {
+    for (const id of [
+      "..%2Fpackage.json",
+      "..%2F..%2Fpackage.json",
+      "%2E%2E",
+    ]) {
+      const response = await fetch(`${base}/api/agents/${id}/source`)
+      expect(response.status).toBe(404)
+    }
   })
 
   test("an unknown id gives a JSON 404", async () => {

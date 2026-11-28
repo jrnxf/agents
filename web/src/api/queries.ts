@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query"
 import type {
   AgentListResponse,
+  AgentSourceResponse,
   AnswerApprovalRequest,
   AnswerApprovalResponse,
   CancelRunResponse,
@@ -46,6 +47,7 @@ const RECENT_LIMIT = 20
 export const keys = {
   agents: ["agents", "list"] as const,
   agent: (id: string) => ["agents", "detail", id] as const,
+  source: (id: string) => ["agents", "source", id] as const,
   // All run lists of one agent share this prefix, so one call refreshes them.
   agentRuns: (id: string) => ["agents", "runs", id] as const,
   feed: (id: string) => ["agents", "runs", id, "feed"] as const,
@@ -69,6 +71,21 @@ export function useAgent(id: string) {
     queryKey: keys.agent(id),
     queryFn: ({ signal }) =>
       api.get<AgentResponse>(`/api/agents/${encodeURIComponent(id)}`, signal),
+  })
+}
+
+/** The definition file of one agent, loaded when `enabled` turns true. */
+export function useAgentSource(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.source(id),
+    queryFn: ({ signal }) =>
+      api.get<AgentSourceResponse>(
+        `/api/agents/${encodeURIComponent(id)}/source`,
+        signal
+      ),
+    enabled,
+    // The service reads the file once at start, so the text stays the same.
+    staleTime: Infinity,
   })
 }
 

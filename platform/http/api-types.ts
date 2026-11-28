@@ -52,6 +52,8 @@ type ApiAgentBase = {
   kind: "agent"
   id: string
   description: string
+  // The definition file, from the working folder of the service.
+  file: string
   model: string
   triggers: ApiTrigger[]
   tools: ApiTool[]
@@ -70,6 +72,7 @@ export type ApiPlaceholder = {
   kind: "placeholder"
   id: string
   description: string
+  file: string
   // Place in the build order, starting at 1.
   order: number
 }
@@ -78,6 +81,11 @@ export type ApiAgentEntry = ApiAgent | ApiPlaceholder
 
 export type AgentListResponse = { agents: ApiAgentEntry[] }
 export type AgentResponse = ApiAgentEntry
+export type AgentSourceResponse = {
+  path: string
+  language: "typescript"
+  text: string
+}
 
 export type ApiJson =
   null | boolean | number | string | ApiJson[] | { [key: string]: ApiJson }

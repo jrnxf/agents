@@ -76,6 +76,7 @@ const registry: Registry = {
   agents: () => agents,
   get: (id) => [...agents, placeholder].find((entry) => entry.id === id),
   getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
 }
 
 let postgres: TestPostgres

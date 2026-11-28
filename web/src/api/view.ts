@@ -99,7 +99,7 @@ export function toViewAgent(entry: ApiAgentEntry): Agent {
   const base = {
     id: entry.id,
     blurb: entry.description,
-    file: `agents/${entry.id}.ts`,
+    file: entry.file,
     // T21/T39: replace with the API
     next: "-",
     nextSub: "",

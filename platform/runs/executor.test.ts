@@ -97,6 +97,7 @@ const registry: Registry = {
   agents: () => agents,
   get: (id) => [...agents, placeholder].find((entry) => entry.id === id),
   getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
 }
 
 // Each call of the clock moves 10 ms, so each step has a duration above 0.

@@ -45,6 +45,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
 const echo: ApiAgent = {
   kind: "agent",
   id: "echo",
+  file: "agents/echo.ts",
   description: "An agent for the run tests.",
   model: "claude-haiku-5-5",
   triggers: [{ kind: "manual", input: { label: "Note name", required: true } }],
@@ -262,6 +263,7 @@ describe("toViewAgent", () => {
   test("a placeholder is not set up", () => {
     const placeholder: ApiPlaceholder = {
       kind: "placeholder",
+      file: "agents/coding-agent.ts",
       id: "coding-agent",
       description: "Writes code",
       order: 4,

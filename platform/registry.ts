@@ -1,5 +1,5 @@
-import { readdir } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { readFile, readdir } from "node:fs/promises"
+import { basename, join, resolve } from "node:path"
 
 import type { Agent, AgentEntry, Placeholder } from "@/platform/define"
 
@@ -10,7 +10,12 @@ export type Registry = {
   agents(): readonly Agent[]
   get(id: string): AgentEntry | undefined
   getAgent(id: string): Agent | undefined
+  // The definition file of an entry as it was loaded: its path under the
+  // name of the agents folder, and its text.
+  source(id: string): AgentSource | undefined
 }
+
+export type AgentSource = { path: string; text: string }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
@@ -61,7 +66,10 @@ export async function loadRegistry(folder: string): Promise<Registry> {
     )
   }
 
-  const entries = new Map<string, { entry: AgentEntry; file: string }>()
+  const entries = new Map<
+    string,
+    { entry: AgentEntry; file: string; source: AgentSource }
+  >()
   for (const file of names) {
     let module: unknown
     try {
@@ -87,7 +95,12 @@ export async function loadRegistry(folder: string): Promise<Registry> {
         `Agent id "${value.id}" is used by both ${known.file} and ${file}`
       )
     }
-    entries.set(value.id, { entry: value, file })
+    const path = join(root, file)
+    const source: AgentSource = {
+      path: join(basename(root), file),
+      text: await readFile(path, "utf8"),
+    }
+    entries.set(value.id, { entry: value, file, source })
   }
 
   const all = [...entries.values()].map((item) => item.entry)
@@ -108,5 +121,6 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       const entry = byId.get(id)
       return entry?.kind === "agent" ? entry : undefined
     },
+    source: (id) => entries.get(id)?.source,
   }
 }

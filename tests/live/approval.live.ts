@@ -157,6 +157,7 @@ beforeAll(async () => {
     agents: () => [agent],
     get: (id) => (id === agent.id ? agent : undefined),
     getAgent: (id) => (id === agent.id ? agent : undefined),
+    source: () => undefined,
   }
   const live: typeof query = (params) =>
     query({

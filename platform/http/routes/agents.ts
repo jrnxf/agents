@@ -3,6 +3,7 @@ import type { Registry } from "@/platform/registry"
 
 import type {
   AgentListResponse,
+  AgentSourceResponse,
   AgentResponse,
   ApiAgentEntry,
   ApiTrigger,
@@ -34,13 +35,14 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
   }
 }
 
-function toApiAgent(agent: Agent): ApiAgentEntry {
+function toApiAgent(agent: Agent, file: string): ApiAgentEntry {
   // Named fields only, so a later field of the definition (a function, a
   // schema) cannot leak into a response by accident.
   const shared = {
     kind: "agent" as const,
     id: agent.id,
     description: agent.description,
+    file,
     model: agent.model,
     triggers: agent.triggers.map(toApiTrigger),
     tools: agent.tools.map((tool) => ({
@@ -56,25 +58,35 @@ function toApiAgent(agent: Agent): ApiAgentEntry {
     : { ...shared, pool: "api", budget: { ...agent.budget } }
 }
 
-export function toApiEntry(entry: AgentEntry): ApiAgentEntry {
+export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
   return entry.kind === "agent"
-    ? toApiAgent(entry)
+    ? toApiAgent(entry, file)
     : {
         kind: "placeholder",
         id: entry.id,
         description: entry.description,
+        file,
         order: entry.order,
       }
 }
 
 export function agentRoutes(deps: { registry: Registry }): Route[] {
+  const toApi = (entry: AgentEntry) =>
+    toApiEntry(entry, deps.registry.source(entry.id)?.path ?? "")
+  const find = (id: string | undefined) => {
+    const entry = deps.registry.get(id ?? "")
+    if (!entry) {
+      throw new HttpError(404, "not_found", `No agent with id "${id}".`)
+    }
+    return entry
+  }
   return [
     {
       method: "GET",
       path: "/api/agents",
       handler: () => {
         const body: AgentListResponse = {
-          agents: deps.registry.list().map(toApiEntry),
+          agents: deps.registry.list().map(toApi),
         }
         return json(body)
       },
@@ -83,15 +95,26 @@ export function agentRoutes(deps: { registry: Registry }): Route[] {
       method: "GET",
       path: "/api/agents/:id",
       handler: ({ params }) => {
-        const entry = deps.registry.get(params.id ?? "")
-        if (!entry) {
-          throw new HttpError(
-            404,
-            "not_found",
-            `No agent with id "${params.id}".`
-          )
+        const body: AgentResponse = toApi(find(params.id))
+        return json(body)
+      },
+    },
+    {
+      // Serves only the file the registry loaded for this id. The path never
+      // comes from the request.
+      method: "GET",
+      path: "/api/agents/:id/source",
+      handler: ({ params }) => {
+        const entry = find(params.id)
+        const source = deps.registry.source(entry.id)
+        if (!source) {
+          throw new HttpError(404, "not_found", "The agent has no source.")
         }
-        const body: AgentResponse = toApiEntry(entry)
+        const body: AgentSourceResponse = {
+          path: source.path,
+          language: "typescript",
+          text: source.text,
+        }
         return json(body)
       },
     },

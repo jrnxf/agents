@@ -39,6 +39,7 @@ const registry: Registry = {
   agents: () => [echo],
   get: (id) => (id === echo.id ? echo : undefined),
   getAgent: (id) => (id === echo.id ? echo : undefined),
+  source: () => undefined,
 }
 
 // An executor that the test drives by hand, so each test picks the order of

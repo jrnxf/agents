@@ -30,6 +30,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { AgentSource } from "@/components/agent-source"
 import {
   Meter,
   RunStrip,
@@ -690,11 +691,32 @@ export function NotSetUp({ agent }: { agent: Agent }) {
   )
 }
 
-export function AgentHeaderBits({ agent }: { agent: Agent }) {
-  return (
-    <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+export function AgentHeaderBits({
+  agent,
+  onOpenSource,
+}: {
+  agent: Agent
+  // Shows the Source tab. Without it the path is plain text.
+  onOpenSource?: () => void
+}) {
+  const inner = (
+    <>
       <FileCode2Icon className="size-3.5 shrink-0" />
       <span className="truncate font-mono">{agent.file}</span>
+    </>
+  )
+  return onOpenSource ? (
+    <button
+      type="button"
+      data-slot="agent-source-link"
+      onClick={onOpenSource}
+      className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {inner}
+    </button>
+  ) : (
+    <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+      {inner}
     </span>
   )
 }
@@ -740,7 +762,10 @@ export function AgentScreen({ agentId }: { agentId: string }) {
       title={<span className="font-mono text-sm">{agent.id}</span>}
       sub={agent.blurb}
     >
-      <AgentHeaderBits agent={agent} />
+      <AgentHeaderBits
+        agent={agent}
+        onOpenSource={agent.setup ? () => setTab("source") : undefined}
+      />
       {agent.setup && canStart && <StartButton agent={agent.id} />}
     </PageHeader>
   )
@@ -776,6 +801,9 @@ export function AgentScreen({ agentId }: { agentId: string }) {
             </TabsTrigger>
             <TabsTrigger value="settings" className={trigger}>
               Settings
+            </TabsTrigger>
+            <TabsTrigger value="source" className={trigger}>
+              Source
             </TabsTrigger>
             <TabsTrigger value="store" className={trigger}>
               Store
@@ -815,6 +843,12 @@ export function AgentScreen({ agentId }: { agentId: string }) {
           className="min-h-0 overflow-y-auto px-6 pt-4 pb-8"
         >
           <SettingsPanels agent={agent} />
+        </TabsContent>
+        <TabsContent
+          value="source"
+          className="min-h-0 overflow-y-auto px-6 pt-4 pb-8"
+        >
+          <AgentSource agentId={agent.id} />
         </TabsContent>
         <TabsContent
           value="store"
