@@ -442,7 +442,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
 
 ## daily-digest
 
-- [ ] **T42: `rss.fetch`**
+- [x] **T42: `rss.fetch`**
   Spec: 8. Plan: P7. Assumption: A1. Model: `claude-sonnet-5-5`. Depends: T37.
   Files: `agents/tools/rss.ts`, `agents/tools/rss.test.ts`, `tests/fixtures/feeds/*.xml`.
   Acceptance:

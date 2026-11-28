@@ -12,9 +12,14 @@ export const fetchLimits = {
   timeoutMs: 15_000,
 } as const
 
+/** The fetch function. Tests inject one. The default is the global fetch. */
+export type FetchFunction = (
+  url: string,
+  init: { signal: AbortSignal }
+) => Promise<Response>
+
 export type FetchToolOptions = {
-  /** The fetch function. Tests inject one. The default is the global fetch. */
-  fetch?: (url: string, init: { signal: AbortSignal }) => Promise<Response>
+  fetch?: FetchFunction
   maxBytes?: number
   timeoutMs?: number
 }
@@ -24,7 +29,7 @@ const url = z
   .describe("The http or https URL to read.")
 
 // Reads at most `maxBytes` of the body, then cancels the rest of the stream.
-async function readBody(
+export async function readBody(
   response: Response,
   maxBytes: number
 ): Promise<{ body: string; truncated: boolean }> {

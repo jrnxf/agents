@@ -44,3 +44,4 @@ One line for each finished task (runbook section 7).
 | T33 | `opus` | high | 35 | yes | none |
 | T37 | `claude-sonnet-5-5` | default | 25 | yes | none |
 | T39 | `claude-sonnet-5-5` | default | 8 | yes | none |
+| T42 | `claude-sonnet-5-5` | default | 5 | yes | none |
