@@ -119,13 +119,48 @@ export function StartDialog() {
           }}
         >
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pb-5">
-            <div role="radiogroup" aria-label="Agent" className="grid gap-1.5">
+            <div
+              role="radiogroup"
+              aria-label="Agent"
+              className="grid gap-1.5"
+              onKeyDown={(e) => {
+                // The arrow keys move the choice, and the end keys go to the
+                // first and the last agent. The choice has the one tab stop.
+                const keys: Record<string, number> = {
+                  ArrowDown: 1,
+                  ArrowRight: 1,
+                  ArrowUp: -1,
+                  ArrowLeft: -1,
+                }
+                const step = keys[e.key]
+                const to =
+                  e.key === "Home"
+                    ? 0
+                    : e.key === "End"
+                      ? agents.length - 1
+                      : step === undefined
+                        ? undefined
+                        : (agents.findIndex((a) => a.id === agent.id) +
+                            step +
+                            agents.length) %
+                          agents.length
+                if (to === undefined) return
+                e.preventDefault()
+                setAgentId(agents[to]!.id)
+                start.reset()
+                const radios = e.currentTarget.querySelectorAll<HTMLElement>(
+                  "[role=radio]:not(:disabled)"
+                )
+                radios[to]?.focus()
+              }}
+            >
               {agents.map((a) => (
                 <button
                   key={a.id}
                   type="button"
                   role="radio"
                   aria-checked={a.id === agent.id}
+                  tabIndex={a.id === agent.id ? 0 : -1}
                   onClick={() => {
                     setAgentId(a.id)
                     start.reset()

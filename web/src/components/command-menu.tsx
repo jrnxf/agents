@@ -233,9 +233,22 @@ export function CommandMenu({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  // Nothing in the page is the trigger of this menu, so the menu keeps the
+  // element that had the focus, and gives the focus back when it closes.
+  const from = React.useRef<HTMLElement | null>(null)
+  React.useLayoutEffect(() => {
+    if (open && document.activeElement instanceof HTMLElement) {
+      from.current = document.activeElement
+    }
+  }, [open])
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
       <CommandDialogPopup
+        finalFocus={() =>
+          from.current?.isConnected && from.current !== document.body
+            ? from.current
+            : true
+        }
         aria-label="Command menu"
         data-slot="command-menu"
         className="max-h-[min(44rem,100%)] max-w-110 overflow-hidden rounded-[0.875rem] shadow-xl before:hidden **:data-[slot=scroll-area-viewport]:data-has-overflow-y:pe-0"
