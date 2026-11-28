@@ -59,8 +59,14 @@ self.addEventListener("notificationclick", (event) => {
       })
       for (const client of windows) {
         if ("navigate" in client && "focus" in client) {
-          await client.navigate(target.href)
-          return client.focus()
+          // navigate() rejects for a window that this worker does not
+          // control. Then the next window, or a new one, opens the page.
+          try {
+            const moved = await client.navigate(target.href)
+            if (moved) return moved.focus()
+          } catch {
+            // Try the next window.
+          }
         }
       }
       return self.clients.openWindow(target.href)

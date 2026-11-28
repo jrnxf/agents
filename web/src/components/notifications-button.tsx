@@ -41,6 +41,16 @@ async function currentSubscription(): Promise<PushSubscription | null> {
   return registration.pushManager.getSubscription()
 }
 
+// The foot of the sidebar. It renders only with a row in it, so a service
+// with push off shows no empty bordered strip.
+function Foot({ children }: { children: React.ReactNode }) {
+  return (
+    <div data-slot="sidebar-foot" className="shrink-0 border-t p-2">
+      {children}
+    </div>
+  )
+}
+
 const rowClass =
   "flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50"
 
@@ -108,30 +118,35 @@ export function NotificationsButton({ className }: { className?: string }) {
 
   if (!supported) {
     return (
-      <p
-        data-slot="notifications-note"
-        className={cn(rowClass, "text-xs text-muted-foreground", className)}
-      >
-        <BellOffIcon className="size-4 shrink-0" />
-        <span>
-          This browser cannot take notifications. On an iPhone, add the app to
-          the Home Screen first.
-        </span>
-      </p>
+      <Foot>
+        <p
+          data-slot="notifications-note"
+          className={cn(rowClass, "text-xs text-muted-foreground", className)}
+        >
+          <BellOffIcon className="size-4 shrink-0" />
+          <span>
+            This browser cannot take notifications. On an iPhone, add the app to
+            the Home Screen first.
+          </span>
+        </p>
+      </Foot>
     )
   }
 
   if (denied) {
     return (
-      <p
-        data-slot="notifications-note"
-        className={cn(rowClass, "text-xs text-muted-foreground", className)}
-      >
-        <BellOffIcon className="size-4 shrink-0" />
-        <span>
-          Notifications are blocked. Allow them in the settings of the browser.
-        </span>
-      </p>
+      <Foot>
+        <p
+          data-slot="notifications-note"
+          className={cn(rowClass, "text-xs text-muted-foreground", className)}
+        >
+          <BellOffIcon className="size-4 shrink-0" />
+          <span>
+            Notifications are blocked. Allow them in the settings of the
+            browser.
+          </span>
+        </p>
+      </Foot>
     )
   }
 
@@ -142,30 +157,32 @@ export function NotificationsButton({ className }: { className?: string }) {
   if (subscription.isPending) return null
   const failed = turnOn.isError || turnOff.isError
   return (
-    <div className={cn("flex flex-col gap-0.5", className)}>
-      <button
-        type="button"
-        data-slot="notifications-button"
-        aria-pressed={on}
-        disabled={busy}
-        onClick={() => (on ? turnOff.mutate() : turnOn.mutate(publicKey))}
-        className={cn(
-          rowClass,
-          "h-8 hover:bg-sidebar-accent disabled:opacity-50"
+    <Foot>
+      <div className={cn("flex flex-col gap-0.5", className)}>
+        <button
+          type="button"
+          data-slot="notifications-button"
+          aria-pressed={on}
+          disabled={busy}
+          onClick={() => (on ? turnOff.mutate() : turnOn.mutate(publicKey))}
+          className={cn(
+            rowClass,
+            "h-8 hover:bg-sidebar-accent disabled:opacity-50"
+          )}
+        >
+          {on ? (
+            <BellRingIcon className="size-4 text-muted-foreground" />
+          ) : (
+            <BellIcon className="size-4 text-muted-foreground" />
+          )}
+          {on ? "Notifications on" : "Turn on notifications"}
+        </button>
+        {failed && (
+          <p role="alert" className="px-2 text-xs text-destructive">
+            The change did not work. Try again.
+          </p>
         )}
-      >
-        {on ? (
-          <BellRingIcon className="size-4 text-muted-foreground" />
-        ) : (
-          <BellIcon className="size-4 text-muted-foreground" />
-        )}
-        {on ? "Notifications on" : "Turn on notifications"}
-      </button>
-      {failed && (
-        <p role="alert" className="px-2 text-xs text-destructive">
-          The change did not work. Try again.
-        </p>
-      )}
-    </div>
+      </div>
+    </Foot>
   )
 }

@@ -59,6 +59,8 @@ test("the button is hidden when push is off", async ({ page }) => {
   await expect(page.locator('[data-slot="sidebar"]').first()).toBeVisible()
   await expect(page.locator(button)).toHaveCount(0)
   await expect(page.locator('[data-slot="notifications-note"]')).toHaveCount(0)
+  // No empty bordered strip at the foot of the sidebar.
+  await expect(page.locator('[data-slot="sidebar-foot"]')).toHaveCount(0)
 })
 
 test("the button shows when the service has a key", async ({ page }) => {

@@ -187,9 +187,7 @@ function Sidebar({
           )
         })}
       </nav>
-      <div className="shrink-0 border-t p-2">
-        <NotificationsButton />
-      </div>
+      <NotificationsButton />
     </div>
   )
 }
