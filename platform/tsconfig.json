@@ -5,12 +5,5 @@
     "types": ["bun"]
   },
   "files": [],
-  "include": [
-    "./**/*",
-    "../agents/**/*",
-    "../tests/**/*",
-    "../scripts/**/*",
-    "../e2e/**/*",
-    "../playwright.config.ts"
-  ]
+  "include": ["./**/*", "../agents/**/*", "../tests/**/*", "../scripts/**/*"]
 }

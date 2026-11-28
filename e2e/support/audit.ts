@@ -47,6 +47,18 @@ export async function startRun(
 }
 
 /**
+ * Ends a run that a spec started. The service is shared by every spec, and
+ * a run that waits for an answer would stay in the lists of the others.
+ * A run that has ended answers with an error, which is no fault here.
+ */
+export async function cancelRun(
+  request: APIRequestContext,
+  id: string
+): Promise<void> {
+  await request.post(`/api/runs/${id}/cancel`, { headers: { origin } })
+}
+
+/**
  * Two real runs of the fake service: `ask-agent` waits for an approval, and
  * `failing-tool` ends in a failure. The failed run is the finished run: it
  * ends in a few seconds and shows the retry buttons.
@@ -165,14 +177,20 @@ export const screens: Screen[] = [
  * that never ends (the pulse of a live run) is left out.
  */
 export async function settle(page: Page): Promise<void> {
-  await page.evaluate(() =>
-    Promise.all(
-      document
+  await page.evaluate(async () => {
+    const frame = () => new Promise((done) => requestAnimationFrame(done))
+    // An entry transition starts a frame or two after the element shows, so
+    // the check runs again until a frame passes with none left to wait for.
+    for (let round = 0; round < 10; round++) {
+      await frame()
+      await frame()
+      const pending = document
         .getAnimations()
         .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime))
-        .map((a) => a.finished.catch(() => undefined))
-    )
-  )
+      if (pending.length === 0) return
+      await Promise.all(pending.map((a) => a.finished.catch(() => undefined)))
+    }
+  })
 }
 
 /** Opens the screen, waits for its data and for the layout to settle. */

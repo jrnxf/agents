@@ -4,6 +4,7 @@ import {
   baseURL,
   openScreen,
   screens,
+  cancelRun,
   seedRuns,
   seedScreens,
   settle,
@@ -239,7 +240,6 @@ async function scanFocus(page: Page, label: string) {
     const id = await page.evaluate(() => {
       const el = document.activeElement
       if (!el || el === document.body) return null
-      el.setAttribute("data-audit-focus", "")
       return `${el.tagName}|${el.textContent?.slice(0, 20)}|${el.getAttribute("aria-label")}`
     })
     if (id === null) break
@@ -305,6 +305,11 @@ test.beforeAll(async ({ playwright }) => {
   ids = await seedRuns(request)
   await request.dispose()
 })
+test.afterAll(async ({ playwright }) => {
+  const request = await playwright.request.newContext({ baseURL })
+  await cancelRun(request, ids.waiting.id)
+  await request.dispose()
+})
 
 for (const theme of themes) {
   test.describe(`${theme} theme`, () => {
@@ -328,7 +333,7 @@ for (const theme of themes) {
               .hover({ timeout: 1000 })
               .then(() =>
                 control.evaluate((el) =>
-                  el.setAttribute("data-audit-focus", "")
+                  (el as Element).setAttribute("data-audit-focus", "")
                 )
               )
               .then(
@@ -338,7 +343,7 @@ for (const theme of themes) {
             if (!marked) continue
             await scan(page, `${screen.name}, hover ${i}`, "[data-audit-focus]")
             await control.evaluate((el) =>
-              el.removeAttribute("data-audit-focus")
+              (el as Element).removeAttribute("data-audit-focus")
             )
           }
         })

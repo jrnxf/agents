@@ -396,9 +396,9 @@ test("the tabs are pills with no line under them, and the URL keeps the tab", as
   const look = await screen
     .locator("[data-slot=tabs-list]")
     .evaluate((list) => {
-      const view = list.ownerDocument.defaultView
+      const view = list.ownerDocument.defaultView!
       const own = view.getComputedStyle(list)
-      const row = view.getComputedStyle(list.parentElement)
+      const row = view.getComputedStyle(list.parentElement!)
       return {
         radius: parseFloat(own.borderTopLeftRadius),
         filled: own.backgroundColor !== "rgba(0, 0, 0, 0)",
@@ -558,13 +558,13 @@ test("the Source tab is read only and does not wrap its lines", async ({
     const line = pre.querySelector("[data-slot=code-block-code] > *")
     return {
       whiteSpace:
-        pre.ownerDocument.defaultView.getComputedStyle(pre).whiteSpace,
+        pre.ownerDocument.defaultView!.getComputedStyle(pre).whiteSpace,
       lineHeight: line?.getBoundingClientRect().height ?? 0,
       lines: pre.querySelectorAll("[data-slot=code-block-code] > *").length,
       codeHeight: pre.querySelector("code")?.getBoundingClientRect().height,
       // The long lines scroll inside the code block only.
       codeScrolls: pre.scrollWidth > pre.clientWidth,
-      panelScrolls: panel.scrollWidth > panel.clientWidth,
+      panelScrolls: panel!.scrollWidth > panel!.clientWidth,
       pageScrolls: root.scrollWidth > root.clientWidth,
     }
   })

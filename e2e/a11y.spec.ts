@@ -5,6 +5,7 @@ import {
   baseURL,
   openScreen,
   screens,
+  cancelRun,
   seedRuns,
   seedScreens,
   settle,
@@ -36,6 +37,11 @@ let ids: Ids
 test.beforeAll(async ({ playwright }) => {
   const request = await playwright.request.newContext({ baseURL })
   ids = await seedRuns(request)
+  await request.dispose()
+})
+test.afterAll(async ({ playwright }) => {
+  const request = await playwright.request.newContext({ baseURL })
+  await cancelRun(request, ids.waiting.id)
   await request.dispose()
 })
 
