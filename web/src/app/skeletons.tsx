@@ -4,6 +4,7 @@
 
 import { cn } from "cn"
 
+import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Skeleton } from "@/components/ui/skeleton"
 import { FeedSkeleton } from "./runs-area"
 import { nowLabel, PageHeader, SectionLabel } from "./screens"
@@ -105,22 +106,34 @@ export function RunSkeleton() {
       <header className="shrink-0 border-b px-5 pt-3 pb-3">
         <div className="mx-auto w-full max-w-3xl">
           <div className="flex min-h-7 items-center gap-2">
-            <Skeleton className="h-3.5 w-36" />
-            <Skeleton className="ml-auto h-6 w-16 rounded-md" />
+            <Skeleton className="h-3.5 w-28" />
+            <Skeleton className="ml-auto h-6 w-24 rounded-md" />
           </div>
-          <Skeleton className="mt-1.5 h-4.5 w-80" />
-          <div className="mt-2.5 flex gap-4">
-            {["w-20", "w-16", "w-24", "w-14"].map((width) => (
-              <Skeleton key={width} className={cn("h-3.5", width)} />
+          <div className="mt-1 flex h-6 items-center">
+            <Skeleton className="h-4 w-80" />
+          </div>
+          <div className="mt-2 flex items-center gap-x-4">
+            <Skeleton className="h-6 w-20 rounded-full" />
+            {["w-20", "w-24", "w-28"].map((width) => (
+              <span key={width} className="flex h-5 items-center">
+                <Skeleton className={cn("h-3.5", width)} />
+              </span>
             ))}
           </div>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-hidden px-5 pt-6">
-        <div className="mx-auto grid w-full max-w-3xl gap-6">
-          <Skeleton className="ml-auto h-12 w-2/3 rounded-2xl" />
+      <div className="min-h-0 flex-1 overflow-hidden px-5">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-[1.375rem] pb-5">
+          <Marker variant="separator" className="text-xs">
+            <MarkerContent>
+              <span className="flex h-5 items-center">
+                <Skeleton className="h-3 w-64" />
+              </span>
+            </MarkerContent>
+          </Marker>
+          <Skeleton className="mt-1.5 ml-auto h-10 w-40 rounded-2xl" />
           {[0, 1, 2].map((step) => (
-            <div key={step} className="grid gap-2">
+            <div key={step} className="grid gap-2 py-1">
               <Skeleton className="h-3.5 w-1/3" />
               <Skeleton className="h-3.5 w-11/12" />
               <Skeleton className="h-3.5 w-3/4" />
