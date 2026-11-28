@@ -4,6 +4,7 @@ import type { ApiLiveRun, ApiRun } from "@platform/http/api-types"
 import {
   ArrowRightIcon,
   CheckIcon,
+  ChevronDownIcon,
   FileCode2Icon,
   HandIcon,
   KeyRoundIcon,
@@ -17,10 +18,16 @@ import {
 import { cn } from "@/lib/utils"
 import { stripOf, type Agent, type Run } from "@/lib/data"
 import { ApiRequestError } from "@/api/client"
-import { useAgent, useAgentRuns, useAgents, useRecentRuns } from "@/api/queries"
+import {
+  useSuspenseAgent,
+  useSuspenseAgentRuns,
+  useSuspenseAgents,
+  useSuspenseRecentRuns,
+} from "@/api/queries"
 import { averageCost, runStatusOf, toViewAgent, toViewRun } from "@/api/view"
 import { useNow } from "@/hooks/use-now"
 import { Button } from "@/components/ui/button"
+import { Spinner } from "@/components/ui/spinner"
 import {
   Empty,
   EmptyContent,
@@ -30,7 +37,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { AgentSource } from "@/components/agent-source"
+import { AgentSource, SourceSkeleton } from "@/components/agent-source"
 import {
   Meter,
   RunStrip,
@@ -92,7 +99,7 @@ function Mono({
 const rowFocus =
   "outline-none transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
 
-function PageHeader({
+export function PageHeader({
   title,
   sub,
   children,
@@ -265,28 +272,23 @@ function nowLabel(d: Date) {
   return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}, ${hh}:${mm}`
 }
 
-/** One screen state for a query that has not answered with data yet. */
-function QueryState({
-  loading,
+/** The message of a screen whose data did not load. */
+export function ScreenError({
   error,
   what,
+  missing,
 }: {
-  loading: boolean
-  error: Error | null
+  error: unknown
   what: string
+  /** The message for a 404. */
+  missing: string
 }) {
-  if (loading) {
-    return (
-      <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
-        Loading {what}.
-      </p>
-    )
-  }
+  const notFound =
+    error instanceof ApiRequestError && error.code === "not_found"
+  const message = error instanceof Error ? error.message : ""
   return (
     <p role="alert" className="px-6 py-5 text-[0.8125rem] text-destructive">
-      {error instanceof ApiRequestError && error.code === "not_found"
-        ? `No ${what} found.`
-        : `The service did not give ${what}. ${error?.message ?? ""}`}
+      {notFound ? missing : `The service did not give ${what}. ${message}`}
     </p>
   )
 }
@@ -294,16 +296,12 @@ function QueryState({
 export function HomeScreen() {
   const navigate = useNavigate()
   const now = useNow()
-  const agentsQuery = useAgents()
-  const apiAgents = agentsQuery.data
-  const agents = React.useMemo(
-    () => (apiAgents ?? []).map(toViewAgent),
-    [apiAgents]
-  )
+  const { data: apiAgents } = useSuspenseAgents()
+  const agents = React.useMemo(() => apiAgents.map(toViewAgent), [apiAgents])
   const live = useLive()
-  const recentQueries = useRecentRuns(agents.map((a) => a.id))
+  const recentQueries = useSuspenseRecentRuns(agents.map((a) => a.id))
   const runsByAgent = new Map<string, ApiRun[]>(
-    agents.map((a, i) => [a.id, recentQueries[i]?.data?.runs ?? []])
+    agents.map((a, i) => [a.id, recentQueries[i]?.data.runs ?? []])
   )
   const finished = [...runsByAgent.values()]
     .flat()
@@ -314,18 +312,6 @@ export function HomeScreen() {
   const liveNow = live
   const liveOf = (id: string) =>
     live.find((r) => r.agentId === id && r.state === "running")
-  if (agentsQuery.data === undefined) {
-    return (
-      <div data-screen="home" className="flex h-full min-h-0 flex-col">
-        <PageHeader title="Home" />
-        <QueryState
-          loading={agentsQuery.isPending}
-          error={agentsQuery.error}
-          what="the agents"
-        />
-      </div>
-    )
-  }
   return (
     <div
       data-screen="home"
@@ -724,35 +710,18 @@ export function AgentHeaderBits({
 /** The agent page: a header, then three tabs. Runs is the feed. */
 export function AgentScreen({ agentId }: { agentId: string }) {
   const navigate = useNavigate()
-  const entry = useAgent(agentId)
-  const feed = useAgentRuns(agentId)
+  const entry = useSuspenseAgent(agentId)
+  const feed = useSuspenseAgentRuns(agentId)
   const [tab, setTab] = React.useState("runs")
-  const agent = React.useMemo(
-    () => (entry.data ? toViewAgent(entry.data) : undefined),
-    [entry.data]
-  )
+  const agent = React.useMemo(() => toViewAgent(entry.data), [entry.data])
   const canStart =
-    entry.data?.kind === "agent" &&
+    entry.data.kind === "agent" &&
     entry.data.triggers.some((trigger) => trigger.kind === "manual")
-  const pages = feed.data?.pages
+  const pages = feed.data.pages
   const runs = React.useMemo(
-    () => (pages ?? []).flatMap((page) => page.runs).map((r) => toViewRun(r)),
+    () => pages.flatMap((page) => page.runs).map((r) => toViewRun(r)),
     [pages]
   )
-  if (!agent) {
-    return (
-      <div data-screen="agent" className="flex h-full min-h-0 flex-col">
-        <PageHeader
-          title={<span className="font-mono text-sm">{agentId}</span>}
-        />
-        <QueryState
-          loading={entry.isPending}
-          error={entry.error}
-          what="this agent"
-        />
-      </div>
-    )
-  }
   const open = (r: Run) =>
     void navigate({ to: "/runs/$runId", params: { runId: r.id } })
   // T18: retry belongs to the run view. Until then a retry opens the run.
@@ -828,9 +797,12 @@ export function AgentScreen({ agentId }: { agentId: string }) {
                     disabled={feed.isFetchingNextPage}
                     onClick={() => void feed.fetchNextPage()}
                   >
-                    {feed.isFetchingNextPage
-                      ? "Loading older runs"
-                      : "Load older runs"}
+                    {feed.isFetchingNextPage ? (
+                      <Spinner aria-hidden />
+                    ) : (
+                      <ChevronDownIcon aria-hidden />
+                    )}
+                    Load older runs
                   </Button>
                 </div>
               ) : undefined
@@ -848,7 +820,9 @@ export function AgentScreen({ agentId }: { agentId: string }) {
           value="source"
           className="min-h-0 overflow-y-auto px-6 pt-4 pb-8"
         >
-          <AgentSource agentId={agent.id} />
+          <React.Suspense fallback={<SourceSkeleton />}>
+            <AgentSource agentId={agent.id} />
+          </React.Suspense>
         </TabsContent>
         <TabsContent
           value="store"
@@ -873,12 +847,8 @@ export function AgentScreen({ agentId }: { agentId: string }) {
 
 export function UsageScreen({ bare }: { bare?: boolean }) {
   const navigate = useNavigate()
-  const agentsQuery = useAgents()
-  const apiAgents = agentsQuery.data
-  const agents = React.useMemo(
-    () => (apiAgents ?? []).map(toViewAgent),
-    [apiAgents]
-  )
+  const { data: apiAgents } = useSuspenseAgents()
+  const agents = React.useMemo(() => apiAgents.map(toViewAgent), [apiAgents])
   const live = agents.filter((a) => a.setup)
   return (
     <div data-screen="usage" className="flex h-full min-h-0 flex-col">

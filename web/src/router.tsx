@@ -7,9 +7,24 @@ import {
   createRouter,
 } from "@tanstack/react-router"
 
-import { queryClient } from "@/api/queries"
+import {
+  agentQuery,
+  agentsQuery,
+  feedQuery,
+  queryClient,
+  recentQuery,
+  runQuery,
+  sourceQuery,
+} from "@/api/queries"
 import { Shell } from "@/app/app-shell"
-import { AgentScreen, HomeScreen, UsageScreen } from "@/app/screens"
+import {
+  AgentScreen,
+  HomeScreen,
+  PageHeader,
+  ScreenError,
+  UsageScreen,
+} from "@/app/screens"
+import { AgentSkeleton, HomeSkeleton, RunSkeleton } from "@/app/skeletons"
 import { ApprovalPage } from "@/routes/approval"
 import { RunPage } from "@/routes/run"
 
@@ -26,12 +41,59 @@ const shellRoute = createRoute({
 const homeRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/",
+  loader: async () => {
+    const agents = await queryClient.ensureQueryData(agentsQuery)
+    await Promise.all(
+      agents.agents.map((agent) =>
+        queryClient.ensureQueryData(recentQuery(agent.id))
+      )
+    )
+  },
+  pendingComponent: HomeSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Home" />
+      <ScreenError
+        error={error}
+        what="the agents"
+        missing="No agents were found."
+      />
+    </div>
+  ),
   component: HomeScreen,
 })
 
 const agentRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/agents/$agentId",
+  loader: async ({ params: { agentId } }) => {
+    // The source is small and the Source tab is one click away, so it loads
+    // early without holding the page.
+    void queryClient.prefetchQuery(sourceQuery(agentId))
+    await Promise.all([
+      queryClient.ensureQueryData(agentQuery(agentId)),
+      queryClient.ensureInfiniteQueryData(feedQuery(agentId)),
+    ])
+  },
+  pendingComponent: function AgentPending() {
+    const { agentId } = agentRoute.useParams()
+    return <AgentSkeleton agentId={agentId} />
+  },
+  errorComponent: function AgentError({ error }) {
+    const { agentId } = agentRoute.useParams()
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <PageHeader
+          title={<span className="font-mono text-sm">{agentId}</span>}
+        />
+        <ScreenError
+          error={error}
+          what="this agent"
+          missing="No agent has this id."
+        />
+      </div>
+    )
+  },
   component: function AgentRoute() {
     const { agentId } = agentRoute.useParams()
     return <AgentScreen key={agentId} agentId={agentId} />
@@ -41,6 +103,16 @@ const agentRoute = createRoute({
 const runRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs/$runId",
+  loader: async ({ params: { runId } }) => {
+    await Promise.all([
+      queryClient.ensureQueryData(runQuery(runId)),
+      queryClient.ensureQueryData(agentsQuery),
+    ])
+  },
+  pendingComponent: RunSkeleton,
+  errorComponent: ({ error }) => (
+    <ScreenError error={error} what="this run" missing="No run has this id." />
+  ),
   component: function RunRoute() {
     const { runId } = runRoute.useParams()
     return <RunPage runId={runId} />
@@ -50,6 +122,7 @@ const runRoute = createRoute({
 const usageRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/usage",
+  loader: () => queryClient.ensureQueryData(agentsQuery),
   component: () => <UsageScreen />,
 })
 
@@ -70,6 +143,13 @@ const routeTree = rootRoute.addChildren([
 export const router = createRouter({
   routeTree,
   defaultPreload: "intent",
+  // A hover preloads the data, so most screens open with no pending state.
+  // When a load is slow, the skeleton shows after 150 ms and stays at least
+  // 300 ms, so it does not flash.
+  defaultPendingMs: 150,
+  defaultPendingMinMs: 300,
+  // The query cache decides when data is old. The router only waits for it.
+  defaultPreloadStaleTime: 0,
   defaultNotFoundComponent: () => (
     <p className="p-6 text-sm text-muted-foreground">No page at this URL.</p>
   ),

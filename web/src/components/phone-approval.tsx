@@ -23,6 +23,7 @@ import {
 import { runStatusOf } from "@/api/view"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { RunView } from "@/components/run/run-view"
 import { StatusBadge } from "@/components/run/status"
@@ -129,19 +130,45 @@ function Notice({
   )
 }
 
+/** The shape of the approval card and its dock, while the run loads. */
 function Loading() {
   return (
     <Screen>
       <TopBar />
       <Content>
-        <p
-          role="status"
-          className="flex items-center gap-2 text-[0.9375rem] leading-6 text-muted-foreground"
-        >
-          <Spinner role="presentation" aria-hidden />
-          Loading the approval.
-        </p>
+        <div aria-busy data-slot="approval-skeleton">
+          <span role="status" className="sr-only">
+            Loading the approval.
+          </span>
+          <Skeleton className="h-6 w-40 rounded-full" />
+          <Skeleton className="mt-4 h-5.5 w-4/5" />
+          <Skeleton className="mt-3 h-4 w-3/5" />
+          <Skeleton className="mt-7 mb-3 h-3 w-28" />
+          <div className="grid gap-2.5">
+            <Skeleton className="h-4 w-11/12" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+          <Skeleton className="mt-7 mb-3 h-3 w-20" />
+          <Skeleton className="h-28 w-full rounded-2xl" />
+        </div>
       </Content>
+      <div aria-hidden className="shrink-0 border-t bg-subtle">
+        <div
+          className={cn(
+            column,
+            "px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          )}
+        >
+          <Skeleton className="h-11 rounded-xl" />
+          <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+            <Skeleton className="h-12 rounded-xl" />
+            <Skeleton className="h-12 rounded-xl" />
+          </div>
+          <div className="mt-2.5 flex h-5 justify-center">
+            <Skeleton className="h-3 w-40 self-center" />
+          </div>
+        </div>
+      </div>
     </Screen>
   )
 }

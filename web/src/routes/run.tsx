@@ -1,8 +1,9 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
-import { keys, useAgents, useRun } from "@/api/queries"
+import { keys, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
 import { useRunStream } from "@/api/sse"
+import { RunSkeleton } from "@/app/skeletons"
 import { RunView } from "@/components/run/run-view"
 
 /** The run screen. It reads the run row from the API and the steps from the stream. */
@@ -13,8 +14,9 @@ export function RunPage({ runId }: { runId: string }) {
 
 function RunPageBody({ runId }: { runId: string }) {
   const client = useQueryClient()
-  const run = useRun(runId)
-  const agents = useAgents()
+  // The route loader fetched both, so these do not suspend on a normal open.
+  const run = useSuspenseRun(runId)
+  const agents = useSuspenseAgents()
   const { view, connection } = useRunStream(runId)
   const ended = view.ended
   React.useEffect(() => {
@@ -29,15 +31,13 @@ function RunPageBody({ runId }: { runId: string }) {
       </p>
     )
   }
-  if (run.data === undefined) {
-    return (
-      <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
-        {run.isPending ? "Loading the run." : (run.error?.message ?? "")}
-      </p>
-    )
+  // The steps come from the stream. Until its first frame, the transcript
+  // would be empty and then jump, so the skeleton holds the place.
+  if (connection === "connecting" && view.lastSeq === 0) {
+    return <RunSkeleton />
   }
   const row = run.data.run
-  const agent = agents.data?.find((entry) => entry.id === row.agentId)
+  const agent = agents.data.find((entry) => entry.id === row.agentId)
   return (
     <div data-screen="run" className="h-full min-h-0">
       <RunView

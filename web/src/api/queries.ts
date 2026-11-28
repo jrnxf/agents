@@ -1,11 +1,13 @@
 import {
   QueryClient,
-  keepPreviousData,
-  useInfiniteQuery,
+  infiniteQueryOptions,
+  queryOptions,
   useMutation,
-  useQueries,
   useQuery,
   useQueryClient,
+  useSuspenseInfiniteQuery,
+  useSuspenseQueries,
+  useSuspenseQuery,
 } from "@tanstack/react-query"
 import type {
   AgentListResponse,
@@ -58,36 +60,32 @@ export const keys = {
   allRuns: ["runs"] as const,
 }
 
-export function useAgents() {
-  return useQuery({
-    queryKey: keys.agents,
-    queryFn: ({ signal }) => api.get<AgentListResponse>("/api/agents", signal),
-    select: (data) => data.agents,
-  })
-}
+// The query options are shared by the route loaders, which fetch before a
+// screen renders, and by the hooks of the screens.
+export const agentsQuery = queryOptions({
+  queryKey: keys.agents,
+  queryFn: ({ signal }) => api.get<AgentListResponse>("/api/agents", signal),
+  select: (data) => data.agents,
+})
 
-export function useAgent(id: string) {
-  return useQuery({
+export const agentQuery = (id: string) =>
+  queryOptions({
     queryKey: keys.agent(id),
     queryFn: ({ signal }) =>
       api.get<AgentResponse>(`/api/agents/${encodeURIComponent(id)}`, signal),
   })
-}
 
-/** The definition file of one agent, loaded when `enabled` turns true. */
-export function useAgentSource(id: string, enabled: boolean) {
-  return useQuery({
+export const sourceQuery = (id: string) =>
+  queryOptions({
     queryKey: keys.source(id),
     queryFn: ({ signal }) =>
       api.get<AgentSourceResponse>(
         `/api/agents/${encodeURIComponent(id)}/source`,
         signal
       ),
-    enabled,
     // The service reads the file once at start, so the text stays the same.
     staleTime: Infinity,
   })
-}
 
 function runsPath(agentId: string, limit: number, before: number | null) {
   const query = new URLSearchParams({ limit: String(limit) })
@@ -95,40 +93,70 @@ function runsPath(agentId: string, limit: number, before: number | null) {
   return `/api/agents/${encodeURIComponent(agentId)}/runs?${query}`
 }
 
-/** The run feed of one agent, newest first, with a cursor for older runs. */
-export function useAgentRuns(agentId: string) {
-  return useInfiniteQuery({
+export const feedQuery = (agentId: string) =>
+  infiniteQueryOptions({
     queryKey: keys.feed(agentId),
     initialPageParam: null as number | null,
     queryFn: ({ pageParam, signal }) =>
       api.get<RunListResponse>(runsPath(agentId, 50, pageParam), signal),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
-    placeholderData: keepPreviousData,
   })
+
+export const recentQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: keys.recent(agentId),
+    queryFn: ({ signal }) =>
+      api.get<RunListResponse>(runsPath(agentId, RECENT_LIMIT, null), signal),
+  })
+
+export const runQuery = (runId: string) =>
+  queryOptions({
+    queryKey: keys.run(runId),
+    queryFn: ({ signal }) =>
+      api.get<RunDetailResponse>(
+        `/api/runs/${encodeURIComponent(runId)}`,
+        signal
+      ),
+  })
+
+export function useAgents() {
+  return useQuery(agentsQuery)
+}
+
+/** The agent list for a screen under a route loader that fetched it. */
+export function useSuspenseAgents() {
+  return useSuspenseQuery(agentsQuery)
+}
+
+export function useSuspenseAgent(id: string) {
+  return useSuspenseQuery(agentQuery(id))
+}
+
+/** The definition file of one agent. A Suspense boundary shows its skeleton. */
+export function useSuspenseAgentSource(id: string) {
+  return useSuspenseQuery(sourceQuery(id))
+}
+
+/** The run feed of one agent, newest first, with a cursor for older runs. */
+export function useSuspenseAgentRuns(agentId: string) {
+  return useSuspenseInfiniteQuery(feedQuery(agentId))
 }
 
 /** The newest runs of several agents, for the strips and the home list. */
-export function useRecentRuns(agentIds: string[]) {
-  return useQueries({
-    queries: agentIds.map((id) => ({
-      queryKey: keys.recent(id),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        api.get<RunListResponse>(runsPath(id, RECENT_LIMIT, null), signal),
-    })),
-  })
+export function useSuspenseRecentRuns(agentIds: string[]) {
+  return useSuspenseQueries({ queries: agentIds.map(recentQuery) })
 }
 
 /** One run with its steps. With no id, as on a page that shows no run, it rests. */
 export function useRun(runId: string | undefined) {
   return useQuery({
-    queryKey: keys.run(runId ?? ""),
-    queryFn: ({ signal }) =>
-      api.get<RunDetailResponse>(
-        `/api/runs/${encodeURIComponent(runId ?? "")}`,
-        signal
-      ),
+    ...runQuery(runId ?? ""),
     enabled: runId !== undefined,
   })
+}
+
+export function useSuspenseRun(runId: string) {
+  return useSuspenseQuery(runQuery(runId))
 }
 
 export function useStartRun() {

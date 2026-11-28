@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils"
 import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, toViewAgent } from "@/api/view"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Meter, StatusIcon } from "@/components/run/status"
 import { LiveRunsProvider, useLive } from "./live-runs"
 import { StartDialog } from "@/components/start-dialog"
@@ -109,6 +110,12 @@ function Sidebar() {
       </nav>
       <SectionLabel className="mt-5 px-4">Agents</SectionLabel>
       <nav className="mt-1 flex flex-col gap-0.5 px-2">
+        {apiAgents === undefined &&
+          ["w-24", "w-28", "w-20", "w-26"].map((width) => (
+            <div key={width} aria-hidden className={navRow}>
+              <Skeleton className={cn("h-3", width)} />
+            </div>
+          ))}
         {agents.map((a) => {
           const running = live.find((r) => r.agentId === a.id)
           return (

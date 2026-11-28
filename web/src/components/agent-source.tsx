@@ -2,7 +2,7 @@ import * as React from "react"
 import { cn } from "cn"
 import { DownloadIcon, FileCode2Icon, WrapTextIcon } from "lucide-react"
 
-import { useAgentSource } from "@/api/queries"
+import { useSuspenseAgentSource } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import {
   CodeBlock,
@@ -13,7 +13,7 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from "@/components/ui/code-block"
-import { Spinner } from "@/components/ui/spinner"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Tooltip,
   TooltipContent,
@@ -77,30 +77,55 @@ function Action({
   )
 }
 
-/** The definition file of an agent, as the service loaded it. */
-export function AgentSource({ agentId }: { agentId: string }) {
-  const source = useAgentSource(agentId, true)
-  const text = source.data?.text
-  const lines = useHighlighted(text, source.data?.language ?? "typescript")
-  const [wrap, setWrap] = React.useState(false)
+// The widths of the lines of the skeleton, as a share of the line, in the
+// rhythm of an agent file: imports, a gap, then an indented object.
+const SKELETON_LINES = [
+  52, 38, 0, 44, 30, 58, 46, 64, 40, 0, 50, 34, 70, 56, 28, 12,
+] as const
 
-  if (source.isPending) {
-    return (
-      <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-        <Spinner /> Loading the file
+/** The shape of the source block, for the Suspense boundary of the tab. */
+export function SourceSkeleton() {
+  return (
+    <CodeBlock
+      data-slot="agent-source-skeleton"
+      aria-busy
+      className="rounded-xl bg-background"
+    >
+      <CodeBlockHeader className="justify-between px-4 pt-3.5 pb-2.5">
+        <div className="flex items-center">
+          <Skeleton className="me-2.5 size-4.5 rounded-sm" />
+          <Skeleton className="h-4 w-44" />
+        </div>
+        <div className="flex gap-0.5">
+          {[0, 1, 2].map((key) => (
+            <Skeleton key={key} className="m-1 size-6 rounded-md" />
+          ))}
+        </div>
+      </CodeBlockHeader>
+      <div className="grid gap-[0.4375rem] px-4 pt-1 pb-4">
+        {SKELETON_LINES.map((width, index) => (
+          <div key={index} className="flex h-3.5 items-center gap-4">
+            <Skeleton className="h-3 w-4 shrink-0 opacity-60" />
+            {width > 0 && (
+              <Skeleton className="h-3" style={{ width: `${width}%` }} />
+            )}
+          </div>
+        ))}
       </div>
-    )
-  }
-  if (source.isError || !source.data) {
-    return (
-      <p className="py-6 text-sm text-destructive">
-        The file cannot be loaded. {source.error?.message}
-      </p>
-    )
-  }
+    </CodeBlock>
+  )
+}
 
-  const { path } = source.data
-  const plain = source.data.text.replace(/\n$/, "").split("\n")
+/**
+ * The definition file of an agent, as the service loaded it. It suspends
+ * until the file is in, so its parent gives it a Suspense boundary.
+ */
+export function AgentSource({ agentId }: { agentId: string }) {
+  const source = useSuspenseAgentSource(agentId)
+  const { path, text, language } = source.data
+  const lines = useHighlighted(text, language)
+  const [wrap, setWrap] = React.useState(false)
+  const plain = text.replace(/\n$/, "").split("\n")
   return (
     <CodeBlock data-slot="agent-source" className="rounded-xl bg-background">
       <CodeBlockHeader className="px-4 pt-3.5 pb-2.5">
@@ -117,14 +142,11 @@ export function AgentSource({ agentId }: { agentId: string }) {
           >
             <WrapTextIcon />
           </Action>
-          <Action
-            label="Download"
-            onClick={() => download(path, source.data.text)}
-          >
+          <Action label="Download" onClick={() => download(path, text)}>
             <DownloadIcon />
           </Action>
           <CodeBlockCopyButton
-            value={source.data.text}
+            value={text}
             size="icon-sm"
             className="text-muted-foreground hover:text-foreground"
           />
