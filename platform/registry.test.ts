@@ -114,4 +114,11 @@ describe("loadRegistry", () => {
   test("fails when the folder is missing", async () => {
     expect(await failure(bad("nope"))).toContain("nope")
   })
+
+  test("skips declaration files", async () => {
+    const registry = await loadRegistry(
+      join(import.meta.dir, "../tests/fixtures/registry-dts")
+    )
+    expect(registry.list().map((entry) => entry.id)).toEqual(["keep"])
+  })
 })

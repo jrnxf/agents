@@ -49,6 +49,7 @@ export async function loadRegistry(folder: string): Promise<Registry> {
         (entry) =>
           entry.isFile() &&
           entry.name.endsWith(".ts") &&
+          !entry.name.endsWith(".d.ts") &&
           !entry.name.endsWith(".test.ts")
       )
       .map((entry) => entry.name)

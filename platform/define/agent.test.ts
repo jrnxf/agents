@@ -197,7 +197,49 @@ describe("effectiveInputSchema", () => {
   })
 })
 
+describe("defineAgent hardening", () => {
+  test("a policy key from Object.prototype is not a tool", () => {
+    const message = failure(() =>
+      defineAgent({
+        ...base,
+        policy: { toString: "auto" } as unknown as Record<string, "auto">,
+      })
+    )
+    expect(message).toContain("policy")
+  })
+
+  test("freezes the nested arrays and objects but not the caller's arrays", () => {
+    const tools = [rssFetch, mailSend]
+    const triggers = [manual()]
+    const agent = defineAgent({ ...base, tools, triggers })
+    expect(() => (agent.tools as unknown[]).push(rssFetch)).toThrow(TypeError)
+    expect(() => (agent.triggers as unknown[]).push(manual())).toThrow(
+      TypeError
+    )
+    expect(Object.isFrozen(agent.limits)).toBe(true)
+    expect(Object.isFrozen(agent.budget)).toBe(true)
+    expect(Object.isFrozen(agent.policy)).toBe(true)
+    expect(Object.isFrozen(tools)).toBe(false)
+    expect(Object.isFrozen(triggers)).toBe(false)
+  })
+})
+
 describe("triggers", () => {
+  test("schedule accepts exact zone names only", () => {
+    const ok = { cron: "0 7 * * *", catchUp: "12h" }
+    for (const timeZone of [
+      "Etc/UTC",
+      "UTC",
+      "Europe/Berlin",
+      "Asia/Kolkata",
+    ]) {
+      expect(schedule({ ...ok, timeZone }).timeZone).toBe(timeZone)
+    }
+    for (const timeZone of ["+01:00", "europe/berlin", "utc"]) {
+      expect(failure(() => schedule({ ...ok, timeZone }))).toContain("timeZone")
+    }
+  })
+
   test("schedule parses catchUp into milliseconds", () => {
     const trigger = schedule({
       cron: "0 7 * * *",

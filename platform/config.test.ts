@@ -185,4 +185,45 @@ describe("loadConfig", () => {
     }
     expect(errors[0]?.variables).toContain("DATABASE_URL")
   })
+
+  test("accepts an origin in any case or with the default port", () => {
+    expect(
+      loadConfig({ ...base, PUBLIC_ORIGIN: "https://Example.com" }).publicOrigin
+    ).toBe("https://example.com")
+    expect(
+      loadConfig({ ...base, PUBLIC_ORIGIN: "https://example.com:443/" })
+        .publicOrigin
+    ).toBe("https://example.com")
+    expect(
+      loadConfig({ ...base, PUBLIC_ORIGIN: "http://example.com:8080" })
+        .publicOrigin
+    ).toBe("http://example.com:8080")
+  })
+
+  test("rejects an origin with a path, query, hash or credentials", () => {
+    const cases: [string, string][] = [
+      ["https://example.com/app", "path"],
+      ["https://example.com/?a=1", "query"],
+      ["https://example.com/#top", "hash"],
+      ["https://user:pw-secret@example.com", "credentials"],
+    ]
+    for (const [value, word] of cases) {
+      const error = failure({ ...base, PUBLIC_ORIGIN: value })
+      expect(error.variables).toEqual(["PUBLIC_ORIGIN"])
+      expect(error.message).toContain(word)
+      expect(error.message).not.toContain("pw-secret")
+    }
+  })
+
+  test("a webhook secret name that is no agent id is a config error", () => {
+    for (const name of [
+      "WEBHOOK_SECRET_DAILY__DIGEST",
+      "WEBHOOK_SECRET_DAILY_DIGEST_",
+      "WEBHOOK_SECRET_",
+    ]) {
+      const error = failure({ ...base, [name]: "hook-secret" })
+      expect(error.variables).toEqual([name])
+      expect(error.message).not.toContain("hook-secret")
+    }
+  })
 })

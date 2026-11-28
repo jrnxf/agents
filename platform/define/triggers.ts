@@ -72,10 +72,7 @@ function cronProblem(cron: string): string | null {
     for (const item of part.split(",")) {
       const match = /^(\*|(\d+)(?:-(\d+))?)(?:\/([1-9]\d*))?$/.exec(item)
       if (!match) return `${field.name} "${item}" is not valid`
-      const [, , from, to, step] = match
-      if (step !== undefined && from === undefined && match[1] !== "*") {
-        return `${field.name} "${item}" is not valid`
-      }
+      const [, , from, to] = match
       for (const value of [from, to]) {
         if (value === undefined) continue
         const number = Number(value)
@@ -91,14 +88,25 @@ function cronProblem(cron: string): string | null {
   return null
 }
 
+// Built once. "UTC" is in the list in Bun 1.4.3 but "Etc/UTC" is not.
+const canonicalTimeZones = new Set([
+  ...Intl.supportedValuesOf("timeZone"),
+  "UTC",
+  "Etc/UTC",
+])
+
 function isTimeZone(timeZone: string): boolean {
-  if (timeZone === "UTC") return true
-  if (Intl.supportedValuesOf("timeZone").includes(timeZone)) return true
-  // supportedValuesOf lists canonical names only, so "Etc/UTC" and links
-  // need the constructor as a second check.
+  if (canonicalTimeZones.has(timeZone)) return true
+  // The list holds canonical names only, so link names such as
+  // "Asia/Kolkata" need the constructor. The runtime fixes the case of a
+  // name and accepts offsets like "+01:00", so the name must come back the
+  // same and must start with a letter.
+  if (!/^[A-Za-z]/.test(timeZone)) return false
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone })
-    return true
+    return (
+      new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions()
+        .timeZone === timeZone
+    )
   } catch {
     return false
   }

@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
 import type { AnyTool } from "./tool"
 import type { Trigger } from "./triggers"
@@ -57,14 +58,12 @@ export type Placeholder = Readonly<
 
 export type AgentEntry = Agent | Placeholder
 
-const idPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-
 function fail(id: string, field: string, reason: string): never {
   throw new Error(`Invalid agent "${id}", field ${field}: ${reason}`)
 }
 
 function assertId(id: string): void {
-  if (!idPattern.test(id)) {
+  if (!agentIdPattern.test(id)) {
     fail(
       id,
       "id",
@@ -90,7 +89,7 @@ function assertBudget(definition: AgentDefinition): void {
   const budget: Record<string, unknown> = { ...definition.budget }
   const wanted = pool === "api" ? "usdPerMonth" : "usdPerWeek"
   const other = pool === "api" ? "usdPerWeek" : "usdPerMonth"
-  if (other in budget) {
+  if (Object.hasOwn(budget, other)) {
     fail(id, `budget.${other}`, `the ${pool} pool uses ${wanted}`)
   }
   assertPositive(id, `budget.${wanted}`, budget[wanted])
@@ -106,13 +105,13 @@ function resolvePolicy(
   const policy: Record<string, PolicyRule> = {}
   for (const tool of definition.tools) {
     assertToolName(tool.name)
-    if (tool.name in policy) {
+    if (Object.hasOwn(policy, tool.name)) {
       fail(id, "tools", `two tools have the name "${tool.name}"`)
     }
     policy[tool.name] = tool.effect === "read" ? "auto" : "ask"
   }
   for (const [name, rule] of Object.entries(definition.policy ?? {})) {
-    if (!(name in policy)) {
+    if (!Object.hasOwn(policy, name)) {
       fail(id, "policy", `"${name}" names no tool of this agent`)
     }
     if (rule !== "auto" && rule !== "ask") {
@@ -147,9 +146,15 @@ export function defineAgent(definition: AgentDefinition): Agent {
   }
 
   const policy = resolvePolicy(definition)
+  // Copy before freezing, so the caller's own arrays and objects stay as they
+  // were.
   const agent = Object.freeze({
     ...definition,
     kind: "agent" as const,
+    triggers: Object.freeze([...definition.triggers]),
+    tools: Object.freeze([...definition.tools]),
+    limits: Object.freeze({ ...definition.limits }),
+    budget: Object.freeze({ ...definition.budget }),
     policy: Object.freeze(policy),
   }) as Agent
 

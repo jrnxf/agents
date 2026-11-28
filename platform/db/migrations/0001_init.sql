@@ -1,3 +1,5 @@
 -- Up Migration
--- First step: later migrations add the tables of each module.
-COMMENT ON SCHEMA public IS 'Agents platform';
+-- Intentionally empty: later migrations add the tables of each module. A
+-- schema comment would need ownership of the public schema, which a role with
+-- only CREATE on the database does not have.
+SELECT 1;

@@ -1,5 +1,7 @@
 import { z } from "zod"
 
+import { agentIdPattern } from "./define/ids"
+
 export type Env = Record<string, string | undefined>
 
 // The message names variables and never holds a value, so a log line or a
@@ -26,15 +28,28 @@ const integer = z
 
 const port = integer.pipe(z.number().int().min(1).max(65535))
 
-// Only the origin counts: scheme, host and optional port, with no path.
-const origin = z.url().pipe(
-  z
-    .string()
-    .refine((value) => new URL(value).origin === value.replace(/\/$/, ""), {
-      message: "must be an origin without a path, such as https://host:port",
-    })
-    .transform((value) => new URL(value).origin)
-)
+// Only the origin counts: scheme, host and optional port. The URL parser
+// lowercases the host and drops a default port, so we store its origin.
+const origin = z.url().transform((value, ctx) => {
+  const url = new URL(value)
+  const problem =
+    url.username !== "" || url.password !== ""
+      ? "must not hold credentials (user or password)"
+      : url.pathname !== "/" && url.pathname !== ""
+        ? "must not hold a path, such as /app"
+        : url.search !== ""
+          ? "must not hold a query"
+          : url.hash !== ""
+            ? "must not hold a hash"
+            : url.origin === "null"
+              ? "must be an http or https origin"
+              : null
+  if (problem) {
+    ctx.issues.push({ code: "custom", message: problem, input: value })
+    return z.NEVER
+  }
+  return url.origin
+})
 
 const share = z
   .string()
@@ -121,9 +136,6 @@ export function loadConfig(source: Env) {
     }
   }
 
-  if (!parsed.success || problems.length > 0) throw new ConfigError(problems)
-  const values = parsed.data
-
   const webhookSecrets: Record<string, string> = {}
   for (const [name, value] of Object.entries(env)) {
     if (!name.startsWith(webhookPrefix) || value === undefined) continue
@@ -131,8 +143,17 @@ export function loadConfig(source: Env) {
       .slice(webhookPrefix.length)
       .toLowerCase()
       .replaceAll("_", "-")
-    if (id !== "") webhookSecrets[id] = value
+    if (agentIdPattern.test(id)) webhookSecrets[id] = value
+    else {
+      problems.push({
+        variable: name,
+        problem: "the part after WEBHOOK_SECRET_ is not a valid agent id",
+      })
+    }
   }
+
+  if (!parsed.success || problems.length > 0) throw new ConfigError(problems)
+  const values = parsed.data
 
   const mail =
     values.SMTP_HOST !== undefined &&
