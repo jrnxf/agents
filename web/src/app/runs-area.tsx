@@ -18,6 +18,7 @@ import {
 } from "@/lib/data"
 import { Button } from "@/components/ui/button"
 import { StatusIcon } from "@/components/run/status"
+import { Skeleton } from "@/components/ui/skeleton"
 
 export type RunsAreaProps = {
   agent: Agent
@@ -553,6 +554,74 @@ export function RunsArea({
             )
           })}
           {footer}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const SKELETON_ROWS = [
+  ["w-3/5", "w-2/5"],
+  ["w-2/5", "w-1/3"],
+  ["w-1/2", "w-2/5"],
+  ["w-2/5", "w-1/4"],
+  ["w-3/5", "w-1/3"],
+  ["w-1/3", "w-1/4"],
+]
+
+/**
+ * The feed while its first page loads. It uses the grid, the paddings and the
+ * timeline line of the real feed, so the rows do not move when the runs come.
+ */
+export function FeedSkeleton({ className }: { className?: string }) {
+  return (
+    <div aria-hidden className={cn("flex h-full min-h-0 flex-col", className)}>
+      <div className="flex h-7 shrink-0 items-center gap-1.5">
+        {["w-15", "w-18"].map((width) => (
+          <Skeleton key={width} className={cn("h-7 rounded-full", width)} />
+        ))}
+      </div>
+      <div className="mt-3 min-h-0 flex-1 overflow-hidden rounded-xl border">
+        <div className="relative px-3 py-3 before:absolute before:inset-y-3 before:left-[calc(0.75rem+3rem+0.625rem+0.625rem-0.5px)] before:w-px before:bg-border">
+          <div className={rowGrid}>
+            <span />
+            <span className="flex justify-center pt-1.5">
+              <span className="relative z-10 size-1.5 rounded-full bg-foreground/40 ring-4 ring-background" />
+            </span>
+            <span className="flex h-5 items-center px-2.5">
+              <Skeleton className="h-3 w-28" />
+            </span>
+          </div>
+          {SKELETON_ROWS.map(([title, line], row) => (
+            <div key={row} className={rowGrid}>
+              <span className={cn(timeCell, "flex h-[1.6875rem] justify-end")}>
+                <Skeleton className="mt-1 h-3 w-8" />
+              </span>
+              <span className="pt-[0.4375rem]">
+                <Node>
+                  <Skeleton className="size-3.5 rounded-full" />
+                </Node>
+              </span>
+              <div className="min-w-0 pb-1">
+                <div className={cn(entryBtn, "hover:bg-transparent")}>
+                  <span className="grid">
+                    <span className="flex h-5 items-center">
+                      <Skeleton className={cn("h-3.5", title)} />
+                    </span>
+                    <span className="flex h-5 items-center">
+                      <Skeleton className={cn("h-3", line)} />
+                    </span>
+                  </span>
+                  <span className="flex h-5 justify-end pt-px">
+                    <Skeleton className="mt-1 h-3.5 w-11" />
+                  </span>
+                  <span className="flex h-5 justify-end pt-px">
+                    <Skeleton className="mt-1 h-3.5 w-9" />
+                  </span>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>
