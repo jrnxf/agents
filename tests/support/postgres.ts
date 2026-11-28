@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdtemp, rm } from "node:fs/promises"
-import { rmSync } from "node:fs"
+import { rmSync, statSync } from "node:fs"
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -73,15 +73,74 @@ async function waitUntilReady(url: string): Promise<void> {
   }
 }
 
+const FOLDER_PREFIX = "agents-pg-"
+const OWNER_FILE = "owner.pid"
+const STARTING_GRACE_MS = 60_000
+const OWNERLESS_MAX_AGE_MS = 60 * 60_000
+
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM means the process exists but belongs to someone else.
+    return (error as NodeJS.ErrnoException).code !== "ESRCH"
+  }
+}
+
+/**
+ * Stops the server and removes the folder of each cluster whose owner process
+ * is gone. A hard kill (SIGKILL) skips the `exit` handler and leaves such a
+ * cluster behind.
+ */
+async function sweepOrphans(): Promise<void> {
+  const root = tmpdir()
+  let names: string[]
+  try {
+    names = (await readdir(root)).filter((n) => n.startsWith(FOLDER_PREFIX))
+  } catch {
+    return
+  }
+  for (const name of names) {
+    const folder = join(root, name)
+    try {
+      const raw = await readFile(join(folder, OWNER_FILE), "utf8").catch(
+        () => null
+      )
+      const pid = raw === null ? NaN : Number.parseInt(raw, 10)
+      if (raw !== null && Number.isInteger(pid) && pid > 0) {
+        if (processExists(pid)) continue
+      } else {
+        // No usable owner file: the cluster may still be starting.
+        const age = Date.now() - statSync(folder).mtimeMs
+        if (age < (raw === null ? OWNERLESS_MAX_AGE_MS : STARTING_GRACE_MS)) {
+          continue
+        }
+      }
+      spawnSync(
+        binary("pg_ctl"),
+        ["stop", "-m", "immediate", "-D", join(folder, "data")],
+        { stdio: "ignore", env }
+      )
+      await rm(folder, { recursive: true, force: true })
+      console.log(`swept orphaned test postgres ${name}`)
+    } catch {
+      // Another process may sweep the same folder at once.
+    }
+  }
+}
+
 /**
  * Starts a throwaway PostgreSQL cluster in a temp folder. Call `stop` in
  * `afterAll`. If a run is killed before that, the process `exit` handler stops
- * the server. After a hard kill (SIGKILL), find a leftover with
- * `pgrep -fl "postgres.*agents-pg-"`, stop it with `pg_ctl stop -m immediate -D
- * <folder>` and delete the folder.
+ * the server. After a hard kill (SIGKILL) a folder keeps an `owner.pid` file.
+ * The next `startPostgres` call sees that the owner is gone, stops the server
+ * and removes the folder, so nothing needs cleaning by hand.
  */
 export async function startPostgres(): Promise<TestPostgres> {
-  const folder = await mkdtemp(join(tmpdir(), "agents-pg-"))
+  await sweepOrphans()
+  const folder = await mkdtemp(join(tmpdir(), FOLDER_PREFIX))
+  await writeFile(join(folder, OWNER_FILE), String(process.pid))
   const data = join(folder, "data")
   let running = false
 
