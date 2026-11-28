@@ -100,7 +100,9 @@ export function StartDialog() {
     >
       <DialogContent
         initialFocus={inputRef}
-        className="gap-0 p-0 sm:max-w-md"
+        // The list of agents can be taller than the screen. The header and
+        // the footer stay, and the body scrolls.
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:max-w-md"
         data-slot="start-dialog"
       >
         <DialogHeader className="px-5 pt-5 pb-4">
@@ -116,7 +118,7 @@ export function StartDialog() {
             submit()
           }}
         >
-          <div className="flex flex-col gap-4 px-5 pb-5">
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pb-5">
             <div role="radiogroup" aria-label="Agent" className="grid gap-1.5">
               {agents.map((a) => (
                 <button
