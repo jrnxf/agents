@@ -508,7 +508,7 @@ The owner picked these in a review of mocks. The final mock page is outside the 
   - Machine: hero cards for CPU, memory and live runs, small cards for the rest, a 24 h sparkline on each card (pick 2c A2).
   Verify: `bun run test:e2e -- screens`, and screenshots beside the mock.
 
-- [ ] **T49: One note field at an approval**
+- [x] **T49: One note field at an approval**
   Spec: 7. Model: `claude-sonnet-5-5`. Depends: T28.
   Files: `web/src/components/run/*`, `e2e/controls.spec.ts`.
   Acceptance: the approval card has no note field. The composer sends the note with the answer (pick 6 A).
