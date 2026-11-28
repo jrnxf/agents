@@ -21,8 +21,9 @@ test("a manual start opens the live run and it streams to Passed", async ({
 
   const dialog = page.locator("[data-slot=start-dialog]")
   await expect(dialog).toBeVisible()
-  // The focus goes to the input when the dialog opens.
-  await expect(dialog.getByRole("textbox")).toBeFocused()
+  // The sidebar opens the dialog on the first agent. The focus on the input
+  // at the open is in the test of the Agent screen, which picks echo.
+  await expect(dialog.getByRole("radio").first()).toBeChecked()
   await dialog.getByRole("radio", { name: /echo/ }).click()
   // The agent says how its run pays.
   await expect(dialog).toContainText("Pays with API credits")

@@ -209,6 +209,44 @@ describe("FakeRunner", () => {
     expect(third.outcome.sessionId).toBe(fixtureSession)
   })
 
+  test("a resume asks the decider about the replayed deferred call first", async () => {
+    const fake = runner({
+      recordings: { start: "ask-two.start", resumes: ["ask-two.resume"] },
+    })
+    const run = { id: "run-0005" }
+    const first = await drain(fake.start({ agent: demoAgent, run, context }))
+    const calls: ToolCall[] = []
+    const second = await drain(
+      fake.resume({
+        agent: demoAgent,
+        run,
+        context,
+        sessionId: first.outcome.sessionId ?? "",
+        mapperState: first.outcome.mapperState,
+        decide: (call) => {
+          calls.push(call)
+          return { decision: "defer" }
+        },
+      })
+    )
+    // The SDK runs the PreToolUse hook again for the call that it replays,
+    // with the same tool use id. Then the model makes its next call.
+    expect(calls.map((call) => [call.toolName, call.toolUseId])).toEqual([
+      ["demo.send_mail", "toolu_fixture_02"],
+      ["demo.save_note", "toolu_fixture_03"],
+    ])
+    expect(calls[0]?.input).toEqual({
+      to: "crew@example.com",
+      subject: "trip",
+      reason: "User asked me to email the crew about the trip.",
+    })
+    if (second.outcome.status !== "deferred") throw new Error("No defer.")
+    expect(second.outcome.deferred.map((call) => call.toolUseId)).toEqual([
+      "toolu_fixture_02",
+      "toolu_fixture_03",
+    ])
+  })
+
   test("a function chooses the recordings for each agent", async () => {
     const fake = runner({
       recordings: (agent) =>

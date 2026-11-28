@@ -192,19 +192,35 @@ function play(
 
   // The SDK runner asks its decider in the PreToolUse hook. Here each call
   // of an agent tool in the recording stands for that hook call.
+  // A resume also asks again about the deferred call that the CLI replays
+  // before its init, with the same tool use id, as the SDK does.
+  let initSeen = false
+  const decideOne = async (name: string, id: string, input: unknown) => {
+    const toolName = agentToolName(agent, name)
+    if (toolName === null) return
+    const call = { toolName, toolUseId: id, input: toJsonObject(input) }
+    const verdict = await decide(call)
+    if (verdict.decision === "defer") deferred.push(call)
+  }
   const decideCalls = async (message: SdkMessage) => {
+    if (message.type === "result") {
+      const reason = message.terminal_reason ?? message.stop_reason
+      const replayed =
+        message.subtype === "success" ? message.deferred_tool_use : undefined
+      if (
+        resume !== null &&
+        !initSeen &&
+        reason === "tool_deferred_unavailable" &&
+        replayed !== undefined
+      ) {
+        await decideOne(replayed.name, replayed.id, replayed.input)
+      }
+      return
+    }
     if (message.type !== "assistant") return
     for (const content of message.message.content) {
       if (content.type !== "tool_use") continue
-      const toolName = agentToolName(agent, content.name)
-      if (toolName === null) continue
-      const call = {
-        toolName,
-        toolUseId: content.id,
-        input: toJsonObject(content.input),
-      }
-      const verdict = await decide(call)
-      if (verdict.decision === "defer") deferred.push(call)
+      await decideOne(content.name, content.id, content.input)
     }
   }
 
@@ -244,6 +260,7 @@ function play(
         if (index === lastResultAt) live = false
         push(mapper.map(message))
         if (message.type === "system" && message.subtype === "init") {
+          initSeen = true
           sessionId = message.session_id
           const check = checkInitTools(agent, message.tools)
           if (!check.ok) {

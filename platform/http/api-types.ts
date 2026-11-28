@@ -1,6 +1,8 @@
 // Plain types only. The web app imports this file with `import type`, so
 // nothing here may pull in server code.
 
+import type { ApprovalState } from "../runtime/events"
+
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
   | "bad_request"
@@ -144,6 +146,41 @@ export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // reads it. A 409 after the read, or after the run gave its last answer.
 export type RemoveSteerResponse = { id: string; state: "removed" }
 export type RunDetailResponse = { run: ApiRun; steps: ApiStep[] }
+
+// An approval of an `ask` call (spec 5.7). The transcript gets the same
+// data from the `approval` and `approval.update` events.
+export type ApiApproval = {
+  id: string
+  runId: string
+  // The wait of the run that opened it: 1 for the first wait.
+  wait: number
+  step: number | null
+  toolName: string
+  toolUseId: string
+  // The input without `reason`.
+  input: ApiJson
+  reason: string | null
+  question: string
+  effect: string
+  fields: { label: string; value: string }[]
+  body: string | null
+  // The calls of the turn that this one answer covers.
+  calls: number
+  uses: number
+  state: ApprovalState
+  note: string | null
+  // ISO 8601, in UTC.
+  createdAt: string
+  answeredAt: string | null
+}
+
+// POST /api/approvals/:id. A 409 for an approval that has an answer, and
+// for an approval of a run that ended. The run in the answer is `waiting`.
+export type AnswerApprovalRequest = {
+  decision: "approve" | "deny"
+  note?: string
+}
+export type AnswerApprovalResponse = { approval: ApiApproval; run: ApiRun }
 // Slots that the service did not run because it was down past the catch-up
 // window (spec 5.9). One entry for each stop that skipped slots of the agent.
 // The feed shows an entry with its reason: the service was down from `from` to
@@ -178,7 +215,10 @@ export type RunListResponse = {
 // The stored events are the platform events of the runtime. That file holds
 // plain types and imports nothing, so the browser build gets no server code.
 export type {
+  ApprovalEvent,
   ApprovalRequestEvent,
+  ApprovalState,
+  ApprovalUpdateEvent,
   CostEvent,
   NoteEvent,
   ResultEvent,

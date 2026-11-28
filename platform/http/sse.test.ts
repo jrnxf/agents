@@ -58,6 +58,8 @@ function createHub() {
     steer: unused,
     removeSteer: unused,
     addNote: unused,
+    resume: unused,
+    announce: unused,
     subscribeAll(listener) {
       listeners.add(listener)
       return () => {

@@ -24,6 +24,7 @@ describe("migrate", () => {
       "0004_triggers",
       "0005_webhook_deliveries",
       "0006_claim_tokens",
+      "0007_approvals",
     ])
 
     const second = await migrate(postgres.url)
@@ -44,6 +45,7 @@ describe("migrate", () => {
         "0004_triggers",
         "0005_webhook_deliveries",
         "0006_claim_tokens",
+        "0007_approvals",
       ])
     } finally {
       await pool.end()

@@ -15,6 +15,7 @@ import type {
   ApiRunState,
   ApiStep,
   ApiTokens,
+  ApprovalState,
   StoredEvent,
 } from "@platform/http/api-types"
 // This file has no import of its own, so the browser bundle gets no server
@@ -52,12 +53,29 @@ export type StreamStep = {
   tokens: ApiTokens | null
   /** An estimate (spec risk R8). */
   costUsd: number | null
-  /** Set when the call waits for the owner. */
-  approval: {
-    toolName: string
-    toolUseId: string
-    input: ApiJsonObject
-  } | null
+  /** Set when the call waited for the owner. */
+  approval: StepApproval | null
+}
+
+/** The approval of a tool call, as the card shows it. */
+export type StepApproval = {
+  /** Null until the service stores the approval. */
+  id: string | null
+  toolName: string
+  toolUseId: string
+  /** The input without `reason`, once the approval is stored. */
+  input: ApiJsonObject
+  state: ApprovalState
+  question: string | null
+  effect: string | null
+  fields: { label: string; value: string }[]
+  body: string | null
+  /** Why the model makes the call. */
+  reason: string | null
+  /** The note that went to the model with the answer. */
+  note: string | null
+  /** The calls of the wait that this one answer covers. */
+  calls: number
 }
 
 /** The result of the last query of the run. */
@@ -334,14 +352,59 @@ function applyStored(
       )
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
+      // The stored approval can come first after a reload. Keep it.
+      if (view.steps[index]?.approval?.id) return { ...view, state: "waiting" }
       const patched = patchStep(view, index, {
         approval: {
+          id: null,
           toolName: definitionToolName(event.toolName),
           toolUseId: event.toolUseId,
           input: event.input,
+          state: "pending",
+          question: null,
+          effect: null,
+          fields: [],
+          body: null,
+          reason: null,
+          note: null,
+          calls: 1,
         },
       })
       return { ...patched, state: "waiting" }
+    }
+    case "approval": {
+      const index = indexOfStep(view.steps, event.step, event.toolUseId)
+      const patched = patchStep(view, index, {
+        approval: {
+          id: event.id,
+          toolName: event.toolName,
+          toolUseId: event.toolUseId,
+          input: event.input,
+          state: event.state,
+          question: event.question,
+          effect: event.effect,
+          fields: event.fields,
+          body: event.body,
+          reason: event.reason,
+          note: null,
+          calls: event.calls,
+        },
+      })
+      return { ...patched, state: "waiting" }
+    }
+    case "approval.update": {
+      const index = view.steps.findIndex((s) => s.approval?.id === event.id)
+      const current = view.steps[index]?.approval
+      const patched =
+        current == null
+          ? view
+          : patchStep(view, index, {
+              approval: { ...current, state: event.state, note: event.note },
+            })
+      // An answer takes the notes that came before it, as the server does.
+      return event.state === "approved" || event.state === "denied"
+        ? { ...patched, notes: [] }
+        : patched
     }
     case "step.usage": {
       const tokens: ApiTokens = {
@@ -507,6 +570,8 @@ const runEventNames = [
   "tool.input",
   "tool.result",
   "approval.request",
+  "approval",
+  "approval.update",
   "step.usage",
   "cost",
   "rate_limit.sample",

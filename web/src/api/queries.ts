@@ -9,6 +9,8 @@ import {
 } from "@tanstack/react-query"
 import type {
   AgentListResponse,
+  AnswerApprovalRequest,
+  AnswerApprovalResponse,
   CancelRunResponse,
   AgentResponse,
   RunDetailResponse,
@@ -154,5 +156,35 @@ export function useSteerRun(runId: string) {
         `/api/runs/${encodeURIComponent(runId)}/steer`,
         request
       ),
+  })
+}
+
+/**
+ * Approves or denies one approval of a run, with an optional note for the
+ * model. The run stream brings the answer and the resume. The run row and
+ * the feeds load again for the new state.
+ */
+export function useAnswerApproval(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      approvalId,
+      ...request
+    }: AnswerApprovalRequest & { approvalId: string }) =>
+      api.post<AnswerApprovalResponse>(
+        `/api/approvals/${encodeURIComponent(approvalId)}`,
+        request
+      ),
+    onSettled: (data) => {
+      void client.invalidateQueries({ queryKey: keys.run(runId) })
+      if (data !== undefined) {
+        void client.invalidateQueries({
+          queryKey: keys.agentRuns(data.run.agentId),
+        })
+      } else {
+        // A 409 (an answer came first, or the run ended) still changes them.
+        void client.invalidateQueries({ queryKey: keys.allAgentRuns })
+      }
+    },
   })
 }

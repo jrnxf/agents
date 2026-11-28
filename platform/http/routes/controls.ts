@@ -1,10 +1,14 @@
 import { z } from "zod"
 
+import { ApprovalError, createApprovals } from "../../controls/approvals"
 import { createCanceller, CancelError } from "../../controls/cancel"
 import { createSteerer, SteerError } from "../../controls/steer"
+import type { ApprovalRecord } from "../../db/approvals"
 import type { Db } from "../../db/pool"
 import type { Executor } from "../../runs/executor"
 import type {
+  AnswerApprovalResponse,
+  ApiApproval,
   CancelRunResponse,
   RemoveSteerResponse,
   SteerRunResponse,
@@ -13,6 +17,33 @@ import { HttpError, json, type Route } from "../router"
 import { parseBody, readBody, toApiRun, uuidPattern } from "./runs"
 
 const steerBody = z.strictObject({ text: z.string() })
+const answerBody = z.strictObject({
+  decision: z.enum(["approve", "deny"]),
+  note: z.string().optional(),
+})
+
+function toApiApproval(approval: ApprovalRecord): ApiApproval {
+  return {
+    id: approval.id,
+    runId: approval.runId,
+    wait: approval.wait,
+    step: approval.step,
+    toolName: approval.toolName,
+    toolUseId: approval.toolUseId,
+    input: approval.input,
+    reason: approval.reason,
+    question: approval.question,
+    effect: approval.effect,
+    fields: approval.fields.map((field) => ({ ...field })),
+    body: approval.body,
+    calls: approval.calls,
+    uses: approval.uses,
+    state: approval.state,
+    note: approval.note,
+    createdAt: approval.createdAt.toISOString(),
+    answeredAt: approval.answeredAt?.toISOString() ?? null,
+  }
+}
 
 function runId(params: Record<string, string>): string {
   const id = params.id ?? ""
@@ -35,13 +66,41 @@ function steerHttpError(error: SteerError): HttpError {
   }
 }
 
-// The controls of a live run (spec 5.8, 5.14). Retry adds its route here.
+// The controls of a live run (spec 5.7, 5.8, 5.14). Retry adds its route
+// here.
 // The Origin and Content-Type checks of every POST and DELETE are in
 // guards.ts.
 export function controlRoutes(deps: { db: Db; executor: Executor }): Route[] {
   const canceller = createCanceller(deps)
   const steerer = createSteerer(deps)
+  const approvals = createApprovals(deps)
   return [
+    {
+      method: "POST",
+      path: "/api/approvals/:id",
+      handler: async ({ params, request }) => {
+        const id = params.id ?? ""
+        if (!uuidPattern.test(id)) {
+          throw new HttpError(404, "not_found", `No approval with id "${id}".`)
+        }
+        const answer = parseBody(answerBody, await readBody(request))
+        try {
+          const { approval, run } = await approvals.answer(id, answer)
+          const body: AnswerApprovalResponse = {
+            approval: toApiApproval(approval),
+            run: toApiRun(run),
+          }
+          return json(body)
+        } catch (error) {
+          if (error instanceof ApprovalError) {
+            throw error.reason === "not_found"
+              ? new HttpError(404, "not_found", error.message)
+              : new HttpError(409, "conflict", error.message)
+          }
+          throw error
+        }
+      },
+    },
     {
       method: "POST",
       path: "/api/runs/:id/cancel",

@@ -13,13 +13,25 @@
 // notes for the answer of the owner after a defer. platform/controls/
 // steer.ts decides which of them a message needs.
 //
-// What it leaves to later tasks: the resume of a `waiting` run (T26) and the
-// recovery of `running` runs after a crash (T30). SSE (T15) builds on
-// subscribe() and subscribeAll().
+// Approvals (T26) are here too: an `ask` call defers, the executor stores
+// its approval and the run waits with no process. resume() starts the new
+// stream when the owner answered every approval, from the database only, so
+// it works after a restart. The decider of each stream gives each answer to
+// one repeat call. platform/controls/approvals.ts stores the answers.
+//
+// What it leaves to later tasks: the recovery of `running` runs after a
+// crash (T30). SSE (T15) builds on subscribe() and subscribeAll().
 
 import { randomUUID } from "node:crypto"
 
 import { fromSdkName, type Agent } from "../define"
+import {
+  claimResume,
+  endRun,
+  listApprovals,
+  listResumableRuns,
+  openApprovals,
+} from "../db/approvals"
 import {
   addStepMetrics,
   appendCancelMarker,
@@ -28,6 +40,7 @@ import {
   getRun,
   listRunsInState,
   moveRun,
+  readPendingNotes,
   setRunSession,
   setRunUsage,
   storeRunResult,
@@ -46,12 +59,19 @@ import {
   type StoredEvent,
 } from "../runtime/events"
 import type {
+  ResumeRunInput,
   RunFailure,
   RunHandle,
   RunOutcome,
   Runner,
   SteerRemoval,
 } from "../runtime/runner"
+import {
+  approvalDecider,
+  newApprovals,
+  resumePrompt,
+  savedMapperState,
+} from "./approvals"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
@@ -93,6 +113,8 @@ export type SubmitInput = {
 export type RecoverReport = {
   /** The queued runs that start again, in creation order. */
   requeued: string[]
+  /** The waiting runs that resume, as the owner answered while no executor ran. */
+  resumed: string[]
   /** Runs in `running` that this process does not run. T30 owns them. */
   leftRunning: string[]
 }
@@ -100,8 +122,20 @@ export type RecoverReport = {
 export type Executor = {
   /** Creates a queued run and starts it when a slot is free. */
   submit(input: SubmitInput): Promise<RunRecord>
-  /** For the start of the service: queues the `queued` runs again. */
+  /**
+   * For the start of the service: queues the `queued` runs again, and the
+   * resume of each `waiting` run whose approvals all have an answer.
+   */
   recover(): Promise<RecoverReport>
+  /**
+   * Queues the resume of a waiting run. The claim checks that the owner
+   * answered every approval, so a resume that is not due does nothing. A
+   * closed executor does nothing, and recover() at the next start finds
+   * the run.
+   */
+  resume(runId: string): void
+  /** Tells the listeners about events that the controls wrote. */
+  announce(run: { id: string; agentId: string }, events: StoredEvent[]): void
   /** Hears the stored events and the deltas of one run. Returns the stop. */
   subscribe(runId: string, listener: (event: PlatformEvent) => void): () => void
   /** Hears the events and the state changes of all runs. Returns the stop. */
@@ -188,6 +222,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // A cancel that came before the runner had a handle, as for a run that the
   // pump just took out of the queue.
   const stopRequested = new Set<string>()
+  // The queued ids that are resumes of waiting runs, not starts.
+  const resuming = new Set<string>()
+  // Resumes asked for while the run still held its slot: the answer came
+  // after the new wait was stored and before the stream let go.
+  const resumeAfter = new Set<string>()
   let closed = false
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
@@ -245,6 +284,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         .finally(() => {
           active.delete(id)
           stopRequested.delete(id)
+          resuming.delete(id)
+          if (resumeAfter.delete(id) && !closed) {
+            resuming.add(id)
+            queue.push(id)
+          }
           pump()
           settleIdle()
         })
@@ -357,10 +401,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     message: string,
     step: number | null
   ): Promise<void> {
-    const failed = await moveRun(db, run.id, "failed", {
+    const ended = await endRun(db, run.id, "failed", {
       failure: { message, step },
     })
-    notifyState(failed)
+    for (const event of ended.events) notifyEvent(ended.run, event)
+    notifyState(ended.run)
   }
 
   async function finish(
@@ -414,7 +459,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           text: outcome.result.text,
           schema: agent.result,
         })
-        notifyState(await moveRun(db, run.id, "succeeded"))
+        const ended = await endRun(db, run.id, "succeeded")
+        for (const event of ended.events) notifyEvent(ended.run, event)
+        notifyState(ended.run)
         return
       }
       case "failed": {
@@ -423,9 +470,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, message, failedStep(outcome.failure, stream))
         return
       }
-      case "deferred":
-        notifyState(await moveRun(db, run.id, "waiting"))
+      case "deferred": {
+        // A deferred result with no deferred call would wait for an answer
+        // that no one can give.
+        if (outcome.deferred.length === 0) {
+          await fail(
+            run,
+            "The run deferred a call, but no call of an agent tool was deferred.",
+            stream.lastStep
+          )
+          return
+        }
+        const opened = await openApprovals(
+          db,
+          run.id,
+          newApprovals(agent, outcome.deferred)
+        )
+        for (const event of opened.events) notifyEvent(opened.run, event)
+        notifyState(opened.run)
         return
+      }
       case "interrupted":
         await settleCancelled(run.id, "running")
         return
@@ -439,25 +503,55 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // The move first: it throws for a run that has ended, and then no marker
     // is written. The marker comes before the state notice, so a stream
     // sends it before its end.
-    const cancelled = await moveRun(db, runId, "cancelled")
+    // The marks of the open approvals come before the marker too.
+    const { run: cancelled, events } = await endRun(db, runId, "cancelled")
+    for (const event of events) notifyEvent(cancelled, event)
     const marker = await appendCancelMarker(db, runId, from)
     notifyEvent(cancelled, marker)
     notifyState(cancelled)
     return cancelled
   }
 
-  type Claimed = { run: RunRecord; entry: Agent }
+  type Resume = Pick<ResumeRunInput, "sessionId" | "mapperState" | "prompt">
+  type Claimed = { run: RunRecord; entry: Agent; resume: Resume | null }
 
-  // Moves a queued run to running. Never throws. The pump claims one run at a
-  // time, so the runs start in the order of the queue, also when two slots
-  // free up together. A run that cannot start is failed or left, and the
-  // result is null.
+  // What a resume needs, from the database only: the session, the saved
+  // mapper state, and the notes of the owner for the model.
+  async function resumeOf(run: RunRecord): Promise<Resume | string> {
+    if (run.sessionId === null) return "The run has no session to resume."
+    const mapperState = savedMapperState(run.mapperState)
+    if (mapperState === null) return "The run has no valid saved stream state."
+    const approvals = await listApprovals(db, run.id)
+    const lastWait = Math.max(...approvals.map((approval) => approval.wait))
+    const notes = await readPendingNotes(db, run.id)
+    return {
+      sessionId: run.sessionId,
+      mapperState,
+      prompt: resumePrompt(
+        approvals.filter((approval) => approval.wait === lastWait),
+        notes.map((note) => note.text)
+      ),
+    }
+  }
+
+  // Moves a queued run, or a waiting run for its resume, to running. Never
+  // throws. The pump claims one run at a time, so the runs start in the
+  // order of the queue, also when two slots free up together. A run that
+  // cannot start is failed or left, and the result is null.
   async function claim(runId: string): Promise<Claimed | null> {
     try {
+      const isResume = resuming.has(runId)
       let run: RunRecord
       try {
-        // moveRun locks the row and throws when the run is gone.
-        run = await moveRun(db, runId, "running")
+        // Both lock the row and throw when the run is gone.
+        if (isResume) {
+          const claimed = await claimResume(db, runId)
+          // A cancel came first, or the resume is not due.
+          if (claimed === null) return null
+          run = claimed
+        } else {
+          run = await moveRun(db, runId, "running")
+        }
       } catch (error) {
         // Someone moved the run first, for example a cancel of a queued run.
         log(`The run ${runId} did not start: ${describeError(error)}`)
@@ -473,7 +567,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         return null
       }
-      return { run, entry }
+      if (!isResume) return { run, entry, resume: null }
+      const resume = await resumeOf(run)
+      if (typeof resume === "string") {
+        await fail(run, `The run could not resume: ${resume}`, null)
+        return null
+      }
+      return { run, entry, resume }
     } catch (error) {
       log(`The run ${runId} could not be claimed: ${describeError(error)}`)
       return null
@@ -481,21 +581,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // Never throws: a failure of a run is a failed run.
-  async function execute({ run, entry }: Claimed): Promise<void> {
+  async function execute({ run, entry, resume }: Claimed): Promise<void> {
     const runId = run.id
     try {
       const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
       let handle: RunHandle
       try {
-        handle = runner.start({
+        const input = {
           agent: entry,
           run: { id: run.id },
           context: { now: clock(), input: run.input },
-        })
+          decide: approvalDecider(db, entry, run.id),
+        }
+        handle =
+          resume === null
+            ? runner.start(input)
+            : runner.resume({ ...input, ...resume })
       } catch (error) {
         await fail(
           run,
-          `The run could not start: ${describeError(error)}`,
+          `The run could not ${resume === null ? "start" : "resume"}: ${describeError(error)}`,
           null
         )
         return
@@ -597,6 +702,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           (run) => !known.has(run.id)
         )
         for (const run of queued) queue.push(run.id)
+        const resumed = (await listResumableRuns(db)).filter(
+          (id) => !known.has(id)
+        )
+        for (const id of resumed) {
+          resuming.add(id)
+          queue.push(id)
+        }
         const leftRunning = (await listRunsInState(db, "running"))
           .filter((run) => !active.has(run.id))
           .map((run) => run.id)
@@ -607,8 +719,25 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           )
         }
         pump()
-        return { requeued: queued.map((run) => run.id), leftRunning }
+        return { requeued: queued.map((run) => run.id), resumed, leftRunning }
       })
+    },
+
+    resume(runId) {
+      if (closed) return
+      // A resume in the queue covers this one.
+      if (queue.includes(runId)) return
+      if (active.has(runId)) {
+        resumeAfter.add(runId)
+        return
+      }
+      resuming.add(runId)
+      queue.push(runId)
+      pump()
+    },
+
+    announce(run, events) {
+      for (const event of events) notifyEvent(run, event)
     },
 
     subscribe(runId, listener) {

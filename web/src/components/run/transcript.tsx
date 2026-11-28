@@ -50,8 +50,7 @@ function ItemView({
       )
     case "step": {
       const { step } = item
-      const asks =
-        waiting && step.approval !== null && step.status === "running"
+      const asks = waiting && step.approval?.state === "pending"
       return (
         <StepRow
           step={step}

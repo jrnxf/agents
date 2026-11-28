@@ -271,7 +271,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - A message during `waiting` becomes the note for the answer.
   Verify: `bun test platform/controls/steer.test.ts && bun run test:live -- steer`.
 
-- [ ] **T26: Approvals**
+- [x] **T26: Approvals**
   Spec: 5.7, T6, T7, T8. Criteria: 9, 10. Assumptions: A5, A13. Risk: R2 (results of C1, C1b and C1c). Model: `claude-opus-5-5`, high. Depends: T24, C1, C1b, C1c.
   Files: `platform/controls/approvals.ts`, `platform/db/migrations/0005_approvals.sql`, `tests/fixtures/agents/ask-agent.ts`, `platform/controls/approvals.test.ts`, `tests/live/approval.live.ts`.
   Acceptance:

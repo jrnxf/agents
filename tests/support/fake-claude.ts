@@ -83,7 +83,8 @@ function print(message: unknown): void {
   writeLine(JSON.stringify(message))
 }
 
-log({ kind: "argv", argv: process.argv.slice(3) })
+// The pid lets a test check that the child is gone.
+log({ kind: "argv", argv: process.argv.slice(3), pid: process.pid })
 
 // Waiters for the next user message, the interrupt and the end of stdin.
 const users: Json[] = []

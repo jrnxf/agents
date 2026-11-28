@@ -444,9 +444,7 @@ function RunViewInner({
 
   let pending: Pending | null = null
   if (state === "waiting") {
-    const asks = view.steps.findLast(
-      (s) => s.approval !== null && s.status === "running"
-    )
+    const asks = view.steps.findLast((s) => s.approval?.state === "pending")
     if (asks !== undefined) {
       pending = {
         kind: "approval",

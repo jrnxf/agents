@@ -16,6 +16,8 @@ import {
   type RunState,
 } from "../runs/lifecycle"
 import type {
+  ApprovalEvent,
+  ApprovalUpdateEvent,
   Json,
   NoteEvent,
   RunCancelEvent,
@@ -209,7 +211,8 @@ function jsonText(value: Json | undefined | null): string | null {
   return value === undefined || value === null ? null : JSON.stringify(value)
 }
 
-async function inTransaction<T>(
+/** Runs `work` in one transaction on one client of the pool. */
+export async function inTransaction<T>(
   db: Db,
   work: (client: PoolClient) => Promise<T>
 ): Promise<T> {
@@ -296,39 +299,55 @@ export async function moveRun(
   to: RunState,
   detail: MoveDetail = {}
 ): Promise<RunRecord> {
-  return inTransaction(db, async (client) => {
-    const current = await client.query<RunRow>(
-      "SELECT * FROM runs WHERE id = $1 FOR UPDATE",
-      [runId]
-    )
-    const row = current.rows[0]
-    if (!row) throw new RunNotFoundError(runId)
-    const from = toRun(row).state
-    const next = transition(from, to, detail)
-    const { rows } = await client.query<RunRow>(
-      `UPDATE runs SET
-         state = $2,
-         started_at = CASE WHEN $2 = 'running'
-           THEN COALESCE(started_at, now()) ELSE started_at END,
-         ended_at = CASE WHEN $3 THEN now() ELSE ended_at END,
-         failed_step = $4,
-         failure_message = $5,
-         -- A failed run shows its failure when no result sentence came first.
-         result_sentence = COALESCE(result_sentence, $5)
-       WHERE id = $1
-       RETURNING *`,
-      [
-        runId,
-        next.state,
-        isTerminalState(next.state),
-        next.failure?.step ?? null,
-        next.failure?.message ?? null,
-      ]
-    )
-    const updated = rows[0]
-    if (!updated) throw new RunNotFoundError(runId)
-    return toRun(updated)
-  })
+  return inTransaction(db, (client) => moveRunIn(client, runId, to, detail))
+}
+
+/** Locks the row of a run until the end of the transaction of `client`. */
+export async function lockRunIn(
+  client: PoolClient,
+  runId: string
+): Promise<RunRecord> {
+  const { rows } = await client.query<RunRow>(
+    "SELECT * FROM runs WHERE id = $1 FOR UPDATE",
+    [runId]
+  )
+  const row = rows[0]
+  if (!row) throw new RunNotFoundError(runId)
+  return toRun(row)
+}
+
+/** moveRun in the transaction of `client`. */
+export async function moveRunIn(
+  client: PoolClient,
+  runId: string,
+  to: RunState,
+  detail: MoveDetail = {}
+): Promise<RunRecord> {
+  const from = (await lockRunIn(client, runId)).state
+  const next = transition(from, to, detail)
+  const { rows } = await client.query<RunRow>(
+    `UPDATE runs SET
+       state = $2,
+       started_at = CASE WHEN $2 = 'running'
+         THEN COALESCE(started_at, now()) ELSE started_at END,
+       ended_at = CASE WHEN $3 THEN now() ELSE ended_at END,
+       failed_step = $4,
+       failure_message = $5,
+       -- A failed run shows its failure when no result sentence came first.
+       result_sentence = COALESCE(result_sentence, $5)
+     WHERE id = $1
+     RETURNING *`,
+    [
+      runId,
+      next.state,
+      isTerminalState(next.state),
+      next.failure?.step ?? null,
+      next.failure?.message ?? null,
+    ]
+  )
+  const updated = rows[0]
+  if (!updated) throw new RunNotFoundError(runId)
+  return toRun(updated)
 }
 
 /**
@@ -575,7 +594,8 @@ export async function appendCancelMarker(
 }
 
 /** An event that the service writes into the log of a run, not the runner. */
-export type ServiceEventBody = NoteEvent | SteerDropEvent
+export type ServiceEventBody =
+  NoteEvent | SteerDropEvent | ApprovalEvent | ApprovalUpdateEvent
 
 /**
  * Appends events of the service after the last event of the run. The seq
@@ -590,74 +610,99 @@ export async function appendServiceEvents(
   bodies: readonly ServiceEventBody[],
   options: { inState?: RunState } = {}
 ): Promise<StoredEvent[]> {
-  return inTransaction(db, async (client) => {
-    // The row lock orders this write against a move of the run and against
-    // the other writers of the service.
-    const locked = await client.query<{
-      state: string
-      mapper_state: Json | null
-    }>("SELECT state, mapper_state FROM runs WHERE id = $1 FOR UPDATE", [runId])
-    const row = locked.rows[0]
-    if (row === undefined) throw new RunNotFoundError(runId)
-    if (!isRunState(row.state)) {
-      throw new Error(`The run ${runId} has an unknown state "${row.state}".`)
-    }
-    if (options.inState !== undefined && row.state !== options.inState) {
-      throw new RunNotInStateError(runId, row.state, options.inState)
-    }
-    const last = await client.query<{ seq: number }>(
-      "SELECT COALESCE(MAX(seq), 0) AS seq FROM run_events WHERE run_id = $1",
-      [runId]
+  return inTransaction(db, (client) =>
+    appendServiceEventsIn(client, runId, bodies, options)
+  )
+}
+
+/** appendServiceEvents in the transaction of `client`. */
+export async function appendServiceEventsIn(
+  client: PoolClient,
+  runId: string,
+  bodies: readonly ServiceEventBody[],
+  options: { inState?: RunState } = {}
+): Promise<StoredEvent[]> {
+  // The row lock orders this write against a move of the run and against
+  // the other writers of the service.
+  const locked = await client.query<{
+    state: string
+    mapper_state: Json | null
+  }>("SELECT state, mapper_state FROM runs WHERE id = $1 FOR UPDATE", [runId])
+  const row = locked.rows[0]
+  if (row === undefined) throw new RunNotFoundError(runId)
+  if (!isRunState(row.state)) {
+    throw new Error(`The run ${runId} has an unknown state "${row.state}".`)
+  }
+  if (options.inState !== undefined && row.state !== options.inState) {
+    throw new RunNotInStateError(runId, row.state, options.inState)
+  }
+  if (bodies.length === 0) return []
+  const last = await client.query<{ seq: number }>(
+    "SELECT COALESCE(MAX(seq), 0) AS seq FROM run_events WHERE run_id = $1",
+    [runId]
+  )
+  const mapperState = row.mapper_state
+  const savedNext =
+    typeof mapperState === "object" &&
+    mapperState !== null &&
+    !Array.isArray(mapperState) &&
+    typeof mapperState.nextSeq === "number"
+      ? mapperState.nextSeq
+      : 1
+  const first = Math.max((last.rows[0]?.seq ?? 0) + 1, savedNext)
+  const events: StoredEvent[] = bodies.map((body, index) => ({
+    ...body,
+    seq: first + index,
+  }))
+  for (const event of events) {
+    await client.query(
+      "INSERT INTO run_events (run_id, seq, type, event) VALUES ($1, $2, $3, $4::json)",
+      [runId, event.seq, event.type, JSON.stringify(event)]
     )
-    const mapperState = row.mapper_state
-    const savedNext =
-      typeof mapperState === "object" &&
-      mapperState !== null &&
-      !Array.isArray(mapperState) &&
-      typeof mapperState.nextSeq === "number"
-        ? mapperState.nextSeq
-        : 1
-    const first = Math.max((last.rows[0]?.seq ?? 0) + 1, savedNext)
-    const events: StoredEvent[] = bodies.map((body, index) => ({
-      ...body,
-      seq: first + index,
-    }))
-    for (const event of events) {
-      await client.query(
-        "INSERT INTO run_events (run_id, seq, type, event) VALUES ($1, $2, $3, $4::json)",
-        [runId, event.seq, event.type, JSON.stringify(event)]
-      )
-    }
-    if (
-      typeof mapperState === "object" &&
-      mapperState !== null &&
-      !Array.isArray(mapperState)
-    ) {
-      await client.query(
-        "UPDATE runs SET mapper_state = $2::json WHERE id = $1",
-        [
-          runId,
-          JSON.stringify({ ...mapperState, nextSeq: first + events.length }),
-        ]
-      )
-    }
-    return events
-  })
+  }
+  if (
+    typeof mapperState === "object" &&
+    mapperState !== null &&
+    !Array.isArray(mapperState)
+  ) {
+    await client.query(
+      "UPDATE runs SET mapper_state = $2::json WHERE id = $1",
+      [
+        runId,
+        JSON.stringify({ ...mapperState, nextSeq: first + events.length }),
+      ]
+    )
+  }
+  return events
 }
 
 /**
- * The notes after the last result of the run, in order: what the owner sent
- * for the coming answer (spec 5.8). The resume (T26) reads them.
+ * The notes after the last result or answer of the run, in order: what the
+ * owner sent for the coming answer (spec 5.8). An answer takes them, and a
+ * resume takes the notes that came after the last answer.
  */
 export async function readPendingNotes(
   db: Db,
   runId: string
 ): Promise<(NoteEvent & { seq: number })[]> {
-  const rows = await db.query<{ event: NoteEvent & { seq: number } }>(
+  const client = await db.pool.connect()
+  try {
+    return await readPendingNotesIn(client, runId)
+  } finally {
+    client.release()
+  }
+}
+
+/** readPendingNotes in the transaction of `client`. */
+export async function readPendingNotesIn(
+  client: PoolClient,
+  runId: string
+): Promise<(NoteEvent & { seq: number })[]> {
+  const { rows } = await client.query<{ event: NoteEvent & { seq: number } }>(
     `SELECT event FROM run_events
      WHERE run_id = $1 AND type = 'note'
        AND seq > (SELECT COALESCE(MAX(seq), 0) FROM run_events
-                  WHERE run_id = $1 AND type = 'result')
+                  WHERE run_id = $1 AND type IN ('result', 'approval.update'))
      ORDER BY seq`,
     [runId]
   )

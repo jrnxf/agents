@@ -355,7 +355,17 @@ function ApprovalCard({
   step: StreamStep
   anchorRef?: AnchorRef
 }) {
-  const fields = Object.entries(step.approval?.input ?? {})
+  const approval = step.approval
+  // The stored approval has the view of the tool. Before it comes, the card
+  // shows the raw input.
+  const fields =
+    approval?.id != null
+      ? approval.fields.map((field) => ({ key: field.label, ...field }))
+      : Object.entries(approval?.input ?? {}).map(([key, value]) => ({
+          key,
+          label: fieldLabel(key),
+          value: fieldValue(value),
+        }))
   return (
     <div
       data-slot="approval-card"
@@ -367,27 +377,37 @@ function ApprovalCard({
           <ShieldQuestionIcon />
         </ItemMedia>
         <ItemContent>
-          {/* T26: show the question, the effect and the reason of the stored approval */}
-          <ItemTitle>Allow this call?</ItemTitle>
+          <ItemTitle>{approval?.question ?? "Allow this call?"}</ItemTitle>
           <ItemDescription className="line-clamp-none">
             <span className="font-mono text-[0.8125rem] text-foreground">
-              {step.approval?.toolName ?? step.toolName}
+              {approval?.toolName ?? step.toolName}
             </span>{" "}
-            · The agent asks before it runs this tool.
+            · {approval?.effect || "The agent asks before it runs this tool."}
           </ItemDescription>
         </ItemContent>
       </Item>
       {fields.length > 0 && (
         <dl className="grid grid-cols-[minmax(3.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 border-t px-3.5 py-3 text-[0.8125rem] leading-5">
-          {fields.map(([key, value]) => (
-            <React.Fragment key={key}>
-              <dt className="text-muted-foreground">{fieldLabel(key)}</dt>
+          {fields.map((field) => (
+            <React.Fragment key={field.key}>
+              <dt className="text-muted-foreground">{field.label}</dt>
               <dd className="min-w-0 wrap-break-word whitespace-pre-wrap text-foreground">
-                {fieldValue(value)}
+                {field.value}
               </dd>
             </React.Fragment>
           ))}
         </dl>
+      )}
+      {approval?.body && (
+        <div className="border-t px-3.5 py-3 text-[0.8125rem] leading-5 wrap-break-word whitespace-pre-wrap text-foreground">
+          {approval.body}
+        </div>
+      )}
+      {approval?.reason && (
+        <div className="border-t px-3.5 py-3 text-[0.8125rem] leading-5 text-muted-foreground">
+          <span className="font-medium text-foreground">Why: </span>
+          {approval.reason}
+        </div>
       )}
       <div
         ref={anchorRef}

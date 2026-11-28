@@ -476,18 +476,24 @@ describe("steers that the model never read", () => {
     expect(id).not.toBe("")
     expect((await getRun(db, run.id))?.state).toBe("waiting")
     const stored = await readEventsAfter(db, run.id, 0)
-    const note = stored.find((event) => event.type === "note")
+    const at = stored.findIndex((event) => event.type === "note")
+    const note = stored[at]
+    if (note === undefined) throw new Error("No note.")
     expect(note).toEqual({
       type: "note",
       id,
       text: "Use the short form.",
-      seq: (stored.at(-2)?.seq ?? 0) + 1,
+      seq: (stored[at - 1]?.seq ?? 0) + 1,
     })
-    expect(stored.at(-1)).toEqual(note)
-    expect(seen.at(-1)).toEqual(note)
-    // The resume starts after the note.
+    expect(stored[at - 1]?.type).toBe("result")
+    // The approvals of the deferred calls come after the note.
+    const after = stored.slice(at + 1)
+    expect(after.length).toBeGreaterThan(0)
+    expect(after.every((event) => event.type === "approval")).toBe(true)
+    expect(seen.slice(-after.length - 1)).toEqual([note, ...after])
+    // The resume starts after the last of them.
     expect((await getRun(db, run.id))?.mapperState).toMatchObject({
-      nextSeq: (note?.seq ?? 0) + 1,
+      nextSeq: (stored.at(-1)?.seq ?? 0) + 1,
     })
   })
 

@@ -272,11 +272,157 @@ describe("reduceRunView stored events", () => {
       }),
     ])
     expect(view.state).toBe("waiting")
+    // The request says only that the call waits. The stored approval comes
+    // with the next event.
     expect(view.steps[0]?.approval).toEqual({
+      id: null,
       toolName: "demo.write",
       toolUseId: "toolu_2",
       input: { body: "x" },
+      state: "pending",
+      question: null,
+      effect: null,
+      fields: [],
+      body: null,
+      reason: null,
+      note: null,
+      calls: 1,
     })
+  })
+
+  const twoCalls: RunStreamFrame[] = [
+    stored({
+      seq: 1,
+      type: "step.start",
+      step: 1,
+      kind: "tool",
+      toolName: "mcp__demo__save_note",
+      toolUseId: "toolu_1",
+    }),
+    stored({
+      seq: 2,
+      type: "step.start",
+      step: 2,
+      kind: "tool",
+      toolName: "mcp__demo__send_mail",
+      toolUseId: "toolu_2",
+    }),
+    stored({
+      seq: 3,
+      type: "approval.request",
+      step: 2,
+      toolName: "mcp__demo__send_mail",
+      toolUseId: "toolu_2",
+      input: { to: "crew@example.com", reason: "The owner asked." },
+    }),
+    stored({
+      seq: 4,
+      type: "note",
+      id: "note-1",
+      text: "The trip moved.",
+    }),
+    stored({
+      seq: 5,
+      type: "approval",
+      id: "approval-1",
+      step: 1,
+      toolName: "demo.save_note",
+      toolUseId: "toolu_1",
+      input: { title: "trip" },
+      reason: "To keep the list.",
+      question: 'Save the note "trip"?',
+      effect: "Writes a note.",
+      fields: [{ label: "Title", value: "trip" }],
+      body: "pack the tent",
+      calls: 1,
+      state: "pending",
+    }),
+    stored({
+      seq: 6,
+      type: "approval",
+      id: "approval-2",
+      // No step: the step is found by the tool use id.
+      step: null,
+      toolName: "demo.send_mail",
+      toolUseId: "toolu_2",
+      input: { to: "crew@example.com" },
+      reason: "The owner asked.",
+      question: "Send a mail to crew@example.com?",
+      effect: "Sends a mail.",
+      fields: [{ label: "To", value: "crew@example.com" }],
+      body: null,
+      calls: 1,
+      state: "pending",
+    }),
+  ]
+
+  test("each stored approval shows at the step of its call", () => {
+    const view = play(twoCalls)
+    expect(view.state).toBe("waiting")
+    expect(view.steps.map((s) => s.approval)).toEqual([
+      {
+        id: "approval-1",
+        toolName: "demo.save_note",
+        toolUseId: "toolu_1",
+        input: { title: "trip" },
+        state: "pending",
+        question: 'Save the note "trip"?',
+        effect: "Writes a note.",
+        fields: [{ label: "Title", value: "trip" }],
+        body: "pack the tent",
+        reason: "To keep the list.",
+        note: null,
+        calls: 1,
+      },
+      {
+        id: "approval-2",
+        toolName: "demo.send_mail",
+        toolUseId: "toolu_2",
+        input: { to: "crew@example.com" },
+        state: "pending",
+        question: "Send a mail to crew@example.com?",
+        effect: "Sends a mail.",
+        fields: [{ label: "To", value: "crew@example.com" }],
+        body: null,
+        reason: "The owner asked.",
+        note: null,
+        calls: 1,
+      },
+    ])
+    expect(view.notes).toEqual([{ id: "note-1", text: "The trip moved." }])
+  })
+
+  test("an answer changes the state of its approval and takes the notes", () => {
+    const view = play([
+      ...twoCalls,
+      stored({
+        seq: 7,
+        type: "approval.update",
+        id: "approval-2",
+        state: "denied",
+        note: "The trip moved.\n\nNot now.",
+      }),
+    ])
+    expect(view.steps[0]?.approval?.state).toBe("pending")
+    expect(view.steps[1]?.approval).toMatchObject({
+      state: "denied",
+      note: "The trip moved.\n\nNot now.",
+    })
+    // The server gave the notes to the answer.
+    expect(view.notes).toEqual([])
+    const ended = play(
+      [
+        stored({
+          seq: 8,
+          type: "approval.update",
+          id: "approval-1",
+          state: "not_used",
+          note: null,
+        }),
+      ],
+      view
+    )
+    expect(ended.steps[0]?.approval?.state).toBe("not_used")
   })
 
   test("a resumed run.start returns the state to running", () => {

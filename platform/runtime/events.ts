@@ -232,6 +232,53 @@ export type RunCancelEvent = {
   step: number | null
 }
 
+/** The states of an approval (spec 5.7). */
+export type ApprovalState =
+  | "pending"
+  | "approved"
+  | "denied"
+  /** Approved, but the model did not make the call again. */
+  | "not_used"
+  /** The run ended before the owner answered. */
+  | "cancelled"
+
+export type ApprovalField = { label: string; value: string }
+
+/**
+ * The service stored an approval for an `ask` call, and the owner can answer
+ * it. It comes after the result of the turn. The approval.request event of
+ * the mapper only says that the call was deferred.
+ */
+export type ApprovalEvent = {
+  type: "approval"
+  id: string
+  /** The step of the call, or null when no step was stored. */
+  step: number | null
+  /** The platform name, as `demo.save_note`. */
+  toolName: string
+  /** The id of the last call of the approval. */
+  toolUseId: string
+  /** The input without `reason`. */
+  input: JsonObject
+  reason: string | null
+  question: string
+  effect: string
+  fields: ApprovalField[]
+  body: string | null
+  /** The calls of the turn that this one answer covers. */
+  calls: number
+  state: "pending"
+}
+
+/** An approval got an answer, or the end of its run marked it. */
+export type ApprovalUpdateEvent = {
+  type: "approval.update"
+  id: string
+  state: Exclude<ApprovalState, "pending">
+  /** The note of the owner that went with the answer. */
+  note: string | null
+}
+
 export type StoredEventBody =
   | RunStartEvent
   | StepStartEvent
@@ -239,6 +286,8 @@ export type StoredEventBody =
   | ToolInputEvent
   | ToolResultEvent
   | ApprovalRequestEvent
+  | ApprovalEvent
+  | ApprovalUpdateEvent
   | StepUsageEvent
   | CostEvent
   | RateLimitSampleEvent
