@@ -96,3 +96,83 @@ test("the button explains itself in a browser with no push", async ({
     page.locator('[data-slot="notifications-note"]').first()
   ).toContainText("Home Screen")
 })
+
+// A fake registration. `held` is the key (base64url) of the browser
+// subscription, or null for none. The page reads `ready` for it.
+async function fakeRegistration(page: Page, held: string | null) {
+  await page.addInitScript(
+    `Object.defineProperty(Notification, "permission", { get: () => "default" });
+     const heldKey = ${JSON.stringify(held)};
+     window.__unsubscribed = 0;
+     const decode = (text) => {
+       const raw = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+       return Uint8Array.from(raw, (c) => c.charCodeAt(0)).buffer;
+     };
+     const subscription = heldKey === null ? null : {
+       endpoint: "https://push.example.com/one",
+       options: { applicationServerKey: decode(heldKey) },
+       toJSON: () => ({ endpoint: "https://push.example.com/one", keys: { p256dh: "p", auth: "a" } }),
+       unsubscribe: () => { window.__unsubscribed += 1; return Promise.resolve(true); },
+     };
+     const registration = { pushManager: { getSubscription: () => Promise.resolve(subscription) } };
+     Object.defineProperty(navigator.serviceWorker, "ready", { get: () => Promise.resolve(registration) });`
+  )
+}
+
+test("a service worker that never starts is explained, not waited on", async ({
+  page,
+}) => {
+  await answerKey(page, sampleKey)
+  await page.addInitScript(
+    `Object.defineProperty(Notification, "permission", { get: () => "default" });
+     Object.defineProperty(navigator.serviceWorker, "ready", { get: () => new Promise(() => {}) })`
+  )
+  await page.goto("/")
+  await expect(
+    page.locator('[data-slot="notifications-note"]').first()
+  ).toContainText("could not start", { timeout: 15_000 })
+})
+
+test("a browser subscription is posted again, and the row says on", async ({
+  page,
+}) => {
+  await answerKey(page, sampleKey)
+  await fakeRegistration(page, sampleKey)
+  const posted = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/api/push/subscriptions") &&
+      request.method() === "POST"
+  )
+  await page.route("**/api/push/subscriptions", (route) =>
+    route.fulfill({ json: {} })
+  )
+  await page.goto("/")
+  await posted
+  await expect(page.locator(button).first()).toHaveText("Notifications on")
+})
+
+test("when the service does not take the subscription, the row is not on", async ({
+  page,
+}) => {
+  await answerKey(page, sampleKey)
+  await fakeRegistration(page, sampleKey)
+  await page.route("**/api/push/subscriptions", (route) =>
+    route.fulfill({ status: 500, json: { error: "down" } })
+  )
+  await page.goto("/")
+  await expect(page.locator(button).first()).toHaveText("Turn on notifications")
+  await expect(page.getByRole("alert").first()).toBeVisible()
+})
+
+test("a subscription of another key is dropped", async ({ page }) => {
+  await answerKey(page, sampleKey)
+  // The same length as the sample, with other bytes.
+  const other = sampleKey.slice(0, -4) + "AAAA"
+  await fakeRegistration(page, other)
+  await page.route("**/api/push/subscriptions", (route) =>
+    route.fulfill({ json: {} })
+  )
+  await page.goto("/")
+  await expect(page.locator(button).first()).toHaveText("Turn on notifications")
+  expect(await page.evaluate("window.__unsubscribed")).toBe(1)
+})

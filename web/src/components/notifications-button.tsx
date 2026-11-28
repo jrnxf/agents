@@ -8,6 +8,7 @@ import type {
 } from "@platform/http/api-types"
 
 import { api } from "@/api/client"
+import { Toggle } from "@/components/ui/toggle"
 import { cn } from "@/lib/utils"
 
 /** The VAPID key is base64url text. `subscribe` wants its bytes. */
@@ -36,9 +37,72 @@ const keyQuery = {
   staleTime: Infinity,
 }
 
-async function currentSubscription(): Promise<PushSubscription | null> {
-  const registration = await navigator.serviceWorker.ready
-  return registration.pushManager.getSubscription()
+// How long the page waits for the service worker. `ready` never settles when
+// the registration failed, so the wait has a bound.
+const registrationWaitMs = 5000
+
+/** The active registration, or null when the worker did not start in time. */
+async function activeRegistration(): Promise<ServiceWorkerRegistration | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const none = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), registrationWaitMs)
+  })
+  try {
+    return await Promise.race([navigator.serviceWorker.ready, none])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** False when the subscription was made with another VAPID key. */
+function sameKey(subscription: PushSubscription, publicKey: string): boolean {
+  const held = subscription.options.applicationServerKey
+  // A browser that does not tell the key gets the benefit of the doubt.
+  if (held == null) return true
+  const want = keyBytes(publicKey)
+  const have = new Uint8Array(held)
+  return have.length === want.length && have.every((v, i) => v === want[i])
+}
+
+/** Tells the service about a subscription. The route is an upsert by endpoint. */
+async function postSubscription(subscription: PushSubscription) {
+  // toJSON() has the endpoint and the two keys that the route reads.
+  await api.post<PushSubscribeResponse>(
+    "/api/push/subscriptions",
+    subscription.toJSON()
+  )
+}
+
+/** Ends a subscription of the browser, and the row of the service for it. */
+async function dropSubscription(subscription: PushSubscription) {
+  await api
+    .delete<PushUnsubscribeResponse>("/api/push/subscriptions", {
+      endpoint: subscription.endpoint,
+    })
+    .catch(() => undefined)
+  await subscription.unsubscribe()
+}
+
+type SubscriptionState =
+  { kind: "unavailable" } | { kind: "ready"; on: boolean }
+
+/**
+ * The state of this browser, made to match the service. A subscription with
+ * an old key goes. One that stays is posted again, so the row of the service
+ * is the one of this browser. When the post fails the query fails, and the
+ * row does not say "on".
+ */
+async function readState(publicKey: string): Promise<SubscriptionState> {
+  const registration = await activeRegistration()
+  if (registration === null) return { kind: "unavailable" }
+  const held = await registration.pushManager.getSubscription()
+  if (held === null) return { kind: "ready", on: false }
+  if (!sameKey(held, publicKey)) {
+    await dropSubscription(held)
+    return { kind: "ready", on: false }
+  }
+  await postSubscription(held)
+  return { kind: "ready", on: true }
 }
 
 // The foot of the sidebar. It renders only with a row in it, so a service
@@ -65,10 +129,11 @@ export function NotificationsButton({ className }: { className?: string }) {
   const key = useQuery(keyQuery)
   const supported = pushSupported()
   const subscription = useQuery({
-    queryKey: ["push", "subscription"],
-    queryFn: currentSubscription,
+    queryKey: ["push", "subscription", key.data?.publicKey ?? null],
+    queryFn: () => readState(key.data?.publicKey ?? ""),
     enabled: supported && key.data?.publicKey != null,
     staleTime: Infinity,
+    retry: false,
   })
   const [denied, setDenied] = React.useState(
     () => supported && Notification.permission === "denied"
@@ -81,18 +146,21 @@ export function NotificationsButton({ className }: { className?: string }) {
         setDenied(permission === "denied")
         return
       }
-      const registration = await navigator.serviceWorker.ready
-      const made =
-        (await registration.pushManager.getSubscription()) ??
-        (await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: keyBytes(publicKey),
-        }))
-      // toJSON() has the endpoint and the two keys that the route reads.
-      await api.post<PushSubscribeResponse>(
-        "/api/push/subscriptions",
-        made.toJSON()
-      )
+      const registration = await activeRegistration()
+      if (registration === null) {
+        throw new Error("The service worker did not start.")
+      }
+      let made = await registration.pushManager.getSubscription()
+      // A subscription of another key cannot get a push from this service.
+      if (made !== null && !sameKey(made, publicKey)) {
+        await dropSubscription(made)
+        made = null
+      }
+      made ??= await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: keyBytes(publicKey),
+      })
+      await postSubscription(made)
     },
     onSettled: () =>
       client.invalidateQueries({ queryKey: ["push", "subscription"] }),
@@ -100,8 +168,9 @@ export function NotificationsButton({ className }: { className?: string }) {
 
   const turnOff = useMutation({
     mutationFn: async () => {
-      const current = await currentSubscription()
-      if (current === null) return
+      const registration = await activeRegistration()
+      const current = await registration?.pushManager.getSubscription()
+      if (current == null) return
       await api.delete<PushUnsubscribeResponse>("/api/push/subscriptions", {
         endpoint: current.endpoint,
       })
@@ -150,24 +219,41 @@ export function NotificationsButton({ className }: { className?: string }) {
     )
   }
 
-  const on = subscription.data != null
+  // A failed read is "off": the owner can turn it on, which tries again.
+  const on = subscription.data?.kind === "ready" && subscription.data.on
   const busy = turnOn.isPending || turnOff.isPending
   // The first read of the subscription is quick and local. The row waits
   // for it, so the label never flips from "on" to "off".
   if (subscription.isPending) return null
-  const failed = turnOn.isError || turnOff.isError
+  if (subscription.data?.kind === "unavailable") {
+    return (
+      <Foot>
+        <p
+          data-slot="notifications-note"
+          className={cn(rowClass, "text-xs text-muted-foreground", className)}
+        >
+          <BellOffIcon className="size-4 shrink-0" />
+          <span>
+            Notifications could not start. Reload the page to try again.
+          </span>
+        </p>
+      </Foot>
+    )
+  }
+  const failed = turnOn.isError || turnOff.isError || subscription.isError
   return (
     <Foot>
       <div className={cn("flex flex-col gap-0.5", className)}>
-        <button
-          type="button"
+        <Toggle
           data-slot="notifications-button"
-          aria-pressed={on}
+          pressed={on}
           disabled={busy}
-          onClick={() => (on ? turnOff.mutate() : turnOn.mutate(publicKey))}
+          onPressedChange={(next) =>
+            next ? turnOn.mutate(publicKey) : turnOff.mutate()
+          }
           className={cn(
             rowClass,
-            "h-8 hover:bg-sidebar-accent disabled:opacity-50"
+            "h-8 justify-start gap-2 font-normal hover:bg-sidebar-accent aria-pressed:bg-transparent"
           )}
         >
           {on ? (
@@ -176,10 +262,12 @@ export function NotificationsButton({ className }: { className?: string }) {
             <BellIcon className="size-4 text-muted-foreground" />
           )}
           {on ? "Notifications on" : "Turn on notifications"}
-        </button>
+        </Toggle>
         {failed && (
           <p role="alert" className="px-2 text-xs text-destructive">
-            The change did not work. Try again.
+            {subscription.isError && !turnOn.isError && !turnOff.isError
+              ? "The service did not take the subscription. Try again."
+              : "The change did not work. Try again."}
           </p>
         )}
       </div>
