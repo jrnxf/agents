@@ -10,7 +10,7 @@
     "dev": "echo 'not set up yet'",
     "build": "echo 'not set up yet'",
     "start": "echo 'not set up yet'",
-    "db:migrate": "echo 'not set up yet'",
+    "db:migrate": "bun platform/db/migrate.ts",
     "typecheck": "tsc --noEmit -p platform/tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -23,6 +23,7 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/bun": "1.4.5",
+    "@types/pg": "8.23.1",
     "eslint": "10.16.0",
     "prettier": "3.10.1",
     "prettier-plugin-tailwindcss": "0.8.1",
@@ -30,6 +31,8 @@
     "typescript-eslint": "8.74.0"
   },
   "dependencies": {
+    "node-pg-migrate": "9.0.0",
+    "pg": "8.23.1",
     "zod": "4.6.7"
   }
 }

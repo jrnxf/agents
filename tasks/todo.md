@@ -48,7 +48,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - `.env.example` holds the names and no values.
   Verify: `bun test platform/config.test.ts`.
 
-- [ ] **T03: Database access, migrations and the test cluster**
+- [x] **T03: Database access, migrations and the test cluster**
   Spec: 5.1, 9, 13. Plan: P2, P4. Model: `claude-sonnet-5-5`. Depends: T02.
   Files: `platform/db/pool.ts`, `platform/db/migrate.ts`, `platform/db/migrations/0001_init.sql`, `tests/support/postgres.ts`, `platform/db/migrate.test.ts`.
   Acceptance:
