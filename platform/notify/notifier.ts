@@ -112,7 +112,9 @@ export function startNotifier(options: {
         const { budget } = notice
         // A queued hold has no approval: it is one fact for each reason.
         const approval =
-          budget.action === "queued" ? undefined : budgetApproval.get(notice.runId)
+          budget.action === "queued"
+            ? undefined
+            : budgetApproval.get(notice.runId)
         send(
           notice.runId,
           approval === undefined

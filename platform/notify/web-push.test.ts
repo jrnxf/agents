@@ -233,7 +233,7 @@ describe("buildPayload", () => {
   })
 
   test("a short text stays whole", () => {
-    const notification = { title: "t", body: "b\n\"q\"", url: "/" }
+    const notification = { title: "t", body: 'b\n"q"', url: "/" }
     expect(JSON.parse(buildPayload(notification))).toEqual(notification)
   })
 
