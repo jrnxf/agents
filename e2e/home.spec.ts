@@ -456,8 +456,13 @@ test("below 768 px the sidebar is a sheet and the run view has the full width", 
   // Escape closes the sheet.
   await menuButton.click()
   await expect(sheet).toBeVisible()
-  await page.keyboard.press("Escape")
-  await expect(sheet).toBeHidden()
+  // The focus lands on the plus button, and its tooltip may open. Escape
+  // closes the tooltip first and the sheet next, so it is pressed until the
+  // sheet is gone.
+  await expect(async () => {
+    await page.keyboard.press("Escape")
+    await expect(sheet).toBeHidden({ timeout: 500 })
+  }).toPass()
 
   // At 767 px it is still a sheet. At 768 px the sidebar is back and the
   // menu button is gone. An open sheet closes when the window gets wide.
