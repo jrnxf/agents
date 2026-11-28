@@ -80,7 +80,10 @@ function toApiWindow(sample: UsageSample, now: Date): ApiPlanWindow {
   }
 }
 
-export type UsageSettings = Pick<Config, "planCeiling" | "apiCreditMonthlyUsd">
+export type UsageSettings = Pick<
+  Config,
+  "planCeiling" | "agentPlanUsdPerWeek" | "apiCreditMonthlyUsd"
+>
 
 /** The body of GET /api/usage. */
 export async function readUsage(
@@ -130,15 +133,25 @@ export async function readUsage(
 
   let apiSpent = 0
   for (const cost of apiCost.values()) apiSpent += cost
+  let agentPlanSpent = 0
+  for (const cost of planCost.values()) agentPlanSpent += cost
 
   return {
     plan: {
       windows: samples.map((sample) => toApiWindow(sample, now)),
       ceiling: settings.planCeiling,
+      agentShare: {
+        spentUsd: agentPlanSpent,
+        capUsd: settings.agentPlanUsdPerWeek ?? null,
+        costIsEstimate: true,
+        periodStart: week.start.toISOString(),
+        periodEnd: week.end.toISOString(),
+        periodFollowsPlan: week.aligned,
+      },
       source: "rate_limit_event",
     },
     api: {
-      monthlyCreditUsd: settings.apiCreditMonthlyUsd ?? null,
+      monthlyCreditUsd: settings.apiCreditMonthlyUsd,
       spentUsd: apiSpent,
       costIsEstimate: true,
       periodStart: month.start.toISOString(),

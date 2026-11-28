@@ -17,7 +17,7 @@
 // The executor tells the listeners about each hold, ask and pause with a
 // "budget" notice (BudgetNotice). The phone notifications (T36) hang off it.
 
-import type { Agent } from "../define"
+import type { Agent, Pool } from "../define"
 import {
   answerApproval,
   listApprovals,
@@ -53,7 +53,10 @@ import { planBudgetWindow } from "./samples"
  * an ask or a pause is the stored record.
  */
 export type BudgetNotice = {
-  /** The budget of the agent, the global ceiling, or a rejection by the plan. */
+  /**
+   * The budget of the agent, the global ceiling, the agent share of the plan
+   * ("agent-share"), the API cap ("api-cap"), or a rejection by the plan.
+   */
   reason: BudgetReason | "rejected"
   /**
    * - queued: a new run stays `queued` until the budget frees up.
@@ -61,7 +64,10 @@ export type BudgetNotice = {
    * - paused: the plan rejected the run, which resumes at `resumeAt`.
    */
   action: "queued" | "ask" | "paused"
-  /** The spend and the budget of the agent in USD, for the reason "agent". */
+  /**
+   * The spend and the budget in USD, for the reasons "agent" (one agent),
+   * "agent-share" (all plan-pool agents) and "api-cap" (all API-pool agents).
+   */
   spentUsd: number | null
   limitUsd: number | null
   /** The plan window, its utilization and the ceiling, for "ceiling". */
@@ -188,6 +194,10 @@ export type EnforcerDeps = {
   db: Db
   /** `config.planCeiling`. */
   planCeiling: number
+  /** `config.agentPlanUsdPerWeek`. Undefined: no agent share cap. */
+  agentPlanUsdPerWeek?: number
+  /** `config.apiCreditMonthlyUsd`. */
+  apiCreditMonthlyUsd: number
   now: () => Date
   log: (message: string) => void
   /** The service approved a paused run at its resume time. */
@@ -249,6 +259,44 @@ function ceilingNotice(
   }
 }
 
+function capNotice(
+  action: "queued" | "ask",
+  reason: "agent-share" | "api-cap",
+  { budget, view }: Reading,
+  now: Date
+): BudgetNotice {
+  const ends = budget.period.end.getTime() > now.getTime()
+  return {
+    reason,
+    action,
+    spentUsd: view.poolCap.spentUsd,
+    limitUsd: view.poolCap.limitUsd,
+    window: null,
+    utilization: null,
+    ceiling: null,
+    resumeAt:
+      action === "queued" && ends ? budget.period.end.toISOString() : null,
+  }
+}
+
+/** The notice of a hold or an ask, by its reason. */
+function noticeOf(
+  action: "queued" | "ask",
+  reason: BudgetReason,
+  reading: Reading,
+  planCeiling: number,
+  now: Date
+): BudgetNotice {
+  const { view } = reading
+  if (reason === "ceiling" && view.ceiling.reached) {
+    return ceilingNotice(action, view.ceiling, planCeiling)
+  }
+  if (reason === "agent-share" || reason === "api-cap") {
+    return capNotice(action, reason, reading, now)
+  }
+  return agentNotice(action, reading, now)
+}
+
 function askApproval(
   agent: Agent,
   reason: BudgetReason,
@@ -265,6 +313,26 @@ function askApproval(
     reason: null,
     body: null,
     calls: 1,
+  }
+  if (reason === "agent-share" || reason === "api-cap") {
+    const { spentUsd, limitUsd } = view.poolCap
+    const limit = limitUsd ?? 0
+    const period = reason === "agent-share" ? "week" : "month"
+    const who =
+      reason === "agent-share" ? "The plan-pool agents" : "The API-pool agents"
+    return {
+      ...shared,
+      question:
+        reason === "agent-share"
+          ? "Let this run go on past the agent share of the plan?"
+          : "Let this run go on past the API cap?",
+      effect: `${who} spent ${usd(spentUsd)} of their ${usd(limit)} cap for this ${period}. Approve to let this run go on to its end. Deny to stop the run.`,
+      fields: [
+        { label: "Spent", value: `${usd(spentUsd)} (an estimate)` },
+        { label: "Cap", value: `${usd(limit)} per ${period}` },
+        { label: "Period ends", value: budget.period.end.toISOString() },
+      ],
+    }
   }
   if (reason === "agent" || !view.ceiling.reached) {
     const period = budget.pool === "plan" ? "week" : "month"
@@ -323,7 +391,14 @@ function approvedReasons(
   for (const approval of approvals) {
     if (approval.kind !== "budget" || approval.state !== "approved") continue
     const reason = approval.input.budget
-    if (reason === "agent" || reason === "ceiling") reasons.add(reason)
+    if (
+      reason === "agent" ||
+      reason === "ceiling" ||
+      reason === "agent-share" ||
+      reason === "api-cap"
+    ) {
+      reasons.add(reason)
+    }
   }
   return reasons
 }
@@ -345,8 +420,9 @@ export async function budgetDenied(db: Db, runId: string): Promise<boolean> {
 
 export function createEnforcer(deps: EnforcerDeps): Enforcer {
   const { db, planCeiling, now, log } = deps
-  // The meters of the live streams of each agent.
+  // The meters of the live streams of each agent, and of each pool.
   const live = new Map<string, Set<Meter>>()
+  const livePool = new Map<Pool, Set<Meter>>()
   // The held runs that the owner heard about.
   const notified = new Set<string>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -355,6 +431,12 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
   function liveSpend(agentId: string): number {
     let sum = 0
     for (const meter of live.get(agentId) ?? []) sum += meter.usd()
+    return sum
+  }
+
+  function livePoolSpend(pool: Pool): number {
+    let sum = 0
+    for (const meter of livePool.get(pool) ?? []) sum += meter.usd()
     return sum
   }
 
@@ -369,6 +451,8 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
       to: budget.period.end,
     })
     // The rolling 7 days end now: a run created at this moment counts too.
+    let poolSpent = livePoolSpend(budget.pool)
+    for (const cost of spent.values()) poolSpent += cost
     return {
       budget,
       view: {
@@ -377,6 +461,13 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         spentUsd: (spent.get(agent.id) ?? 0) + liveSpend(agent.id),
         limitUsd: budget.limitUsd,
         ceiling: ceilingState(samples, planCeiling, at),
+        poolCap: {
+          spentUsd: poolSpent,
+          limitUsd:
+            budget.pool === "plan"
+              ? (deps.agentPlanUsdPerWeek ?? null)
+              : deps.apiCreditMonthlyUsd,
+        },
       },
     }
   }
@@ -421,10 +512,13 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
       }
       const { view, budget } = reading
       const at = now()
-      const notice =
-        decision.reason === "ceiling" && view.ceiling.reached
-          ? ceilingNotice("queued", view.ceiling, planCeiling)
-          : agentNotice("queued", reading, at)
+      const notice = noticeOf(
+        "queued",
+        decision.reason,
+        reading,
+        planCeiling,
+        at
+      )
       const first = !notified.has(run.id)
       notified.add(run.id)
       const ends = budget.period.end.getTime() > at.getTime()
@@ -449,6 +543,12 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         live.set(agent.id, meters)
       }
       meters.add(meter)
+      let poolMeters = livePool.get(agent.pool)
+      if (poolMeters === undefined) {
+        poolMeters = new Set()
+        livePool.set(agent.pool, poolMeters)
+      }
+      poolMeters.add(meter)
       let approved: Promise<Set<BudgetReason>> | null = null
       let asked: {
         reason: BudgetReason
@@ -490,10 +590,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
                 planCeiling,
                 toolUseId
               ),
-              notice:
-                reason === "ceiling" && reading.view.ceiling.reached
-                  ? ceilingNotice("ask", reading.view.ceiling, planCeiling)
-                  : agentNotice("ask", reading, now()),
+              notice: noticeOf("ask", reason, reading, planCeiling, now()),
               deferredIds,
             }
           }
@@ -528,6 +625,8 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         close() {
           meters.delete(meter)
           if (meters.size === 0) live.delete(agent.id)
+          poolMeters.delete(meter)
+          if (poolMeters.size === 0) livePool.delete(agent.pool)
         },
       }
     },

@@ -80,10 +80,10 @@ describe("the global ceiling", () => {
     ["no sample", [], false],
     [
       "a window under the ceiling",
-      [sample("seven_day", 0.79, later(dayMs))],
+      [sample("seven_day", 0.89, later(dayMs))],
       false,
     ],
-    ["a window at the ceiling", [sample("seven_day", 0.8, later(dayMs))], true],
+    ["a window at the ceiling", [sample("seven_day", 0.9, later(dayMs))], true],
     [
       "a window above the ceiling",
       [sample("seven_day", 0.95, later(dayMs))],
@@ -101,21 +101,21 @@ describe("the global ceiling", () => {
       "any one of the windows",
       [
         sample("seven_day", 0.1, later(dayMs)),
-        sample("five_hour", 0.85, later(hourMs)),
+        sample("five_hour", 0.95, later(hourMs)),
       ],
       true,
     ],
   ])("%s", (_label, samples, reached) => {
-    expect(ceilingState(samples, 0.8, now).reached).toBe(reached)
+    expect(ceilingState(samples, 0.9, now).reached).toBe(reached)
   })
 
   test("names the window, its value and its reset time", () => {
     const state = ceilingState(
       [
-        sample("five_hour", 0.81, later(hourMs)),
+        sample("five_hour", 0.91, later(hourMs)),
         sample("seven_day", 0.9, later(dayMs)),
       ],
-      0.8,
+      0.9,
       now
     )
     // The window that frees up last holds the runs the longest.
@@ -191,6 +191,7 @@ function view(overrides: Partial<BudgetView>): BudgetView {
     spentUsd: 1,
     limitUsd: 5,
     ceiling: clear,
+    poolCap: { spentUsd: 0, limitUsd: null },
     ...overrides,
   }
 }
@@ -229,6 +230,52 @@ describe("the start of a run", () => {
       "an API-pool run at the ceiling",
       { pool: "api", ceiling: full },
       { kind: "start" },
+    ],
+    // The agent share of the plan: all plan-pool agents together.
+    [
+      "a plan-pool run below the agent share",
+      { poolCap: { spentUsd: 9.99, limitUsd: 10 } },
+      { kind: "start" },
+    ],
+    [
+      "a plan-pool run at the agent share",
+      { poolCap: { spentUsd: 10, limitUsd: 10 } },
+      { kind: "hold", reason: "agent-share" },
+    ],
+    [
+      "a plan-pool ask agent over the agent share",
+      { atBudget: "ask", poolCap: { spentUsd: 12, limitUsd: 10 } },
+      { kind: "hold", reason: "agent-share" },
+    ],
+    [
+      "a plan-pool run with no agent share cap",
+      { poolCap: { spentUsd: 1000, limitUsd: null } },
+      { kind: "start" },
+    ],
+    [
+      "the ceiling before the agent share",
+      { ceiling: full, poolCap: { spentUsd: 10, limitUsd: 10 } },
+      { kind: "hold", reason: "ceiling" },
+    ],
+    // The cap of the API credits.
+    [
+      "an API-pool run below the cap",
+      { pool: "api", poolCap: { spentUsd: 99.99, limitUsd: 100 } },
+      { kind: "start" },
+    ],
+    [
+      "an API-pool run at exactly the cap",
+      { pool: "api", poolCap: { spentUsd: 100, limitUsd: 100 } },
+      { kind: "hold", reason: "api-cap" },
+    ],
+    [
+      "an API-pool ask agent over the cap",
+      {
+        pool: "api",
+        atBudget: "ask",
+        poolCap: { spentUsd: 130, limitUsd: 100 },
+      },
+      { kind: "hold", reason: "api-cap" },
     ],
   ])("%s", (_label, overrides, decision) => {
     expect(startDecision(view(overrides))).toEqual(decision)
@@ -297,6 +344,68 @@ describe("the next step of a live run", () => {
       { spentUsd: 9, ceiling: full },
       new Set(["ceiling"] as const),
       { kind: "ask", reason: "agent" },
+    ],
+    // The agent share and the API cap ask for `queue` agents too.
+    [
+      "a plan-pool queue agent at the agent share",
+      {
+        atBudget: "queue",
+        poolCap: { spentUsd: 10, limitUsd: 10 },
+      },
+      none,
+      { kind: "ask", reason: "agent-share" },
+    ],
+    [
+      "a plan-pool run below the agent share",
+      { poolCap: { spentUsd: 9, limitUsd: 10 } },
+      none,
+      { kind: "go" },
+    ],
+    [
+      "an approved agent share",
+      { poolCap: { spentUsd: 12, limitUsd: 10 } },
+      new Set(["agent-share"] as const),
+      { kind: "go" },
+    ],
+    [
+      "an approved agent share at the budget of the agent",
+      { spentUsd: 5, poolCap: { spentUsd: 12, limitUsd: 10 } },
+      new Set(["agent-share"] as const),
+      { kind: "ask", reason: "agent" },
+    ],
+    [
+      "an API-pool run at the API cap",
+      { pool: "api", poolCap: { spentUsd: 100, limitUsd: 100 } },
+      none,
+      { kind: "ask", reason: "api-cap" },
+    ],
+    [
+      "an API-pool queue agent at the API cap",
+      {
+        pool: "api",
+        atBudget: "queue",
+        poolCap: { spentUsd: 100, limitUsd: 100 },
+      },
+      none,
+      { kind: "ask", reason: "api-cap" },
+    ],
+    [
+      "an approved API cap",
+      { pool: "api", poolCap: { spentUsd: 120, limitUsd: 100 } },
+      new Set(["api-cap"] as const),
+      { kind: "go" },
+    ],
+    [
+      "an approved API cap does not clear the agent share",
+      { poolCap: { spentUsd: 12, limitUsd: 10 } },
+      new Set(["api-cap"] as const),
+      { kind: "ask", reason: "agent-share" },
+    ],
+    [
+      "no cap set",
+      { poolCap: { spentUsd: 500, limitUsd: null } },
+      none,
+      { kind: "go" },
     ],
   ])("%s", (_label, overrides, approved, decision) => {
     expect(liveDecision(view(overrides), approved)).toEqual(decision)

@@ -72,8 +72,14 @@ const schema = z.object({
   // Spec 5.15 leaves the default to the plan phase: 4 is a conservative start
   // under the 1 GiB for each agent process on a 16 GiB host.
   LIVE_RUN_LIMIT: integer.pipe(z.number().int().min(1).max(9)).default(4),
-  PLAN_CEILING: share.default(0.8),
-  API_CREDIT_MONTHLY_USD: amount.optional(),
+  // The safety stop for the whole account (the owner and the agents).
+  PLAN_CEILING: share.default(0.9),
+  // The dollar cap of all plan-pool agents for each 7-day window. It stands
+  // for the share of the plan that the owner gives the agents. No data says
+  // how many dollars make 1% of the plan, so there is no default.
+  AGENT_PLAN_USD_PER_WEEK: amount.optional(),
+  // The cap of all API-pool agents for each calendar month in UTC.
+  API_CREDIT_MONTHLY_USD: amount.default(100),
   CLAUDE_CODE_OAUTH_TOKEN: text.optional(),
   ANTHROPIC_API_KEY: text.optional(),
   SMTP_HOST: text.optional(),
@@ -191,6 +197,7 @@ export function loadConfig(source: Env) {
     listenPort: values.LISTEN_PORT,
     liveRunLimit: values.LIVE_RUN_LIMIT,
     planCeiling: values.PLAN_CEILING,
+    agentPlanUsdPerWeek: values.AGENT_PLAN_USD_PER_WEEK,
     apiCreditMonthlyUsd: values.API_CREDIT_MONTHLY_USD,
     planToken: values.CLAUDE_CODE_OAUTH_TOKEN,
     apiKey: values.ANTHROPIC_API_KEY,

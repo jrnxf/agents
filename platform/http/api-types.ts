@@ -316,15 +316,29 @@ export type StoreResponse = { entries: ApiStoreEntry[] }
 export type UsageResponse = {
   plan: {
     windows: ApiPlanWindow[]
-    // The share of each plan window that all agents together can use.
+    // The safety stop: the used share of a plan window (the owner and the
+    // agents together) at which no plan-pool run starts. A fraction.
     ceiling: number
+    // The plan-pool runs of all agents in the 7-day period, against the
+    // dollar cap that stands for the share of the plan given to the agents.
+    agentShare: {
+      spentUsd: number
+      // AGENT_PLAN_USD_PER_WEEK. Null when the config sets none.
+      capUsd: number | null
+      costIsEstimate: true
+      // ISO 8601, in UTC. The period is [periodStart, periodEnd).
+      periodStart: string
+      periodEnd: string
+      // True when the period is the 7-day window of the plan.
+      periodFollowsPlan: boolean
+    }
     // The only source in V1. The experimental usage call is not used.
     source: "rate_limit_event"
   }
   api: {
-    // The API credits of the month from the config (risk R11). Null when the
-    // config sets none.
-    monthlyCreditUsd: number | null
+    // The cap of the API pool for the month: API_CREDIT_MONTHLY_USD, 100 by
+    // default. At the cap no API-pool run starts.
+    monthlyCreditUsd: number
     // The sum of the run cost of the API pool in the month, all agents.
     spentUsd: number
     costIsEstimate: true

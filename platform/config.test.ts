@@ -41,8 +41,9 @@ describe("loadConfig", () => {
     expect(config.listenHost).toBe("127.0.0.1")
     expect(config.listenPort).toBe(3000)
     expect(config.liveRunLimit).toBe(4)
-    expect(config.planCeiling).toBe(0.8)
-    expect(config.apiCreditMonthlyUsd).toBeUndefined()
+    expect(config.planCeiling).toBe(0.9)
+    expect(config.apiCreditMonthlyUsd).toBe(100)
+    expect(config.agentPlanUsdPerWeek).toBeUndefined()
     expect(config.planToken).toBeUndefined()
     expect(config.apiKey).toBeUndefined()
     expect(config.mail).toBeUndefined()
@@ -60,6 +61,7 @@ describe("loadConfig", () => {
       LISTEN_PORT: "8080",
       LIVE_RUN_LIMIT: "9",
       PLAN_CEILING: "0.5",
+      AGENT_PLAN_USD_PER_WEEK: "25.5",
       API_CREDIT_MONTHLY_USD: "100",
       CLAUDE_CODE_OAUTH_TOKEN: "plan-token",
       ANTHROPIC_API_KEY: "api-key",
@@ -129,6 +131,8 @@ describe("loadConfig", () => {
     ["PLAN_CEILING", "0"],
     ["PLAN_CEILING", "1.5"],
     ["API_CREDIT_MONTHLY_USD", "-3"],
+    ["AGENT_PLAN_USD_PER_WEEK", "0"],
+    ["AGENT_PLAN_USD_PER_WEEK", "-3"],
     ["PUBLIC_ORIGIN", "agents.example.com"],
     ["PUBLIC_ORIGIN", "https://agents.example.com/path"],
     ["DATABASE_URL", "not a url"],

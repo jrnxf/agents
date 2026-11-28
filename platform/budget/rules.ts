@@ -7,16 +7,29 @@
 //   the owner on 2026-11-28), plus the meter of its live streams.
 // - At its budget, an `ask` agent asks the owner at the next step of a run.
 //   A `queue` agent holds its new runs in `queued`.
-// - The global ceiling is a share of each plan window. At the ceiling, no
-//   plan-pool run starts, and a live plan-pool run asks at its next step.
+// - The global ceiling is a share of each plan window, from the utilization
+//   of the whole account. At the ceiling, no plan-pool run starts, and a live
+//   plan-pool run asks at its next step.
+// - The pool cap is a dollar cap on all agents of one pool together: the
+//   agent share of the plan window (`agent-share`) or the API credits of the
+//   month (`api-cap`). It acts as the ceiling does, and it ignores the
+//   `atBudget` of the agent.
 
 import type { AtBudget, Pool } from "../define"
 import type { TokenCounts } from "../runtime/events"
 import { costWeight } from "../runtime/map-events"
 import { monthPeriod, planPeriod, type Period } from "./samples"
 
-/** Why a run stops at its budget: its own budget, or the global ceiling. */
-export type BudgetReason = "agent" | "ceiling"
+/**
+ * Why a run stops at its budget: its own budget, the global ceiling, the
+ * dollar cap of all plan-pool agents, or the dollar cap of the API pool.
+ */
+export type BudgetReason = "agent" | "ceiling" | "agent-share" | "api-cap"
+
+/** The reason of the pool cap that applies to a pool. */
+export function poolCapReason(pool: Pool): "agent-share" | "api-cap" {
+  return pool === "plan" ? "agent-share" : "api-cap"
+}
 
 type Price = {
   /** USD for each million input tokens. */
@@ -196,7 +209,14 @@ export type BudgetView = {
   spentUsd: number
   limitUsd: number
   ceiling: CeilingState
+  /**
+   * All agents of the pool together in the period of the budget, against
+   * the dollar cap of the pool. A null limit means no cap.
+   */
+  poolCap: PoolCap
 }
+
+export type PoolCap = { spentUsd: number; limitUsd: number | null }
 
 export type StartDecision =
   | { kind: "start" }
@@ -217,10 +237,19 @@ function atCeiling(view: BudgetView): boolean {
   return view.pool === "plan" && view.ceiling.reached
 }
 
+function atPoolCap(view: BudgetView): boolean {
+  const { spentUsd, limitUsd } = view.poolCap
+  return limitUsd !== null && spentUsd >= limitUsd
+}
+
 /** The check of a new run before it takes a slot. */
 export function startDecision(view: BudgetView): StartDecision {
   // Criterion 21: at the ceiling no plan-pool run starts, ask or queue.
   if (atCeiling(view)) return { kind: "hold", reason: "ceiling" }
+  // Spec 5.10: at a pool cap no run of the pool starts, ask or queue.
+  if (atPoolCap(view)) {
+    return { kind: "hold", reason: poolCapReason(view.pool) }
+  }
   if (!atLimit(view)) return { kind: "start" }
   return view.atBudget === "queue"
     ? { kind: "hold", reason: "agent" }
@@ -232,7 +261,8 @@ export type LiveDecision =
 
 /**
  * The check at the next step of a live run. `approved` holds the reasons
- * that the owner already let this run go past. A `queue` agent holds only
+ * that the owner already let this run go past. The ceiling and the pool cap
+ * ask for a `queue` agent too. A `queue` agent holds only
  * its new runs, so its live run goes on at its budget.
  */
 export function liveDecision(
@@ -241,6 +271,10 @@ export function liveDecision(
 ): LiveDecision {
   if (atCeiling(view) && !approved.has("ceiling")) {
     return { kind: "ask", reason: "ceiling" }
+  }
+  const capReason = poolCapReason(view.pool)
+  if (atPoolCap(view) && !approved.has(capReason)) {
+    return { kind: "ask", reason: capReason }
   }
   if (atLimit(view) && view.atBudget === "ask" && !approved.has("agent")) {
     return { kind: "ask", reason: "agent" }

@@ -481,7 +481,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
 
 The owner picked these in a review of mocks. The final mock page is outside the repository. The coordinator gives its path to each child.
 
-- [ ] **T46: The agent plan share and the API cap**
+- [x] **T46: The agent plan share and the API cap**
   Spec: 5.10. Model: `claude-sonnet-5-5`. Depends: T33.
   Files: `platform/budget/rules.ts`, `platform/budget/enforce.ts`, `platform/budget/samples.ts`, `platform/config.ts`, `platform/http/routes/usage.ts`, `platform/http/api-types.ts`, and their tests.
   Acceptance:

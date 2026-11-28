@@ -178,6 +178,14 @@ function budgetLine(approval: ApprovalRecord): string | null {
       return note === ""
         ? null
         : `The owner let the run go on past the usage ceiling of the plan.${note}`
+    case "agent-share":
+      return note === ""
+        ? null
+        : `The owner let the run go on past the agent share of the plan.${note}`
+    case "api-cap":
+      return note === ""
+        ? null
+        : `The owner let the run go on past the API cap.${note}`
     default:
       return null
   }

@@ -209,7 +209,12 @@ function fakeRunner(fixtureDir = defaultFixtureDir): Runner {
 function makeExecutor(
   db: Db,
   runner: Runner,
-  options: { now?: () => Date; planCeiling?: number } = {}
+  options: {
+    now?: () => Date
+    planCeiling?: number
+    agentPlanUsdPerWeek?: number
+    apiCreditMonthlyUsd?: number
+  } = {}
 ): Executor {
   const executor = createExecutor({
     db,
@@ -218,7 +223,11 @@ function makeExecutor(
     liveRunLimit: 4,
     log: () => undefined,
     now: options.now,
-    budget: { planCeiling: options.planCeiling ?? 0.8 },
+    budget: {
+      planCeiling: options.planCeiling ?? 0.9,
+      agentPlanUsdPerWeek: options.agentPlanUsdPerWeek,
+      apiCreditMonthlyUsd: options.apiCreditMonthlyUsd ?? 100,
+    },
   })
   opened.executors.push(executor)
   return executor
@@ -254,6 +263,21 @@ async function seedSpend(db: Db, agent: Agent, costUsd: number) {
     },
   })
   await moveRun(db, run.id, "succeeded")
+  return run
+}
+
+// The same, but the run was created at `createdAt`.
+async function seedSpendAt(
+  db: Db,
+  agent: Agent,
+  costUsd: number,
+  createdAt: Date
+) {
+  const run = await seedSpend(db, agent, costUsd)
+  await db.query("UPDATE runs SET created_at = $2 WHERE id = $1", [
+    run.id,
+    createdAt,
+  ])
   return run
 }
 
@@ -574,7 +598,7 @@ describe("the global ceiling", () => {
         limitUsd: null,
         window: "seven_day",
         utilization: 0.9,
-        ceiling: 0.8,
+        ceiling: 0.9,
         resumeAt: resetsAt.toISOString(),
       },
     ])
@@ -618,6 +642,230 @@ describe("the global ceiling", () => {
         resumeAt: null,
       },
     ])
+  })
+})
+
+describe("the agent share of the plan", () => {
+  const dayMs = 24 * 60 * 60 * 1000
+
+  test("holds a new plan-pool run when all agents together are at the cap", async () => {
+    const db = await freshDb()
+    // Each agent is under its own budget of 5. Together they reach 6.
+    await seedSpend(db, planAsk, 3)
+    await seedSpend(db, planText, 3)
+    const watched = spy(fakeRunner())
+    const executor = makeExecutor(db, watched.runner, {
+      agentPlanUsdPerWeek: 6,
+    })
+    const notices = budgetNotices(executor)
+
+    const plan = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    const api = await executor.submit({
+      agentId: apiText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, api.id, "succeeded")
+    await executor.idle()
+
+    expect(await stateOf(db, plan.id)).toBe("queued")
+    expect(watched.starts).toEqual([api.id])
+    expect(notices.map((notice) => notice.budget)).toEqual([
+      {
+        reason: "agent-share",
+        action: "queued",
+        spentUsd: 6,
+        limitUsd: 6,
+        window: null,
+        utilization: null,
+        ceiling: null,
+        // No plan window is known, so the last 7 days have no end.
+        resumeAt: null,
+      },
+    ])
+  })
+
+  test("starts a run below the cap", async () => {
+    const db = await freshDb()
+    await seedSpend(db, planAsk, 3)
+    await seedSpend(db, planText, 2.99)
+    const watched = spy(fakeRunner())
+    const executor = makeExecutor(db, watched.runner, {
+      agentPlanUsdPerWeek: 6,
+    })
+    const run = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "succeeded")
+    expect(watched.starts).toEqual([run.id])
+  })
+
+  test("with no cap, only the budget of the agent applies", async () => {
+    const db = await freshDb()
+    await seedSpend(db, planAsk, 4)
+    await seedSpend(db, planText, 4)
+    const executor = makeExecutor(db, fakeRunner())
+    const run = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "succeeded")
+  })
+
+  test("a run outside the 7-day window does not count", async () => {
+    const db = await freshDb()
+    await seedSpend(db, planAsk, 3)
+    await seedSpendAt(db, planAsk, 50, new Date(Date.now() - 8 * dayMs))
+    const executor = makeExecutor(db, fakeRunner(), {
+      agentPlanUsdPerWeek: 5,
+    })
+    const run = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "succeeded")
+  })
+
+  test("the safety stop and the share are separate reasons", async () => {
+    const db = await freshDb()
+    const resetsAt = new Date(
+      Math.floor(Date.now() / 1000) * 1000 + 2 * 60 * 60 * 1000
+    )
+    await seedSample(db, { utilization: 0.95, resetsAt })
+    await seedSpend(db, planAsk, 6)
+    const executor = makeExecutor(db, fakeRunner(), {
+      agentPlanUsdPerWeek: 5,
+    })
+    const notices = budgetNotices(executor)
+    await executor.submit({ agentId: planText.id, trigger: manualTrigger })
+    await executor.idle()
+    // The ceiling comes first.
+    expect(notices.map((notice) => notice.budget.reason)).toEqual(["ceiling"])
+  })
+
+  test("a live run asks at the cap, and an approval lets it go on", async () => {
+    const db = await freshDb()
+    // Another agent spends past the cap while the run is live.
+    let seeded = false
+    const watched = spy(fakeRunner(), (decide) => async (call) => {
+      if (!seeded) {
+        seeded = true
+        await seedSpend(db, planText, 3)
+      }
+      return decide(call)
+    })
+    const executor = makeExecutor(db, watched.runner, {
+      agentPlanUsdPerWeek: 3,
+    })
+    const notices = budgetNotices(executor)
+    const run = await executor.submit({
+      agentId: planAsk.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "waiting")
+
+    const [approval] = await listApprovals(db, run.id)
+    expect(approval).toMatchObject({
+      kind: "budget",
+      input: { budget: "agent-share" },
+      state: "pending",
+    })
+    expect(notices.map((notice) => notice.budget)).toEqual([
+      {
+        reason: "agent-share",
+        action: "ask",
+        spentUsd: 3,
+        limitUsd: 3,
+        window: null,
+        utilization: null,
+        ceiling: null,
+        resumeAt: null,
+      },
+    ])
+
+    await createApprovals({ db, executor }).answer(approval?.id ?? "", {
+      decision: "approve",
+    })
+    await waitForState(db, run.id, "succeeded")
+    expect(watched.resumes).toHaveLength(1)
+  })
+})
+
+describe("the API cap", () => {
+  test("holds a new API-pool run when all agents together are at the cap", async () => {
+    const db = await freshDb()
+    // Each agent is under its own budget of 20.
+    await seedSpend(db, apiQueue, 15)
+    await seedSpend(db, apiText, 15)
+    const watched = spy(fakeRunner())
+    const executor = makeExecutor(db, watched.runner, {
+      apiCreditMonthlyUsd: 30,
+    })
+    const notices = budgetNotices(executor)
+    const held = await executor.submit({
+      agentId: apiText.id,
+      trigger: manualTrigger,
+    })
+    await executor.idle()
+
+    expect(await stateOf(db, held.id)).toBe("queued")
+    expect(watched.starts).toEqual([])
+    expect(notices.map((notice) => notice.budget)).toEqual([
+      {
+        reason: "api-cap",
+        action: "queued",
+        spentUsd: 30,
+        limitUsd: 30,
+        window: null,
+        utilization: null,
+        ceiling: null,
+        resumeAt: monthPeriod(new Date()).end.toISOString(),
+      },
+    ])
+  })
+
+  test("starts a run below the cap", async () => {
+    const db = await freshDb()
+    await seedSpend(db, apiQueue, 15)
+    await seedSpend(db, apiText, 14.99)
+    const executor = makeExecutor(db, fakeRunner(), {
+      apiCreditMonthlyUsd: 30,
+    })
+    const run = await executor.submit({
+      agentId: apiText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "succeeded")
+  })
+
+  test("a run of another month does not count", async () => {
+    const db = await freshDb()
+    const lastMonth = new Date(monthPeriod(new Date()).start.getTime() - 1000)
+    await seedSpendAt(db, apiQueue, 100, lastMonth)
+    const executor = makeExecutor(db, fakeRunner(), {
+      apiCreditMonthlyUsd: 100,
+    })
+    const run = await executor.submit({
+      agentId: apiText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "succeeded")
+  })
+
+  test("a plan-pool run does not hold at the API cap", async () => {
+    const db = await freshDb()
+    await seedSpend(db, apiQueue, 15)
+    const executor = makeExecutor(db, fakeRunner(), {
+      apiCreditMonthlyUsd: 10,
+    })
+    const run = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "succeeded")
   })
 })
 

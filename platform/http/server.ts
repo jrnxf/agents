@@ -59,7 +59,10 @@ export function defaultRoutes(
   deps: ServerDeps,
   config: Pick<
     Config,
-    "webhookSecrets" | "planCeiling" | "apiCreditMonthlyUsd"
+    | "webhookSecrets"
+    | "planCeiling"
+    | "agentPlanUsdPerWeek"
+    | "apiCreditMonthlyUsd"
   >,
   streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
 ): Route[] {
@@ -73,6 +76,7 @@ export function defaultRoutes(
       ...deps,
       settings: {
         planCeiling: config.planCeiling,
+        agentPlanUsdPerWeek: config.agentPlanUsdPerWeek,
         apiCreditMonthlyUsd: config.apiCreditMonthlyUsd,
       },
     }),

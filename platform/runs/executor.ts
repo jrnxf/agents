@@ -262,7 +262,11 @@ export type ExecutorDeps = {
   /** `config.liveRunLimit`. */
   liveRunLimit: number
   /** The budget of spec 5.10. With none, no budget holds or stops a run. */
-  budget?: { planCeiling: number }
+  budget?: {
+    planCeiling: number
+    agentPlanUsdPerWeek?: number
+    apiCreditMonthlyUsd: number
+  }
   now?: () => Date
   log?: (message: string) => void
 }
@@ -338,6 +342,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       : createEnforcer({
           db,
           planCeiling: deps.budget.planCeiling,
+          agentPlanUsdPerWeek: deps.budget.agentPlanUsdPerWeek,
+          apiCreditMonthlyUsd: deps.budget.apiCreditMonthlyUsd,
           now: clock,
           log,
           onAnswered(result) {

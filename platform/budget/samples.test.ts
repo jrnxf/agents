@@ -335,13 +335,27 @@ describe("readUsage", () => {
   const digest = planAgent("digest", 4)
   const triage = apiAgent("triage", 10)
   const registry = registryOf([digest, triage])
-  const settings = { planCeiling: 0.8, apiCreditMonthlyUsd: 100 }
+  const settings = {
+    planCeiling: 0.9,
+    agentPlanUsdPerWeek: 20,
+    apiCreditMonthlyUsd: 100,
+  }
 
   test("with no sample, the plan has no window and the sums still work", async () => {
     const usage = await readUsage(own, registry, settings, now)
     expect(usage.plan).toEqual({
       windows: [],
-      ceiling: 0.8,
+      ceiling: 0.9,
+      agentShare: {
+        spentUsd: 0,
+        capUsd: 20,
+        costIsEstimate: true,
+        periodStart: new Date(
+          now.getTime() - 7 * 24 * 3600 * 1000
+        ).toISOString(),
+        periodEnd: now.toISOString(),
+        periodFollowsPlan: false,
+      },
       source: "rate_limit_event",
     })
     expect(usage.api).toEqual({
@@ -423,6 +437,16 @@ describe("readUsage", () => {
       },
     ])
     expect(usage.api.spentUsd).toBeCloseTo(1.5 + 2 + 0.75 + 7, 6)
+    // The plan runs of all agents in the window: the run before it and the
+    // API-pool run do not count.
+    expect(usage.plan.agentShare).toEqual({
+      spentUsd: 0.75,
+      capUsd: 20,
+      costIsEstimate: true,
+      periodStart: weekStart.toISOString(),
+      periodEnd: resetsAt.toISOString(),
+      periodFollowsPlan: true,
+    })
     expect(usage.budgets).toEqual([
       {
         agentId: "digest",
@@ -460,14 +484,15 @@ describe("readUsage", () => {
     expect(usage.budgets[0]?.periodFollowsPlan).toBe(false)
   })
 
-  test("gives a null credit when the config sets none (R11)", async () => {
+  test("gives a null agent cap when the config sets none", async () => {
     const usage = await readUsage(
       own,
       registry,
-      { planCeiling: 0.8, apiCreditMonthlyUsd: undefined },
+      { ...settings, agentPlanUsdPerWeek: undefined },
       now
     )
-    expect(usage.api.monthlyCreditUsd).toBeNull()
+    expect(usage.plan.agentShare.capUsd).toBeNull()
+    expect(usage.api.monthlyCreditUsd).toBe(100)
   })
 })
 
