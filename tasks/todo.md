@@ -491,7 +491,7 @@ The owner picked these in a review of mocks. The final mock page is outside the 
   - `GET /api/usage` returns the agent plan dollars and their cap, and the API dollars and their cap.
   Verify: `bun test platform/budget platform/http`.
 
-- [ ] **T47: Machine health and schedule routes**
+- [x] **T47: Machine health and schedule routes**
   Spec: 7. Model: `claude-sonnet-5-5`. Depends: T14, T21.
   Files: `platform/machine/health.ts`, `platform/http/routes/machine.ts`, `platform/http/routes/schedule.ts`, and their tests.
   Acceptance:

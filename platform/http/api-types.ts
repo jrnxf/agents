@@ -421,3 +421,117 @@ export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }
 export type ApiLiveRunChange = { type: "run"; run: ApiLiveRun }
 export type ApiLiveStep = { type: "step"; runId: string; step: number }
 export type ApiLiveFrame = ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep
+
+// GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
+// A reading that the host cannot give is null.
+export type ApiMachineSample = {
+  at: string
+  // The load average of 1 minute.
+  load1: number
+  freeMemoryBytes: number
+  diskFreeBytes: number | null
+  dbBytes: number | null
+  liveRuns: number
+  queuedRuns: number
+}
+
+export type MachineResponse = {
+  at: string
+  cpu: { cpus: number; load1: number; load5: number; load15: number }
+  memory: {
+    totalBytes: number
+    // The memory that a process can still take, with the file cache counted.
+    freeBytes: number
+    // The memory of the service process.
+    serviceBytes: number
+  }
+  // The disk of the data folder.
+  disk: { totalBytes: number; freeBytes: number } | null
+  postgres:
+    | {
+        up: true
+        version: string
+        sizeBytes: number
+        connections: number
+        maxConnections: number
+      }
+    | {
+        up: false
+        version: null
+        sizeBytes: null
+        connections: null
+        maxConnections: null
+      }
+  // Runs in `running` against `LIVE_RUN_LIMIT`.
+  runs: { live: number; limit: number }
+  queue: { queued: number; oldestWaitSeconds: number | null }
+  uptime: { startedAt: string; seconds: number }
+  // Null when the service does not know its version.
+  version: string | null
+  // The last 24 hours, oldest first, one sample every 5 minutes.
+  samples: ApiMachineSample[]
+}
+
+// GET /api/schedule and the controls (spec 7).
+export type ApiScheduleSlot = {
+  // The minute of the slot, ISO 8601 in UTC.
+  at: string
+  // The local slot key, for example `2026-11-29T07:00[Etc/UTC]`.
+  key: string
+}
+
+export type ApiSchedule = {
+  // `<agent id>-s<index of the trigger>`. The paths of the controls use it.
+  id: string
+  agentId: string
+  cron: string
+  timeZone: string
+  // The cron in words, with the time zone.
+  words: string
+  catchUp: string
+  catchUpMs: number
+  paused: boolean
+  // The next slot, also when the owner skipped it.
+  next: (ApiScheduleSlot & { skipped: boolean }) | null
+  // The next slot that makes a run. Null while the schedule is paused.
+  nextRun: ApiScheduleSlot | null
+}
+
+export type ApiMissedSlot =
+  | {
+      // The slots that no run covers (spec 5.9).
+      kind: "not_run"
+      agentId: string
+      slotCount: number
+      firstSlot: string
+      lastSlot: string
+      // The stop of the service: the last heartbeat and the start.
+      downFrom: string
+      downTo: string
+    }
+  | {
+      // A slot that the queue ran after a restart.
+      kind: "ran_late"
+      agentId: string
+      slot: string
+      slotAt: string
+      runId: string
+      runNumber: number
+      startedAt: string
+    }
+
+export type ScheduleResponse = {
+  now: string
+  schedules: ApiSchedule[]
+  // Agents with no schedule. They start by hand only.
+  unscheduled: string[]
+  // The last 7 days, newest first.
+  missed: ApiMissedSlot[]
+}
+
+// POST /api/schedule/:id/pause, /resume and /skip.
+export type ScheduleControlResponse = { schedule: ApiSchedule }
+
+// POST /api/schedule/:id/run: the run has the trigger `schedule` with the
+// detail `{ runNow: true, schedule: <id> }`.
+export type ScheduleRunResponse = { run: ApiRun }

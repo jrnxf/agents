@@ -13,7 +13,9 @@ import { agentRoutes } from "./routes/agents"
 import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
+import { machineRoutes } from "./routes/machine"
 import { runRoutes } from "./routes/runs"
+import { scheduleRoutes } from "./routes/schedule"
 import { usageRoutes } from "./routes/usage"
 import {
   errorResponse,
@@ -28,6 +30,8 @@ export type ServerDeps = {
   registry: Registry
   db: Db
   executor: Executor
+  // The version of the service, for the machine screen. Null if unknown.
+  version?: string | null
 }
 
 export type ServerOptions = {
@@ -63,6 +67,8 @@ export function defaultRoutes(
     | "planCeiling"
     | "agentPlanUsdPerWeek"
     | "apiCreditMonthlyUsd"
+    | "dataDir"
+    | "liveRunLimit"
   >,
   streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
 ): Route[] {
@@ -72,6 +78,13 @@ export function defaultRoutes(
     ...controlRoutes(deps),
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
+    ...scheduleRoutes(deps),
+    ...machineRoutes({
+      db: deps.db,
+      dataDir: config.dataDir,
+      liveRunLimit: config.liveRunLimit,
+      version: deps.version ?? null,
+    }),
     ...usageRoutes({
       ...deps,
       settings: {

@@ -1,0 +1,143 @@
+import type { Db } from "../../db/pool"
+import type { Registry } from "../../registry"
+import type { Executor } from "../../runs/executor"
+import { RunRejectedError } from "../../runs/executor"
+import {
+  createScheduleControls,
+  ScheduleControlError,
+  type MissedView,
+  type ScheduleView,
+} from "../../triggers/controls"
+import type {
+  ApiMissedSlot,
+  ApiSchedule,
+  ScheduleControlResponse,
+  ScheduleResponse,
+  ScheduleRunResponse,
+} from "../api-types"
+import { HttpError, json, type Route } from "../router"
+import { toApiRun } from "./runs"
+
+function toApiSchedule(view: ScheduleView): ApiSchedule {
+  const slot = (value: { at: number; key: string }) => ({
+    at: new Date(value.at).toISOString(),
+    key: value.key,
+  })
+  return {
+    id: view.id,
+    agentId: view.agentId,
+    cron: view.cron,
+    timeZone: view.timeZone,
+    words: view.words,
+    catchUp: view.catchUp,
+    catchUpMs: view.catchUpMs,
+    paused: view.paused,
+    next: view.next ? { ...slot(view.next), skipped: view.next.skipped } : null,
+    nextRun: view.nextRun ? slot(view.nextRun) : null,
+  }
+}
+
+function toApiMissed(entry: MissedView): ApiMissedSlot {
+  return entry.kind === "not_run"
+    ? {
+        kind: "not_run",
+        agentId: entry.agentId,
+        slotCount: entry.slotCount,
+        firstSlot: entry.firstSlot,
+        lastSlot: entry.lastSlot,
+        downFrom: entry.from.toISOString(),
+        downTo: entry.to.toISOString(),
+      }
+    : {
+        kind: "ran_late",
+        agentId: entry.agentId,
+        slot: entry.slot,
+        slotAt: entry.slotAt.toISOString(),
+        runId: entry.runId,
+        runNumber: entry.runNumber,
+        startedAt: entry.startedAt.toISOString(),
+      }
+}
+
+function toHttpError(error: unknown): unknown {
+  if (error instanceof ScheduleControlError) {
+    return error.reason === "not_found"
+      ? new HttpError(404, "not_found", error.message)
+      : new HttpError(409, "conflict", error.message)
+  }
+  if (error instanceof RunRejectedError) {
+    return error.reason === "closed"
+      ? new HttpError(503, "unavailable", error.message)
+      : new HttpError(409, "conflict", error.message)
+  }
+  return error
+}
+
+// GET /api/schedule and the controls of one schedule (spec 7). The Origin
+// and Content-Type checks of every POST are in guards.ts.
+export function scheduleRoutes(deps: {
+  db: Db
+  registry: Registry
+  executor: Pick<Executor, "submit">
+  now?: () => Date
+}): Route[] {
+  const controls = createScheduleControls(deps)
+
+  const act =
+    (run: (id: string) => Promise<ScheduleView>): Route["handler"] =>
+    async ({ params }) => {
+      try {
+        const body: ScheduleControlResponse = {
+          schedule: toApiSchedule(await run(params.id ?? "")),
+        }
+        return json(body)
+      } catch (error) {
+        throw toHttpError(error)
+      }
+    }
+
+  return [
+    {
+      method: "GET",
+      path: "/api/schedule",
+      handler: async () => {
+        const overview = await controls.overview()
+        const body: ScheduleResponse = {
+          now: overview.now.toISOString(),
+          schedules: overview.schedules.map(toApiSchedule),
+          unscheduled: overview.unscheduled,
+          missed: overview.missed.map(toApiMissed),
+        }
+        return json(body)
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/schedule/:id/pause",
+      handler: act((id) => controls.pause(id)),
+    },
+    {
+      method: "POST",
+      path: "/api/schedule/:id/resume",
+      handler: act((id) => controls.resume(id)),
+    },
+    {
+      method: "POST",
+      path: "/api/schedule/:id/skip",
+      handler: act((id) => controls.skip(id)),
+    },
+    {
+      method: "POST",
+      path: "/api/schedule/:id/run",
+      handler: async ({ params }) => {
+        try {
+          const run = await controls.runNow(params.id ?? "")
+          const body: ScheduleRunResponse = { run: toApiRun(run) }
+          return json(body, { status: 201 })
+        } catch (error) {
+          throw toHttpError(error)
+        }
+      },
+    },
+  ]
+}

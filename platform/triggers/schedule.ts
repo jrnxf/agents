@@ -18,6 +18,11 @@ import {
   type MissedSlots,
 } from "../db/triggers"
 import type { Db } from "../db/pool"
+import {
+  isSchedulePaused,
+  listPausedSchedules,
+  takeScheduleSkip,
+} from "../db/schedule"
 import type { Registry } from "../registry"
 import type { Executor } from "../runs/executor"
 import {
@@ -65,8 +70,18 @@ export function scheduleItems(registry: Registry): ScheduleItem[] {
   return items
 }
 
-function itemIdentifier(item: ScheduleItem): string {
+/** The id of a schedule: the agent id and the place of its trigger. */
+export function scheduleId(item: { agentId: string; index: number }): string {
   return `${item.agentId}-s${item.index}`
+}
+
+/** The parts of a schedule id, or null when the text is not one. */
+export function parseScheduleId(
+  id: string
+): { agentId: string; index: number } | null {
+  const match = /^(.+)-s(\d+)$/.exec(id)
+  if (!match?.[1] || match[2] === undefined) return null
+  return { agentId: match[1], index: Number(match[2]) }
 }
 
 /**
@@ -84,7 +99,7 @@ export function crontabFor(registry: Registry): string {
         agentId: item.agentId,
         index: item.index,
       })
-      return `${line} ${SCHEDULE_TASK} ?id=${itemIdentifier(item)}&fill=${fill}&max=${SLOT_MAX_ATTEMPTS} ${payload}`
+      return `${line} ${SCHEDULE_TASK} ?id=${scheduleId(item)}&fill=${fill}&max=${SLOT_MAX_ATTEMPTS} ${payload}`
     })
     .join("\n")
 }
@@ -96,7 +111,15 @@ const slotPayload = z.object({
 })
 
 export type SlotOutcome =
-  "started" | "duplicate" | "no-match" | "unknown" | "missed"
+  | "started"
+  | "duplicate"
+  | "no-match"
+  | "unknown"
+  | "missed"
+  /** The owner paused the schedule. The slot makes no run. */
+  | "paused"
+  /** The owner skipped this slot. It makes no run. */
+  | "skipped"
 
 export type SlotDeps = {
   db: Db
@@ -144,6 +167,22 @@ export async function handleSlot(
   const age = now.getTime() - at.getTime()
   const token = await claimSlot(deps.db, payload.agentId, match.key)
   if (token === null) return "duplicate"
+  // A paused schedule and a skipped slot make no run. The slot stays
+  // claimed, so a backfill or a retry cannot start it later, and no missed
+  // entry is stored: the owner chose it.
+  const key = { agentId: payload.agentId, index: payload.index }
+  let held: "paused" | "skipped" | null = null
+  try {
+    if (await takeScheduleSkip(deps.db, key, match.key)) held = "skipped"
+    else if (await isSchedulePaused(deps.db, key)) held = "paused"
+  } catch (error) {
+    await releaseSlot(deps.db, payload.agentId, match.key, token)
+    throw error
+  }
+  if (held !== null) {
+    await markSlotMissed(deps.db, payload.agentId, match.key, token)
+    return held
+  }
   if (age > found.trigger.catchUpMs) {
     try {
       await insertMissedSlots(deps.db, {
@@ -247,8 +286,13 @@ export async function recordMissedSlots(
   range: { lastBeat: Date; now: Date }
 ): Promise<MissedSlots[]> {
   const waiting = await pendingSlotKeys(deps)
+  // A paused schedule misses nothing: the owner stopped it.
+  const paused = new Set(
+    (await listPausedSchedules(deps.db)).map((key) => scheduleId(key))
+  )
   const byAgent = new Map<string, SlotAt[]>()
   for (const item of scheduleItems(deps.registry)) {
+    if (paused.has(scheduleId(item))) continue
     const cutoff = range.now.getTime() - item.trigger.catchUpMs
     const slots = slotsBetween(item.trigger, range.lastBeat.getTime(), cutoff)
     byAgent.set(item.agentId, [...(byAgent.get(item.agentId) ?? []), ...slots])

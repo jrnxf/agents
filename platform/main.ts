@@ -16,6 +16,7 @@ import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
 import { createDb, type Db } from "./db/pool"
 import { startServer, type HttpServer } from "./http/server"
+import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { loadRegistry } from "./registry"
 import {
   createExecutor,
@@ -73,6 +74,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let executor: Executor | undefined
   let triggers: Triggers | undefined
   let server: HttpServer | undefined
+  let sampler: MachineSampler | undefined
   try {
     executor = createExecutor({
       db,
@@ -115,9 +117,17 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
     }
+    const version = await readVersion()
+    sampler = startMachineSampler({
+      db,
+      dataDir: config.dataDir,
+      liveRunLimit: config.liveRunLimit,
+      version,
+      log,
+    })
     server = startServer({
       config,
-      deps: { registry, db, executor },
+      deps: { registry, db, executor, version },
       staticDir: options.staticDir,
     })
     return serviceOf({
@@ -125,14 +135,30 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       executor,
       triggers,
       server,
+      sampler,
       recovered: report.recovered,
     })
   } catch (error) {
+    await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
     await server?.stop().catch(() => undefined)
     await db.close().catch(() => undefined)
     throw error
+  }
+}
+
+// The version field of package.json, or null when it has none.
+async function readVersion(): Promise<string | null> {
+  try {
+    const pkg: unknown = await Bun.file("package.json").json()
+    const version =
+      typeof pkg === "object" && pkg !== null && "version" in pkg
+        ? pkg.version
+        : null
+    return typeof version === "string" ? version : null
+  } catch {
+    return null
   }
 }
 
@@ -142,9 +168,10 @@ export function serviceOf(parts: {
   executor: Executor
   triggers: Triggers
   server: HttpServer
+  sampler?: Pick<MachineSampler, "stop">
   recovered: string[]
 }): Service {
-  const { db, executor, triggers, server } = parts
+  const { db, executor, triggers, server, sampler } = parts
   let stopped: Promise<string[]> | undefined
   return {
     url: server.url,
@@ -165,6 +192,7 @@ export function serviceOf(parts: {
         }
         // The queue stops first, so no slot starts a run during the stop.
         await attempt(() => triggers.stop())
+        await attempt(async () => sampler?.stop())
         // A new run gets 503 from here. The live runs write to the pool, so
         // the pool closes after them.
         const held = await attempt(() => executor.suspend())
