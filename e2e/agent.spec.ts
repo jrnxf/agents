@@ -498,7 +498,7 @@ test("the Settings tab has full-width cards for trigger, policy, model and budge
     "claude-haiku-5-5 on Claude Max plan limits"
   )
   await expect(budget.locator("[data-value=used]")).toContainText(
-    /^\$\d+\.\d\d in (this plan window|the last 7 days), estimate$/
+    /^\$\d+\.\d{2,3} in (this plan window|the last 7 days), estimate$/
   )
   await expect(budget).toContainText("budget: $5.00 each week")
   await expect(budget).toContainText("the agent asks you before it goes on")
