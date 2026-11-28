@@ -11,6 +11,7 @@ import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 import { checkRequest, guardPolicy } from "./guards"
 import { agentRoutes } from "./routes/agents"
 import { eventRoutes } from "./routes/events"
+import { hookRoutes } from "./routes/hooks"
 import { runRoutes } from "./routes/runs"
 import {
   errorResponse,
@@ -54,11 +55,13 @@ export type HttpServer = {
 // edits nothing else.
 export function defaultRoutes(
   deps: ServerDeps,
+  config: Pick<Config, "webhookSecrets">,
   streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
 ): Route[] {
   return [
     ...agentRoutes(deps),
     ...runRoutes(deps),
+    ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
   ]
 }
@@ -166,7 +169,7 @@ export function startServer(options: ServerOptions): HttpServer {
   const staticRoot = resolve(options.staticDir ?? "web/dist")
   const liveBuffer = createLiveBuffer(deps.executor)
   const router = new Router([
-    ...defaultRoutes(deps, {
+    ...defaultRoutes(deps, config, {
       liveBuffer,
       keepaliveMs: options.sse?.keepaliveMs ?? defaultKeepaliveMs,
     }),
@@ -229,7 +232,7 @@ export function startServer(options: ServerOptions): HttpServer {
     port: options.port ?? config.listenPort,
     hostname: options.hostname ?? config.listenHost,
     // A hard cap for every route, before a handler reads the body. The run
-    // routes set 64 KiB inside; a later route (a webhook) may need more.
+    // routes and the webhook route set 64 KiB inside.
     maxRequestBodySize: 1024 * 1024,
     async fetch(request, bunServer) {
       try {

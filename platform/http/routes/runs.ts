@@ -39,7 +39,7 @@ const startBodyWithAgent = z.strictObject({
 export const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-function toApiRun(run: RunRecord): ApiRun {
+export function toApiRun(run: RunRecord): ApiRun {
   // Named fields only. The session and the mapper state stay on the server.
   return {
     id: run.id,
@@ -102,7 +102,7 @@ function tooLarge(): HttpError {
 
 // Refuses early on the declared length, and counts the bytes of a body that
 // has no length, so a large body is never held in memory.
-async function readBody(request: Request): Promise<unknown> {
+export async function readRawBody(request: Request): Promise<Uint8Array> {
   const declared = request.headers.get("content-length")
   if (declared !== null && Number(declared) > maxBodyBytes) throw tooLarge()
   const chunks: Uint8Array[] = []
@@ -120,7 +120,11 @@ async function readBody(request: Request): Promise<unknown> {
       chunks.push(value)
     }
   }
-  const text = new TextDecoder().decode(Buffer.concat(chunks))
+  return Buffer.concat(chunks)
+}
+
+async function readBody(request: Request): Promise<unknown> {
+  const text = new TextDecoder().decode(await readRawBody(request))
   if (text.trim() === "") return {}
   try {
     return JSON.parse(text)

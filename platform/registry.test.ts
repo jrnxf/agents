@@ -39,16 +39,26 @@ describe("the real agents folder", () => {
 describe("loadRegistry", () => {
   test("lists real agents first, then placeholders by order", async () => {
     const registry = await loadRegistry(fixtures)
-    expect(registry.list().map((entry) => entry.id)).toEqual([
+    // Other fixture agents may join the folder. This test checks the order of
+    // the ones it knows: real agents first, then placeholders by order.
+    const known = [
       "echo",
       "fixture-agent",
       "fixture-early",
       "fixture-placeholder",
-    ])
-    expect(registry.agents().map((agent) => agent.id)).toEqual([
-      "echo",
-      "fixture-agent",
-    ])
+    ]
+    expect(
+      registry
+        .list()
+        .map((entry) => entry.id)
+        .filter((id) => known.includes(id))
+    ).toEqual(known)
+    expect(
+      registry
+        .agents()
+        .map((agent) => agent.id)
+        .filter((id) => known.includes(id))
+    ).toEqual(["echo", "fixture-agent"])
   })
 
   test("gets an entry by id and narrows the type", async () => {

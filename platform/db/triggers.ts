@@ -223,3 +223,59 @@ export async function listMissedSlots(
   )
   return rows.map(toMissed)
 }
+
+export type DeliveryClaim =
+  | { claimed: true }
+  // The delivery is known. `runId` is null while the first request still
+  // starts its run.
+  | { claimed: false; runId: string | null }
+
+/**
+ * Takes a webhook delivery id of an agent. A claim that has no run after 5
+ * minutes is the trace of a crash between the claim and the start, so the
+ * next call takes it over, as claimSlot does for a schedule slot.
+ */
+export async function claimDelivery(
+  db: Db,
+  agentId: string,
+  deliveryId: string
+): Promise<DeliveryClaim> {
+  const taken = await db.query(
+    `INSERT INTO webhook_deliveries (agent_id, delivery_id) VALUES ($1, $2)
+     ON CONFLICT (agent_id, delivery_id) DO UPDATE SET claimed_at = now()
+       WHERE webhook_deliveries.run_id IS NULL
+         AND webhook_deliveries.claimed_at < now() - interval '5 minutes'
+     RETURNING delivery_id`,
+    [agentId, deliveryId]
+  )
+  if (taken.length === 1) return { claimed: true }
+  const rows = await db.query<{ run_id: string | null }>(
+    "SELECT run_id FROM webhook_deliveries WHERE agent_id = $1 AND delivery_id = $2",
+    [agentId, deliveryId]
+  )
+  return { claimed: false, runId: rows[0]?.run_id ?? null }
+}
+
+export async function setDeliveryRun(
+  db: Db,
+  agentId: string,
+  deliveryId: string,
+  runId: string
+): Promise<void> {
+  await db.query(
+    "UPDATE webhook_deliveries SET run_id = $3 WHERE agent_id = $1 AND delivery_id = $2",
+    [agentId, deliveryId, runId]
+  )
+}
+
+/** Gives a claim back, for a start that failed, so the sender may retry. */
+export async function releaseDelivery(
+  db: Db,
+  agentId: string,
+  deliveryId: string
+): Promise<void> {
+  await db.query(
+    "DELETE FROM webhook_deliveries WHERE agent_id = $1 AND delivery_id = $2 AND run_id IS NULL",
+    [agentId, deliveryId]
+  )
+}

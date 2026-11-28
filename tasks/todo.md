@@ -231,7 +231,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - A stop past the window: no run, and a missed entry with the time range from the heartbeat.
   Verify: `bun test platform/triggers`.
 
-- [ ] **T22: Webhook route**
+- [x] **T22: Webhook route**
   Spec: 5.9, 5.13. Criterion: 5. Model: `claude-sonnet-5-5`. Depends: T14.
   Files: `platform/triggers/webhook.ts`, `platform/http/routes/hooks.ts`, `tests/fixtures/agents/webhook-agent.ts`, `platform/triggers/webhook.test.ts`.
   Acceptance:

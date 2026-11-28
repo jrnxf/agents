@@ -1,0 +1,334 @@
+import { createHmac } from "node:crypto"
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+
+import { loadConfig } from "@/platform/config"
+import {
+  defineAgent,
+  definePlaceholder,
+  manual,
+  webhook,
+} from "@/platform/define"
+import type { Agent } from "@/platform/define"
+import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
+import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import type { ApiError, RunResponse } from "../http/api-types"
+import { startServer, type HttpServer } from "../http/server"
+import type { Registry } from "../registry"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+
+const origin = "https://agents.example.com"
+const secret = "test-secret-value"
+const config = loadConfig({
+  DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
+  PUBLIC_ORIGIN: origin,
+  WEBHOOK_SECRET_WEBHOOK_AGENT: secret,
+  // "free-hook" has a webhook trigger and no secret.
+})
+
+const freeHook = defineAgent({
+  id: "free-hook",
+  description: "A webhook agent that has no secret.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [webhook()],
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "Free",
+  prompt: () => "Free.",
+})
+const manualOnly = defineAgent({
+  id: "manual-only",
+  description: "An agent with a secret and no webhook trigger.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [manual()],
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "Manual",
+  prompt: () => "Manual.",
+})
+const anyBody = defineAgent({
+  id: "any-body",
+  description: "A webhook agent with no input schema.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [webhook()],
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "Any",
+  prompt: () => "Any.",
+})
+const placeholder = definePlaceholder({
+  id: "later",
+  description: "A placeholder.",
+  order: 1,
+})
+
+const agents: Agent[] = [webhookAgent, freeHook, manualOnly, anyBody]
+const registry: Registry = {
+  list: () => [...agents, placeholder],
+  agents: () => agents,
+  get: (id) => [...agents, placeholder].find((entry) => entry.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+}
+const secrets = {
+  ...config.webhookSecrets,
+  "manual-only": "other-secret",
+  "any-body": "any-secret",
+}
+
+let postgres: TestPostgres
+let db: Db
+let executor: Executor
+let server: HttpServer
+let base: string
+let counter = 0
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  executor = createExecutor({
+    db,
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    runner: createFakeRunner({ recordings: () => ({ start: "text" }) }),
+  })
+  server = startServer({
+    config: { ...config, webhookSecrets: secrets },
+    deps: { registry, db, executor },
+    staticDir: "/nonexistent",
+    port: 0,
+  })
+  base = `http://127.0.0.1:${server.port}`
+})
+
+afterAll(async () => {
+  await server.stop()
+  await executor.close()
+  await db.close()
+  await postgres.stop()
+})
+
+function sign(body: string, key = secret): string {
+  return `sha256=${createHmac("sha256", key).update(body).digest("hex")}`
+}
+
+type Options = {
+  agent?: string
+  key?: string
+  signature?: string | null
+  delivery?: string | null
+  headers?: Record<string, string>
+}
+
+// A webhook comes from another origin: it carries no Origin header and a
+// Host of the public origin.
+function hook(body: string, options: Options = {}) {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    host: new URL(origin).host,
+    ...options.headers,
+  }
+  if (options.signature !== null) {
+    headers["x-signature-256"] = options.signature ?? sign(body, options.key)
+  }
+  if (options.delivery !== null) {
+    headers["x-delivery-id"] = options.delivery ?? `delivery-${++counter}`
+  }
+  return fetch(`${base}/hooks/${options.agent ?? "webhook-agent"}`, {
+    method: "POST",
+    headers,
+    body,
+  })
+}
+
+async function errorOf(response: Response): Promise<ApiError["error"]> {
+  return ((await response.json()) as ApiError).error
+}
+
+async function runCount(agentId: string): Promise<number> {
+  const rows = await db.query<{ n: string }>(
+    "SELECT count(*) AS n FROM runs WHERE agent_id = $1",
+    [agentId]
+  )
+  return Number(rows[0]?.n)
+}
+
+const good = JSON.stringify({ event: "pushed", count: 2 })
+
+describe("POST /hooks/:agent", () => {
+  test("a signed request starts one run with the body as input", async () => {
+    const response = await hook(good, { delivery: "d-first" })
+    expect(response.status).toBe(202)
+    const { run } = (await response.json()) as RunResponse
+    expect(run).toMatchObject({
+      agentId: "webhook-agent",
+      trigger: { kind: "webhook", detail: { deliveryId: "d-first" } },
+      input: { event: "pushed", count: 2 },
+      title: "Hook pushed",
+    })
+    await executor.idle()
+    expect(await runCount("webhook-agent")).toBe(1)
+  })
+
+  test("a repeat of the delivery id starts none and answers 200 with the run", async () => {
+    const first = (await (
+      await hook(good, { delivery: "d-repeat" })
+    ).json()) as RunResponse
+    const before = await runCount("webhook-agent")
+    const again = await hook(good, { delivery: "d-repeat" })
+    expect(again.status).toBe(200)
+    const body = (await again.json()) as RunResponse
+    expect(body.run.id).toBe(first.run.id)
+    expect(await runCount("webhook-agent")).toBe(before)
+  })
+
+  test("two requests at once with one id start one run", async () => {
+    const before = await runCount("webhook-agent")
+    const responses = await Promise.all([
+      hook(good, { delivery: "d-race" }),
+      hook(good, { delivery: "d-race" }),
+      hook(good, { delivery: "d-race" }),
+    ])
+    const statuses = responses.map((r) => r.status).sort()
+    // The loser sees the winner's run (200), or its claim before the run is
+    // set (409, retry later). Never a second run.
+    expect(statuses.filter((s) => s === 202)).toHaveLength(1)
+    expect(statuses.every((s) => [200, 202, 409].includes(s))).toBe(true)
+    expect(await runCount("webhook-agent")).toBe(before + 1)
+  })
+
+  test("the same delivery id on another agent is a new delivery", async () => {
+    const a = await hook("{}", {
+      agent: "any-body",
+      key: "any-secret",
+      delivery: "shared",
+    })
+    const b = await hook(good, { delivery: "shared" })
+    expect(a.status).toBe(202)
+    expect(b.status).toBe(202)
+  })
+
+  test("a bad or missing signature gets 401 and starts nothing", async () => {
+    const before = await runCount("webhook-agent")
+    const wrongKey = await hook(good, { key: "wrong" })
+    const missing = await hook(good, { signature: null })
+    const noPrefix = await hook(good, {
+      signature: sign(good).replace("sha256=", ""),
+    })
+    const garbage = await hook(good, { signature: "sha256=zz" })
+    const shortHex = await hook(good, { signature: "sha256=abcd" })
+    const other = await hook(good + " ", { signature: sign(good) })
+    for (const response of [
+      wrongKey,
+      missing,
+      noPrefix,
+      garbage,
+      shortHex,
+      other,
+    ]) {
+      expect(response.status).toBe(401)
+      expect((await errorOf(response)).code).toBe("unauthorized")
+    }
+    expect(await runCount("webhook-agent")).toBe(before)
+  })
+
+  test("the signature is checked before the body is parsed", async () => {
+    // Bad JSON with a bad signature is a 401, so a stranger learns nothing
+    // about the parser or the schema.
+    const response = await hook("{not json", { key: "wrong" })
+    expect(response.status).toBe(401)
+  })
+
+  test("a signed body that fails the schema gets 400 and starts nothing", async () => {
+    const before = await runCount("webhook-agent")
+    const bad = JSON.stringify({ count: 3 })
+    const response = await hook(bad, { delivery: "d-bad" })
+    expect(response.status).toBe(400)
+    const error = await errorOf(response)
+    expect(error.code).toBe("bad_request")
+    expect(error.message).toContain("event")
+    expect(await runCount("webhook-agent")).toBe(before)
+    // The failed delivery id is free: a fixed body with it starts a run.
+    const fixed = await hook(good, { delivery: "d-bad" })
+    expect(fixed.status).toBe(202)
+  })
+
+  test("a signed body that is not JSON gets 400", async () => {
+    const response = await hook("{not json", { delivery: "d-json" })
+    expect(response.status).toBe(400)
+    expect((await errorOf(response)).message).toContain("JSON")
+  })
+
+  test("an agent without an input schema takes any JSON body", async () => {
+    const body = JSON.stringify([1, "two", { three: 3 }])
+    const response = await hook(body, { agent: "any-body", key: "any-secret" })
+    expect(response.status).toBe(202)
+    const { run } = (await response.json()) as RunResponse
+    expect(run.input).toEqual([1, "two", { three: 3 }])
+  })
+
+  test("a missing delivery id gets 400", async () => {
+    const response = await hook(good, { delivery: null })
+    expect(response.status).toBe(400)
+    expect((await errorOf(response)).message).toContain("x-delivery-id")
+  })
+
+  test("an unknown agent, a placeholder, a missing secret and a missing trigger all answer the same 404", async () => {
+    const answers = []
+    for (const agent of ["nope", "later", "free-hook", "manual-only"]) {
+      const response = await hook(good, {
+        agent,
+        key: agent === "manual-only" ? "other-secret" : secret,
+      })
+      expect(response.status).toBe(404)
+      answers.push(await response.text())
+    }
+    // The text names no agent, so it does not tell which ids exist.
+    expect(new Set(answers).size).toBe(1)
+    expect(answers[0]).not.toContain("free-hook")
+  })
+
+  test("a body over the limit gets 413", async () => {
+    const big = JSON.stringify({ event: "x".repeat(70 * 1024) })
+    const response = await hook(big)
+    expect(response.status).toBe(413)
+  })
+
+  test("a wrong content type gets 415", async () => {
+    const response = await hook(good, {
+      headers: { "content-type": "text/plain" },
+    })
+    expect(response.status).toBe(415)
+  })
+
+  test("the Host header is still checked", async () => {
+    const response = await hook(good, { headers: { host: "evil.example.net" } })
+    expect(response.status).toBe(403)
+  })
+
+  test("an Origin header is not needed, and a foreign one does no harm", async () => {
+    const response = await hook(good, {
+      delivery: "d-origin",
+      headers: { origin: "https://sender.example.org" },
+    })
+    expect(response.status).toBe(202)
+  })
+
+  test("a GET to the hook is not allowed", async () => {
+    const response = await fetch(`${base}/hooks/webhook-agent`, {
+      headers: { host: new URL(origin).host },
+    })
+    expect(response.status).toBe(405)
+  })
+})

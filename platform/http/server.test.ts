@@ -75,7 +75,7 @@ beforeAll(async () => {
       },
       {
         method: "POST",
-        path: "/hooks/dummy",
+        path: "/api/exempt-dummy",
         exemptOrigin: true,
         handler: () => json({ signed: true }),
       },
@@ -110,7 +110,17 @@ describe("agent routes", () => {
     const body = (await response.json()) as {
       agents: (ApiAgent | ApiPlaceholder)[]
     }
-    expect(body.agents.map((a) => [a.id, a.kind])).toEqual([
+    // Other fixture agents may join the folder, so check the known ones in
+    // their order.
+    const known = [
+      "echo",
+      "fixture-agent",
+      "fixture-early",
+      "fixture-placeholder",
+    ]
+    expect(
+      body.agents.filter((a) => known.includes(a.id)).map((a) => [a.id, a.kind])
+    ).toEqual([
       ["echo", "agent"],
       ["fixture-agent", "agent"],
       ["fixture-early", "placeholder"],
@@ -305,13 +315,13 @@ describe("guards", () => {
   })
 
   test("a route marked exemptOrigin needs no Origin but keeps the Host check", async () => {
-    const ok = await fetch(`${base}/hooks/dummy`, {
+    const ok = await fetch(`${base}/api/exempt-dummy`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{}",
     })
     expect(ok.status).toBe(200)
-    const wrongHost = await fetch(`${base}/hooks/dummy`, {
+    const wrongHost = await fetch(`${base}/api/exempt-dummy`, {
       method: "POST",
       headers: { host: "evil.example.net", "content-type": "application/json" },
       body: "{}",

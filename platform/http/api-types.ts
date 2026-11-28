@@ -4,6 +4,7 @@
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
   | "bad_request"
+  | "unauthorized"
   | "forbidden"
   | "not_found"
   | "conflict"
