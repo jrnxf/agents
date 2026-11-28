@@ -467,6 +467,22 @@ export async function setRunUsage(
 }
 
 /**
+ * Adds USD to the cost of a run. For a stream that ended with no result,
+ * whose settled queries still cost money.
+ */
+export async function addRunCost(
+  db: Db,
+  runId: string,
+  costUsd: number
+): Promise<void> {
+  const rows = await db.query(
+    "UPDATE runs SET cost_usd = cost_usd + $2 WHERE id = $1 RETURNING id",
+    [runId, costUsd]
+  )
+  if (rows.length === 0) throw new RunNotFoundError(runId)
+}
+
+/**
  * Writes a step, or updates it. A field that is not given keeps its value,
  * so the start of a step and its end can write one row in two calls.
  */

@@ -38,21 +38,50 @@ export type Period = { start: Date; end: Date }
 /**
  * The 7-day period of a plan-pool budget, as [start, end). While the 7-day
  * window of the plan has its reset ahead, the period is that window, so an
- * agent budget starts again when the plan window does. With no such window,
- * it is the last 7 days.
+ * agent budget starts again when the plan window does. When the reset has
+ * passed and no newer sample came, the window rolls forward by whole weeks,
+ * so the old spend does not count (`aligned` is false then). With no known
+ * window, it is the last 7 days.
  */
 export function planPeriod(
   resetsAt: Date | null,
   now: Date
 ): Period & { aligned: boolean } {
-  if (resetsAt !== null && resetsAt.getTime() > now.getTime()) {
-    return {
-      start: new Date(resetsAt.getTime() - weekMs),
-      end: resetsAt,
-      aligned: true,
-    }
+  if (resetsAt === null) {
+    return { start: new Date(now.getTime() - weekMs), end: now, aligned: false }
   }
-  return { start: new Date(now.getTime() - weekMs), end: now, aligned: false }
+  const missed = Math.max(
+    0,
+    Math.floor((now.getTime() - resetsAt.getTime()) / weekMs) + 1
+  )
+  const end = new Date(resetsAt.getTime() + missed * weekMs)
+  // Aligned only while the reset of the sample is ahead. A rolled window
+  // follows the schedule of the plan, but no current sample says so.
+  return {
+    start: new Date(end.getTime() - weekMs),
+    end,
+    aligned: resetsAt.getTime() > now.getTime(),
+  }
+}
+
+const windowLengthMs: Record<string, number> = {
+  five_hour: 5 * 60 * 60 * 1000,
+}
+
+/**
+ * When a sample stops counting. The reset time of the window, or, when the
+ * sample named none, the length of the window after the sample. Without
+ * that bound a sample at the ceiling with no reset time would hold the plan
+ * runs for ever, as a held run sends no newer sample.
+ */
+export function sampleExpiresAt(sample: {
+  window: string | null
+  resetsAt: Date | null
+  sampledAt: Date
+}): Date {
+  if (sample.resetsAt !== null) return sample.resetsAt
+  const length = windowLengthMs[sample.window ?? ""] ?? weekMs
+  return new Date(sample.sampledAt.getTime() + length)
 }
 
 /** The calendar month in UTC of `now`, as [start, end). */
@@ -66,7 +95,7 @@ export function monthPeriod(now: Date): Period {
 }
 
 function isExpired(sample: UsageSample, now: Date): boolean {
-  return sample.resetsAt !== null && sample.resetsAt.getTime() <= now.getTime()
+  return sampleExpiresAt(sample).getTime() <= now.getTime()
 }
 
 function toApiWindow(sample: UsageSample, now: Date): ApiPlanWindow {
@@ -92,7 +121,8 @@ export async function readUsage(
   settings: UsageSettings,
   now: Date
 ): Promise<UsageResponse> {
-  const samples = await latestWindowSamples(db)
+  // The plan windows come from plan-pool runs only, as in the enforcer.
+  const samples = await latestWindowSamples(db, { pool: "plan" })
   const sevenDay = samples.find((s) => s.window === planBudgetWindow)
   const week = planPeriod(sevenDay?.resetsAt ?? null, now)
   const month = monthPeriod(now)

@@ -76,9 +76,11 @@ export async function latestWindowSamples(
 }
 
 /**
- * The sum of the run cost of each agent in one pool, for the runs created in
- * [from, to). The cost is an estimate (risk R8). An agent with no run is not
- * in the map.
+ * The sum of the run cost of each agent in one pool, in [from, to). A run
+ * counts in the period where it ended. A run that has not ended counts in
+ * the current period, as its live stream does, so a run that crosses into a
+ * new period counts there from its first moment to its end. The cost is an
+ * estimate (risk R8). An agent with no run is not in the map.
  */
 export async function sumCostByAgent(
   db: Db,
@@ -87,7 +89,8 @@ export async function sumCostByAgent(
   const rows = await db.query<{ agent_id: string; cost_usd: string }>(
     `SELECT agent_id, sum(cost_usd) AS cost_usd
      FROM runs
-     WHERE pool = $1 AND created_at >= $2 AND created_at < $3
+     WHERE pool = $1
+       AND (ended_at IS NULL OR (ended_at >= $2 AND ended_at < $3))
      GROUP BY agent_id`,
     [range.pool, range.from, range.to]
   )

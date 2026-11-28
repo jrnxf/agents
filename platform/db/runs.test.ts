@@ -588,6 +588,7 @@ describe("schema", () => {
     const names = rows.map((row) => row.indexname)
     expect(names).toContain("runs_pool_created_idx")
     expect(names).toContain("runs_agent_created_idx")
+    expect(names).toContain("runs_pool_ended_idx")
   })
 
   test("the cost sums of a pool and of an agent can use their indexes", async () => {
@@ -608,9 +609,12 @@ describe("schema", () => {
         ).rows
           .map((row) => row["QUERY PLAN"])
           .join("\n")
+      // The sum of a pool counts a run in the period where it ended.
       expect(
-        await plan("pool = 'api' AND created_at >= now() - interval '30 days'")
-      ).toContain("runs_pool_created_idx")
+        await plan(
+          "pool = 'api' AND (ended_at IS NULL OR (ended_at >= now() - interval '30 days' AND ended_at < now()))"
+        )
+      ).toContain("runs_pool_ended_idx")
       expect(
         await plan("agent_id = 'a' AND created_at >= now() - interval '7 days'")
       ).toContain("runs_agent_created_idx")

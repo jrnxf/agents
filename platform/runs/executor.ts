@@ -59,6 +59,7 @@ import {
   moveRun,
   setRunSession,
   setRunUsage,
+  addRunCost,
   storeRunResult,
   upsertStep,
   appendEvents,
@@ -617,6 +618,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           usageBase
         )
       )
+    } else {
+      // A stream with no result (a failure, a stop) still paid for the
+      // queries that settled before it ended. The tokens are not known.
+      const settled = stream.budget?.settledUsd() ?? 0
+      if (settled > 0) await addRunCost(db, run.id, settled)
     }
     // The run row has the spend of the stream now.
     stream.budget?.close()

@@ -20,7 +20,7 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { appendEvents, createRun, getRun, setRunUsage } from "../db/runs"
-import { listRunSamples } from "../db/usage"
+import { listRunSamples, sumCostByAgent } from "../db/usage"
 import type { UsageResponse } from "../http/api-types"
 import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
@@ -249,9 +249,22 @@ describe("planPeriod", () => {
     })
   })
 
-  test("takes the last 7 days when the known window has reset", () => {
+  test("rolls the window forward by whole weeks when its reset has passed", () => {
+    // The plan resets on a 7-day schedule, and no newer sample came. The
+    // spend of the old window must not count.
     const resetsAt = new Date("2026-11-27T14:00:00Z")
-    expect(planPeriod(resetsAt, now).aligned).toBe(false)
+    const next = new Date(resetsAt.getTime() + 7 * dayMs)
+    expect(planPeriod(resetsAt, now)).toEqual({
+      start: resetsAt,
+      end: next,
+      aligned: false,
+    })
+    const far = new Date(resetsAt.getTime() - 15 * dayMs)
+    const period = planPeriod(far, now)
+    expect(period.end.getTime() - period.start.getTime()).toBe(7 * dayMs)
+    expect(period.start.getTime()).toBeLessThanOrEqual(now.getTime())
+    expect(period.end.getTime()).toBeGreaterThan(now.getTime())
+    expect((period.end.getTime() - far.getTime()) % (7 * dayMs)).toBe(0)
   })
 })
 
@@ -310,10 +323,11 @@ describe("readUsage", () => {
         thinkingTokens: 0,
       },
     })
-    await own.query("UPDATE runs SET created_at = $2 WHERE id = $1", [
-      run.id,
-      createdAt,
-    ])
+    // The run ended when it was created, for the period of its cost.
+    await own.query(
+      "UPDATE runs SET created_at = $2, ended_at = $2 WHERE id = $1",
+      [run.id, createdAt]
+    )
     return run.id
   }
 
@@ -493,6 +507,169 @@ describe("readUsage", () => {
     )
     expect(usage.plan.agentShare.capUsd).toBeNull()
     expect(usage.api.monthlyCreditUsd).toBe(100)
+  })
+})
+
+describe("the period of the spend", () => {
+  let own: Db
+  const now = new Date("2026-11-28T12:00:00Z")
+  const weekly = planAgent("weekly", 4)
+  const triage = apiAgent("triage", 10)
+  const registry = registryOf([weekly, triage])
+  const settings = {
+    planCeiling: 0.9,
+    agentPlanUsdPerWeek: 20,
+    apiCreditMonthlyUsd: 100,
+  }
+  const noTokens = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    thinkingTokens: 0,
+  }
+
+  beforeAll(async () => {
+    const url = await postgres.createDatabase()
+    await migrate(url)
+    own = createDb(url)
+  })
+
+  afterAll(async () => {
+    await own.close()
+  })
+
+  async function seed(
+    agentId: string,
+    pool: "plan" | "api",
+    costUsd: number,
+    when: { createdAt: Date; endedAt: Date | null }
+  ): Promise<string> {
+    const run = await createRun(own, {
+      agentId,
+      trigger: { kind: "manual" },
+      title: agentId,
+      pool,
+    })
+    await setRunUsage(own, run.id, { costUsd, tokens: noTokens })
+    await own.query(
+      "UPDATE runs SET created_at = $2, ended_at = $3 WHERE id = $1",
+      [run.id, when.createdAt, when.endedAt]
+    )
+    return run.id
+  }
+
+  test("a run counts in the period where it ended, not where it began", async () => {
+    const start = new Date("2026-11-27T00:00:00Z")
+    const end = new Date("2026-12-04T00:00:00Z")
+    const before = new Date("2026-11-26T23:00:00Z")
+    await seed("digest", "plan", 3, {
+      createdAt: before,
+      endedAt: new Date("2026-11-27T01:00:00Z"),
+    })
+    await seed("digest", "plan", 100, {
+      createdAt: new Date("2026-11-26T20:00:00Z"),
+      endedAt: before,
+    })
+    const spent = await sumCostByAgent(own, {
+      pool: "plan",
+      from: start,
+      to: end,
+    })
+    expect(spent.get("digest")).toBeCloseTo(3, 6)
+  })
+
+  test("a run that has not ended counts in the current period", async () => {
+    await seed("live", "plan", 2, {
+      createdAt: new Date("2026-11-20T00:00:00Z"),
+      endedAt: null,
+    })
+    const spent = await sumCostByAgent(own, {
+      pool: "plan",
+      from: new Date("2026-11-27T00:00:00Z"),
+      to: new Date("2026-12-04T00:00:00Z"),
+    })
+    expect(spent.get("live")).toBeCloseTo(2, 6)
+  })
+
+  test("after the reset time passes with no newer sample, the old window spend does not count", async () => {
+    // The window reset 2 days ago. Its last spend was 9 days ago to 2 days
+    // ago, and a run of the new window cost 1.
+    const resetsAt = new Date(now.getTime() - 2 * dayMs)
+    const old = await seed("weekly", "plan", 50, {
+      createdAt: new Date(now.getTime() - 3 * dayMs),
+      endedAt: new Date(now.getTime() - 3 * dayMs),
+    })
+    await seed("weekly", "plan", 1, {
+      createdAt: new Date(now.getTime() - dayMs),
+      endedAt: new Date(now.getTime() - dayMs),
+    })
+    await appendEvents(own, old, [
+      {
+        type: "rate_limit.sample",
+        seq: 1,
+        window: "seven_day",
+        utilization: 0.4,
+        resetsAt: resetsAt.getTime() / 1000,
+        status: "allowed",
+      },
+    ])
+    const usage = await readUsage(own, registry, settings, now)
+    const week = usage.budgets.find((b) => b.agentId === "weekly")
+    expect(week?.periodStart).toBe(resetsAt.toISOString())
+    expect(week?.spentUsd).toBeCloseTo(1, 6)
+  })
+
+  test("the Usage screen reads the plan samples only, as the enforcer does", async () => {
+    // A newer sample from an API-pool run must not move the plan window.
+    const api = await seed("triage", "api", 0, {
+      createdAt: now,
+      endedAt: now,
+    })
+    await appendEvents(own, api, [
+      {
+        type: "rate_limit.sample",
+        seq: 1,
+        window: "seven_day",
+        utilization: 0.99,
+        resetsAt: (now.getTime() + 3 * dayMs) / 1000,
+        status: "allowed",
+      },
+    ])
+    const usage = await readUsage(own, registry, settings, now)
+    expect(usage.plan.windows.map((w) => w.utilization)).toEqual([0.4])
+  })
+})
+
+describe("the query of the newest samples", () => {
+  test("can read the samples in index order", async () => {
+    const own = createDb(
+      await postgres.createDatabase().then(async (url) => {
+        await migrate(url)
+        return url
+      })
+    )
+    const client = await own.pool.connect()
+    try {
+      // A small table prefers a scan, so the test forbids it.
+      await client.query("BEGIN")
+      await client.query("SET LOCAL enable_seqscan = off")
+      await client.query("SET LOCAL enable_sort = off")
+      const { rows } = await client.query<{ "QUERY PLAN": string }>(
+        `EXPLAIN SELECT DISTINCT ON (s.window_name) s.*
+         FROM usage_samples s
+         JOIN runs r ON r.id = s.run_id
+         WHERE s.window_name IS NOT NULL AND r.pool = 'plan'
+         ORDER BY s.window_name, s.sampled_at DESC, s.seq DESC`
+      )
+      const plan = rows.map((row) => row["QUERY PLAN"]).join("\n")
+      expect(plan).toContain("run_events_usage_window_idx")
+      expect(plan).not.toContain("Sort")
+    } finally {
+      await client.query("ROLLBACK")
+      client.release()
+      await own.close()
+    }
   })
 })
 

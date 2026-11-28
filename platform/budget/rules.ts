@@ -18,7 +18,12 @@
 import type { AtBudget, Pool } from "../define"
 import type { TokenCounts } from "../runtime/events"
 import { costWeight } from "../runtime/map-events"
-import { monthPeriod, planPeriod, type Period } from "./samples"
+import {
+  monthPeriod,
+  planPeriod,
+  sampleExpiresAt,
+  type Period,
+} from "./samples"
 
 /**
  * Why a run stops at its budget: its own budget, the global ceiling, the
@@ -89,20 +94,39 @@ export function inputPriceUsdPerMTok(model: string): number {
   return priceOf(model)?.input ?? highestPrice
 }
 
+/** The prompt of a model call: the input tokens and the cache tokens. */
+export function promptTokens(tokens: TokenCounts): number {
+  return (
+    tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens
+  )
+}
+
+/** True when the prompt is long enough for the higher input price. */
+export function isLongPrompt(model: string, tokens: TokenCounts): boolean {
+  const longPrompt = priceOf(model)?.longPrompt
+  return (
+    longPrompt !== undefined && promptTokens(tokens) > longPrompt.aboveTokens
+  )
+}
+
 /**
  * An estimate of the cost of the token counts of a query that has no
  * result yet. The counts do not split the cache writes, so each counts as a
  * 1-hour write, the dearer kind. Cache reads count at 0.1 times input, which
- * is high for the models that bill them lower.
+ * is high for the models that bill them lower. Only the first step of a
+ * model call has the prompt tokens, so the caller can pass `longPrompt` from
+ * that step for the later steps of the same call.
  */
-export function estimateCostUsd(model: string, tokens: TokenCounts): number {
+export function estimateCostUsd(
+  model: string,
+  tokens: TokenCounts,
+  longPrompt: boolean = isLongPrompt(model, tokens)
+): number {
   const price = priceOf(model)
-  const prompt =
-    tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens
   const input =
     price === null
       ? highestPrice
-      : price.longPrompt !== undefined && prompt > price.longPrompt.aboveTokens
+      : longPrompt && price.longPrompt !== undefined
         ? price.longPrompt.input
         : price.input
   const weight = costWeight({
@@ -120,6 +144,8 @@ export type WindowSample = {
   /** A fraction from 0 to 1. */
   utilization: number | null
   resetsAt: Date | null
+  /** When the event log stored the sample. */
+  sampledAt: Date
 }
 
 export type CeilingState =
@@ -135,7 +161,8 @@ export type CeilingState =
 /**
  * The global ceiling: the newest sample of a plan window is at or above
  * `planCeiling`. A sample of a window that has reset since is old, so it
- * does not count. Of the windows at the ceiling, the one that frees up last
+ * does not count. A sample with no reset time is old after the length of
+ * its window (sampleExpiresAt). Of the windows at the ceiling, the one that frees up last
  * is named, as it holds the runs the longest.
  */
 export function ceilingState(
@@ -147,7 +174,7 @@ export function ceilingState(
   for (const sample of samples) {
     const { utilization, resetsAt } = sample
     if (utilization === null || utilization < planCeiling) continue
-    if (resetsAt !== null && resetsAt.getTime() <= now.getTime()) continue
+    if (sampleExpiresAt(sample).getTime() <= now.getTime()) continue
     const later =
       !worst.reached ||
       (worst.resetsAt !== null &&

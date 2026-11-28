@@ -35,9 +35,11 @@ import {
   budgetOf,
   ceilingState,
   estimateCostUsd,
+  isLongPrompt,
   liveDecision,
   nextRecheck,
   pauseUntil,
+  promptTokens,
   startDecision,
   type AgentBudget,
   type BudgetReason,
@@ -92,6 +94,8 @@ export type Rejection = {
 export type Meter = {
   observe(event: StoredEvent): void
   usd(): number
+  /** The part of usd() that the results of the queries settled. */
+  settledUsd(): number
   /** The rejection by the plan that the stream saw, or null. */
   rejection(): Rejection | null
 }
@@ -108,6 +112,9 @@ export function createMeter(model: string): Meter {
   let current = model
   let settled = 0
   let pending = 0
+  // Only the first step of a model call has the prompt tokens (map-events.ts),
+  // so the later steps of the call take the price class of that first step.
+  let longPrompt = false
   let rejected: Rejection | null = null
   return {
     observe(event) {
@@ -116,11 +123,13 @@ export function createMeter(model: string): Meter {
           current = event.model
           break
         case "step.usage":
-          pending += estimateCostUsd(current, event)
+          if (promptTokens(event) > 0) longPrompt = isLongPrompt(current, event)
+          pending += estimateCostUsd(current, event, longPrompt)
           break
         case "cost":
           settled += event.queryCostUsd
           pending = 0
+          longPrompt = false
           break
         case "rate_limit.sample": {
           // Only the status of a window says that it rejected the query.
@@ -146,6 +155,7 @@ export function createMeter(model: string): Meter {
       }
     },
     usd: () => settled + pending,
+    settledUsd: () => settled,
     rejection: () => rejected,
   }
 }
@@ -175,6 +185,8 @@ export type BudgetStream = {
   observe(event: StoredEvent): void
   /** What the outcome of the stream needs from the budget, or null. */
   stop(outcome: RunOutcome): BudgetStop | null
+  /** The USD that the results of this stream settled. */
+  settledUsd(): number
   /** The stream ended: its spend is in the run row now. */
   close(): void
 }
@@ -200,12 +212,22 @@ export type EnforcerDeps = {
   apiCreditMonthlyUsd: number
   now: () => Date
   log: (message: string) => void
+  /** The first wait before a retry of the end of a pause. Default 1 second. */
+  retryBaseMs?: number
   /** The service approved a paused run at its resume time. */
   onAnswered: (result: Extract<AnswerResult, { kind: "answered" }>) => void
 }
 
 // setTimeout takes at most 2^31 - 1 ms (about 24 days).
 const maxTimerMs = 2 ** 31 - 1
+
+// The end of a pause that fails (a database error, or a run that is not yet
+// waiting) tries again after 1 s, 2 s, 4 s and so on, to at most 5 minutes
+// between tries. After 12 tries it stops, and the next start finds the pause
+// again (recover).
+const defaultRetryBaseMs = 1000
+const maxRetryMs = 5 * 60 * 1000
+const maxResumeTries = 12
 
 function usd(value: number): string {
   return `$${value.toFixed(2)}`
@@ -442,7 +464,12 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
 
   async function read(agent: Agent): Promise<Reading> {
     const at = now()
-    const samples = await latestWindowSamples(db, { pool: "plan" })
+    // Only the plan pool reads the plan windows: the API period is the
+    // month, and the ceiling is for the plan pool.
+    const samples =
+      agent.pool === "plan"
+        ? await latestWindowSamples(db, { pool: "plan" })
+        : []
     const sevenDay = samples.find((s) => s.window === planBudgetWindow)
     const budget = budgetOf(agent, sevenDay?.resetsAt ?? null, at)
     const spent = await sumCostByAgent(db, {
@@ -472,6 +499,42 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
     }
   }
 
+  // Approves the paused run at its resume time. A failure that can pass
+  // (a database error, or a run that is not waiting yet) tries again.
+  async function resume(id: string, tries: number): Promise<void> {
+    if (closed) return
+    let again: boolean
+    try {
+      const result = await answerApproval(db, id, {
+        state: "approved",
+        note: null,
+      })
+      if (result.kind === "answered") deps.onAnswered(result)
+      // Any other result ends the pause: the owner answered, the run ended,
+      // or the approval is gone. Only a run that is not waiting yet may wait
+      // on its stream to end.
+      again = result.kind === "not_waiting"
+    } catch (error) {
+      log(`The pause ${id} could not end: ${describeError(error)}`)
+      again = true
+    }
+    if (!again || closed) return
+    if (tries + 1 >= maxResumeTries) {
+      log(`The pause ${id} gave up after ${maxResumeTries} tries.`)
+      return
+    }
+    const base = deps.retryBaseMs ?? defaultRetryBaseMs
+    const timer = setTimeout(
+      () => {
+        timers.delete(id)
+        void resume(id, tries + 1)
+      },
+      Math.min(base * 2 ** tries, maxRetryMs)
+    )
+    timer.unref?.()
+    timers.set(id, timer)
+  }
+
   function arm(approval: Pick<ApprovalRecord, "id" | "resumeAt">): void {
     const { id, resumeAt } = approval
     if (closed || resumeAt === null) return
@@ -485,13 +548,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
           arm(approval)
           return
         }
-        void answerApproval(db, id, { state: "approved", note: null })
-          .then((result) => {
-            if (result.kind === "answered") deps.onAnswered(result)
-          })
-          .catch((error: unknown) => {
-            log(`The pause ${id} could not end: ${describeError(error)}`)
-          })
+        void resume(id, 0)
       },
       Math.min(delay, maxTimerMs)
     )
@@ -556,6 +613,19 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         toolUseId: string
       } | null = null
       const deferredIds = new Set<string>()
+      const hasAsked = () => asked !== null
+      // The approved reasons load once for the stream. A failed load is not
+      // kept, so the next call tries again.
+      function approvedOf(): Promise<Set<BudgetReason>> {
+        if (approved === null) {
+          const loaded = listApprovals(db, run.id).then(approvedReasons)
+          loaded.catch(() => {
+            if (approved === loaded) approved = null
+          })
+          approved = loaded
+        }
+        return approved
+      }
 
       return {
         async decide(call) {
@@ -564,14 +634,21 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
             deferredIds.add(call.toolUseId)
             return { decision: "defer" }
           }
-          approved ??= listApprovals(db, run.id).then(approvedReasons)
-          const reading = await read(agent)
-          const decision = liveDecision(reading.view, await approved)
+          // The reads run side by side.
+          const [reading, reasons] = await Promise.all([
+            read(agent),
+            approvedOf(),
+          ])
+          const decision = liveDecision(reading.view, reasons)
           if (decision.kind === "go") return inner(call)
-          asked = {
-            reason: decision.reason,
-            reading,
-            toolUseId: call.toolUseId,
+          // A parallel call may have asked while this one read. The first
+          // ask stays, and this call waits for the same answer.
+          if (!hasAsked()) {
+            asked = {
+              reason: decision.reason,
+              reading,
+              toolUseId: call.toolUseId,
+            }
           }
           deferredIds.add(call.toolUseId)
           return { decision: "defer" }
@@ -622,6 +699,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
           }
           return null
         },
+        settledUsd: () => meter.settledUsd(),
         close() {
           meters.delete(meter)
           if (meters.size === 0) live.delete(agent.id)

@@ -33,6 +33,7 @@ describe("migrate", () => {
       "0009_usage",
       "0010_budget",
       "0012_store",
+      "0013_budget_indexes",
     ])
 
     const second = await migrate(postgres.url)
@@ -58,6 +59,7 @@ describe("migrate", () => {
         "0009_usage",
         "0010_budget",
         "0012_store",
+        "0013_budget_indexes",
       ])
     } finally {
       await pool.end()

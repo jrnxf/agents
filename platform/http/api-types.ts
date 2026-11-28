@@ -300,7 +300,8 @@ export type ApiAgentBudget = {
   periodStart: string
   periodEnd: string
   // True when the week is the 7-day window of the plan. False for a month,
-  // and for the last 7 days when no current plan window is known.
+  // and for the last 7 days or a week rolled forward from an old window
+  // when no current plan window is known.
   periodFollowsPlan: boolean
 }
 

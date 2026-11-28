@@ -7,6 +7,7 @@ import {
   estimateCostUsd,
   fallbackPauseMs,
   inputPriceUsdPerMTok,
+  isLongPrompt,
   liveDecision,
   nextRecheck,
   pauseUntil,
@@ -54,6 +55,23 @@ describe("the input price of a model", () => {
   })
 })
 
+describe("the long-prompt price", () => {
+  const long = tokens({ inputTokens: 150_000 })
+  const output = tokens({ outputTokens: 1_000_000 })
+
+  test("a later step of a long call prices at the long rate", () => {
+    // The later steps of a call carry no prompt tokens, so the caller passes
+    // the class of the first step.
+    expect(isLongPrompt("claude-haiku-5-5", long)).toBe(true)
+    expect(isLongPrompt("claude-haiku-5-5", output)).toBe(false)
+    expect(estimateCostUsd("claude-haiku-5-5", output, true)).toBeCloseTo(
+      2.5,
+      9
+    )
+    expect(estimateCostUsd("claude-haiku-5-5", output)).toBeCloseTo(0.5, 9)
+  })
+})
+
 describe("the estimate of an open query", () => {
   test.each([
     ["input", tokens({ inputTokens: 1_000_000 }), 2],
@@ -73,8 +91,9 @@ describe("the global ceiling", () => {
   const sample = (
     window: string,
     utilization: number | null,
-    resetsAt: Date | null
-  ) => ({ window, utilization, resetsAt })
+    resetsAt: Date | null,
+    sampledAt: Date = now
+  ) => ({ window, utilization, resetsAt, sampledAt })
 
   test.each<[string, ReturnType<typeof sample>[], boolean]>([
     ["no sample", [], false],
@@ -107,6 +126,22 @@ describe("the global ceiling", () => {
     ],
   ])("%s", (_label, samples, reached) => {
     expect(ceilingState(samples, 0.9, now).reached).toBe(reached)
+  })
+
+  test("a sample with no reset time expires after the length of its window", () => {
+    // The ceiling stops the plan runs, so no newer sample comes. Without a
+    // bound the runs would be held for ever.
+    const old = (ms: number) => new Date(now.getTime() - ms)
+    const seven = (sampledAt: Date) => [
+      sample("seven_day", 0.95, null, sampledAt),
+    ]
+    const five = (sampledAt: Date) => [
+      sample("five_hour", 0.95, null, sampledAt),
+    ]
+    expect(ceilingState(seven(old(6 * dayMs)), 0.9, now).reached).toBe(true)
+    expect(ceilingState(seven(old(7 * dayMs)), 0.9, now).reached).toBe(false)
+    expect(ceilingState(five(old(4 * hourMs)), 0.9, now).reached).toBe(true)
+    expect(ceilingState(five(old(5 * hourMs)), 0.9, now).reached).toBe(false)
   })
 
   test("names the window, its value and its reset time", () => {

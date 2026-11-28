@@ -25,7 +25,7 @@ import {
   type TestPostgres,
 } from "@/tests/support/postgres"
 
-import { listApprovals } from "../db/approvals"
+import { listApprovals, openApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -47,11 +47,17 @@ import type { StoredEvent } from "../runtime/events"
 import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
 import type {
   ResumeRunInput,
+  RunOutcome,
   Runner,
   StartRunInput,
   ToolDecider,
 } from "../runtime/runner"
-import { createMeter, type BudgetNotice } from "./enforce"
+import {
+  createEnforcer,
+  createMeter,
+  type BudgetNotice,
+  type EnforcerDeps,
+} from "./enforce"
 import { monthPeriod } from "./samples"
 
 let postgres: TestPostgres
@@ -266,7 +272,7 @@ async function seedSpend(db: Db, agent: Agent, costUsd: number) {
   return run
 }
 
-// The same, but the run was created at `createdAt`.
+// The same, but the run was created and ended at `createdAt`.
 async function seedSpendAt(
   db: Db,
   agent: Agent,
@@ -274,10 +280,10 @@ async function seedSpendAt(
   createdAt: Date
 ) {
   const run = await seedSpend(db, agent, costUsd)
-  await db.query("UPDATE runs SET created_at = $2 WHERE id = $1", [
-    run.id,
-    createdAt,
-  ])
+  await db.query(
+    "UPDATE runs SET created_at = $2, ended_at = $2 WHERE id = $1",
+    [run.id, createdAt]
+  )
   return run
 }
 
@@ -992,6 +998,311 @@ describe("a rejection by the plan", () => {
     })
     await waitForState(db, run.id, "failed")
     expect(await listApprovals(db, run.id)).toEqual([])
+  })
+})
+
+describe("the meter and the long-prompt price", () => {
+  test("a later step of a long call keeps the long price of the call", () => {
+    const meter = createMeter("claude-haiku-5-5")
+    const step = (n: number, counts: Partial<StoredEvent>): StoredEvent =>
+      ({
+        type: "step.usage",
+        seq: n,
+        step: n,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        thinkingTokens: 0,
+        ...counts,
+      }) as StoredEvent
+    // Only the first step of a call has the prompt: 150k tokens, over the
+    // 100k line. The next step has 1M output tokens and no input.
+    meter.observe(step(1, { inputTokens: 150_000 }))
+    const first = meter.usd()
+    expect(first).toBeCloseTo((150_000 * 0.5) / 1e6, 9)
+    meter.observe(step(2, { outputTokens: 1_000_000 }))
+    // Output at 5 times the long input price of 0.5.
+    expect(meter.usd() - first).toBeCloseTo(2.5, 9)
+    // A short call after it takes the base price again.
+    meter.observe(step(3, { inputTokens: 1000 }))
+    meter.observe(step(4, { outputTokens: 1_000_000 }))
+    expect(meter.usd() - first).toBeCloseTo(2.5 + 0.0001 + 0.5, 9)
+  })
+
+  test("settledUsd leaves out the estimate of the open query", () => {
+    const meter = createMeter("claude-haiku-4-5")
+    meter.observe({
+      type: "step.usage",
+      seq: 1,
+      step: 1,
+      inputTokens: 0,
+      outputTokens: 1_000_000,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      thinkingTokens: 0,
+    })
+    expect(meter.settledUsd()).toBe(0)
+    meter.observe({
+      type: "cost",
+      seq: 2,
+      queryCostUsd: 0.25,
+      totalCostUsd: 0.25,
+      steps: [{ step: 1, costUsd: 0.25 }],
+      estimate: true,
+    })
+    expect(meter.settledUsd()).toBeCloseTo(0.25, 9)
+  })
+})
+
+describe("the cost of a stream that ended with no result", () => {
+  test("the run row keeps the settled cost of a failed stream", async () => {
+    const db = await freshDb()
+    const runner: Runner = {
+      start: () => ({
+        events: (async function* () {
+          yield {
+            type: "cost" as const,
+            seq: 1,
+            queryCostUsd: 0.4,
+            totalCostUsd: 0.4,
+            steps: [],
+            estimate: true as const,
+          }
+        })(),
+        outcome: Promise.resolve({
+          status: "failed" as const,
+          failure: { kind: "process" as const, message: "The child died." },
+          result: null,
+          sessionId: null,
+          mapperState: {
+            nextSeq: 2,
+            nextStep: 1,
+            costBaselineUsd: 0.4,
+            waitingTools: [],
+          },
+          undeliveredSteers: [],
+        }),
+        steer: () => ({ id: "s" }),
+        removeSteer: async () => "not_found" as const,
+        interrupt: async () => undefined,
+      }),
+      resume: () => {
+        throw new Error("No resume here.")
+      },
+    }
+    const executor = makeExecutor(db, runner)
+    const run = await executor.submit({
+      agentId: planText.id,
+      trigger: manualTrigger,
+    })
+    await waitForState(db, run.id, "failed")
+    expect((await getRun(db, run.id))?.costUsd).toBeCloseTo(0.4, 6)
+  })
+})
+
+// A db whose query or connect can be made to fail or wait, to see the
+// enforcer on a bad day.
+function shaky(
+  db: Db,
+  hooks: {
+    query?: (text: string) => Promise<void> | void
+    connectFails?: () => boolean
+  }
+): Db {
+  return {
+    ...db,
+    pool: new Proxy(db.pool, {
+      get(target, prop) {
+        if (prop === "connect") {
+          return async () => {
+            if (hooks.connectFails?.() === true) throw new Error("db down")
+            return target.connect()
+          }
+        }
+        const value: unknown = Reflect.get(target, prop, target)
+        return typeof value === "function"
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value
+      },
+    }),
+    query: async (text, values) => {
+      await hooks.query?.(text)
+      return db.query(text, values)
+    },
+  }
+}
+
+function enforcerOf(db: Db, extra: Partial<EnforcerDeps> = {}) {
+  const logs: string[] = []
+  const answered: string[] = []
+  const enforcer = createEnforcer({
+    db,
+    planCeiling: 0.9,
+    apiCreditMonthlyUsd: 100,
+    now: () => new Date(),
+    log: (line) => logs.push(line),
+    onAnswered: (result) => answered.push(result.approval.id),
+    ...extra,
+  })
+  return { enforcer, logs, answered }
+}
+
+async function liveRun(db: Db, agent: Agent) {
+  const run = await createRun(db, {
+    agentId: agent.id,
+    trigger: manualTrigger,
+    title: "A run",
+    pool: agent.pool,
+  })
+  await moveRun(db, run.id, "running")
+  const read = await getRun(db, run.id)
+  if (read === null) throw new Error("The run is gone.")
+  return read
+}
+
+describe("the end of a pause that fails", () => {
+  // A paused run: a pending budget approval with a resume time in the past.
+  async function pausedRun(db: Db) {
+    const run = await liveRun(db, planText)
+    const resumeAt = new Date(Date.now() - 1000)
+    await openApprovals(db, run.id, [
+      {
+        kind: "budget",
+        toolName: "budget",
+        toolUseId: "budget:rejected",
+        input: { budget: "rejected" },
+        matchKey: "budget:rejected",
+        reason: null,
+        question: "The plan limit stopped this run. Resume it now?",
+        effect: "The service resumes the run.",
+        fields: [],
+        body: null,
+        calls: 1,
+        resumeAt,
+      },
+    ])
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No approval.")
+    return { run, approval }
+  }
+
+  test("tries again while the run is not waiting yet", async () => {
+    const db = await freshDb()
+    const { run, approval } = await pausedRun(db)
+    // The stream of the run has not ended yet, as at recover().
+    await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [run.id])
+    const { enforcer, answered } = enforcerOf(db, { retryBaseMs: 10 })
+    enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
+    await Bun.sleep(80)
+    expect(answered).toEqual([])
+    await db.query("UPDATE runs SET state = 'waiting' WHERE id = $1", [run.id])
+    await waitFor(async () => answered.length === 1, "the pause ended")
+    const [after] = await listApprovals(db, run.id)
+    expect(after?.state).toBe("approved")
+    enforcer.close()
+  })
+
+  test("tries again after a database error", async () => {
+    const db = await freshDb()
+    const { approval } = await pausedRun(db)
+    let failures = 2
+    const bad = shaky(db, { connectFails: () => failures-- > 0 })
+    const { enforcer, answered, logs } = enforcerOf(bad, { retryBaseMs: 10 })
+    enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
+    await waitFor(async () => answered.length === 1, "the pause ended")
+    expect(logs.filter((line) => line.includes("db down"))).toHaveLength(2)
+    enforcer.close()
+  })
+
+  test("stops when the owner answered first", async () => {
+    const db = await freshDb()
+    const { run, approval } = await pausedRun(db)
+    await db.query(
+      "UPDATE approvals SET state = 'approved', answered_at = now() WHERE id = $1",
+      [approval.id]
+    )
+    await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [run.id])
+    const { enforcer, answered } = enforcerOf(db, { retryBaseMs: 10 })
+    enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
+    await Bun.sleep(100)
+    expect(answered).toEqual([])
+    enforcer.close()
+  })
+})
+
+describe("the checks at the steps of a live stream", () => {
+  const call = (toolUseId: string) => ({
+    toolName: "demo.read_note" as const,
+    toolUseId,
+    input: {},
+  })
+  const allow = () => ({ decision: "allow" as const })
+
+  test("a failed load of the approvals is not kept", async () => {
+    const db = await freshDb()
+    const run = await liveRun(db, planText)
+    let failNext = true
+    const bad = shaky(db, {
+      query: (text) => {
+        if (failNext && text.includes("FROM approvals")) {
+          failNext = false
+          throw new Error("db blip")
+        }
+      },
+    })
+    const { enforcer } = enforcerOf(bad)
+    const stream = enforcer.openStream(run, planText, allow)
+    await expect(stream.decide(call("a"))).rejects.toThrow("db blip")
+    expect(await stream.decide(call("b"))).toEqual({ decision: "allow" })
+    stream.close()
+    enforcer.close()
+  })
+
+  test("parallel calls at the budget ask once, for the first call that read", async () => {
+    const db = await freshDb()
+    await seedSpend(db, planAsk, 6)
+    const run = await liveRun(db, planAsk)
+    // The first call reads slowly, so the second call decides first.
+    let slow = true
+    const lagging = shaky(db, {
+      query: async (text) => {
+        if (slow && text.includes("usage_samples")) {
+          slow = false
+          await Bun.sleep(80)
+        }
+      },
+    })
+    const { enforcer } = enforcerOf(lagging)
+    const stream = enforcer.openStream(run, planAsk, allow)
+    const decisions = await Promise.all([
+      stream.decide(call("first")),
+      stream.decide(call("second")),
+    ])
+    expect(decisions).toEqual([{ decision: "defer" }, { decision: "defer" }])
+    const stop = stream.stop({ status: "deferred" } as unknown as RunOutcome)
+    expect(stop?.approval.toolUseId).toBe("second")
+    expect([...(stop?.deferredIds ?? [])].sort()).toEqual(["first", "second"])
+    stream.close()
+    enforcer.close()
+  })
+
+  test("an API-pool call does not read the plan samples", async () => {
+    const db = await freshDb()
+    const texts: string[] = []
+    const watched = shaky(db, { query: (text) => void texts.push(text) })
+    const { enforcer } = enforcerOf(watched)
+    const apiRun = await liveRun(db, apiText)
+    const api = enforcer.openStream(apiRun, apiText, allow)
+    await api.decide(call("a"))
+    expect(texts.some((text) => text.includes("usage_samples"))).toBe(false)
+    const planRun = await liveRun(db, planText)
+    const plan = enforcer.openStream(planRun, planText, allow)
+    await plan.decide(call("b"))
+    expect(texts.some((text) => text.includes("usage_samples"))).toBe(true)
+    api.close()
+    plan.close()
+    enforcer.close()
   })
 })
 
