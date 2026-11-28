@@ -1,0 +1,241 @@
+import type { Db } from "../../db/pool"
+import {
+  getRun,
+  listRunsInState,
+  readEventsAfter,
+  type RunRecord,
+} from "../../db/runs"
+import type { Executor, ExecutorNotice } from "../../runs/executor"
+import type { LiveBuffer, OpenBlock } from "../../runs/live-buffer"
+import type { PlatformEvent } from "../../runtime/events"
+import type {
+  ApiLiveFrame,
+  ApiLiveRun,
+  ApiRunDelta,
+  ApiRunEnd,
+} from "../api-types"
+import { HttpError, type Route, type RouteContext } from "../router"
+import { sseResponse, type SseStream } from "../sse"
+import { uuidPattern } from "./runs"
+
+export type EventRouteDeps = {
+  db: Db
+  executor: Executor
+  liveBuffer: LiveBuffer
+  keepaliveMs: number
+}
+
+// A page, so a run with a long log does not load into memory at once.
+const replayPage = 500
+
+type EndState = ApiRunEnd["state"]
+
+function endState(state: RunRecord["state"]): EndState | null {
+  return state === "succeeded" || state === "failed" || state === "cancelled"
+    ? state
+    : null
+}
+
+// The client sends the id of the last event it got. The header is the
+// standard way (a browser sets it when it connects again). The query parameter
+// is for a client that cannot set a header.
+function lastEventId({ request, url }: RouteContext): number {
+  const raw =
+    request.headers.get("Last-Event-ID") ?? url.searchParams.get("lastEventId")
+  if (raw === null || raw === "") return 0
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new HttpError(
+      400,
+      "bad_request",
+      "Last-Event-ID must be the whole number of an event."
+    )
+  }
+  return Number(raw)
+}
+
+function toApiLiveRun(run: RunRecord, liveBuffer: LiveBuffer): ApiLiveRun {
+  return {
+    id: run.id,
+    agentId: run.agentId,
+    number: run.number,
+    title: run.title,
+    state: run.state,
+    step: liveBuffer.step(run.id),
+    startedAt: run.startedAt?.toISOString() ?? null,
+  }
+}
+
+function logError(what: string) {
+  return (error: unknown) => {
+    const text = error instanceof Error ? error.message : String(error)
+    console.error(`The ${what} stream failed: ${text}`)
+  }
+}
+
+// The two streams read in this order: subscribe and buffer, then read the
+// stored state, then send it, then send the buffer and follow. What the read
+// missed is in the buffer, and what both have is sent one time.
+function streamRun(
+  deps: EventRouteDeps,
+  runId: string,
+  after: number,
+  stream: SseStream
+): Promise<void> {
+  const { db, executor, liveBuffer } = deps
+  const buffered: ExecutorNotice[] = []
+  let following = false
+  let lastSent = after
+  // The blocks that the client knows as ended. A delta of such a block is
+  // late, and its text is already in the step.end event.
+  const ended = new Set<number>()
+
+  function sendEvent(event: PlatformEvent): void {
+    if ("seq" in event) {
+      if (event.seq <= lastSent) return
+      lastSent = event.seq
+      if (event.type === "step.end") ended.add(event.step)
+      stream.send({ event: event.type, data: event, id: event.seq })
+    } else if (!ended.has(event.step)) {
+      const data: ApiRunDelta = {
+        type: event.type,
+        step: event.step,
+        text: event.text,
+      }
+      stream.send({ event: event.type, data })
+    }
+  }
+
+  function end(state: EndState): void {
+    const data: ApiRunEnd = { type: "end", state }
+    stream.send({ event: "end", data })
+    stream.close()
+  }
+
+  function handle(notice: ExecutorNotice): void {
+    if (notice.type === "event") {
+      if (notice.runId === runId) sendEvent(notice.event)
+    } else if (notice.run.id === runId) {
+      const state = endState(notice.run.state)
+      if (state !== null) end(state)
+    }
+  }
+
+  // All runs, filtered here: the listener also hears the state changes,
+  // which the per-run listener does not.
+  const stop = executor.subscribeAll((notice) => {
+    if (following) handle(notice)
+    else buffered.push(notice)
+  })
+  stream.onClose(stop)
+  // Read now, in the same turn as the subscribe: no notice can come between.
+  const open: OpenBlock | null = liveBuffer.block(runId)
+
+  return (async () => {
+    const run = await getRun(db, runId)
+    if (run === null) return stream.close()
+    // A final state here means the log is complete when it is read below.
+    const finalAtStart = endState(run.state)
+
+    for (;;) {
+      const page = await readEventsAfter(db, runId, lastSent, {
+        limit: replayPage,
+      })
+      for (const event of page) sendEvent(event)
+      if (page.length < replayPage) break
+    }
+
+    // The block of a client that connects in the middle of it. The replay
+    // may have ended the block, and then its text is in the step.end event.
+    if (open !== null && !ended.has(open.step)) {
+      const data: ApiRunDelta = {
+        type: open.kind === "text" ? "text.delta" : "thinking.delta",
+        step: open.step,
+        text: open.text,
+        snapshot: true,
+      }
+      stream.send({ event: data.type, data })
+    }
+
+    // No await between the drain and the switch, so nothing slips in.
+    following = true
+    for (const notice of buffered.splice(0)) handle(notice)
+    if (finalAtStart !== null) end(finalAtStart)
+  })()
+}
+
+function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
+  const { db, executor, liveBuffer } = deps
+  const buffered: ExecutorNotice[] = []
+  let following = false
+
+  function send(frame: ApiLiveFrame): void {
+    stream.send({ event: frame.type, data: frame })
+  }
+
+  // A buffered change can be older than the snapshot. The buffer holds the
+  // changes in order up to the newest, so the client ends on the newest.
+  function handle(notice: ExecutorNotice): void {
+    if (notice.type === "state") {
+      send({ type: "run", run: toApiLiveRun(notice.run, liveBuffer) })
+    } else if (notice.event.type === "step.start") {
+      send({ type: "step", runId: notice.runId, step: notice.event.step })
+    }
+  }
+
+  stream.onClose(
+    executor.subscribeAll((notice) => {
+      if (following) handle(notice)
+      else buffered.push(notice)
+    })
+  )
+
+  return (async () => {
+    const groups = await Promise.all(
+      (["queued", "running", "waiting"] as const).map((state) =>
+        listRunsInState(db, state)
+      )
+    )
+    const runs = groups
+      .flat()
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+    send({
+      type: "snapshot",
+      runs: runs.map((run) => toApiLiveRun(run, liveBuffer)),
+    })
+    following = true
+    for (const notice of buffered.splice(0)) handle(notice)
+  })()
+}
+
+export function eventRoutes(deps: EventRouteDeps): Route[] {
+  const options = (what: string) => ({
+    keepaliveMs: deps.keepaliveMs,
+    onError: logError(what),
+  })
+  return [
+    {
+      method: "GET",
+      path: "/api/runs/:id/events",
+      handler: async (context) => {
+        const id = context.params.id ?? ""
+        const found = uuidPattern.test(id) ? await getRun(deps.db, id) : null
+        // Before the stream starts, so the client gets a JSON error.
+        if (found === null) {
+          throw new HttpError(404, "not_found", `No run with id "${id}".`)
+        }
+        const after = lastEventId(context)
+        return sseResponse(context, options("run"), (stream) =>
+          streamRun(deps, id, after, stream)
+        )
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/events",
+      handler: (context) =>
+        sseResponse(context, options("live"), (stream) =>
+          streamLive(deps, stream)
+        ),
+    },
+  ]
+}

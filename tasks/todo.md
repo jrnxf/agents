@@ -163,7 +163,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - `GET /api/runs/:id` and `GET /api/agents/:id/runs` return the records, also after a restart.
   Verify: `bun test platform/runs`.
 
-- [ ] **T15: The two SSE streams**
+- [x] **T15: The two SSE streams**
   Spec: 5.4. Criteria: 14, 15, 16. Model: `claude-sonnet-5-5`. Depends: T14.
   Files: `platform/runs/live-buffer.ts`, `platform/http/sse.ts`, `platform/http/routes/events.ts`, `platform/http/sse.test.ts`.
   Acceptance:

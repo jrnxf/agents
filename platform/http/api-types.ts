@@ -135,3 +135,51 @@ export type RunResponse = { run: ApiRun }
 export type RunDetailResponse = { run: ApiRun; steps: ApiStep[] }
 // `nextCursor` is the `before` value of the next page, null on the last page.
 export type RunListResponse = { runs: ApiRun[]; nextCursor: number | null }
+
+// The two SSE streams (spec 5.4). Each frame has an `event:` name and a JSON
+// `data:` line. Only the stored events of a run have an `id:`, and it is
+// their seq, so a delta never moves Last-Event-ID.
+
+// GET /api/runs/:id/events. The frames are named by `type` and have these
+// data shapes:
+// - a stored event (`run.start`, `step.start`, `step.end`, `tool.input`, ...):
+//   the event with its `seq`, and `id:` is the seq.
+// - `text.delta` and `thinking.delta`: a delta, with no `id:`.
+// - `end`: the last frame. The run reached `succeeded`, `failed` or
+//   `cancelled`, and the server closes the stream after it. A client that
+//   sees `end` must not connect again.
+export type ApiRunDelta = {
+  type: "text.delta" | "thinking.delta"
+  step: number
+  text: string
+  // True on the one frame that follows the replay when the client connects
+  // in the middle of a block. Its text is the whole text of the block so far,
+  // so the client replaces what it has for this step and does not append.
+  snapshot?: true
+}
+
+export type ApiRunEnd = {
+  type: "end"
+  state: "succeeded" | "failed" | "cancelled"
+}
+
+// GET /api/events.
+// - `snapshot`: the first frame. All runs in `queued`, `running`, `waiting`.
+// - `run`: a run changed its state. A run that ended has the state of its
+//   end, and the client drops it from the live list.
+// - `step`: a running run started a step.
+export type ApiLiveRun = {
+  id: string
+  agentId: string
+  number: number
+  title: string
+  state: ApiRunState
+  // The step that runs now, when the service knows it.
+  step: number | null
+  startedAt: string | null
+}
+
+export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }
+export type ApiLiveRunChange = { type: "run"; run: ApiLiveRun }
+export type ApiLiveStep = { type: "step"; runId: string; step: number }
+export type ApiLiveFrame = ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep

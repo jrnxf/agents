@@ -6,9 +6,11 @@ import type { Registry } from "@/platform/registry"
 
 import type { Db } from "../db/pool"
 import type { Executor } from "../runs/executor"
+import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
 import { checkRequest, guardPolicy } from "./guards"
 import { agentRoutes } from "./routes/agents"
+import { eventRoutes } from "./routes/events"
 import { runRoutes } from "./routes/runs"
 import {
   errorResponse,
@@ -35,6 +37,10 @@ export type ServerOptions = {
   hostname?: string
   // Extra routes, added after the default ones. Tests use it for fakes.
   routes?: readonly Route[]
+  sse?: {
+    // Milliseconds between two keepalive comments. Default 15000.
+    keepaliveMs?: number
+  }
 }
 
 export type HttpServer = {
@@ -46,9 +52,20 @@ export type HttpServer = {
 
 // One line for each route module. A later task adds its factory here and
 // edits nothing else.
-export function defaultRoutes(deps: ServerDeps): Route[] {
-  return [...agentRoutes(deps), ...runRoutes(deps)]
+export function defaultRoutes(
+  deps: ServerDeps,
+  streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
+): Route[] {
+  return [
+    ...agentRoutes(deps),
+    ...runRoutes(deps),
+    ...eventRoutes({ ...deps, ...streams }),
+  ]
 }
+
+// A proxy or a client that waits for data drops a connection that is quiet
+// for a minute or more. 15 s is well under that.
+const defaultKeepaliveMs = 15_000
 
 // Fits a Vite build of a React app: its scripts and styles are files of this
 // origin. `style-src 'unsafe-inline'` is for the style attributes that Base
@@ -147,7 +164,14 @@ const notFound = () => new HttpError(404, "not_found", "Not found.")
 export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
   const staticRoot = resolve(options.staticDir ?? "web/dist")
-  const router = new Router([...defaultRoutes(deps), ...(options.routes ?? [])])
+  const liveBuffer = createLiveBuffer(deps.executor)
+  const router = new Router([
+    ...defaultRoutes(deps, {
+      liveBuffer,
+      keepaliveMs: options.sse?.keepaliveMs ?? defaultKeepaliveMs,
+    }),
+    ...(options.routes ?? []),
+  ])
   // The policy needs the bound port, which is known after `serve` returns.
   // `fetch` runs later, so it reads `policy` when a request arrives.
   let policy = guardPolicy(config, options.port ?? config.listenPort)
@@ -228,6 +252,9 @@ export function startServer(options: ServerOptions): HttpServer {
     port,
     url: `http://${options.hostname ?? config.listenHost}:${port}`,
     router,
-    stop: () => server.stop(true),
+    stop: async () => {
+      liveBuffer.close()
+      await server.stop(true)
+    },
   }
 }
