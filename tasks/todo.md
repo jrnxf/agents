@@ -30,7 +30,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 ## foundation
 
-- [ ] **T01: Repository scaffold and `bun run check`**
+- [x] **T01: Repository scaffold and `bun run check`**
   Spec: 9, 10, 12. Model: `claude-sonnet-5-5`. Depends: none.
   Files: `package.json`, `tsconfig.json`, `platform/tsconfig.json`, `eslint.config.js`, `.prettierrc`, `.gitignore`.
   Acceptance:

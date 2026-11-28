@@ -1,0 +1,9 @@
+node_modules
+dist
+build
+coverage
+playwright-report
+test-results
+bun.lock
+# Prose files keep their own line breaks.
+*.md

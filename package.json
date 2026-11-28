@@ -1,0 +1,32 @@
+{
+  "name": "agents",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.3",
+  "engines": {
+    "bun": ">=1.4.3"
+  },
+  "scripts": {
+    "dev": "echo 'not set up yet'",
+    "build": "echo 'not set up yet'",
+    "start": "echo 'not set up yet'",
+    "db:migrate": "echo 'not set up yet'",
+    "typecheck": "tsc --noEmit -p platform/tsconfig.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "bun test --pass-with-no-tests",
+    "test:e2e": "echo 'not set up yet'",
+    "test:live": "echo 'not set up yet'",
+    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/bun": "1.4.5",
+    "eslint": "10.16.0",
+    "prettier": "3.10.1",
+    "prettier-plugin-tailwindcss": "0.8.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

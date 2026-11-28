@@ -9,3 +9,4 @@ One line for each finished task (runbook section 7).
 | C1c | `claude-sonnet-5-5` | default | 4 | yes | none |
 | C2 | `claude-sonnet-5-5` | default | 6 | yes | none |
 | C4 page | `claude-sonnet-5-5` | default | 8 | yes | none |
+| T01 | `claude-sonnet-5-5` | default | 1 | yes | none |
