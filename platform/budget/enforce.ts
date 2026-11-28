@@ -474,8 +474,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
     const budget = budgetOf(agent, sevenDay?.resetsAt ?? null, at)
     const spent = await sumCostByAgent(db, {
       pool: budget.pool,
-      from: budget.period.start,
-      to: budget.period.end,
+      since: budget.period.start,
     })
     // The rolling 7 days end now: a run created at this moment counts too.
     let poolSpent = livePoolSpend(budget.pool)

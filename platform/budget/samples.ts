@@ -127,8 +127,8 @@ export async function readUsage(
   const week = planPeriod(sevenDay?.resetsAt ?? null, now)
   const month = monthPeriod(now)
   const [planCost, apiCost] = await Promise.all([
-    sumCostByAgent(db, { pool: "plan", from: week.start, to: week.end }),
-    sumCostByAgent(db, { pool: "api", from: month.start, to: month.end }),
+    sumCostByAgent(db, { pool: "plan", since: week.start }),
+    sumCostByAgent(db, { pool: "api", since: month.start }),
   ])
 
   const budgets = registry.agents().map((agent): ApiAgentBudget => {

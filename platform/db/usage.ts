@@ -76,23 +76,25 @@ export async function latestWindowSamples(
 }
 
 /**
- * The sum of the run cost of each agent in one pool, in [from, to). A run
- * counts in the period where it ended. A run that has not ended counts in
- * the current period, as its live stream does, so a run that crosses into a
- * new period counts there from its first moment to its end. The cost is an
- * estimate (risk R8). An agent with no run is not in the map.
+ * The sum of the run cost of each agent in one pool, in the current period,
+ * which starts at `since`. A run counts in the period where it ended. A run
+ * that has not ended counts in the current period, as its live stream does,
+ * so a run that crosses into a new period counts there from its first moment
+ * to its end. The period has no upper bound: a run can end in the same
+ * millisecond as the clock of the service, and Postgres keeps microseconds.
+ * The cost is an estimate (risk R8). An agent with no run is not in the map.
  */
 export async function sumCostByAgent(
   db: Db,
-  range: { pool: RunPool; from: Date; to: Date }
+  range: { pool: RunPool; since: Date }
 ): Promise<Map<string, number>> {
   const rows = await db.query<{ agent_id: string; cost_usd: string }>(
     `SELECT agent_id, sum(cost_usd) AS cost_usd
      FROM runs
      WHERE pool = $1
-       AND (ended_at IS NULL OR (ended_at >= $2 AND ended_at < $3))
+       AND (ended_at IS NULL OR ended_at >= $2)
      GROUP BY agent_id`,
-    [range.pool, range.from, range.to]
+    [range.pool, range.since]
   )
   return new Map(rows.map((row) => [row.agent_id, Number(row.cost_usd)]))
 }

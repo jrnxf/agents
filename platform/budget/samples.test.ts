@@ -561,7 +561,6 @@ describe("the period of the spend", () => {
 
   test("a run counts in the period where it ended, not where it began", async () => {
     const start = new Date("2026-11-27T00:00:00Z")
-    const end = new Date("2026-12-04T00:00:00Z")
     const before = new Date("2026-11-26T23:00:00Z")
     await seed("digest", "plan", 3, {
       createdAt: before,
@@ -571,12 +570,22 @@ describe("the period of the spend", () => {
       createdAt: new Date("2026-11-26T20:00:00Z"),
       endedAt: before,
     })
+    const spent = await sumCostByAgent(own, { pool: "plan", since: start })
+    expect(spent.get("digest")).toBeCloseTo(3, 6)
+  })
+
+  test("a run that ended after the clock of the service still counts", async () => {
+    // Postgres keeps microseconds and a JS date keeps milliseconds, so a run
+    // can end after the moment the service reads as now. The sum has no end.
+    await seed("late", "plan", 4, {
+      createdAt: new Date("2026-11-27T10:00:00Z"),
+      endedAt: new Date(Date.now() + 60_000),
+    })
     const spent = await sumCostByAgent(own, {
       pool: "plan",
-      from: start,
-      to: end,
+      since: new Date("2026-11-27T00:00:00Z"),
     })
-    expect(spent.get("digest")).toBeCloseTo(3, 6)
+    expect(spent.get("late")).toBeCloseTo(4, 6)
   })
 
   test("a run that has not ended counts in the current period", async () => {
@@ -586,8 +595,7 @@ describe("the period of the spend", () => {
     })
     const spent = await sumCostByAgent(own, {
       pool: "plan",
-      from: new Date("2026-11-27T00:00:00Z"),
-      to: new Date("2026-12-04T00:00:00Z"),
+      since: new Date("2026-11-27T00:00:00Z"),
     })
     expect(spent.get("live")).toBeCloseTo(2, 6)
   })
