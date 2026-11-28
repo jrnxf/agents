@@ -262,7 +262,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - A cancel of a `waiting` run needs no process.
   Verify: `bun test platform/controls/cancel.test.ts`.
 
-- [ ] **T25: Steer**
+- [x] **T25: Steer**
   Spec: 5.8. Criterion: 11. Risk: U3. Model: `claude-opus-5-5`, high (steer with priority `next` is not tested). Depends: T24.
   Files: `platform/controls/steer.ts`, `platform/controls/steer.test.ts`, `tests/live/steer.live.ts`.
   Acceptance:

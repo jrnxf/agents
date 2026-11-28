@@ -122,7 +122,7 @@ export async function readRawBody(request: Request): Promise<Uint8Array> {
   return Buffer.concat(chunks)
 }
 
-async function readBody(request: Request): Promise<unknown> {
+export async function readBody(request: Request): Promise<unknown> {
   const text = new TextDecoder().decode(await readRawBody(request))
   if (text.trim() === "") return {}
   try {
@@ -132,7 +132,7 @@ async function readBody(request: Request): Promise<unknown> {
   }
 }
 
-function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+export function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body)
   if (parsed.success) return parsed.data
   const issue = parsed.error.issues[0]

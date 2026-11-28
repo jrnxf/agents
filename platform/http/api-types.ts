@@ -135,6 +135,14 @@ export type StartRunRequest = { agentId: string; input?: string }
 export type RunResponse = { run: ApiRun }
 // POST /api/runs/:id/cancel. The run is `cancelled` in the answer.
 export type CancelRunResponse = { run: ApiRun }
+// POST /api/runs/:id/steer. A running run gets a steer for the running query.
+// A waiting run gets a note for the coming answer of the owner. `id` is the id
+// of the steer or note event in the event stream.
+export type SteerRunRequest = { text: string }
+export type SteerRunResponse = { id: string; kind: "steer" | "note" }
+// DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
+// reads it. A 409 after the read, or after the run gave its last answer.
+export type RemoveSteerResponse = { id: string; state: "removed" }
 export type RunDetailResponse = { run: ApiRun; steps: ApiStep[] }
 // Slots that the service did not run because it was down past the catch-up
 // window (spec 5.9). One entry for each stop that skipped slots of the agent.
@@ -172,9 +180,13 @@ export type RunListResponse = {
 export type {
   ApprovalRequestEvent,
   CostEvent,
+  NoteEvent,
   ResultEvent,
   RunStartEvent,
+  SteerDropEvent,
   SteerEvent,
+  SteerReadEvent,
+  SteerRemoveEvent,
   StepEndEvent,
   StepStartEvent,
   StepUsageEvent,

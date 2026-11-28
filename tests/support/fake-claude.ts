@@ -8,6 +8,12 @@
 // The SDK passes the CLI flags. The fake writes what it sees (its flags, the
 // input messages, the hook answers, the tool results, the end of its input)
 // as JSON lines to the log file of the script.
+//
+// A user message with a uuid gets the command_lifecycle frames of the CLI:
+// "queued" when it arrives, "started" when a wait_user step takes it, and
+// "cancelled" when a cancel_async_message request takes it back. Each model
+// call that a fixture plays after such a message carries its uuid in
+// user_message_uuids, as the CLI stamps the frames of a turn.
 
 import { appendFileSync, readFileSync, writeSync } from "node:fs"
 import { join } from "node:path"
@@ -49,7 +55,13 @@ export type FakeStep =
   /** Exit at once with a code, as the CLI does after an error result. */
   | { type: "exit"; code: number }
 
-export type FakeScript = { steps: FakeStep[]; log: string; fixtureDir: string }
+export type FakeScript = {
+  steps: FakeStep[]
+  log: string
+  fixtureDir: string
+  /** False leaves out the command_lifecycle frames, as an older CLI does. */
+  lifecycle?: boolean
+}
 
 type Json = Record<string, unknown>
 
@@ -84,8 +96,36 @@ let finished = false
 let hanging = false
 let answerInterrupts = true
 const pending = new Map<string, (response: Json) => void>()
+// The uuids of the user messages that the turns took, for the stamps.
+const taken: string[] = []
 let hookIds: string[] = []
 let nextRequest = 1
+
+function lifecycle(message: Json, state: string): void {
+  if (typeof message.uuid !== "string" || script.lifecycle === false) return
+  print({
+    type: "command_lifecycle",
+    command_uuid: message.uuid,
+    state,
+    uuid: `00000000-0000-4000-8000-${String(nextRequest++).padStart(12, "0")}`,
+    session_id: "00000000-0000-4000-8000-000000000001",
+  })
+}
+
+// Adds the uuids of the taken messages to a model call start.
+function stamped(line: string): string {
+  if (taken.length === 0) return line
+  const message = JSON.parse(line) as Json
+  const event = message.event as Json | undefined
+  if (message.type !== "stream_event" || event?.type !== "message_start") {
+    return line
+  }
+  return JSON.stringify({
+    ...message,
+    user_message_uuid: taken.at(-1),
+    user_message_uuids: [...taken],
+  })
+}
 
 function respond(requestId: string, response: Json): void {
   print({
@@ -100,6 +140,7 @@ function onLine(line: string): void {
   if (message.type === "user") {
     log({ kind: "user", message })
     users.push(message)
+    lifecycle(message, "queued")
     userWaiter?.()
     return
   }
@@ -129,6 +170,13 @@ function onLine(line: string): void {
       hooks_applied: true,
       hook_on_failure_supported: true,
     })
+    return
+  }
+  if (request.subtype === "cancel_async_message") {
+    const at = users.findIndex((user) => user.uuid === request.message_uuid)
+    const [withdrawn] = at === -1 ? [] : users.splice(at, 1)
+    respond(requestId, { cancelled: withdrawn !== undefined })
+    if (withdrawn !== undefined) lifecycle(withdrawn, "cancelled")
     return
   }
   if (request.subtype === "interrupt") {
@@ -176,7 +224,10 @@ async function waitUser(): Promise<void> {
   while (users.length === 0 && !ended) {
     await new Promise<void>((resolve) => (userWaiter = resolve))
   }
-  users.shift()
+  const message = users.shift()
+  if (message === undefined) return
+  if (typeof message.uuid === "string") taken.push(message.uuid)
+  lifecycle(message, "started")
 }
 
 async function callTool(
@@ -241,7 +292,7 @@ async function play(): Promise<void> {
         break
       case "fixture":
         for (const line of fixtureLines(step.file).slice(step.from, step.to)) {
-          writeLine(line)
+          writeLine(stamped(line))
         }
         break
       case "emit":

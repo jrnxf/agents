@@ -17,9 +17,11 @@ import {
 } from "../runs/lifecycle"
 import type {
   Json,
+  NoteEvent,
   RunCancelEvent,
   StepKind,
   StepStatus,
+  SteerDropEvent,
   StoredEvent,
   TokenCounts,
 } from "../runtime/events"
@@ -89,6 +91,16 @@ export class RunNotFoundError extends Error {
   constructor(runId: string) {
     super(`The run ${runId} does not exist.`)
     this.name = "RunNotFoundError"
+  }
+}
+
+export class RunNotInStateError extends Error {
+  readonly state: RunState
+
+  constructor(runId: string, state: RunState, wanted: RunState) {
+    super(`The run ${runId} is ${state}, not ${wanted}.`)
+    this.name = "RunNotInStateError"
+    this.state = state
   }
 }
 
@@ -560,6 +572,96 @@ export async function appendCancelMarker(
     )
     return event
   })
+}
+
+/** An event that the service writes into the log of a run, not the runner. */
+export type ServiceEventBody = NoteEvent | SteerDropEvent
+
+/**
+ * Appends events of the service after the last event of the run. The seq
+ * is also at or above the nextSeq of the saved mapper state, which then
+ * moves past them, so a resumed stream does not reuse a seq: appendEvents
+ * would skip that event. With `inState`, a run in another state gets
+ * nothing and the call throws RunNotInStateError.
+ */
+export async function appendServiceEvents(
+  db: Db,
+  runId: string,
+  bodies: readonly ServiceEventBody[],
+  options: { inState?: RunState } = {}
+): Promise<StoredEvent[]> {
+  return inTransaction(db, async (client) => {
+    // The row lock orders this write against a move of the run and against
+    // the other writers of the service.
+    const locked = await client.query<{
+      state: string
+      mapper_state: Json | null
+    }>("SELECT state, mapper_state FROM runs WHERE id = $1 FOR UPDATE", [runId])
+    const row = locked.rows[0]
+    if (row === undefined) throw new RunNotFoundError(runId)
+    if (!isRunState(row.state)) {
+      throw new Error(`The run ${runId} has an unknown state "${row.state}".`)
+    }
+    if (options.inState !== undefined && row.state !== options.inState) {
+      throw new RunNotInStateError(runId, row.state, options.inState)
+    }
+    const last = await client.query<{ seq: number }>(
+      "SELECT COALESCE(MAX(seq), 0) AS seq FROM run_events WHERE run_id = $1",
+      [runId]
+    )
+    const mapperState = row.mapper_state
+    const savedNext =
+      typeof mapperState === "object" &&
+      mapperState !== null &&
+      !Array.isArray(mapperState) &&
+      typeof mapperState.nextSeq === "number"
+        ? mapperState.nextSeq
+        : 1
+    const first = Math.max((last.rows[0]?.seq ?? 0) + 1, savedNext)
+    const events: StoredEvent[] = bodies.map((body, index) => ({
+      ...body,
+      seq: first + index,
+    }))
+    for (const event of events) {
+      await client.query(
+        "INSERT INTO run_events (run_id, seq, type, event) VALUES ($1, $2, $3, $4::json)",
+        [runId, event.seq, event.type, JSON.stringify(event)]
+      )
+    }
+    if (
+      typeof mapperState === "object" &&
+      mapperState !== null &&
+      !Array.isArray(mapperState)
+    ) {
+      await client.query(
+        "UPDATE runs SET mapper_state = $2::json WHERE id = $1",
+        [
+          runId,
+          JSON.stringify({ ...mapperState, nextSeq: first + events.length }),
+        ]
+      )
+    }
+    return events
+  })
+}
+
+/**
+ * The notes after the last result of the run, in order: what the owner sent
+ * for the coming answer (spec 5.8). The resume (T26) reads them.
+ */
+export async function readPendingNotes(
+  db: Db,
+  runId: string
+): Promise<(NoteEvent & { seq: number })[]> {
+  const rows = await db.query<{ event: NoteEvent & { seq: number } }>(
+    `SELECT event FROM run_events
+     WHERE run_id = $1 AND type = 'note'
+       AND seq > (SELECT COALESCE(MAX(seq), 0) FROM run_events
+                  WHERE run_id = $1 AND type = 'result')
+     ORDER BY seq`,
+    [runId]
+  )
+  return rows.map((row) => row.event)
 }
 
 /** The events with a seq above `afterSeq`, in order. The replay of SSE (T15). */

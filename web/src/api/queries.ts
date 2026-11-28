@@ -15,6 +15,8 @@ import type {
   RunListResponse,
   RunResponse,
   StartRunRequest,
+  SteerRunRequest,
+  SteerRunResponse,
 } from "@platform/http/api-types"
 
 import { ApiRequestError, api } from "./client"
@@ -137,5 +139,20 @@ export function useCancelRun(runId: string) {
         void client.invalidateQueries({ queryKey: keys.allAgentRuns })
       }
     },
+  })
+}
+
+/**
+ * Sends a message into a run: a steer for a running run, a note for a
+ * waiting run. The run stream brings the stored event, so no query loads
+ * again.
+ */
+export function useSteerRun(runId: string) {
+  return useMutation({
+    mutationFn: (request: SteerRunRequest) =>
+      api.post<SteerRunResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/steer`,
+        request
+      ),
   })
 }

@@ -309,8 +309,8 @@ describe("buildTranscript", () => {
       view({
         steps: steps(3),
         steers: [
-          { id: "a", text: "Before all.", afterStep: null },
-          { id: "b", text: "Skip the blogs.", afterStep: 2 },
+          { id: "a", text: "Before all.", afterStep: null, status: "read" },
+          { id: "b", text: "Skip the blogs.", afterStep: 2, status: "read" },
         ],
       })
     )
@@ -326,13 +326,47 @@ describe("buildTranscript", () => {
     expect(items[5]).toMatchObject({ text: "Skip the blogs." })
   })
 
+  test("only a message that the model read or never got is in the transcript", () => {
+    const items = build(
+      apiRun(),
+      view({
+        steps: steps(2),
+        steers: [
+          { id: "a", text: "Queued.", afterStep: 1, status: "queued" },
+          { id: "b", text: "Never mind.", afterStep: 1, status: "removed" },
+          { id: "c", text: "Read.", afterStep: 1, status: "read" },
+          { id: "d", text: "Too late.", afterStep: 2, status: "dropped" },
+        ],
+      })
+    )
+    expect(kinds(items)).toEqual([
+      "marker",
+      "user",
+      "step 1",
+      "user",
+      "step 2",
+      "user",
+    ])
+    expect(items[3]).toEqual({ type: "user", id: "steer-c", text: "Read." })
+    expect(items[5]).toEqual({
+      type: "user",
+      id: "steer-d",
+      text: "Too late.",
+      note: "Not delivered. The run ended first.",
+    })
+  })
+
   test("a steer message inside the fold is counted in the group", () => {
     const all = steps(FOLD_KEEP + FOLD_CHUNK)
     const items = build(
       apiRun(),
       view({
         steps: all,
-        steers: [{ id: "a", text: "Skip the blogs.", afterStep: 1 }],
+        steers: [
+          { id: "a", text: "Skip the blogs.", afterStep: 1, status: "read" },
+          // Not in the transcript, so not in the count.
+          { id: "b", text: "Never mind.", afterStep: 1, status: "removed" },
+        ],
       })
     )
     expect(kinds(items).filter((k) => k === "user")).toHaveLength(1)
@@ -454,7 +488,7 @@ describe("buildTranscript", () => {
       }),
       view({
         steps: steps(FOLD_KEEP + FOLD_CHUNK),
-        steers: [{ id: "a", text: "Go on.", afterStep: 6 }],
+        steers: [{ id: "a", text: "Go on.", afterStep: 6, status: "read" }],
         state: "succeeded",
         ended: true,
       })

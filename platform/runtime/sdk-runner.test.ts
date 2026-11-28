@@ -121,12 +121,17 @@ let fakes = 0
 
 // A fake claude that plays the steps. The SDK spawns it with an env that
 // holds only the allowlisted names, so the paths go into a wrapper script.
-function fake(steps: FakeStep[]) {
+function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
   const dir = join(root, `fake-${++fakes}`)
   const logPath = join(dir, "log.jsonl")
   const scriptPath = join(dir, "script.json")
   const executable = join(dir, "claude")
-  const script: FakeScript = { steps, log: logPath, fixtureDir }
+  const script: FakeScript = {
+    steps,
+    log: logPath,
+    fixtureDir,
+    ...(options.lifecycle === false ? { lifecycle: false } : {}),
+  }
   rmSync(dir, { recursive: true, force: true })
   Bun.spawnSync(["mkdir", "-p", dir])
   writeFileSync(scriptPath, JSON.stringify(script))
@@ -180,6 +185,8 @@ function mapped(name: string, state?: MapperState): PlatformEvent[] {
   const mapper = createEventMapper({ state, now })
   return load(name).flatMap((message) => mapper.map(message))
 }
+
+const steerTypes = new Set(["steer", "steer.read", "steer.remove"])
 
 function lastResult(events: PlatformEvent[]): ResultEvent & { seq: number } {
   const results = events.filter(
@@ -560,7 +567,7 @@ describe("SdkRunner", () => {
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
   })
 
-  test("a steer is in the events at the next model call, with the same seq rules as the fake runner", async () => {
+  test("a steer is queued at once and read when the CLI starts it, with the same seq rules as the fake runner", async () => {
     const claude = fake([
       { type: "wait_user" },
       { type: "fixture", file: "text.jsonl", to: 2 },
@@ -572,31 +579,118 @@ describe("SdkRunner", () => {
       run: { id: "run-0014" },
       context,
     })
-    let steered: { id: string } | null = null
+    let id = ""
     const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") steered = handle.steer("Also the sea.")
+      if (event.type === "run.start") id = handle.steer("Also the sea.").id
     })
-    expect(events.filter((event) => event.type === "steer")).toEqual([
-      {
-        type: "steer",
-        id: (steered as { id: string } | null)?.id ?? "",
-        text: "Also the sea.",
-        seq: expect.any(Number),
-      },
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
+      { type: "steer", id, text: "Also the sea.", seq: expect.any(Number) },
+      { type: "steer.read", id, seq: expect.any(Number) },
     ])
     const types = events.map((event) => event.type)
     expect(types.indexOf("steer")).toBeGreaterThan(types.indexOf("run.start"))
-    expect(types.indexOf("steer")).toBeLessThan(types.indexOf("step.start"))
+    expect(types.indexOf("steer.read")).toBeLessThan(
+      types.indexOf("step.start")
+    )
     const seqs = events.filter(isStored).map((event) => event.seq)
     expect(seqs).toEqual(seqs.map((_, i) => i + 1))
     expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
     expect(outcome.undeliveredSteers).toEqual([])
   })
 
-  test("a steer that no model call follows is reported as not delivered", async () => {
+  test("with no lifecycle frame, the stamp of the model call marks the steer read", async () => {
+    const claude = fake(
+      [
+        { type: "wait_user" },
+        { type: "fixture", file: "text.jsonl", to: 2 },
+        { type: "wait_user" },
+        { type: "fixture", file: "text.jsonl", from: 2 },
+      ],
+      { lifecycle: false }
+    )
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0019" },
+      context,
+    })
+    let id = ""
+    const { events } = await drain(handle, (event) => {
+      if (event.type === "run.start") id = handle.steer("Also the sea.").id
+    })
+    const types = events.map((event) => event.type)
+    expect(events.find((event) => event.type === "steer.read")).toEqual({
+      type: "steer.read",
+      id,
+      seq: expect.any(Number),
+    })
+    expect(types.indexOf("steer.read")).toBeLessThan(
+      types.indexOf("step.start")
+    )
+  })
+
+  test("a queued steer is taken back from the CLI, and the run goes on without it", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "sleep", ms: 300 },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0020" },
+      context,
+    })
+    let id = ""
+    const removal: { current: Promise<unknown> | null } = { current: null }
+    const { events, outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") {
+        id = handle.steer("Never mind.").id
+        removal.current = handle.removeSteer(id)
+      }
+    })
+    expect(await removal.current).toBe("removed")
+    expect(outcome.status).toBe("finished")
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
+      { type: "steer", id, text: "Never mind.", seq: expect.any(Number) },
+      { type: "steer.remove", id, seq: expect.any(Number) },
+    ])
+    expect(outcome.undeliveredSteers).toEqual([])
+    expect(
+      claude
+        .log()
+        .filter((entry) => entry.kind === "control")
+        .map((entry) => entry.subtype)
+    ).toContain("cancel_async_message")
+    expect(await handle.removeSteer(id)).toBe("removed")
+    expect(await handle.removeSteer("no-such-steer")).toBe("not_found")
+  })
+
+  test("a steer that the CLI started cannot be removed", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0021" },
+      context,
+    })
+    let id = ""
+    const removal: { current: Promise<unknown> | null } = { current: null }
+    const { events } = await drain(handle, (event) => {
+      if (event.type === "run.start") id = handle.steer("Also the sea.").id
+      if (event.type === "steer.read") removal.current = handle.removeSteer(id)
+    })
+    expect(await removal.current).toBe("read")
+    expect(events.some((event) => event.type === "steer.remove")).toBe(false)
+  })
+
+  test("a steer that no model call follows is taken back at the last result and reported as not delivered", async () => {
     // The CLI wrote its last result after the steer was accepted and before
-    // the pump read it. The message starts no model call, so it is not in
-    // the events, and the outcome names it.
+    // the pump read it. The runner takes the message back, so the CLI starts
+    // no extra turn, and the outcome names it.
     const claude = fake([
       { type: "wait_user" },
       { type: "fixture", file: "text.jsonl", to: 5 },
@@ -608,21 +702,24 @@ describe("SdkRunner", () => {
       run: { id: "run-0015" },
       context,
     })
-    let steered: { id: string } | null = null
+    let id = ""
     const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "text.delta" && steered === null) {
-        steered = handle.steer("Make it short.")
+      if (event.type === "text.delta" && id === "") {
+        id = handle.steer("Make it short.").id
       }
     })
     expect(outcome.status).toBe("finished")
-    expect(events.some((event) => event.type === "steer")).toBe(false)
-    expect(outcome.undeliveredSteers).toEqual([
-      {
-        id: (steered as { id: string } | null)?.id ?? "",
-        text: "Make it short.",
-      },
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
+      { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
     ])
+    expect(outcome.undeliveredSteers).toEqual([{ id, text: "Make it short." }])
+    const log = claude.log()
+    expect(
+      log.filter((entry) => entry.kind === "control").map((e) => e.subtype)
+    ).toContain("cancel_async_message")
+    expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
+    expect(await handle.removeSteer(id)).toBe("dropped")
   })
 
   test("an interrupt stops the live run through the SDK, with no abort", async () => {
@@ -651,6 +748,38 @@ describe("SdkRunner", () => {
     expect(log.at(-2)).toEqual({ kind: "eof" })
     expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
+  })
+
+  test("an interrupt takes a queued steer back, so the CLI starts no turn for it", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_interrupt", result: interruptResult() },
+    ])
+    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
+      agent: plainAgent,
+      run: { id: "run-0022" },
+      context,
+    })
+    let id = ""
+    let interrupting: Promise<void> | null = null
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") {
+        id = handle.steer("Stop and say hi.").id
+        interrupting = handle.interrupt()
+      }
+    })
+    await interrupting
+    expect(outcome.status).toBe("interrupted")
+    expect(outcome.undeliveredSteers).toEqual([
+      { id, text: "Stop and say hi." },
+    ])
+    const log = claude.log()
+    expect(
+      log.filter((entry) => entry.kind === "control").map((e) => e.subtype)
+    ).toContain("cancel_async_message")
+    expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
+    expect(await handle.removeSteer(id)).toBe("dropped")
   })
 
   test("a child that does not stop after the interrupt is killed after the grace time", async () => {

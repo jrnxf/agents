@@ -288,7 +288,7 @@ The first channel is Web Push, sent by the service itself:
 | `GET /api/runs/:id` | Run record and steps |
 | `GET /api/runs/:id/events` | SSE for one run |
 | `POST /api/runs/:id/cancel` | Cancel |
-| `POST /api/runs/:id/steer`, `DELETE /api/runs/:id/steer` | Queue a steer message, remove it |
+| `POST /api/runs/:id/steer`, `DELETE /api/runs/:id/steer/:steerId` | Queue a steer message, remove a queued one (a run can hold several) |
 | `POST /api/runs/:id/retry` | Retry from the failed step or from the start |
 | `POST /api/approvals/:id` | Approve or deny, with an optional note |
 | `GET /api/usage` | Plan window, API credits, budgets |

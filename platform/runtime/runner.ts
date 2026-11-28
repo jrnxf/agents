@@ -67,16 +67,24 @@ export type RunFailure =
 /** A steer that got an id and never entered the context of the model. */
 export type UndeliveredSteer = { id: string; text: string }
 
+/**
+ * The answer of removeSteer. "removed": the CLI dropped it from its queue,
+ * also for a second call. "read": the model has it. "dropped": the stream
+ * ended first, and the steer is in undeliveredSteers. "not_found": no steer
+ * of this stream has the id.
+ */
+export type SteerRemoval = "removed" | "read" | "dropped" | "not_found"
+
 type OutcomeBase = {
   /** The session of the stream, null when the child never reported one. */
   sessionId: string | null
   /** Saved with the run, for the resume after a defer. */
   mapperState: MapperState
   /**
-   * The steers that steer() accepted and that no model call followed, for
-   * example because the last result came first. They are in no steer event,
-   * so the caller must show or resend them. Empty for a run with no such
-   * steer.
+   * The steers that steer() accepted and that the model never read, for
+   * example because the last result came first. Each has a steer event and
+   * no steer.read, so the caller must end or resend them. Empty for a run
+   * with no such steer.
    */
   undeliveredSteers: UndeliveredSteer[]
 }
@@ -107,12 +115,18 @@ export type RunHandle = {
   /** Resolves when the child has ended. It never rejects. */
   outcome: Promise<RunOutcome>
   /**
-   * Gives the run a new user message for its next turn. Throws
+   * Gives the run a new user message for its next model call. Throws
    * RunNotLiveError when the run takes no more input. The steer event comes
-   * at the next model call. A steer that no model call follows is in the
-   * undeliveredSteers of the outcome.
+   * at once, and steer.read comes when the model gets the message, before
+   * the step.start of that call. A steer that the model never reads is in
+   * the undeliveredSteers of the outcome.
    */
   steer(text: string): { id: string }
+  /**
+   * Takes a steer back before the model reads it. A removed steer gets a
+   * steer.remove event.
+   */
+  removeSteer(id: string): Promise<SteerRemoval>
   /** Stops the run. The outcome is interrupted. */
   interrupt(): Promise<void>
 }

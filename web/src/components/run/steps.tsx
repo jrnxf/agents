@@ -781,7 +781,7 @@ export function MarkerRow({ text }: { text: string }) {
 }
 
 /** The task of the run, or a message that the owner steered in. */
-export function UserRow({ text }: { text: string }) {
+export function UserRow({ text, note }: { text: string; note?: string }) {
   return (
     <Message align="end">
       <MessageContent>
@@ -789,6 +789,9 @@ export function UserRow({ text }: { text: string }) {
           <BubbleContent>{text}</BubbleContent>
         </Bubble>
       </MessageContent>
+      {note !== undefined && (
+        <MessageFooter className="font-normal">{note}</MessageFooter>
+      )}
     </Message>
   )
 }

@@ -7,15 +7,25 @@
 // queued one out, and settleCancelled() writes the end. platform/controls/
 // cancel.ts decides which of them a cancel needs.
 //
-// What it leaves to later tasks: the resume of a `waiting` run (T26), steer
-// (T25), and the recovery of `running` runs after a crash
-// (T30). SSE (T15) builds on subscribe() and subscribeAll().
+// Steer (T25) is here too: steer() and removeSteer() reach the handle of a
+// live run, and addNote() writes a note for a waiting run. At the end of a
+// stream, the steers that the model never read become steer.drop events, or
+// notes for the answer of the owner after a defer. platform/controls/
+// steer.ts decides which of them a message needs.
+//
+// What it leaves to later tasks: the resume of a `waiting` run (T26) and the
+// recovery of `running` runs after a crash (T30). SSE (T15) builds on
+// subscribe() and subscribeAll().
+
+import { randomUUID } from "node:crypto"
 
 import { fromSdkName, type Agent } from "../define"
 import {
   addStepMetrics,
   appendCancelMarker,
+  appendServiceEvents,
   createRun,
+  getRun,
   listRunsInState,
   moveRun,
   setRunSession,
@@ -31,6 +41,7 @@ import type { Registry } from "../registry"
 import {
   isStored,
   type Json,
+  type NoteEvent,
   type PlatformEvent,
   type StoredEvent,
 } from "../runtime/events"
@@ -39,6 +50,7 @@ import type {
   RunHandle,
   RunOutcome,
   Runner,
+  SteerRemoval,
 } from "../runtime/runner"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
@@ -110,6 +122,18 @@ export type Executor = {
     runId: string,
     from: "queued" | "running" | "waiting"
   ): Promise<RunRecord>
+  /**
+   * Gives a live run of this executor a steer. Null when it has no such run.
+   * Throws RunNotLiveError when the stream takes no more input.
+   */
+  steer(runId: string, text: string): { id: string } | null
+  /** Takes a steer back. Null when this executor has no such live run. */
+  removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
+  /**
+   * Writes a note for the coming answer of a waiting run, and tells the
+   * listeners. Throws RunNotInStateError when the run is not waiting.
+   */
+  addNote(runId: string, text: string): Promise<NoteEvent & { seq: number }>
   /** The runs that hold a slot and the runs that wait for one. */
   slots(): { live: number; queued: number }
   /** Resolves when no run holds a slot and no run waits. */
@@ -191,7 +215,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  function notifyEvent(run: RunRecord, event: PlatformEvent): void {
+  function notifyEvent(
+    run: { id: string; agentId: string },
+    event: PlatformEvent
+  ): void {
     for (const listener of runListeners.get(run.id) ?? []) {
       guarded(() => listener(event))
     }
@@ -355,6 +382,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         tokens: outcome.result.usage,
       })
     }
+    // A steer that the model never read has an open steer event. After a
+    // defer it becomes a note for the answer of the owner, with the same
+    // id. Else the run ended first, and the steer is dropped. Both come
+    // before the end marker of a cancel.
+    if (outcome.undeliveredSteers.length > 0) {
+      const ended = await appendServiceEvents(
+        db,
+        run.id,
+        outcome.undeliveredSteers.map((steer) =>
+          outcome.status === "deferred"
+            ? { type: "note" as const, id: steer.id, text: steer.text }
+            : { type: "steer.drop" as const, id: steer.id }
+        )
+      )
+      for (const event of ended) notifyEvent(run, event)
+    }
     // A stream that threw is a failure, also when the runner saw a result.
     if (streamError !== null && outcome.status !== "failed") {
       await fail(
@@ -499,6 +542,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   return {
+    steer(runId, text) {
+      const handle = handles.get(runId)
+      return handle === undefined ? null : handle.steer(text)
+    },
+    async removeSteer(runId, steerId) {
+      const handle = handles.get(runId)
+      return handle === undefined ? null : handle.removeSteer(steerId)
+    },
+    async addNote(runId, text) {
+      const [note] = await appendServiceEvents(
+        db,
+        runId,
+        [{ type: "note", id: randomUUID(), text }],
+        { inState: "waiting" }
+      )
+      if (note?.type !== "note") throw new Error("The note was not written.")
+      const run = await getRun(db, runId)
+      if (run !== null) notifyEvent(run, note)
+      return note
+    },
     async submit(input) {
       if (closed) throw new RunRejectedError("closed", input.agentId)
       const entry = registry.get(input.agentId)

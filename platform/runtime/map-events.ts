@@ -19,6 +19,9 @@ import type {
   Json,
   PlatformEvent,
   RateLimitSampleEvent,
+  SteerEvent,
+  SteerReadEvent,
+  SteerRemoveEvent,
   StepKind,
   StepStatus,
   StoredEvent,
@@ -39,10 +42,11 @@ export type MapperState = {
 export type EventMapper = {
   map(message: SDKMessage): PlatformEvent[]
   /**
-   * Records a steer message at the point where it enters the context. The
-   * SDK stream does not echo it, so the runner tells the mapper.
+   * Gives a steer event of the runner its seq number. The SDK stream does
+   * not echo a steer, so the runner tells the mapper. JS runs one callback
+   * at a time, so a call from steer() outside the pump cannot split a map.
    */
-  steer(message: { id: string; text: string }): StoredEvent
+  record(body: SteerEvent | SteerReadEvent | SteerRemoveEvent): StoredEvent
   state(): MapperState
 }
 
@@ -491,8 +495,10 @@ export function createEventMapper(options: {
     return out
   }
 
-  function steer(message: { id: string; text: string }): StoredEvent {
-    return { type: "steer", id: message.id, text: message.text, seq: nextSeq++ }
+  function record(
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent
+  ): StoredEvent {
+    return { ...body, seq: nextSeq++ }
   }
 
   function state(): MapperState {
@@ -508,7 +514,7 @@ export function createEventMapper(options: {
     }
   }
 
-  return { map, steer, state }
+  return { map, record, state }
 }
 
 function runUsage(result: SDKResultMessage): TokenCounts {

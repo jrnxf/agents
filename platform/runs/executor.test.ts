@@ -393,6 +393,7 @@ describe("a run that does not succeed", () => {
       })(),
       outcome: Promise.resolve(emptyOutcome()),
       steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
       interrupt: async () => undefined,
     }))
     const { run } = await finished(makeExecutor(runner), "plain")
@@ -452,6 +453,77 @@ describe("a run that does not succeed", () => {
     // The second run ran to its end while the first one waited.
     expect((await getRun(db, next.id))?.state).toBe("succeeded")
     expect(watch.starts).toEqual([asking.id, next.id])
+  })
+})
+
+describe("steers that the model never read", () => {
+  test("a defer turns them into notes with their ids, for the answer", async () => {
+    const executor = makeExecutor(fakeRunner(5))
+    const seen: PlatformEvent[] = []
+    let steered: { id: string } | null = null
+    const run = await executor.submit({
+      agentId: "demo",
+      trigger: manualTrigger,
+    })
+    executor.subscribe(run.id, (event) => {
+      seen.push(event)
+      if (event.type === "tool.input" && steered === null) {
+        steered = executor.steer(run.id, "Use the short form.")
+      }
+    })
+    await executor.idle()
+    const id = (steered as { id: string } | null)?.id ?? ""
+    expect(id).not.toBe("")
+    expect((await getRun(db, run.id))?.state).toBe("waiting")
+    const stored = await readEventsAfter(db, run.id, 0)
+    const note = stored.find((event) => event.type === "note")
+    expect(note).toEqual({
+      type: "note",
+      id,
+      text: "Use the short form.",
+      seq: (stored.at(-2)?.seq ?? 0) + 1,
+    })
+    expect(stored.at(-1)).toEqual(note)
+    expect(seen.at(-1)).toEqual(note)
+    // The resume starts after the note.
+    expect((await getRun(db, run.id))?.mapperState).toMatchObject({
+      nextSeq: (note?.seq ?? 0) + 1,
+    })
+  })
+
+  test("a run that ends drops them, and a listener hears the drop", async () => {
+    const executor = makeExecutor(fakeRunner(5))
+    const seen: PlatformEvent[] = []
+    let steered: { id: string } | null = null
+    const run = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    executor.subscribe(run.id, (event) => {
+      seen.push(event)
+      if (event.type === "text.delta" && steered === null) {
+        steered = executor.steer(run.id, "Make it short.")
+      }
+    })
+    await executor.idle()
+    const id = (steered as { id: string } | null)?.id ?? ""
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
+    const stored = await readEventsAfter(db, run.id, 0)
+    expect(stored.filter((event) => event.type.startsWith("steer"))).toEqual([
+      { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
+      { type: "steer.drop", id, seq: (stored.at(-2)?.seq ?? 0) + 1 },
+    ])
+    expect(seen.at(-1)).toMatchObject({ type: "steer.drop", id })
+  })
+
+  test("a run that this executor does not run takes no steer", async () => {
+    const executor = makeExecutor(fakeRunner())
+    expect(
+      executor.steer("00000000-0000-4000-8000-000000000000", "Hi.")
+    ).toBeNull()
+    expect(
+      await executor.removeSteer("00000000-0000-4000-8000-000000000000", "x")
+    ).toBeNull()
   })
 })
 

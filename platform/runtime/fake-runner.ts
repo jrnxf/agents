@@ -157,9 +157,11 @@ function play(
   let failure: RunFailure | null = null
   let lastResult: ResultEvent | null = null
   const deferred: ToolCall[] = []
-  // The steers that wait for a model call. Those left at the end of the
-  // stream are in the outcome, as in the SDK runner.
+  // The steers that wait for a model call, and the end state of the rest.
+  // Those left at the end of the stream are in the outcome, as in the SDK
+  // runner.
   const steers: { id: string; text: string }[] = []
+  const settled = new Map<string, "read" | "removed">()
   let wake: () => void = () => {}
   let interrupting: Promise<void> | null = null
 
@@ -171,7 +173,10 @@ function play(
   }
 
   const flushSteers = () => {
-    for (const steer of steers.splice(0)) push([mapper.steer(steer)])
+    for (const steer of steers.splice(0)) {
+      settled.set(steer.id, "read")
+      push([mapper.record({ type: "steer.read", id: steer.id })])
+    }
   }
 
   // A wait yields to the timers even at 0 ms, so a reader that acts on an
@@ -232,8 +237,8 @@ function play(
           : (deps.delayMs ?? 0)
         await pause(index === 0 ? 0 : delay)
         if (interrupted) break
-        // A steer enters the context at the next model call, as priority
-        // "next" does in the SDK runner.
+        // The model reads a steer at the next model call, as the CLI does
+        // with priority "next" in the SDK runner.
         if (isModelCallStart(message)) flushSteers()
         // The input of the SDK runner closes at the last result.
         if (index === lastResultAt) live = false
@@ -289,7 +294,19 @@ function play(
       if (!live) throw new RunNotLiveError(input.run.id)
       const id = randomUUID()
       steers.push({ id, text })
+      push([mapper.record({ type: "steer", id, text })])
       return { id }
+    },
+    async removeSteer(id) {
+      const state = settled.get(id)
+      if (state !== undefined) return state
+      const index = steers.findIndex((steer) => steer.id === id)
+      if (index === -1) return "not_found"
+      if (!live) return "dropped"
+      steers.splice(index, 1)
+      settled.set(id, "removed")
+      push([mapper.record({ type: "steer.remove", id })])
+      return "removed"
     },
     interrupt() {
       if (interrupting) return interrupting

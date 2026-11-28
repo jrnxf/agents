@@ -55,6 +55,9 @@ function createHub() {
     interrupt: unused,
     dequeue: unused,
     settleCancelled: unused,
+    steer: unused,
+    removeSteer: unused,
+    addNote: unused,
     subscribeAll(listener) {
       listeners.add(listener)
       return () => {

@@ -17,7 +17,7 @@
     "format:check": "prettier --check .",
     "test": "bun test --pass-with-no-tests",
     "test:e2e": "bunx --bun playwright test",
-    "test:live": "bun test ./tests/live/smoke.live.ts",
+    "test:live": "sh -c 'bun test ./tests/live/*\"$1\"*.live.ts' live",
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e"
   },
   "devDependencies": {

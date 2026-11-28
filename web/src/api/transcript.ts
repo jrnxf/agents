@@ -126,8 +126,11 @@ export function summarizeGroup(
 
 export type TranscriptItem =
   | { type: "marker"; id: string; text: string }
-  /** The task of the run, or a message that the owner steered in. */
-  | { type: "user"; id: string; text: string }
+  /**
+   * The task of the run, or a message that the owner steered in. `note`
+   * says why the model did not get the message.
+   */
+  | { type: "user"; id: string; text: string; note?: string }
   | { type: "group"; id: string; group: StepGroup }
   | { type: "step"; id: string; step: StreamStep; failed: boolean }
   /** The run failed and no step holds the failure. */
@@ -280,18 +283,27 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   const lastFolded = folded > 0 ? (view.steps[folded - 1]?.step ?? null) : null
   const inFold = (afterStep: number | null) =>
     lastFolded !== null && afterStep !== null && afterStep <= lastFolded
+  // A queued steer shows in the composer until the model reads it, and a
+  // removed steer is gone. A dropped steer stays, so the owner sees that
+  // the model never got it.
+  const shown = view.steers.filter(
+    (s) => s.status === "read" || s.status === "dropped"
+  )
   const steersAfter = (stepNumber: number | null) =>
-    view.steers
+    shown
       .filter((s) => s.afterStep === stepNumber)
       .map((s): TranscriptItem => ({
         type: "user",
         id: `steer-${s.id}`,
         text: s.text,
+        ...(s.status === "dropped"
+          ? { note: "Not delivered. The run ended first." }
+          : {}),
       }))
 
   items.push(...steersAfter(null))
   if (folded > 0) {
-    const steerCount = view.steers.filter((s) => inFold(s.afterStep)).length
+    const steerCount = shown.filter((s) => inFold(s.afterStep)).length
     const group = summarizeGroup(view.steps.slice(0, folded), steerCount)
     items.push({ type: "group", id: "group", group })
   }

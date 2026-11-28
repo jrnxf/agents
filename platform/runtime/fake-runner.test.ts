@@ -97,10 +97,12 @@ function lastResult(events: PlatformEvent[]): ResultEvent {
 
 // The events without the steer events, with the seq numbers that they have
 // when no steer is in the stream.
+const steerTypes = new Set(["steer", "steer.read", "steer.remove"])
+
 function withoutSteers(events: PlatformEvent[]): PlatformEvent[] {
   let removed = 0
   return events.flatMap((event): PlatformEvent[] => {
-    if (event.type === "steer") {
+    if (steerTypes.has(event.type)) {
       removed++
       return []
     }
@@ -278,7 +280,7 @@ describe("FakeRunner", () => {
     expect(events.map((event) => event.type)).toEqual(["run.start"])
   })
 
-  test("a steer during a tool call is in the events before the next model call, and the run goes on", async () => {
+  test("a steer during a tool call is queued at once, read before the next model call, and the run goes on", async () => {
     const handle = runner({ recordings: "tool-call" }).start({
       agent: demoAgent,
       run: { id: "run-0009" },
@@ -291,29 +293,32 @@ describe("FakeRunner", () => {
       }
     })
     expect(outcome.status).toBe("finished")
-    const steers = events.filter((event) => event.type === "steer")
-    expect(steers).toEqual([
+    const id = (steered as { id: string } | null)?.id ?? ""
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
       {
         type: "steer",
-        id: (steered as { id: string } | null)?.id ?? "",
+        id,
         text: "Also add the weather.",
         seq: expect.any(Number),
       },
+      { type: "steer.read", id, seq: expect.any(Number) },
     ])
     const types = events.map((event) => event.type)
-    const at = types.indexOf("steer")
-    expect(types.indexOf("tool.result")).toBeLessThan(at)
-    expect(types.lastIndexOf("step.start")).toBeGreaterThan(at)
-    // The steer takes one seq number, and the rest of the stream is the
-    // recording as it was.
+    expect(types.indexOf("steer")).toBeGreaterThan(types.indexOf("tool.input"))
+    const read = types.indexOf("steer.read")
+    expect(types.indexOf("tool.result")).toBeLessThan(read)
+    expect(types.lastIndexOf("step.start")).toBeGreaterThan(read)
+    // The steer events take two seq numbers, and the rest of the stream is
+    // the recording as it was.
     expect(withoutSteers(events)).toEqual(mapped("tool-call"))
     const seqs = events.filter(isStored).map((event) => event.seq)
     expect(seqs).toEqual(seqs.map((_, i) => i + 1))
     expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
+    expect(outcome.undeliveredSteers).toEqual([])
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
   })
 
-  test("a steer with no model call after it is reported as not delivered, as in the SDK runner", async () => {
+  test("a steer with no model call after it is queued and reported as not delivered, as in the SDK runner", async () => {
     const handle = runner({ recordings: "text" }).start({
       agent: plainAgent,
       run: { id: "run-0010" },
@@ -325,15 +330,59 @@ describe("FakeRunner", () => {
         steered = handle.steer("Make it short.")
       }
     })
+    const id = (steered as { id: string } | null)?.id ?? ""
     expect(outcome.status).toBe("finished")
-    expect(events.some((event) => event.type === "steer")).toBe(false)
-    expect(outcome.undeliveredSteers).toEqual([
-      {
-        id: (steered as { id: string } | null)?.id ?? "",
-        text: "Make it short.",
-      },
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
+      { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
     ])
-    expect(events).toEqual(mapped("text"))
+    expect(outcome.undeliveredSteers).toEqual([{ id, text: "Make it short." }])
+    expect(withoutSteers(events)).toEqual(mapped("text"))
+    expect(await handle.removeSteer(id)).toBe("dropped")
+  })
+
+  test("a queued steer can be removed before the read, and the model never gets it", async () => {
+    const handle = runner({ recordings: "tool-call" }).start({
+      agent: demoAgent,
+      run: { id: "run-0017" },
+      context,
+    })
+    let id = ""
+    const removal: { current: Promise<unknown> | null } = { current: null }
+    const again: { current: Promise<unknown> | null } = { current: null }
+    const { events, outcome } = await drain(handle, (event) => {
+      if (event.type === "tool.input" && id === "") {
+        id = handle.steer("Never mind.").id
+        removal.current = handle.removeSteer(id)
+        again.current = removal.current.then(() => handle.removeSteer(id))
+      }
+    })
+    expect(await removal.current).toBe("removed")
+    expect(await again.current).toBe("removed")
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
+      { type: "steer", id, text: "Never mind.", seq: expect.any(Number) },
+      { type: "steer.remove", id, seq: expect.any(Number) },
+    ])
+    expect(withoutSteers(events)).toEqual(mapped("tool-call"))
+    expect(outcome.undeliveredSteers).toEqual([])
+    expect(await handle.removeSteer("no-such-steer")).toBe("not_found")
+  })
+
+  test("a steer that the model read cannot be removed", async () => {
+    const handle = runner({ recordings: "tool-call" }).start({
+      agent: demoAgent,
+      run: { id: "run-0018" },
+      context,
+    })
+    let id = ""
+    const removal: { current: Promise<unknown> | null } = { current: null }
+    const { events } = await drain(handle, (event) => {
+      if (event.type === "tool.input" && id === "") {
+        id = handle.steer("Also the sea.").id
+      }
+      if (event.type === "steer.read") removal.current = handle.removeSteer(id)
+    })
+    expect(await removal.current).toBe("read")
+    expect(events.some((event) => event.type === "steer.remove")).toBe(false)
   })
 
   test("an interrupt does not drop a queued steer: the outcome names it", async () => {

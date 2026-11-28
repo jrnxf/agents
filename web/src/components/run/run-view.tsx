@@ -22,7 +22,7 @@ import {
   runStateOf,
   toolArgument,
 } from "@/api/transcript"
-import { useCancelRun } from "@/api/queries"
+import { useCancelRun, useSteerRun } from "@/api/queries"
 import { runStatusOf } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import {
@@ -223,21 +223,71 @@ function RunHeader({
 function Composer({
   runId,
   state,
+  view,
 }: {
   runId: string
   state: "running" | "waiting"
+  view: RunStream
 }) {
   const waiting = state === "waiting"
   const cancel = useCancelRun(runId)
+  const steer = useSteerRun(runId)
+  const [text, setText] = React.useState("")
+  const stop = !waiting && text.trim() === ""
+  // A steer shows here until the model reads it. A note shows until the
+  // answer takes it.
+  const queued = [
+    ...view.steers.filter((s) => s.status === "queued"),
+    ...view.notes,
+  ]
+
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const message = text.trim()
+    if (message === "" || steer.isPending) return
+    steer.mutate({ text: message }, { onSuccess: () => setText("") })
+  }
+
   return (
-    <form onSubmit={(event) => event.preventDefault()}>
+    <form onSubmit={submit}>
       <InputGroup className="rounded-xl bg-card shadow-xs">
-        {/* T28: the queued steer line goes here, above the field */}
-        {/* T25: wire */}
+        {/* T28: the queued steer line with remove replaces this plain list */}
+        {queued.length > 0 && (
+          <InputGroupAddon
+            align="block-start"
+            className="items-stretch gap-0.5 px-3 pt-2 pb-0 text-xs font-normal"
+          >
+            {queued.map((item) => (
+              <span
+                key={item.id}
+                data-slot="queued-steer"
+                className="truncate text-left"
+              >
+                {waiting ? "With your answer" : "Queued"}
+                <span className="text-muted-foreground/40"> · </span>
+                <span className="text-foreground">{item.text}</span>
+              </span>
+            ))}
+          </InputGroupAddon>
+        )}
         <InputGroupTextarea
           rows={1}
           name="steer"
-          disabled
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter sends. Shift+Enter makes a new line, and an IME keeps
+            // its Enter to finish a word.
+            if (
+              event.key !== "Enter" ||
+              event.shiftKey ||
+              event.nativeEvent.isComposing
+            ) {
+              return
+            }
+            event.preventDefault()
+            event.currentTarget.form?.requestSubmit()
+          }}
           aria-label={waiting ? "Note for your answer" : "Steer the run"}
           placeholder={
             waiting
@@ -253,25 +303,31 @@ function Composer({
             <Kbd>Shift</Kbd>
             <Kbd>Enter</Kbd> new line
           </span>
-          {/* T25: wire (send) */}
           <InputGroupButton
-            type={waiting ? "submit" : "button"}
+            type={stop ? "button" : "submit"}
             size="icon-sm"
-            variant={waiting ? "default" : "outline"}
+            variant={stop ? "outline" : "default"}
             className="ml-auto size-7 rounded-full"
-            disabled={waiting || cancel.isPending}
-            onClick={waiting ? undefined : () => cancel.mutate()}
-            aria-label={waiting ? "Send" : "Cancel the run"}
-            title={waiting ? "Send" : "Cancel the run"}
+            disabled={
+              stop ? cancel.isPending : steer.isPending || text.trim() === ""
+            }
+            onClick={stop ? () => cancel.mutate() : undefined}
+            aria-label={stop ? "Cancel the run" : "Send"}
+            title={stop ? "Cancel the run" : "Send"}
           >
-            {waiting ? (
-              <ArrowUpIcon />
-            ) : (
+            {stop ? (
               <SquareIcon className="size-3 fill-current" />
+            ) : (
+              <ArrowUpIcon />
             )}
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
+      {steer.error !== null && (
+        <p role="alert" className="mt-1.5 px-1 text-xs text-destructive">
+          {steer.error.message}
+        </p>
+      )}
     </form>
   )
 }
@@ -493,7 +549,7 @@ function RunViewInner({
                 }
               />
             )}
-            {live && <Composer runId={run.id} state={state} />}
+            {live && <Composer runId={run.id} state={state} view={view} />}
           </div>
         </div>
       )}

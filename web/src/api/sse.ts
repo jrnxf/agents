@@ -74,9 +74,20 @@ export type RunResult = {
 export type RunSteer = {
   id: string
   text: string
-  /** The newest step when the message came. Null before the first step. */
+  /**
+   * The newest step when the message came, and then the newest step when
+   * the model read it. Null before the first step.
+   */
   afterStep: number | null
+  /**
+   * `queued` until the model reads it (`read`). The owner can take back a
+   * queued steer (`removed`). `dropped`: the run gave its last answer first.
+   */
+  status: "queued" | "read" | "removed" | "dropped"
 }
+
+/** A message for a waiting run. It goes with the coming answer of the owner. */
+export type RunNote = { id: string; text: string }
 
 /** Everything the run view needs, built from the frames of one stream. */
 export type RunView = {
@@ -94,6 +105,8 @@ export type RunView = {
   totalCostUsd: number
   /** The messages that the owner steered in, in order. */
   steers: RunSteer[]
+  /** The notes for the coming answer, in order. A result takes them. */
+  notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
   cancelledAtStep: number | null
   /** True after the `end` frame. The stream is closed and stays closed. */
@@ -110,6 +123,7 @@ export function initialRunView(): RunView {
     result: null,
     totalCostUsd: 0,
     steers: [],
+    notes: [],
     cancelledAtStep: null,
     ended: false,
   }
@@ -239,6 +253,17 @@ function patchStep(
   return { ...view, steps }
 }
 
+function patchSteer(
+  view: RunView,
+  id: string,
+  patch: Partial<RunSteer>
+): RunView {
+  return {
+    ...view,
+    steers: view.steers.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+  }
+}
+
 function applyStored(
   view: RunView,
   event: StoredEvent,
@@ -350,14 +375,38 @@ function applyStored(
         },
         totalCostUsd: event.totalCostUsd,
         state: event.status === "deferred" ? "waiting" : view.state,
+        // The notes before a result went with an earlier answer. The server
+        // reads the pending notes in the same way.
+        notes: [],
       }
     case "steer": {
-      const afterStep = view.steps.at(-1)?.step ?? null
+      const steer: RunSteer = {
+        id: event.id,
+        text: event.text,
+        afterStep: view.steps.at(-1)?.step ?? null,
+        status: "queued",
+      }
+      return { ...view, steers: [...view.steers, steer] }
+    }
+    case "steer.read":
+      // The model reads the message at its next call, so the message sits
+      // after the steps that came before that call.
+      return patchSteer(view, event.id, {
+        status: "read",
+        afterStep: view.steps.at(-1)?.step ?? null,
+      })
+    case "steer.remove":
+      return patchSteer(view, event.id, { status: "removed" })
+    case "steer.drop":
+      return patchSteer(view, event.id, { status: "dropped" })
+    case "note":
+      // After a defer, a steer that the model never read becomes a note
+      // with the same id.
       return {
         ...view,
-        steers: [...view.steers, { id: event.id, text: event.text, afterStep }],
+        steers: view.steers.filter((s) => s.id !== event.id),
+        notes: [...view.notes, { id: event.id, text: event.text }],
       }
-    }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "rate_limit.sample":
@@ -464,6 +513,10 @@ const runEventNames = [
   "result",
   "mirror_error",
   "steer",
+  "steer.read",
+  "steer.remove",
+  "steer.drop",
+  "note",
   "run.cancel",
   "text.delta",
   "thinking.delta",

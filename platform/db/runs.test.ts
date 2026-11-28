@@ -1,14 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import { InvalidRunMoveError } from "../runs/lifecycle"
-import type { StoredEvent } from "../runtime/events"
+import type { ResultEvent, StoredEvent } from "../runtime/events"
 import { startPostgres, type TestPostgres } from "../../tests/support/postgres"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import {
   RunNotFoundError,
+  RunNotInStateError,
   addStepMetrics,
   appendEvents,
+  appendServiceEvents,
   createRun,
   getRun,
   getRunWithSteps,
@@ -17,6 +19,7 @@ import {
   listRunsInState,
   moveRun,
   readEventsAfter,
+  readPendingNotes,
   setRunSession,
   setRunUsage,
   storeRunResult,
@@ -423,6 +426,112 @@ describe("events", () => {
     await expect(
       appendEvents(db, "00000000-0000-4000-8000-000000000000", [event(1)])
     ).rejects.toThrow()
+  })
+})
+
+describe("appendServiceEvents", () => {
+  test("appends after the last event of the log", async () => {
+    const run = await createRun(db, newRun(freshAgent()))
+    await appendEvents(db, run.id, [event(1), event(2)])
+    const written = await appendServiceEvents(db, run.id, [
+      { type: "steer.drop", id: "steer-01" },
+      { type: "steer.drop", id: "steer-02" },
+    ])
+    expect(written).toEqual([
+      { type: "steer.drop", id: "steer-01", seq: 3 },
+      { type: "steer.drop", id: "steer-02", seq: 4 },
+    ])
+    expect((await readEventsAfter(db, run.id, 2)).map((e) => e.seq)).toEqual([
+      3, 4,
+    ])
+  })
+
+  test("follows the saved mapper state, and moves it on for the resume", async () => {
+    const run = await createRun(db, newRun(freshAgent()))
+    await appendEvents(db, run.id, [event(1)])
+    // The mapper gave seq numbers that the log does not hold, as a deltas
+    // only tail. The next stream starts at nextSeq, so the service must too.
+    await setRunSession(db, run.id, {
+      sessionId: "00000000-0000-4000-8000-000000000001",
+      mapperState: {
+        nextSeq: 5,
+        nextStep: 2,
+        costBaselineUsd: 0,
+        waitingTools: [],
+      },
+    })
+    const [note] = await appendServiceEvents(db, run.id, [
+      { type: "note", id: "note-01", text: "Use the short form." },
+    ])
+    expect(note?.seq).toBe(5)
+    expect((await getRun(db, run.id))?.mapperState).toEqual({
+      nextSeq: 6,
+      nextStep: 2,
+      costBaselineUsd: 0,
+      waitingTools: [],
+    })
+  })
+
+  test("with a state to check, a run in another state gets nothing", async () => {
+    const run = await createRun(db, newRun(freshAgent()))
+    const write = appendServiceEvents(
+      db,
+      run.id,
+      [{ type: "note", id: "note-02", text: "Hi." }],
+      { inState: "waiting" }
+    )
+    await expect(write).rejects.toBeInstanceOf(RunNotInStateError)
+    expect(await readEventsAfter(db, run.id, 0)).toEqual([])
+  })
+
+  test("an unknown run throws RunNotFoundError", async () => {
+    await expect(
+      appendServiceEvents(db, "00000000-0000-4000-8000-000000000000", [
+        { type: "steer.drop", id: "steer-03" },
+      ])
+    ).rejects.toBeInstanceOf(RunNotFoundError)
+  })
+})
+
+describe("readPendingNotes", () => {
+  test("gives the notes after the last result, in order", async () => {
+    const run = await createRun(db, newRun(freshAgent()))
+    const result: ResultEvent = {
+      type: "result",
+      status: "deferred",
+      subtype: "success",
+      stopReason: null,
+      terminalReason: "tool_deferred",
+      totalCostUsd: 0,
+      costIsEstimate: true,
+      usage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        thinkingTokens: 0,
+      },
+      text: null,
+      structuredOutput: null,
+      errors: [],
+    }
+    await appendEvents(db, run.id, [
+      { ...result, seq: 1 },
+      { type: "note", id: "old", text: "An old note.", seq: 2 },
+      { ...result, seq: 3 },
+      { type: "note", id: "a", text: "First.", seq: 4 },
+      { type: "steer.drop", id: "s", seq: 5 },
+      { type: "note", id: "b", text: "Second.", seq: 6 },
+    ])
+    expect(await readPendingNotes(db, run.id)).toEqual([
+      { type: "note", id: "a", text: "First.", seq: 4 },
+      { type: "note", id: "b", text: "Second.", seq: 6 },
+    ])
+  })
+
+  test("a run with no note gives none", async () => {
+    const run = await createRun(db, newRun(freshAgent()))
+    expect(await readPendingNotes(db, run.id)).toEqual([])
   })
 })
 

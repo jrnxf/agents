@@ -323,8 +323,90 @@ describe("reduceRunView stored events", () => {
       stored({ seq: 1, type: "steer", id: "s1", text: "Skip the blogs." }),
     ])
     expect(view.steers).toEqual([
-      { id: "s1", text: "Skip the blogs.", afterStep: null },
+      { id: "s1", text: "Skip the blogs.", afterStep: null, status: "queued" },
     ])
+  })
+
+  test("a steer moves to the step that ends before the model reads it", () => {
+    const toolEnd: StoredEvent = {
+      seq: 5,
+      type: "step.end",
+      step: 2,
+      kind: "tool",
+      status: "done",
+      durationMs: 300,
+    }
+    const view = play([
+      stored(runStart),
+      stored(textStart),
+      stored({
+        seq: 3,
+        type: "step.start",
+        step: 2,
+        kind: "tool",
+        toolName: "mcp__demo__read_note",
+        toolUseId: "toolu_1",
+      }),
+      stored({ seq: 4, type: "steer", id: "s1", text: "Skip the blogs." }),
+      stored(toolEnd),
+      stored({ seq: 6, type: "steer.read", id: "s1" }),
+      stored({ seq: 7, type: "step.start", step: 3, kind: "text" }),
+    ])
+    expect(view.steers).toEqual([
+      { id: "s1", text: "Skip the blogs.", afterStep: 2, status: "read" },
+    ])
+  })
+
+  test("a removed or a dropped steer keeps its place and says so", () => {
+    const view = play([
+      stored(runStart),
+      stored(textStart),
+      stored({ seq: 3, type: "steer", id: "s1", text: "Never mind." }),
+      stored({ seq: 4, type: "steer", id: "s2", text: "Too late." }),
+      stored({ seq: 5, type: "steer.remove", id: "s1" }),
+      stored({ seq: 6, type: "steer.drop", id: "s2" }),
+    ])
+    expect(view.steers.map((s) => [s.id, s.status, s.afterStep])).toEqual([
+      ["s1", "removed", 1],
+      ["s2", "dropped", 1],
+    ])
+    expect(view.lastSeq).toBe(6)
+  })
+
+  test("a note waits for the answer, and the next result takes it", () => {
+    const result: StoredEvent = {
+      seq: 3,
+      type: "result",
+      status: "deferred",
+      subtype: "success",
+      stopReason: "tool_deferred",
+      terminalReason: null,
+      totalCostUsd: 0.004,
+      costIsEstimate: true,
+      usage: zeroTokens,
+      text: null,
+      structuredOutput: null,
+      errors: [],
+    }
+    const waiting = play([
+      stored(runStart),
+      stored({ seq: 2, type: "steer", id: "s1", text: "Use the docs." }),
+      stored(result),
+      // The executor turns a steer that the model never read into a note
+      // with the same id.
+      stored({ seq: 4, type: "note", id: "s1", text: "Use the docs." }),
+      stored({ seq: 5, type: "note", id: "n2", text: "And be short." }),
+    ])
+    expect(waiting.steers).toEqual([])
+    expect(waiting.notes).toEqual([
+      { id: "s1", text: "Use the docs." },
+      { id: "n2", text: "And be short." },
+    ])
+    const answered = reduceRunView(
+      waiting,
+      stored({ ...result, seq: 6, status: "success" })
+    )
+    expect(answered.notes).toEqual([])
   })
 
   test("a steer message knows the step it follows", () => {

@@ -34,7 +34,7 @@ function ItemView({
     case "marker":
       return <MarkerRow text={item.text} />
     case "user":
-      return <UserRow text={item.text} />
+      return <UserRow text={item.text} note={item.note} />
     case "group":
       return <GroupRow group={item.group} onUnfold={onUnfold} />
     case "failure":

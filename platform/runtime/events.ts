@@ -7,8 +7,9 @@
 // - Tool input deltas (input_json_delta) and thinking signatures. The full
 //   input comes with tool.input, and the UI shows no partial input.
 // - system:status, system:thinking_tokens (an estimate that the final usage
-//   replaces), command_lifecycle, hook attachments and the other SDK
-//   progress messages.
+//   replaces), hook attachments and the other SDK progress messages. The
+//   runner reads command_lifecycle for the steer events, and maps no frame
+//   of it.
 // - Subagent frames (parent_tool_use_id set). V1 agents get no Task tool.
 // - The usage snapshot on each assistant message. The SDK sends the
 //   output count of the message start there, so step.usage reads the final
@@ -170,12 +171,50 @@ export type MirrorErrorEvent = {
 }
 
 /**
- * A message that the owner sent into the live run (spec 5.8). It sits where
- * the message enters the context of the model: before the next model call.
+ * A message that the owner sent into the live run (spec 5.8). The runner
+ * records it when the message goes into the queue of the CLI. It is not in
+ * the context yet: steer.read marks that, steer.remove and steer.drop end it
+ * without a read.
  */
 export type SteerEvent = {
   type: "steer"
   /** The id that steer() of the runner gave. */
+  id: string
+  text: string
+}
+
+/**
+ * The CLI took the steer out of its queue for the next model call, so the
+ * model reads it. It sits before the step.start of that call.
+ */
+export type SteerReadEvent = {
+  type: "steer.read"
+  id: string
+}
+
+/** The owner took the steer back before the model read it. */
+export type SteerRemoveEvent = {
+  type: "steer.remove"
+  id: string
+}
+
+/**
+ * The run ended before the model read the steer. The executor writes it for
+ * an outcome that is not a defer, before the cancel marker of a cancel.
+ */
+export type SteerDropEvent = {
+  type: "steer.drop"
+  id: string
+}
+
+/**
+ * A message for the coming answer of the owner (spec 5.8). A message sent
+ * while the run waits is a note, and so is a steer that a defer left
+ * undelivered, with the id of that steer. The resume (T26) reads the notes
+ * after the last result and gives them to the model with the answer.
+ */
+export type NoteEvent = {
+  type: "note"
   id: string
   text: string
 }
@@ -206,6 +245,10 @@ export type StoredEventBody =
   | ResultEvent
   | MirrorErrorEvent
   | SteerEvent
+  | SteerReadEvent
+  | SteerRemoveEvent
+  | SteerDropEvent
+  | NoteEvent
   | RunCancelEvent
 
 /** An event for the event log, with its sequence number in the run. */
