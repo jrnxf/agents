@@ -25,6 +25,7 @@ import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   ApiError,
   RunDetailResponse,
+  AllRunsResponse,
   RunListResponse,
   RunResponse,
 } from "./api-types"
@@ -387,6 +388,113 @@ describe("GET /api/agents/:id/runs", () => {
       "before=abc",
     ]) {
       const response = await fetch(`${base}/api/agents/echo/runs?${query}`)
+      expect([query, response.status]).toEqual([query, 400])
+    }
+  })
+})
+
+describe("GET /api/runs", () => {
+  test("lists the runs of all agents, newest first, with a cursor", async () => {
+    for (const agentId of [
+      "no-input",
+      "echo",
+      "no-input",
+      "echo",
+      "no-input",
+    ]) {
+      const started = await post("/api/runs", {
+        agentId,
+        ...(agentId === "echo" ? { input: "tea" } : {}),
+      })
+      expect(started.status).toBe(201)
+    }
+    await executor.idle()
+
+    const all = (await (
+      await fetch(`${base}/api/runs?limit=200`)
+    ).json()) as AllRunsResponse
+    expect(new Set(all.runs.map((run) => run.agentId))).toEqual(
+      new Set(["echo", "no-input"])
+    )
+    const times = all.runs.map((run) => Date.parse(run.createdAt))
+    expect(times).toEqual([...times].sort((a, b) => b - a))
+    // The counts cover all runs of all agents. The feed holds them too.
+    expect(all.counts.all).toBe(all.runs.length)
+    expect(all.nextCursor).toBeNull()
+    expect(all.feed.length).toBeGreaterThan(0)
+
+    // Pages of three cover each run once, also when runs share a millisecond.
+    const seen: string[] = []
+    let cursor: string | null = null
+    let pages = 0
+    do {
+      const url: string = `${base}/api/runs?limit=3${cursor ? `&before=${cursor}` : ""}`
+      const page = (await (await fetch(url)).json()) as AllRunsResponse
+      expect(page.runs.length).toBeLessThanOrEqual(3)
+      seen.push(...page.runs.map((run) => run.id))
+      cursor = page.nextCursor
+      pages++
+    } while (cursor !== null && pages < 50)
+    expect(seen).toEqual(all.runs.map((run) => run.id))
+  })
+
+  test("cuts the runs and the counts to an agent, a trigger and a state", async () => {
+    const mine = (await (
+      await fetch(`${base}/api/runs?agent=no-input&limit=200`)
+    ).json()) as AllRunsResponse
+    expect(mine.runs.length).toBeGreaterThan(0)
+    expect(mine.runs.every((run) => run.agentId === "no-input")).toBe(true)
+    expect(mine.counts.all).toBe(mine.runs.length)
+
+    const hooks = (await (
+      await fetch(`${base}/api/runs?trigger=webhook`)
+    ).json()) as AllRunsResponse
+    expect(hooks.runs).toEqual([])
+    expect(hooks.counts.all).toBe(0)
+
+    const failed = (await (
+      await fetch(`${base}/api/runs?filter=failed`)
+    ).json()) as AllRunsResponse
+    expect(failed.feed).toEqual([])
+    expect(failed.runs.length).toBeGreaterThan(0)
+  })
+
+  test("lists the missed slots of the agents on the first page only", async () => {
+    await db.query(
+      `INSERT INTO missed_slots
+         (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
+       VALUES ('echo', '2026-06-10T10:00:00Z', '2026-06-13T05:30:00Z', 2,
+               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`
+    )
+    const first = (await (
+      await fetch(`${base}/api/runs`)
+    ).json()) as AllRunsResponse
+    expect(first.missed.map((entry) => entry.agentId)).toEqual(["echo"])
+    expect(first.counts.missed).toBe(1)
+    const other = (await (
+      await fetch(`${base}/api/runs?agent=no-input`)
+    ).json()) as AllRunsResponse
+    expect(other.missed).toEqual([])
+    const withCursor = (await (
+      await fetch(
+        `${base}/api/runs?limit=1&before=${first.runs[0] ? `${Date.parse(first.runs[0].createdAt)}_${first.runs[0].id}` : ""}`
+      )
+    ).json()) as AllRunsResponse
+    expect(withCursor.missed).toEqual([])
+    await db.query("DELETE FROM missed_slots")
+  })
+
+  test("answers 404 for an unknown agent and 400 for a bad query", async () => {
+    expect((await fetch(`${base}/api/runs?agent=nope`)).status).toBe(404)
+    for (const query of [
+      "limit=0",
+      "limit=201",
+      "before=abc",
+      "before=1_2",
+      "trigger=email",
+      "filter=sad",
+    ]) {
+      const response = await fetch(`${base}/api/runs?${query}`)
       expect([query, response.status]).toEqual([query, 400])
     }
   })

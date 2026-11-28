@@ -165,6 +165,14 @@ const TRIGGER_WORD: Record<ApiRun["trigger"]["kind"], Run["trigger"]> = {
   retry: "Retry",
 }
 
+/** How a run began, in the words of the second line of a feed entry. */
+export const startedBy: Record<Run["trigger"], string> = {
+  Manual: "Started by hand",
+  Schedule: "Started on schedule",
+  Webhook: "Started by webhook",
+  Retry: "Started by a retry",
+}
+
 export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
   const created = new Date(run.startedAt ?? run.createdAt)
   const day = localDay(created)

@@ -281,6 +281,20 @@ export async function listMissedSlots(
   return rows.map(toMissed)
 }
 
+/** The missed entries of all agents, or of one, newest first. */
+export async function listAllMissedSlots(
+  db: Db,
+  agentId?: string
+): Promise<MissedSlots[]> {
+  const rows = await db.query<MissedRow>(
+    `SELECT * FROM missed_slots
+     WHERE ($1::text IS NULL OR agent_id = $1)
+     ORDER BY to_at DESC, id`,
+    [agentId ?? null]
+  )
+  return rows.map(toMissed)
+}
+
 export type DeliveryClaim =
   // `token` identifies this claim, for `releaseDelivery`.
   | { claimed: true; token: string }

@@ -142,6 +142,22 @@ describe("buildFeed folding", () => {
     ).toEqual(["run", "run", "run", "run", "run"])
   })
 
+  test("never folds runs of two agents into one entry", () => {
+    const other = (m: number) => ({
+      ...run("succeeded", "digest sent", at(m)),
+      agentId: "other",
+    })
+    const runs = [
+      run("failed", null, at(50)),
+      run("succeeded", "digest sent", at(40)),
+      other(30),
+      run("succeeded", "digest sent", at(20)),
+      run("succeeded", "digest sent", at(10)),
+    ]
+    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
+    expect(kinds(entries)).toEqual(["run", "run", "run", "run", "run"])
+  })
+
   test("never folds runs without a label or runs that did not pass", () => {
     const none = [
       run("succeeded", null, at(30)),

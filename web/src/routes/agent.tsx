@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useSuspenseQuery } from "@tanstack/react-query"
-import { ChevronDownIcon, FileCode2Icon } from "lucide-react"
+import { FileCode2Icon } from "lucide-react"
 import type {
   ApiAgent,
   ApiAgentEntry,
@@ -18,7 +18,6 @@ import {
   toolServers,
   triggerCard,
 } from "@/api/agent-view"
-import { feedSummary, toFeedItems } from "@/api/feed-view"
 import {
   recentQuery,
   useAgents,
@@ -40,8 +39,7 @@ import {
 } from "@/components/agent-settings"
 import { AgentSource, SourceSkeleton } from "@/components/agent-source"
 import { PageHeader } from "@/components/page"
-import { RunsFeed, RunsFeedSkeleton } from "@/components/runs-feed"
-import { Button } from "@/components/ui/button"
+import { FeedPanel, RunsFeedSkeleton } from "@/components/runs-feed"
 import {
   Empty,
   EmptyContent,
@@ -51,7 +49,6 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useMinute } from "@/hooks/use-minute"
 
@@ -174,62 +171,9 @@ function TabSkeleton({ tab }: { tab: AgentTab }) {
 ------------------------------------------------------------------ */
 
 function RunsTab({ agentId }: { agentId: string }) {
-  const [filter, setFilter] = React.useState<ApiFeedFilter>("all")
-  // The feed of a new filter loads behind the old one, so a click on a
-  // count never swaps the feed for a skeleton.
-  const shown = React.useDeferredValue(filter)
-  const feed = useSuspenseAgentFeed(agentId, shown)
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = feed
-  const { pages } = feed.data
-  const items = React.useMemo(
-    () => toFeedItems(pages.flatMap((page) => page.feed)),
-    [pages]
-  )
-  const runs = React.useMemo(() => pages.flatMap((page) => page.runs), [pages])
-  // Every page has the counts of all runs. The first page is the newest.
-  const counts = pages[0]?.counts
-  // The service cuts each page to the filter. A page of new runs can hold no
-  // run of the filter while an older page does, so the older pages load.
-  const seeks =
-    shown !== "all" &&
-    shown !== "missed" &&
-    items.length === 0 &&
-    (counts?.[shown] ?? 0) > 0 &&
-    hasNextPage
-  React.useEffect(() => {
-    if (seeks && !isFetchingNextPage) void fetchNextPage()
-  }, [seeks, isFetchingNextPage, fetchNextPage])
-
-  if (counts === undefined) return <RunsFeedSkeleton />
-  return (
-    <RunsFeed
-      items={items}
-      counts={counts}
-      filter={filter}
-      onFilter={setFilter}
-      pending={filter !== shown || seeks}
-      summary={feedSummary(runs, !hasNextPage)}
-      empty="This agent has no run yet."
-      footer={
-        // The missed slots all come with the first page.
-        hasNextPage && !seeks && shown !== "missed" ? (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isFetchingNextPage}
-            onClick={() => void fetchNextPage()}
-          >
-            {isFetchingNextPage ? (
-              <Spinner aria-hidden />
-            ) : (
-              <ChevronDownIcon aria-hidden />
-            )}
-            Load older runs
-          </Button>
-        ) : undefined
-      }
-    />
-  )
+  const useFeed = (filter: ApiFeedFilter) =>
+    useSuspenseAgentFeed(agentId, filter)
+  return <FeedPanel useFeed={useFeed} empty="This agent has no run yet." />
 }
 
 /* ------------------------------------------------------------------

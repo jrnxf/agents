@@ -17,6 +17,7 @@ export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
   const { runs } = useLiveRuns(
     (run) => {
       void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
+      void client.invalidateQueries({ queryKey: keys.allFeeds })
       // A run can write keys of the store of its agent.
       void client.invalidateQueries({ queryKey: keys.store(run.agentId) })
       void client.invalidateQueries({ queryKey: keys.run(run.id) })

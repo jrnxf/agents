@@ -107,11 +107,13 @@ export function buildFeed(input: FeedInput): Feed {
   return { entries, counts: input.counts ?? countOf(input.runs, input.missed) }
 }
 
+// A fold holds the runs of one agent. A feed of several agents shows runs of
+// two agents in a row, and they never fold together.
 function foldKey(entry: ApiFeedEntry): string | null {
   return entry.kind === "run" &&
     entry.run.state === "succeeded" &&
     entry.run.foldLabel
-    ? entry.run.foldLabel
+    ? `${entry.run.agentId}\u0000${entry.run.foldLabel}`
     : null
 }
 
@@ -134,7 +136,8 @@ function fold(entries: ApiFeedEntry[]): ApiFeedEntry[] {
       const runs = entries
         .slice(index, end)
         .flatMap((entry) => (entry.kind === "run" ? [entry.run] : []))
-      out.push({ kind: "fold", label, runs })
+      const first = runs[0]
+      out.push({ kind: "fold", label: first?.foldLabel ?? label, runs })
       index = end
     } else if (start) {
       out.push(start)

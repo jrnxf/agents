@@ -12,10 +12,14 @@ import {
 } from "@tanstack/react-query"
 import type {
   AgentListResponse,
+  AllRunsResponse,
   AgentSourceResponse,
   AnswerApprovalRequest,
   ApiFeedFilter,
   AnswerApprovalResponse,
+  MachineResponse,
+  ScheduleControlResponse,
+  ScheduleRunResponse,
   CancelRunResponse,
   AgentResponse,
   RemoveSteerResponse,
@@ -67,6 +71,11 @@ export const keys = {
   allAgentRuns: ["agents", "runs"] as const,
   allStores: ["agents", "store"] as const,
   allRuns: ["runs"] as const,
+  // One feed of all agents for each filter, agent and trigger.
+  allFeeds: ["runs", "feed"] as const,
+  allFeed: (filter: ApiFeedFilter, agent: string, trigger: string) =>
+    ["runs", "feed", filter, agent, trigger] as const,
+  machine: ["machine"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,
 }
@@ -150,6 +159,37 @@ export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
 
+/** The agent and the trigger that cut the feed of all agents. "" is no cut. */
+export type AllFeedCut = { agent: string; trigger: string }
+
+/**
+ * The feed of all agents, newest first. The service folds the runs of one
+ * agent, adds the missed slots and cuts the entries to the filter. Its counts
+ * cover all runs of the agent and the trigger, with every filter.
+ */
+export const allFeedQuery = (
+  filter: ApiFeedFilter = "all",
+  cut: AllFeedCut = { agent: "", trigger: "" }
+) =>
+  infiniteQueryOptions({
+    queryKey: keys.allFeed(filter, cut.agent, cut.trigger),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      const query = new URLSearchParams({ limit: String(FEED_PAGE) })
+      if (pageParam !== null) query.set("before", pageParam)
+      if (filter !== "all") query.set("filter", filter)
+      if (cut.agent !== "") query.set("agent", cut.agent)
+      if (cut.trigger !== "") query.set("trigger", cut.trigger)
+      return api.get<AllRunsResponse>(`/api/runs?${query}`, signal)
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  })
+
+export const machineQuery = queryOptions({
+  queryKey: keys.machine,
+  queryFn: ({ signal }) => api.get<MachineResponse>("/api/machine", signal),
+})
+
 export const recentQuery = (agentId: string) =>
   queryOptions({
     queryKey: keys.recent(agentId),
@@ -202,6 +242,56 @@ export function useSuspenseAgentStore(id: string) {
 /** The feed of one agent under one filter, with a cursor for older runs. */
 export function useSuspenseAgentFeed(agentId: string, filter: ApiFeedFilter) {
   return useSuspenseInfiniteQuery(feedQuery(agentId, filter))
+}
+
+/** The feed of all agents under one filter, agent and trigger. */
+export function useSuspenseAllFeed(filter: ApiFeedFilter, cut: AllFeedCut) {
+  return useSuspenseInfiniteQuery(allFeedQuery(filter, cut))
+}
+
+/** The host and its samples. The cards show now, so they load each 15 s. */
+export function useSuspenseMachine() {
+  return useSuspenseQuery({ ...machineQuery, refetchInterval: 15_000 })
+}
+
+/**
+ * One control of a schedule: pause, resume or skip. The answer is the schedule
+ * as it is now, so the list loads again.
+ */
+export function useScheduleControl(scheduleId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (action: "pause" | "resume" | "skip") =>
+      api.post<ScheduleControlResponse>(
+        `/api/schedule/${encodeURIComponent(scheduleId)}/${action}`
+      ),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: keys.schedule })
+    },
+  })
+}
+
+/**
+ * Starts the run of a schedule at once. The run is in the feeds, and the
+ * schedule has the same next slot.
+ */
+export function useScheduleRunNow(scheduleId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      api.post<ScheduleRunResponse>(
+        `/api/schedule/${encodeURIComponent(scheduleId)}/run`
+      ),
+    onSettled: (data) => {
+      void client.invalidateQueries({ queryKey: keys.schedule })
+      void client.invalidateQueries({ queryKey: keys.allFeeds })
+      if (data !== undefined) {
+        void client.invalidateQueries({
+          queryKey: keys.agentRuns(data.run.agentId),
+        })
+      }
+    },
+  })
 }
 
 /** The newest runs of several agents, for the strips and the home list. */

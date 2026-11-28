@@ -10,7 +10,9 @@ import {
 import {
   agentQuery,
   agentsQuery,
+  allFeedQuery,
   feedQuery,
+  machineQuery,
   queryClient,
   recentQuery,
   runQuery,
@@ -21,8 +23,10 @@ import {
 } from "@/api/queries"
 import {
   HomeSkeleton,
-  ListScreenSkeleton,
+  MachineSkeleton,
   RunSkeleton,
+  RunsSkeleton,
+  ScheduleSkeleton,
   UsageSkeleton,
 } from "@/app/skeletons"
 import { PageHeader, ScreenError } from "@/components/page"
@@ -35,7 +39,10 @@ import {
 } from "@/routes/agent"
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
+import { MachineScreen } from "@/routes/machine"
 import { RunPage } from "@/routes/run"
+import { RunsScreen } from "@/routes/runs"
+import { ScheduleScreen } from "@/routes/schedule"
 import { UsageScreen } from "@/routes/usage"
 
 const rootRoute = createRootRoute({ component: Outlet })
@@ -194,19 +201,56 @@ const usageRoute = createRoute({
 const runsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs",
-  component: () => <ListScreenSkeleton screen="runs" title="Runs" />,
+  loader: async () => {
+    await Promise.all([
+      queryClient.ensureInfiniteQueryData(allFeedQuery("all")),
+      queryClient.ensureQueryData(agentsQuery),
+    ])
+  },
+  pendingComponent: RunsSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Runs" />
+      <ScreenError error={error} what="the runs" missing="No runs found." />
+    </div>
+  ),
+  component: RunsScreen,
 })
 
 const scheduleRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/schedule",
-  component: () => <ListScreenSkeleton screen="schedule" title="Schedule" />,
+  loader: () => queryClient.ensureQueryData(scheduleQuery),
+  pendingComponent: ScheduleSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Schedule" />
+      <ScreenError
+        error={error}
+        what="the schedule"
+        missing="No schedule found."
+      />
+    </div>
+  ),
+  component: ScheduleScreen,
 })
 
 const machineRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/machine",
-  component: () => <ListScreenSkeleton screen="machine" title="Machine" />,
+  loader: () => queryClient.ensureQueryData(machineQuery),
+  pendingComponent: MachineSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Machine" />
+      <ScreenError
+        error={error}
+        what="the machine"
+        missing="No machine data found."
+      />
+    </div>
+  ),
+  component: MachineScreen,
 })
 
 const approveRoute = createRoute({

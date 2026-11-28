@@ -3,21 +3,38 @@
 // page and a screen of all agents can share it.
 import * as React from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
+import type {
+  InfiniteData,
+  UseSuspenseInfiniteQueryResult,
+} from "@tanstack/react-query"
 import {
+  ChevronDownIcon,
   ChevronRightIcon,
   LayersIcon,
   PowerOffIcon,
   RotateCcwIcon,
 } from "lucide-react"
-import type { ApiFeedCounts, ApiFeedFilter } from "@platform/http/api-types"
+import type {
+  ApiFeedCounts,
+  ApiFeedEntry,
+  ApiFeedFilter,
+  ApiRun,
+} from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
-import { feedChips, feedHead, type FeedItem } from "@/api/feed-view"
+import {
+  feedChips,
+  feedHead,
+  feedSummary,
+  toFeedItems,
+  type FeedItem,
+} from "@/api/feed-view"
 import { useRetryRun } from "@/api/queries"
-import { localDay, type Run, type RunStatus } from "@/api/view"
+import { localDay, startedBy, type Run, type RunStatus } from "@/api/view"
 import { StatusIcon } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 
 export type RunsFeedProps = {
   /** The entries under the filter, newest first. */
@@ -30,6 +47,8 @@ export type RunsFeedProps = {
   pending?: boolean
   /** The parts of the line at the right of the counts: the median, the cost. */
   summary?: string[]
+  /** Controls in the row of the counts, such as the menus of a screen. */
+  controls?: React.ReactNode
   /** Shows the agent of each entry, for a feed of several agents. */
   agentColumn?: boolean
   /** The message of a feed with no run at all. */
@@ -79,7 +98,11 @@ function Counts({
   filter,
   onFilter,
   summary,
-}: Pick<RunsFeedProps, "counts" | "filter" | "onFilter" | "summary">) {
+  controls,
+}: Pick<
+  RunsFeedProps,
+  "counts" | "filter" | "onFilter" | "summary" | "controls"
+>) {
   return (
     <div
       data-slot="runs-counts"
@@ -113,6 +136,7 @@ function Counts({
           </button>
         )
       })}
+      {controls}
       {summary && summary.length > 0 && (
         <span
           data-slot="runs-summary"
@@ -229,6 +253,12 @@ function RunText({
         {/* A queued run has no duration and no cost yet. */}
         {run.status !== "scheduled" && (
           <NumbersInline dur={run.dur} cost={run.cost} />
+        )}
+        {agentColumn && (
+          <>
+            <Sep />
+            {startedBy[run.trigger]}
+          </>
         )}
         {last && (
           <>
@@ -540,6 +570,7 @@ export function RunsFeed({
   onFilter,
   pending = false,
   summary,
+  controls,
   agentColumn,
   empty = "No run yet.",
   footer,
@@ -561,6 +592,7 @@ export function RunsFeed({
           filter={filter}
           onFilter={onFilter}
           summary={summary}
+          controls={controls}
         />
       </div>
       <div
@@ -602,6 +634,86 @@ export function RunsFeed({
         )}
       </div>
     </div>
+  )
+}
+
+type FeedPage = {
+  runs: ApiRun[]
+  feed: ApiFeedEntry[]
+  counts: ApiFeedCounts
+}
+
+/**
+ * The feed of a query with its filter, its summary and its "Load older runs"
+ * button. The agent page and the Runs screen both use it. `useFeed` is a
+ * hook: it gives the pages of the filter that the panel shows. The feed of a
+ * new filter loads behind the old one, so a click on a count never swaps the
+ * feed for a skeleton.
+ */
+export function FeedPanel<Page extends FeedPage>({
+  useFeed,
+  pending = false,
+  ...props
+}: {
+  useFeed: (
+    filter: ApiFeedFilter
+  ) => UseSuspenseInfiniteQueryResult<InfiniteData<Page>>
+  /** True while the parent holds a change that the feed has not caught up. */
+  pending?: boolean
+} & Pick<RunsFeedProps, "agentColumn" | "empty" | "controls" | "className">) {
+  const [filter, setFilter] = React.useState<ApiFeedFilter>("all")
+  const shown = React.useDeferredValue(filter)
+  const feed = useFeed(shown)
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = feed
+  const { pages } = feed.data
+  const items = React.useMemo(
+    () => toFeedItems(pages.flatMap((page) => page.feed)),
+    [pages]
+  )
+  const runs = React.useMemo(() => pages.flatMap((page) => page.runs), [pages])
+  // Every page has the counts of all runs. The first page is the newest.
+  const counts = pages[0]?.counts
+  // The service cuts each page to the filter. A page of new runs can hold no
+  // run of the filter while an older page does, so the older pages load.
+  const seeks =
+    shown !== "all" &&
+    shown !== "missed" &&
+    items.length === 0 &&
+    (counts?.[shown] ?? 0) > 0 &&
+    hasNextPage
+  React.useEffect(() => {
+    if (seeks && !isFetchingNextPage) void fetchNextPage()
+  }, [seeks, isFetchingNextPage, fetchNextPage])
+
+  if (counts === undefined) return <RunsFeedSkeleton />
+  return (
+    <RunsFeed
+      {...props}
+      items={items}
+      counts={counts}
+      filter={filter}
+      onFilter={setFilter}
+      pending={pending || filter !== shown || seeks}
+      summary={feedSummary(runs, !hasNextPage)}
+      footer={
+        // The missed slots all come with the first page.
+        hasNextPage && !seeks && shown !== "missed" ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={isFetchingNextPage}
+            onClick={() => void fetchNextPage()}
+          >
+            {isFetchingNextPage ? (
+              <Spinner aria-hidden />
+            ) : (
+              <ChevronDownIcon aria-hidden />
+            )}
+            Load older runs
+          </Button>
+        ) : undefined
+      }
+    />
   )
 }
 

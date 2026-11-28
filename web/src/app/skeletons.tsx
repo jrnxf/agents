@@ -6,9 +6,12 @@ import { cn } from "cn"
 
 import { nowLabel } from "@/api/home-view"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
+import { RunsFeedSkeleton } from "@/components/runs-feed"
 import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Skeleton } from "@/components/ui/skeleton"
 import { agentGrid, recentGrid } from "@/routes/home"
+import { cardBase, heroGrid, smallGrid } from "@/routes/machine"
+import { scheduleGrid } from "@/routes/schedule"
 
 /** Two lines of text: a value and a smaller note under it. */
 function TwoLines({ top, bottom }: { top: string; bottom: string }) {
@@ -84,39 +87,107 @@ export function HomeSkeleton() {
   )
 }
 
-/**
- * A screen that is a header and one list: Runs, Schedule and Machine. The
- * header is the real one, and the list holds the place of the rows.
- */
-export function ListScreenSkeleton({
-  screen,
-  title,
-}: {
-  screen: string
-  title: string
-}) {
+/** The Runs screen while its first feed loads: the real header. */
+export function RunsSkeleton() {
+  return (
+    <div data-screen="runs" aria-busy className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Runs" sub="All agents" />
+      <div className="min-h-0 flex-1 px-6 pt-4 pb-5">
+        <RunsFeedSkeleton />
+      </div>
+    </div>
+  )
+}
+
+/** The Schedule screen while its schedules load: rows with the real grid. */
+export function ScheduleSkeleton() {
+  const row = (key: number, wide: string) => (
+    <div key={key} data-slot="schedule-row" className={scheduleGrid}>
+      <TwoLines top="w-14" bottom="w-10" />
+      <TwoLines top={wide} bottom="w-24" />
+      <span className="col-start-2 flex items-center gap-1.5 @xl/schedule:col-start-3 @xl/schedule:row-start-1">
+        <Skeleton className="h-7 w-7 rounded-lg @xl/schedule:w-[4.5rem]" />
+        <Skeleton className="h-7 w-7 rounded-lg @xl/schedule:w-[6rem]" />
+        <Skeleton className="h-7 w-[5.5rem] rounded-lg" />
+      </span>
+    </div>
+  )
   return (
     <div
-      data-screen={screen}
+      data-screen="schedule"
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
-      <PageHeader title={title} />
-      <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
-        <div className="flex h-5 items-center">
-          <Skeleton className="h-3 w-24" />
+      <PageHeader title="Schedule" sub={<Skeleton className="h-3.5 w-32" />} />
+      <div className="@container/schedule min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
+        <span className="flex h-5 items-center">
+          <Skeleton className="h-3 w-16" />
+        </span>
+        <div className="mt-2 divide-y overflow-hidden rounded-xl border bg-card">
+          {[0, 1, 2].map((key) => row(key, "w-3/5"))}
         </div>
-        <div className="mt-2 divide-y overflow-hidden rounded-xl border">
-          {["w-3/5", "w-2/5", "w-1/2", "w-2/3", "w-2/5", "w-1/2"].map(
-            (width, row) => (
-              <div key={row} className="flex h-11 items-center gap-3 px-3.5">
-                <Skeleton className="size-4 rounded-full" />
-                <Skeleton className="h-3.5 w-24" />
-                <Skeleton className={cn("h-3.5", width)} />
-                <Skeleton className="ml-auto h-3.5 w-12" />
+        <span className="mt-7 flex h-5 items-center">
+          <Skeleton className="h-3 w-40" />
+        </span>
+        <div className="mt-2 divide-y overflow-hidden rounded-xl border bg-card">
+          {[0, 1].map((key) => row(key, "w-2/5"))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The Machine screen while the host answers: seven cards of their size. */
+export function MachineSkeleton() {
+  return (
+    <div
+      data-screen="machine"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="Machine" sub={<Skeleton className="h-lh w-28" />} />
+      <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
+        <div className={heroGrid}>
+          {[0, 1, 2].map((key) => (
+            <section
+              key={key}
+              data-slot="machine-card"
+              className={cn(cardBase, "flex flex-col p-4")}
+            >
+              <div className="flex h-5 items-center justify-between">
+                <Skeleton className="h-3.5 w-12" />
+                <Skeleton className="h-3 w-16" />
               </div>
-            )
-          )}
+              <div className="mt-3 flex h-10 items-center gap-2">
+                <Skeleton className="h-8 w-20" />
+                <Skeleton className="h-3.5 w-16" />
+              </div>
+              <Skeleton className="mt-3 h-10 w-full" />
+              <div className="mt-3 min-h-[3.3125rem] border-t pt-3">
+                <Skeleton className="h-3 w-4/5" />
+              </div>
+            </section>
+          ))}
+        </div>
+        <div className={smallGrid}>
+          {[0, 1, 2, 3].map((key) => (
+            <section
+              key={key}
+              data-slot="machine-card"
+              className={cn(cardBase, "flex flex-col gap-1.5 px-4 py-3")}
+            >
+              <div className="flex min-h-5 items-center justify-between">
+                <Skeleton className="h-3.5 w-14" />
+                <Skeleton className="h-3 w-12" />
+              </div>
+              <div className="flex items-end justify-between gap-3">
+                <div className="flex h-6 items-center">
+                  <Skeleton className="h-4 w-16" />
+                </div>
+                <Skeleton className="h-6 w-[4.5rem]" />
+              </div>
+            </section>
+          ))}
         </div>
       </div>
     </div>

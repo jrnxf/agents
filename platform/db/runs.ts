@@ -905,3 +905,81 @@ export async function countRunsByState(
   }
   return counts
 }
+
+export type AllRunsFilter = {
+  /** Only the runs of this agent. */
+  agentId?: string
+  /** Only the runs with this trigger. */
+  trigger?: TriggerKind
+}
+
+/** The cursor of the list of all runs: the time and the id of its last run. */
+export type AllRunsCursor = { ms: number; id: string }
+
+// Runs of one millisecond are told apart by id, so a page never cuts between
+// two of them and loses one.
+const stamp = "date_trunc('milliseconds', created_at)"
+
+/**
+ * The runs of all agents, newest first. `before` is the cursor of the last run
+ * of the page before. `nextCursor` is null on the last page.
+ */
+export async function listAllRuns(
+  db: Db,
+  options: AllRunsFilter & { limit?: number; before?: AllRunsCursor } = {}
+): Promise<{ runs: RunRecord[]; nextCursor: AllRunsCursor | null }> {
+  const limit = options.limit ?? defaultPageSize
+  if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
+    throw new Error(`The limit must be from 1 to ${maxPageSize}. Got ${limit}.`)
+  }
+  const rows = await db.query<RunRow>(
+    `SELECT * FROM runs
+     WHERE ($1::text IS NULL OR agent_id = $1)
+       AND ($2::text IS NULL OR trigger_kind = $2)
+       AND ($3::timestamptz IS NULL OR (${stamp}, id) < ($3::timestamptz, $4::uuid))
+     ORDER BY ${stamp} DESC, id DESC
+     LIMIT $5`,
+    [
+      options.agentId ?? null,
+      options.trigger ?? null,
+      options.before ? new Date(options.before.ms) : null,
+      options.before?.id ?? null,
+      limit + 1,
+    ]
+  )
+  const page = rows.slice(0, limit).map(toRun)
+  const last = page[page.length - 1]
+  return {
+    runs: page,
+    nextCursor:
+      rows.length > limit && last
+        ? { ms: last.createdAt.getTime(), id: last.id }
+        : null,
+  }
+}
+
+/** The number of runs in each state over all agents, or the agent and trigger. */
+export async function countAllRunsByState(
+  db: Db,
+  filter: AllRunsFilter = {}
+): Promise<Record<RunState, number>> {
+  const rows = await db.query<{ state: string; count: string }>(
+    `SELECT state, count(*) AS count FROM runs
+     WHERE ($1::text IS NULL OR agent_id = $1)
+       AND ($2::text IS NULL OR trigger_kind = $2)
+     GROUP BY state`,
+    [filter.agentId ?? null, filter.trigger ?? null]
+  )
+  const counts: Record<RunState, number> = {
+    queued: 0,
+    running: 0,
+    waiting: 0,
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+  }
+  for (const row of rows) {
+    if (isRunState(row.state)) counts[row.state] = Number(row.count)
+  }
+  return counts
+}

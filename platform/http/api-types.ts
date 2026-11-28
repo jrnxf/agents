@@ -262,6 +262,18 @@ export type RunListResponse = {
   counts: ApiFeedCounts
 }
 
+// GET /api/runs: the feed of all agents, the same as RunListResponse with a
+// cursor of its own. The query holds `limit`, `before` (the cursor), `filter`
+// (as above), `agent` (one agent id) and `trigger` (schedule, webhook, manual
+// or retry). The counts cover the runs of the agent and the trigger, with
+// every filter. The runs of two agents never fold together. The missed slots
+// are those of all agents, or of the one `agent`. They show on the first
+// page only, and a `trigger` other than `schedule` hides them.
+export type AllRunsResponse = Omit<RunListResponse, "nextCursor"> & {
+  // The `before` value of the next page, null on the last page.
+  nextCursor: string | null
+}
+
 // GET /api/usage (spec 5.10). Every dollar value is a sum of `total_cost_usd`,
 // which the SDK calls a client-side estimate (risk R8), so each one carries
 // `costIsEstimate`.

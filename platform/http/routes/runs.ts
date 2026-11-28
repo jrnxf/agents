@@ -3,19 +3,28 @@ import { z } from "zod"
 import type { Agent, ManualTrigger } from "@/platform/define"
 import type { Registry } from "@/platform/registry"
 
-import { listMissedSlots, type MissedSlots } from "../../db/triggers"
 import {
+  listAllMissedSlots,
+  listMissedSlots,
+  type MissedSlots,
+} from "../../db/triggers"
+import {
+  countAllRunsByState,
   countRunsByState,
   getRunWithSteps,
+  listAllRuns,
   listRetries,
   listRuns,
+  type AllRunsCursor,
   type RunRecord,
+  type TriggerKind,
   type StepRecord,
 } from "../../db/runs"
 import type { Db } from "../../db/pool"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
 import { RunRejectedError, type Executor } from "../../runs/executor"
 import type {
+  AllRunsResponse,
   ApiMissedSlots,
   ApiRun,
   ApiStep,
@@ -204,6 +213,40 @@ function positiveInteger(name: string, value: string | null, max: number) {
   return number
 }
 
+const triggerKinds: readonly TriggerKind[] = [
+  "schedule",
+  "webhook",
+  "manual",
+  "retry",
+]
+
+// The cursor is `<ms>_<run id>`: the time and the id of the last run of the
+// page before.
+function parseCursor(value: string | null): AllRunsCursor | undefined {
+  if (value === null) return undefined
+  const match = /^(\d{1,15})_([0-9a-f-]{36})$/i.exec(value)
+  if (match === null || !uuidPattern.test(match[2] ?? "")) {
+    throw new HttpError(
+      400,
+      "bad_request",
+      'The query "before" is not a cursor of this list.'
+    )
+  }
+  return { ms: Number(match[1]), id: match[2] ?? "" }
+}
+
+function parseFilterQuery(url: URL) {
+  const filter = parseFeedFilter(url.searchParams.get("filter"))
+  if (filter === null) {
+    throw new HttpError(
+      400,
+      "bad_request",
+      'The query "filter" must be all, queued, running, waiting, succeeded, failed, cancelled or missed.'
+    )
+  }
+  return filter
+}
+
 export function runRoutes(deps: {
   registry: Registry
   db: Db
@@ -266,6 +309,70 @@ export function runRoutes(deps: {
     },
     {
       method: "GET",
+      path: "/api/runs",
+      handler: async ({ url }) => {
+        const limit = positiveInteger(
+          "limit",
+          url.searchParams.get("limit"),
+          200
+        )
+        const before = parseCursor(url.searchParams.get("before"))
+        const filter = parseFilterQuery(url)
+        const agentId = url.searchParams.get("agent") ?? undefined
+        if (agentId !== undefined && deps.registry.get(agentId) === undefined) {
+          throw new HttpError(
+            404,
+            "not_found",
+            `No agent with id "${agentId}".`
+          )
+        }
+        const triggerQuery = url.searchParams.get("trigger")
+        const trigger =
+          triggerQuery === null
+            ? undefined
+            : triggerKinds.find((kind) => kind === triggerQuery)
+        if (triggerQuery !== null && trigger === undefined) {
+          throw new HttpError(
+            400,
+            "bad_request",
+            'The query "trigger" must be schedule, webhook, manual or retry.'
+          )
+        }
+        const page = await listAllRuns(deps.db, {
+          agentId,
+          trigger,
+          limit,
+          before,
+        })
+        // A missed slot is a slot of a schedule, so another trigger hides it.
+        const allMissed =
+          trigger === undefined || trigger === "schedule"
+            ? (await listAllMissedSlots(deps.db, agentId)).map(toApiMissed)
+            : []
+        const missed = before === undefined ? allMissed : []
+        const runs = page.runs.map(toApiRun)
+        const states = await countAllRunsByState(deps.db, { agentId, trigger })
+        const counts = {
+          ...emptyCounts(),
+          ...states,
+          all: Object.values(states).reduce((sum, n) => sum + n, 0),
+          missed: allMissed.length,
+        }
+        const feed = buildFeed({ runs, missed, filter, counts })
+        const body: AllRunsResponse = {
+          runs,
+          nextCursor: page.nextCursor
+            ? `${page.nextCursor.ms}_${page.nextCursor.id}`
+            : null,
+          missed,
+          feed: feed.entries,
+          counts: feed.counts,
+        }
+        return json(body)
+      },
+    },
+    {
+      method: "GET",
       path: "/api/runs/:id",
       handler: async ({ params }) => {
         const id = params.id ?? ""
@@ -301,14 +408,7 @@ export function runRoutes(deps: {
           url.searchParams.get("before"),
           maxRunNumber
         )
-        const filter = parseFeedFilter(url.searchParams.get("filter"))
-        if (filter === null) {
-          throw new HttpError(
-            400,
-            "bad_request",
-            'The query "filter" must be all, queued, running, waiting, succeeded, failed, cancelled or missed.'
-          )
-        }
+        const filter = parseFilterQuery(url)
         const page = await listRuns(deps.db, id, { limit, before })
         const allMissed = (await listMissedSlots(deps.db, id)).map(toApiMissed)
         // The missed entries show on the first page only.

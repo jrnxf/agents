@@ -7,6 +7,7 @@
 import type { Page } from "@playwright/test"
 
 import type {
+  AllRunsResponse,
   ApiMissedSlots,
   ApiRun,
   ApiStoreEntry,
@@ -203,4 +204,84 @@ export function storeEntries(nowMs: number = Date.now()): ApiStoreEntry[] {
       updatedAt: iso(nowMs - 40 * DAY),
     },
   ]
+}
+
+/**
+ * The histories of two agents as one list: the runs of the second agent get
+ * their own ids and run on a trigger that depends on their number. The
+ * second agent starts 7 minutes after the first, so the two interleave.
+ */
+export function twoAgents(
+  first: string,
+  second: string,
+  nowMs: number = Date.now()
+): History {
+  const a = history(first, nowMs)
+  const b = history(second, nowMs - 7 * MINUTE)
+  const kinds = ["webhook", "schedule", "manual"] as const
+  const runs = [
+    ...a.runs,
+    ...b.runs.map((run) => ({
+      ...run,
+      id: run.id.replace("8000", "8001"),
+      trigger: { kind: kinds[run.number % 3]!, detail: null },
+    })),
+  ]
+  return { runs, missed: [...a.missed, ...b.missed] }
+}
+
+/** The answer of GET /api/runs for one page of a history of many agents. */
+export function allRunList(
+  data: History,
+  query: URLSearchParams,
+  pageSize: number
+): AllRunsResponse {
+  const filter = parseFeedFilter(query.get("filter")) ?? "all"
+  const agent = query.get("agent")
+  const trigger = query.get("trigger")
+  const before = query.get("before")
+  const stamp = (run: ApiRun) => `${Date.parse(run.createdAt)}_${run.id}`
+  const cut = data.runs.filter(
+    (run) =>
+      (agent === null || run.agentId === agent) &&
+      (trigger === null || run.trigger.kind === trigger)
+  )
+  const sorted = [...cut].sort((a, b) => {
+    const [ams, aid] = stamp(a).split("_") as [string, string]
+    const [bms, bid] = stamp(b).split("_") as [string, string]
+    return Number(bms) - Number(ams) || (aid < bid ? 1 : -1)
+  })
+  const start =
+    before === null ? 0 : sorted.findIndex((run) => stamp(run) === before) + 1
+  const runs = sorted.slice(start, start + pageSize)
+  const last = runs[runs.length - 1]
+  const missed =
+    before === null && (trigger === null || trigger === "schedule")
+      ? data.missed.filter((entry) => agent === null || entry.agentId === agent)
+      : []
+  const counts = buildFeed({ runs: cut, missed, filter: "all" }).counts
+  const feed = buildFeed({ runs, missed, filter, counts })
+  return {
+    runs,
+    nextCursor: start + pageSize < sorted.length && last ? stamp(last) : null,
+    missed,
+    feed: feed.entries,
+    counts: feed.counts,
+  }
+}
+
+/** Serves a history as GET /api/runs, and returns the queries it saw. */
+export async function serveAllRuns(
+  page: Page,
+  data: History,
+  pageSize = 50
+): Promise<URLSearchParams[]> {
+  const queries: URLSearchParams[] = []
+  // Only the list: the pattern leaves out /api/runs/:id.
+  await page.route(/\/api\/runs\?/, (route) => {
+    const query = new URL(route.request().url()).searchParams
+    queries.push(query)
+    return route.fulfill({ json: allRunList(data, query, pageSize) })
+  })
+  return queries
 }
