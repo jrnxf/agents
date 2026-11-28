@@ -11,7 +11,12 @@ export default defineConfig({
   root: import.meta.dirname,
   plugins: [react(), tailwindcss()],
   resolve: {
-    alias: { "@": resolve(import.meta.dirname, "src") },
+    alias: {
+      "@": resolve(import.meta.dirname, "src"),
+      // Only for types, which the build erases. The alias keeps a value
+      // import from this path working too.
+      "@platform": resolve(import.meta.dirname, "../platform"),
+    },
   },
   server: {
     proxy: { "/api": service },

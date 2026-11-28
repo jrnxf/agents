@@ -181,7 +181,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - `bun run build` builds the UI. The Vite dev server proxies `/api` to the service.
   Verify: `bun run build`, and one screenshot of the shell beside the prototype.
 
-- [ ] **T17: Routes, queries and the SSE client**
+- [x] **T17: Routes, queries and the SSE client**
   Spec: 7, 5.4. Model: `claude-sonnet-5-5`. Depends: T15, T16.
   Files: `web/src/router.tsx`, `web/src/api/client.ts`, `web/src/api/queries.ts`, `web/src/api/sse.ts`, `web/src/api/sse.test.ts`.
   Acceptance:

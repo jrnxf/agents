@@ -1,0 +1,552 @@
+// The browser side of the two SSE streams (spec 5.4).
+//
+// The reducers are pure: frames in, state out. They need no browser, so the
+// tests run them with `bun test`. The hooks at the end wire EventSource to
+// them and hold no logic of their own.
+
+import * as React from "react"
+
+import type {
+  ApiJson,
+  ApiLiveFrame,
+  ApiLiveRun,
+  ApiRunDelta,
+  ApiRunEnd,
+  ApiRunState,
+  ApiStep,
+  ApiTokens,
+  StoredEvent,
+} from "@platform/http/api-types"
+
+/* ------------------------------------------------------------------
+   The run stream: state
+------------------------------------------------------------------ */
+
+export type ApiJsonObject = { [key: string]: ApiJson }
+
+/** One step of the transcript, in the order the run started it. */
+export type StreamStep = {
+  step: number
+  kind: ApiStep["kind"]
+  status: ApiStep["status"]
+  /** Set on a tool step. */
+  toolName: string | null
+  toolUseId: string | null
+  /** The text of a text or thinking step. It grows with the deltas. */
+  text: string
+  /** The input of a tool call. Null until `tool.input` arrives. */
+  input: ApiJsonObject | null
+  /** The text of the tool result. Null until the tool returns. */
+  output: string | null
+  isError: boolean
+  durationMs: number | null
+  tokens: ApiTokens | null
+  /** An estimate (spec risk R8). */
+  costUsd: number | null
+  /** Set when the call waits for the owner. */
+  approval: {
+    toolName: string
+    toolUseId: string
+    input: ApiJsonObject
+  } | null
+}
+
+/** The result of the last query of the run. */
+export type RunResult = {
+  status: "success" | "error" | "deferred"
+  subtype: string
+  text: string | null
+  errors: string[]
+  totalCostUsd: number
+  usage: ApiTokens
+}
+
+/** Everything the run view needs, built from the frames of one stream. */
+export type RunView = {
+  /** The highest stored seq applied. A reconnect resumes after it. */
+  lastSeq: number
+  /** Null until the first event says more than the record does. */
+  state: ApiRunState | null
+  model: string | null
+  /** The steps in the order they started. */
+  steps: StreamStep[]
+  /** The step that gets the deltas now: started and not ended. */
+  openStep: number | null
+  result: RunResult | null
+  /** The running total of the session. An estimate. */
+  totalCostUsd: number
+  /** The messages that the owner steered in, in order. */
+  steers: { id: string; text: string }[]
+  /** True after the `end` frame. The stream is closed and stays closed. */
+  ended: boolean
+}
+
+export function initialRunView(): RunView {
+  return {
+    lastSeq: 0,
+    state: null,
+    model: null,
+    steps: [],
+    openStep: null,
+    result: null,
+    totalCostUsd: 0,
+    steers: [],
+    ended: false,
+  }
+}
+
+/* ------------------------------------------------------------------
+   The run stream: frames
+------------------------------------------------------------------ */
+
+export type RunStreamData = StoredEvent | ApiRunDelta | ApiRunEnd
+
+/**
+ * One SSE frame of the run stream. `id` is the `id:` line: set for a stored
+ * event (it is the seq) and never for a delta or `end`.
+ */
+export type RunStreamFrame = {
+  event: string
+  id?: number
+  data: RunStreamData
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function parseObject(raw: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(raw)
+    return isObject(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+const unstoredTypes = new Set(["text.delta", "thinking.delta", "end"])
+
+/** Reads the `data:` line of a run frame. Null when it is not a frame. */
+// The id comes from the event and not from `lastEventId` of EventSource,
+// which repeats the last id on every frame: a delta must not move the resume
+// point.
+export function parseRunFrame(
+  event: string,
+  raw: string
+): RunStreamFrame | null {
+  const data = parseObject(raw)
+  if (data === null || typeof data.type !== "string") return null
+  if (unstoredTypes.has(data.type)) {
+    // The server wrote the frame. Only its type name is checked here.
+    return { event, data: data as RunStreamData }
+  }
+  if (typeof data.seq !== "number") return null
+  return { event, id: data.seq, data: data as RunStreamData }
+}
+
+/** The URL of the run stream. A manual reconnect passes the last seq. */
+export function runStreamUrl(runId: string, lastSeq: number): string {
+  const base = `/api/runs/${encodeURIComponent(runId)}/events`
+  return lastSeq > 0 ? `${base}?lastEventId=${lastSeq}` : base
+}
+
+/* ------------------------------------------------------------------
+   The run stream: reducer
+------------------------------------------------------------------ */
+
+function newStep(
+  step: number,
+  kind: StreamStep["kind"],
+  toolName: string | null,
+  toolUseId: string | null
+): StreamStep {
+  return {
+    step,
+    kind,
+    status: "running",
+    toolName,
+    toolUseId,
+    text: "",
+    input: null,
+    output: null,
+    isError: false,
+    durationMs: null,
+    tokens: null,
+    costUsd: null,
+    approval: null,
+  }
+}
+
+// The step of an event: by number, or by tool use id when the number is null.
+function indexOfStep(
+  steps: StreamStep[],
+  step: number | null,
+  toolUseId?: string
+): number {
+  if (step !== null) {
+    const byNumber = steps.findIndex((s) => s.step === step)
+    if (byNumber !== -1) return byNumber
+  }
+  return toolUseId === undefined
+    ? -1
+    : steps.findIndex((s) => s.toolUseId === toolUseId)
+}
+
+function patchStep(
+  view: RunView,
+  index: number,
+  patch: Partial<StreamStep>
+): RunView {
+  const current = view.steps[index]
+  if (current === undefined) return view
+  const steps = view.steps.slice()
+  steps[index] = { ...current, ...patch }
+  return { ...view, steps }
+}
+
+function applyStored(view: RunView, event: StoredEvent): RunView {
+  switch (event.type) {
+    case "run.start":
+      return { ...view, state: "running", model: event.model }
+    case "step.start": {
+      if (indexOfStep(view.steps, event.step) !== -1) return view
+      const step = newStep(
+        event.step,
+        event.kind,
+        event.toolName ?? null,
+        event.toolUseId ?? null
+      )
+      return {
+        ...view,
+        steps: [...view.steps, step],
+        openStep: event.step,
+      }
+    }
+    case "step.end": {
+      const index = indexOfStep(view.steps, event.step)
+      const patched = patchStep(view, index, {
+        status: event.status,
+        durationMs: event.durationMs,
+        // The stored text is the whole text. It replaces what the deltas built.
+        ...(event.text === undefined ? {} : { text: event.text }),
+      })
+      return {
+        ...patched,
+        openStep: view.openStep === event.step ? null : view.openStep,
+      }
+    }
+    case "tool.input": {
+      const index = indexOfStep(view.steps, event.step, event.toolUseId)
+      if (index === -1) {
+        const step = {
+          ...newStep(event.step, "tool", event.toolName, event.toolUseId),
+          input: event.input,
+        }
+        return { ...view, steps: [...view.steps, step] }
+      }
+      return patchStep(view, index, {
+        input: event.input,
+        toolName: event.toolName,
+        toolUseId: event.toolUseId,
+      })
+    }
+    case "tool.result":
+      return patchStep(
+        view,
+        indexOfStep(view.steps, event.step, event.toolUseId),
+        { output: event.output, isError: event.isError }
+      )
+    case "approval.request": {
+      const index = indexOfStep(view.steps, event.step, event.toolUseId)
+      const patched = patchStep(view, index, {
+        approval: {
+          toolName: event.toolName,
+          toolUseId: event.toolUseId,
+          input: event.input,
+        },
+      })
+      return { ...patched, state: "waiting" }
+    }
+    case "step.usage": {
+      const tokens: ApiTokens = {
+        inputTokens: event.inputTokens,
+        outputTokens: event.outputTokens,
+        cacheReadTokens: event.cacheReadTokens,
+        cacheCreationTokens: event.cacheCreationTokens,
+        thinkingTokens: event.thinkingTokens,
+      }
+      return patchStep(view, indexOfStep(view.steps, event.step), { tokens })
+    }
+    case "cost": {
+      let next: RunView = { ...view, totalCostUsd: event.totalCostUsd }
+      for (const part of event.steps) {
+        next = patchStep(next, indexOfStep(next.steps, part.step), {
+          costUsd: part.costUsd,
+        })
+      }
+      return next
+    }
+    case "result":
+      return {
+        ...view,
+        result: {
+          status: event.status,
+          subtype: event.subtype,
+          text: event.text,
+          errors: event.errors,
+          totalCostUsd: event.totalCostUsd,
+          usage: event.usage,
+        },
+        totalCostUsd: event.totalCostUsd,
+        state: event.status === "deferred" ? "waiting" : view.state,
+      }
+    case "steer":
+      return {
+        ...view,
+        steers: [...view.steers, { id: event.id, text: event.text }],
+      }
+    case "rate_limit.sample":
+    case "mirror_error":
+      // Not part of the transcript. Only the seq moves.
+      return view
+  }
+}
+
+function applyDelta(view: RunView, delta: ApiRunDelta): RunView {
+  const index = indexOfStep(view.steps, delta.step)
+  const step = view.steps[index]
+  if (step === undefined) return view
+  // A delta of a block that ended is late. The step.end event holds its text.
+  if (step.status !== "running") return view
+  const kind = delta.type === "text.delta" ? "text" : "thinking"
+  if (step.kind !== kind) return view
+  const text = delta.snapshot ? delta.text : step.text + delta.text
+  return { ...patchStep(view, index, { text }), openStep: delta.step }
+}
+
+// A delta has no seq. The type check narrows by literal, which a union of two
+// literals in one member does not do, so a guard states it.
+function isDelta(data: StoredEvent | ApiRunDelta): data is ApiRunDelta {
+  return data.type === "text.delta" || data.type === "thinking.delta"
+}
+
+/**
+ * Applies one frame. A stored event with a seq at or below `lastSeq` is a
+ * repeat from a reconnect, so it changes nothing and the same object returns.
+ */
+export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
+  const { data } = frame
+  if (data.type === "end") {
+    return { ...view, state: data.state, ended: true, openStep: null }
+  }
+  if (isDelta(data)) return applyDelta(view, data)
+  if (data.seq <= view.lastSeq) return view
+  return { ...applyStored(view, data), lastSeq: data.seq }
+}
+
+/* ------------------------------------------------------------------
+   The live runs stream
+------------------------------------------------------------------ */
+
+export const initialLiveRuns: ApiLiveRun[] = []
+
+const endedStates = new Set<ApiRunState>(["succeeded", "failed", "cancelled"])
+
+/** The live runs, oldest first. A new snapshot replaces the whole list. */
+export function reduceLiveRuns(
+  runs: ApiLiveRun[],
+  frame: ApiLiveFrame
+): ApiLiveRun[] {
+  switch (frame.type) {
+    case "snapshot":
+      return frame.runs
+    case "run": {
+      const known = runs.some((r) => r.id === frame.run.id)
+      if (endedStates.has(frame.run.state)) {
+        return known ? runs.filter((r) => r.id !== frame.run.id) : runs
+      }
+      return known
+        ? runs.map((r) => (r.id === frame.run.id ? frame.run : r))
+        : [...runs, frame.run]
+    }
+    case "step": {
+      if (!runs.some((r) => r.id === frame.runId)) return runs
+      return runs.map((r) =>
+        r.id === frame.runId ? { ...r, step: frame.step } : r
+      )
+    }
+  }
+}
+
+const liveFrameTypes = new Set(["snapshot", "run", "step"])
+
+export function parseLiveFrame(
+  event: string,
+  raw: string
+): ApiLiveFrame | null {
+  const data = parseObject(raw)
+  if (data === null || data.type !== event || !liveFrameTypes.has(event)) {
+    return null
+  }
+  // The server wrote the frame. Only its name was checked above.
+  return data as ApiLiveFrame
+}
+
+/* ------------------------------------------------------------------
+   Hooks
+------------------------------------------------------------------ */
+
+const runEventNames = [
+  "run.start",
+  "step.start",
+  "step.end",
+  "tool.input",
+  "tool.result",
+  "approval.request",
+  "step.usage",
+  "cost",
+  "rate_limit.sample",
+  "result",
+  "mirror_error",
+  "steer",
+  "text.delta",
+  "thinking.delta",
+  "end",
+] as const
+
+const liveEventNames = ["snapshot", "run", "step"] as const
+
+export type Connection = "connecting" | "open" | "closed"
+
+const firstRetryMs = 1_000
+const maxRetryMs = 15_000
+
+// EventSource reconnects on its own after a dropped connection, and sends
+// Last-Event-ID. It gives up after a bad status (CLOSED). Then this opens a
+// new one by hand, and passes the last seq as a query parameter.
+function openStream(options: {
+  url: () => string
+  names: readonly string[]
+  onFrame: (name: string, event: MessageEvent<string>) => "continue" | "stop"
+  onConnection: (connection: Connection) => void
+}): () => void {
+  let source: EventSource | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  let delay = firstRetryMs
+
+  function connect(): void {
+    const current = new EventSource(options.url())
+    source = current
+    current.onopen = () => {
+      delay = firstRetryMs
+      options.onConnection("open")
+    }
+    for (const name of options.names) {
+      current.addEventListener(name, (event) => {
+        if (
+          !(event instanceof MessageEvent) ||
+          typeof event.data !== "string"
+        ) {
+          return
+        }
+        const typed: MessageEvent<string> = event
+        if (options.onFrame(name, typed) === "stop") {
+          stopped = true
+          current.close()
+          options.onConnection("closed")
+        }
+      })
+    }
+    current.onerror = () => {
+      if (stopped) return
+      options.onConnection("connecting")
+      if (current.readyState === EventSource.CLOSED) {
+        timer = setTimeout(connect, delay)
+        delay = Math.min(delay * 2, maxRetryMs)
+      }
+    }
+  }
+
+  connect()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    source?.close()
+  }
+}
+
+/**
+ * The state of one run, built from its stream. The stream starts again when
+ * `runId` changes, but the state does not reset, so the caller passes
+ * `key={runId}` to the component that uses it.
+ */
+export function useRunStream(runId: string): {
+  view: RunView
+  connection: Connection
+} {
+  const [view, dispatch] = React.useReducer(
+    reduceRunView,
+    undefined,
+    initialRunView
+  )
+  const [connection, setConnection] = React.useState<Connection>("connecting")
+  const lastSeq = React.useRef(0)
+  React.useEffect(() => {
+    lastSeq.current = view.lastSeq
+  })
+
+  React.useEffect(
+    () =>
+      openStream({
+        url: () => runStreamUrl(runId, lastSeq.current),
+        names: runEventNames,
+        onFrame: (name, event) => {
+          const frame = parseRunFrame(name, event.data)
+          if (frame === null) return "continue"
+          dispatch(frame)
+          // No reconnect after `end`: the run is over.
+          return frame.data.type === "end" ? "stop" : "continue"
+        },
+        onConnection: setConnection,
+      }),
+    [runId]
+  )
+
+  return { view, connection }
+}
+
+/**
+ * The live runs: queued, running and waiting. `onRunChange` runs for each
+ * `run` frame, so the caller can refresh its stored lists.
+ */
+export function useLiveRuns(onRunChange?: (run: ApiLiveRun) => void): {
+  runs: ApiLiveRun[]
+  connection: Connection
+} {
+  const [runs, dispatch] = React.useReducer(reduceLiveRuns, initialLiveRuns)
+  const [connection, setConnection] = React.useState<Connection>("connecting")
+  const callback = React.useRef(onRunChange)
+  React.useEffect(() => {
+    callback.current = onRunChange
+  })
+
+  React.useEffect(
+    () =>
+      openStream({
+        url: () => "/api/events",
+        names: liveEventNames,
+        onFrame: (name, event) => {
+          const frame = parseLiveFrame(name, event.data)
+          if (frame === null) return "continue"
+          dispatch(frame)
+          if (frame.type === "run") callback.current?.(frame.run)
+          return "continue"
+        },
+        onConnection: setConnection,
+      }),
+    []
+  )
+
+  return { runs, connection }
+}

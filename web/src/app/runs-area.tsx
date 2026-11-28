@@ -12,8 +12,6 @@ import {
   dayLabel,
   dayMonth,
   fmtDur,
-  missed,
-  TODAY,
   type Agent,
   type Run,
   type RunStatus,
@@ -27,10 +25,24 @@ export type RunsAreaProps = {
   runs: Run[]
   onOpen: (run: Run) => void
   onRetry?: (run: Run) => void
+  /**
+   * Slots where a schedule did not fire.
+   * T21/T39: replace with the API. The service sends no missed slots yet.
+   */
+  missed?: Missed[]
+  /** A control under the feed, such as "Load older runs". */
+  footer?: React.ReactNode
   className?: string
 }
 
-type Missed = (typeof missed)[number]
+export type Missed = { agent: string; day: string; time: string; why: string }
+
+const pad2 = (n: number) => String(n).padStart(2, "0")
+/** The calendar day of the browser, as YYYY-MM-DD. */
+function localToday() {
+  const d = new Date()
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
 type Filter = "all" | RunStatus | "missed"
 
 /** One slot in time: a run, or a scheduled run that did not happen. */
@@ -263,8 +275,9 @@ function headOf(e: Entry) {
     if (first && last && first !== last)
       return `${dayMonth(first)} to ${dayMonth(last)}`
   }
-  if (e.day === TODAY) return `Today, ${dayLabel(e.day)}`
-  if (e.day === addDays(TODAY, -1)) return `Yesterday, ${dayLabel(e.day)}`
+  if (e.day === localToday()) return `Today, ${dayLabel(e.day)}`
+  if (e.day === addDays(localToday(), -1))
+    return `Yesterday, ${dayLabel(e.day)}`
   return dayLabel(e.day)
 }
 
@@ -445,6 +458,8 @@ export function RunsArea({
   runs,
   onOpen,
   onRetry,
+  missed = [],
+  footer,
   className,
 }: RunsAreaProps) {
   const missedDays = missed.filter((m) => m.agent === agent.id)
@@ -537,6 +552,7 @@ export function RunsArea({
               </React.Fragment>
             )
           })}
+          {footer}
         </div>
       </div>
     </div>

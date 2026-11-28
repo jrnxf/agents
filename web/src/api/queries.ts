@@ -1,0 +1,113 @@
+import {
+  QueryClient,
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
+import type {
+  AgentListResponse,
+  AgentResponse,
+  RunDetailResponse,
+  RunListResponse,
+  RunResponse,
+  StartRunRequest,
+} from "@platform/http/api-types"
+
+import { ApiRequestError, api } from "./client"
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5_000,
+      // A 4xx answer will not change on a second try.
+      retry: (count, error) =>
+        !(
+          error instanceof ApiRequestError &&
+          error.status >= 400 &&
+          error.status < 500
+        ) && count < 2,
+    },
+  },
+})
+
+const RECENT_LIMIT = 20
+
+export const keys = {
+  agents: ["agents", "list"] as const,
+  agent: (id: string) => ["agents", "detail", id] as const,
+  // All run lists of one agent share this prefix, so one call refreshes them.
+  agentRuns: (id: string) => ["agents", "runs", id] as const,
+  feed: (id: string) => ["agents", "runs", id, "feed"] as const,
+  recent: (id: string) => ["agents", "runs", id, "recent"] as const,
+  run: (id: string) => ["runs", id] as const,
+}
+
+export function useAgents() {
+  return useQuery({
+    queryKey: keys.agents,
+    queryFn: ({ signal }) => api.get<AgentListResponse>("/api/agents", signal),
+    select: (data) => data.agents,
+  })
+}
+
+export function useAgent(id: string) {
+  return useQuery({
+    queryKey: keys.agent(id),
+    queryFn: ({ signal }) =>
+      api.get<AgentResponse>(`/api/agents/${encodeURIComponent(id)}`, signal),
+  })
+}
+
+function runsPath(agentId: string, limit: number, before: number | null) {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (before !== null) query.set("before", String(before))
+  return `/api/agents/${encodeURIComponent(agentId)}/runs?${query}`
+}
+
+/** The run feed of one agent, newest first, with a cursor for older runs. */
+export function useAgentRuns(agentId: string) {
+  return useInfiniteQuery({
+    queryKey: keys.feed(agentId),
+    initialPageParam: null as number | null,
+    queryFn: ({ pageParam, signal }) =>
+      api.get<RunListResponse>(runsPath(agentId, 50, pageParam), signal),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** The newest runs of several agents, for the strips and the home list. */
+export function useRecentRuns(agentIds: string[]) {
+  return useQueries({
+    queries: agentIds.map((id) => ({
+      queryKey: keys.recent(id),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        api.get<RunListResponse>(runsPath(id, RECENT_LIMIT, null), signal),
+    })),
+  })
+}
+
+export function useRun(runId: string) {
+  return useQuery({
+    queryKey: keys.run(runId),
+    queryFn: ({ signal }) =>
+      api.get<RunDetailResponse>(
+        `/api/runs/${encodeURIComponent(runId)}`,
+        signal
+      ),
+  })
+}
+
+export function useStartRun() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: StartRunRequest) =>
+      api.post<RunResponse>("/api/runs", request),
+    onSuccess: ({ run }) => {
+      void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
+    },
+  })
+}

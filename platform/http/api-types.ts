@@ -140,6 +140,22 @@ export type RunListResponse = { runs: ApiRun[]; nextCursor: number | null }
 // `data:` line. Only the stored events of a run have an `id:`, and it is
 // their seq, so a delta never moves Last-Event-ID.
 
+// The stored events are the platform events of the runtime. That file holds
+// plain types and imports nothing, so the browser build gets no server code.
+export type {
+  ApprovalRequestEvent,
+  CostEvent,
+  ResultEvent,
+  RunStartEvent,
+  SteerEvent,
+  StepEndEvent,
+  StepStartEvent,
+  StepUsageEvent,
+  StoredEvent,
+  ToolInputEvent,
+  ToolResultEvent,
+} from "../runtime/events"
+
 // GET /api/runs/:id/events. The frames are named by `type` and have these
 // data shapes:
 // - a stored event (`run.start`, `step.start`, `step.end`, `tool.input`, ...):

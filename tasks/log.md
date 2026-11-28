@@ -25,3 +25,4 @@ One line for each finished task (runbook section 7).
 | T14 | `claude-sonnet-5-5` | default | 10 | yes | none |
 | T15 | `claude-sonnet-5-5` | default | 5 | yes | none |
 | T16 | `claude-sonnet-5-5` | default | 4 | yes | none |
+| T17 | `claude-sonnet-5-5` | default | 12 | yes | none |

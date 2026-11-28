@@ -1,0 +1,577 @@
+import { describe, expect, test } from "bun:test"
+
+import type {
+  ApiLiveRun,
+  ApiRunDelta,
+  ApiRunEnd,
+  StoredEvent,
+} from "@platform/http/api-types"
+
+import {
+  initialLiveRuns,
+  initialRunView,
+  parseLiveFrame,
+  parseRunFrame,
+  reduceLiveRuns,
+  reduceRunView,
+  runStreamUrl,
+  type RunStreamFrame,
+  type RunView,
+} from "./sse"
+
+// A stored event goes in with its seq as the frame id, as the server sends it.
+function stored(event: StoredEvent): RunStreamFrame {
+  return { event: event.type, id: event.seq, data: event }
+}
+
+function delta(
+  step: number,
+  text: string,
+  options: { snapshot?: true; kind?: ApiRunDelta["type"] } = {}
+): RunStreamFrame {
+  const data: ApiRunDelta = {
+    type: options.kind ?? "text.delta",
+    step,
+    text,
+    ...(options.snapshot ? { snapshot: true } : {}),
+  }
+  return { event: data.type, data }
+}
+
+function end(state: ApiRunEnd["state"]): RunStreamFrame {
+  return { event: "end", data: { type: "end", state } }
+}
+
+const zeroTokens = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  thinkingTokens: 0,
+}
+
+const runStart: StoredEvent = {
+  seq: 1,
+  type: "run.start",
+  model: "claude-haiku-5-5",
+  tools: ["demo.read_note"],
+  sessionId: "session-1",
+  resumed: false,
+}
+
+const textStart: StoredEvent = {
+  seq: 2,
+  type: "step.start",
+  step: 1,
+  kind: "text",
+}
+
+function play(frames: RunStreamFrame[], from = initialRunView()): RunView {
+  return frames.reduce(reduceRunView, from)
+}
+
+describe("reduceRunView stored events", () => {
+  test("a run starts with no steps and an unknown state", () => {
+    const view = initialRunView()
+    expect(view.steps).toEqual([])
+    expect(view.state).toBeNull()
+    expect(view.openStep).toBeNull()
+    expect(view.result).toBeNull()
+    expect(view.lastSeq).toBe(0)
+  })
+
+  test("run.start sets the model and the running state", () => {
+    const view = play([stored(runStart)])
+    expect(view.state).toBe("running")
+    expect(view.model).toBe("claude-haiku-5-5")
+    expect(view.lastSeq).toBe(1)
+  })
+
+  test("steps stay in order with their kind and status", () => {
+    const view = play([
+      stored(runStart),
+      stored(textStart),
+      stored({
+        seq: 3,
+        type: "step.end",
+        step: 1,
+        kind: "text",
+        status: "done",
+        durationMs: 120,
+        text: "I will read the note.",
+      }),
+      stored({
+        seq: 4,
+        type: "step.start",
+        step: 2,
+        kind: "tool",
+        toolName: "demo.read_note",
+        toolUseId: "toolu_1",
+      }),
+    ])
+    expect(view.steps.map((s) => [s.step, s.kind, s.status])).toEqual([
+      [1, "text", "done"],
+      [2, "tool", "running"],
+    ])
+    expect(view.steps[0]?.text).toBe("I will read the note.")
+    expect(view.steps[0]?.durationMs).toBe(120)
+    expect(view.steps[1]?.toolName).toBe("demo.read_note")
+    expect(view.openStep).toBe(2)
+  })
+
+  test("a tool step collects its input, output, tokens and cost", () => {
+    const view = play([
+      stored({
+        seq: 1,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "demo.read_note",
+        toolUseId: "toolu_1",
+      }),
+      stored({
+        seq: 2,
+        type: "tool.input",
+        step: 1,
+        toolName: "demo.read_note",
+        toolUseId: "toolu_1",
+        input: { name: "alpha" },
+      }),
+      stored({
+        seq: 3,
+        type: "tool.result",
+        step: 1,
+        toolUseId: "toolu_1",
+        isError: false,
+        output: "The note alpha.",
+      }),
+      stored({
+        seq: 4,
+        type: "step.end",
+        step: 1,
+        kind: "tool",
+        status: "done",
+        durationMs: 8,
+      }),
+      stored({
+        seq: 5,
+        type: "step.usage",
+        step: 1,
+        ...zeroTokens,
+        inputTokens: 40,
+        outputTokens: 12,
+      }),
+      stored({
+        seq: 6,
+        type: "cost",
+        queryCostUsd: 0.002,
+        totalCostUsd: 0.002,
+        steps: [{ step: 1, costUsd: 0.002 }],
+        estimate: true,
+      }),
+    ])
+    const step = view.steps[0]
+    expect(step?.input).toEqual({ name: "alpha" })
+    expect(step?.output).toBe("The note alpha.")
+    expect(step?.isError).toBe(false)
+    expect(step?.status).toBe("done")
+    expect(step?.tokens?.inputTokens).toBe(40)
+    expect(step?.costUsd).toBe(0.002)
+    expect(view.totalCostUsd).toBe(0.002)
+    expect(view.openStep).toBeNull()
+  })
+
+  test("a tool result with no step finds its step by tool use id", () => {
+    const view = play([
+      stored({
+        seq: 1,
+        type: "step.start",
+        step: 3,
+        kind: "tool",
+        toolName: "demo.read_note",
+        toolUseId: "toolu_9",
+      }),
+      stored({
+        seq: 2,
+        type: "tool.result",
+        step: null,
+        toolUseId: "toolu_9",
+        isError: true,
+        output: "boom",
+      }),
+    ])
+    expect(view.steps[0]?.output).toBe("boom")
+    expect(view.steps[0]?.isError).toBe(true)
+  })
+
+  test("an approval request puts the run in the waiting state", () => {
+    const view = play([
+      stored({
+        seq: 1,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "demo.write",
+        toolUseId: "toolu_2",
+      }),
+      stored({
+        seq: 2,
+        type: "approval.request",
+        step: 1,
+        toolName: "demo.write",
+        toolUseId: "toolu_2",
+        input: { body: "x" },
+      }),
+    ])
+    expect(view.state).toBe("waiting")
+    expect(view.steps[0]?.approval).toEqual({
+      toolName: "demo.write",
+      toolUseId: "toolu_2",
+      input: { body: "x" },
+    })
+  })
+
+  test("a resumed run.start returns the state to running", () => {
+    const waiting = play([
+      stored({
+        seq: 1,
+        type: "approval.request",
+        step: null,
+        toolName: "demo.write",
+        toolUseId: "toolu_2",
+        input: {},
+      }),
+    ])
+    expect(waiting.state).toBe("waiting")
+    const view = play([stored({ ...runStart, seq: 2, resumed: true })], waiting)
+    expect(view.state).toBe("running")
+  })
+
+  test("a result is kept, and a deferred result means waiting", () => {
+    const result = {
+      seq: 7,
+      type: "result" as const,
+      status: "success" as const,
+      subtype: "success",
+      stopReason: "end_turn",
+      terminalReason: null,
+      totalCostUsd: 0.004,
+      costIsEstimate: true as const,
+      usage: zeroTokens,
+      text: "Done.",
+      structuredOutput: null,
+      errors: [],
+    }
+    const done = play([stored(result)])
+    expect(done.result?.text).toBe("Done.")
+    expect(done.result?.status).toBe("success")
+    expect(done.totalCostUsd).toBe(0.004)
+    const deferred = play([stored({ ...result, status: "deferred" })])
+    expect(deferred.state).toBe("waiting")
+  })
+
+  test("a steer message is kept in order", () => {
+    const view = play([
+      stored({ seq: 1, type: "steer", id: "s1", text: "Skip the blogs." }),
+    ])
+    expect(view.steers).toEqual([{ id: "s1", text: "Skip the blogs." }])
+  })
+
+  test("events the view does not show still move the sequence", () => {
+    const view = play([
+      stored({
+        seq: 4,
+        type: "rate_limit.sample",
+        window: "seven_day",
+        utilization: 0.4,
+        resetsAt: null,
+        status: "allowed",
+      }),
+    ])
+    expect(view.lastSeq).toBe(4)
+    expect(view.steps).toEqual([])
+  })
+})
+
+describe("reduceRunView reconnect", () => {
+  test("an event with a seq at or below the last one is applied one time", () => {
+    const first = play([stored(runStart), stored(textStart)])
+    // The server replays from the id that the client sent. A manual reconnect
+    // that passes no id replays the whole log, so every old seq returns.
+    const replayed = play([stored(runStart), stored(textStart)], first)
+    expect(replayed).toBe(first)
+    expect(replayed.steps).toHaveLength(1)
+  })
+
+  test("a replay with new events after the old ones adds only the new", () => {
+    const first = play([stored(runStart), stored(textStart)])
+    const next = play(
+      [
+        stored(runStart),
+        stored(textStart),
+        stored({
+          seq: 3,
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 5,
+          text: "ok",
+        }),
+      ],
+      first
+    )
+    expect(next.lastSeq).toBe(3)
+    expect(next.steps).toHaveLength(1)
+    expect(next.steps[0]?.text).toBe("ok")
+  })
+
+  test("a tool result is not added two times", () => {
+    const input = stored({
+      seq: 2,
+      type: "tool.input",
+      step: 1,
+      toolName: "t.t",
+      toolUseId: "u",
+      input: { a: 1 },
+    })
+    const once = play([
+      stored({
+        seq: 1,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "t.t",
+        toolUseId: "u",
+      }),
+      input,
+    ])
+    expect(play([input], once)).toBe(once)
+  })
+})
+
+describe("reduceRunView deltas", () => {
+  const opened = () => play([stored(runStart), stored(textStart)])
+
+  test("a delta appends to the open block", () => {
+    const view = play([delta(1, "Hel"), delta(1, "lo")], opened())
+    expect(view.steps[0]?.text).toBe("Hello")
+    expect(view.openStep).toBe(1)
+  })
+
+  test("a delta does not move the sequence", () => {
+    const view = play([delta(1, "Hi")], opened())
+    expect(view.lastSeq).toBe(2)
+  })
+
+  test("a snapshot replaces the text of the block", () => {
+    const view = play(
+      [
+        delta(1, "Hel"),
+        delta(1, "Hello wor", { snapshot: true }),
+        delta(1, "ld"),
+      ],
+      opened()
+    )
+    expect(view.steps[0]?.text).toBe("Hello world")
+  })
+
+  test("a thinking delta fills a thinking step", () => {
+    const view = play(
+      [
+        stored({ seq: 1, type: "step.start", step: 1, kind: "thinking" }),
+        delta(1, "Hmm", { kind: "thinking.delta" }),
+      ],
+      initialRunView()
+    )
+    expect(view.steps[0]?.text).toBe("Hmm")
+  })
+
+  test("a delta after its step ended is ignored", () => {
+    const ended = play(
+      [
+        stored({
+          seq: 3,
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 5,
+          text: "Final.",
+        }),
+      ],
+      opened()
+    )
+    const late = play(
+      [delta(1, " late"), delta(1, "All", { snapshot: true })],
+      ended
+    )
+    expect(late.steps[0]?.text).toBe("Final.")
+    expect(late.openStep).toBeNull()
+  })
+
+  test("a delta for an unknown step is ignored", () => {
+    const view = play([delta(9, "x")], opened())
+    expect(view.steps).toHaveLength(1)
+    expect(view.steps[0]?.text).toBe("")
+  })
+
+  test("a text delta does not fill a tool step", () => {
+    const view = play([
+      stored({
+        seq: 1,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "a.b",
+        toolUseId: "u",
+      }),
+      delta(1, "x"),
+    ])
+    expect(view.steps[0]?.text).toBe("")
+  })
+
+  test("step.end text replaces the delta text", () => {
+    const view = play(
+      [
+        delta(1, "Hel"),
+        stored({
+          seq: 3,
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 5,
+          text: "Hello.",
+        }),
+      ],
+      opened()
+    )
+    expect(view.steps[0]?.text).toBe("Hello.")
+  })
+})
+
+describe("reduceRunView end", () => {
+  test("end sets the final state and closes the open block", () => {
+    const view = play(
+      [end("succeeded")],
+      play([stored(runStart), stored(textStart)])
+    )
+    expect(view.state).toBe("succeeded")
+    expect(view.ended).toBe(true)
+    expect(view.openStep).toBeNull()
+  })
+
+  test("end of a failed or cancelled run keeps that state", () => {
+    expect(play([end("failed")]).state).toBe("failed")
+    expect(play([end("cancelled")]).state).toBe("cancelled")
+  })
+
+  test("a run that is not ended reports ended false", () => {
+    expect(play([stored(runStart)]).ended).toBe(false)
+  })
+})
+
+describe("parseRunFrame", () => {
+  test("a stored event gets its seq id", () => {
+    const frame = parseRunFrame("run.start", JSON.stringify(runStart))
+    expect(frame?.id).toBe(1)
+    expect(frame?.data.type).toBe("run.start")
+  })
+
+  test("a delta has no id, so it never moves the resume point", () => {
+    const frame = parseRunFrame(
+      "text.delta",
+      JSON.stringify({ type: "text.delta", step: 1, text: "a" })
+    )
+    expect(frame?.id).toBeUndefined()
+  })
+
+  test("bad JSON or a body with no type gives null", () => {
+    expect(parseRunFrame("run.start", "{nope")).toBeNull()
+    expect(parseRunFrame("run.start", "[]")).toBeNull()
+    expect(parseRunFrame("run.start", '{"a":1}')).toBeNull()
+  })
+})
+
+describe("runStreamUrl", () => {
+  test("the first connection has no query", () => {
+    expect(runStreamUrl("abc", 0)).toBe("/api/runs/abc/events")
+  })
+
+  test("a manual reconnect passes the last seq", () => {
+    expect(runStreamUrl("abc", 12)).toBe("/api/runs/abc/events?lastEventId=12")
+  })
+})
+
+const liveRun = (over: Partial<ApiLiveRun> = {}): ApiLiveRun => ({
+  id: "r1",
+  agentId: "echo",
+  number: 1,
+  title: "Echo alpha",
+  state: "running",
+  step: null,
+  startedAt: null,
+  ...over,
+})
+
+describe("reduceLiveRuns", () => {
+  test("a snapshot replaces the list", () => {
+    const first = reduceLiveRuns(initialLiveRuns, {
+      type: "snapshot",
+      runs: [liveRun()],
+    })
+    const next = reduceLiveRuns(first, {
+      type: "snapshot",
+      runs: [liveRun({ id: "r2" })],
+    })
+    expect(next.map((r) => r.id)).toEqual(["r2"])
+  })
+
+  test("a run frame adds a live run and updates a known one", () => {
+    const added = reduceLiveRuns([], { type: "run", run: liveRun() })
+    expect(added).toHaveLength(1)
+    const updated = reduceLiveRuns(added, {
+      type: "run",
+      run: liveRun({ state: "waiting" }),
+    })
+    expect(updated).toHaveLength(1)
+    expect(updated[0]?.state).toBe("waiting")
+  })
+
+  test("a run that ended leaves the list", () => {
+    const list = [liveRun(), liveRun({ id: "r2" })]
+    const next = reduceLiveRuns(list, {
+      type: "run",
+      run: liveRun({ state: "succeeded" }),
+    })
+    expect(next.map((r) => r.id)).toEqual(["r2"])
+  })
+
+  test("a step frame sets the step of that run only", () => {
+    const list = [liveRun(), liveRun({ id: "r2" })]
+    const next = reduceLiveRuns(list, { type: "step", runId: "r2", step: 4 })
+    expect(next.map((r) => r.step)).toEqual([null, 4])
+  })
+
+  test("a step frame for an unknown run changes nothing", () => {
+    const list = [liveRun()]
+    expect(reduceLiveRuns(list, { type: "step", runId: "zz", step: 1 })).toBe(
+      list
+    )
+  })
+})
+
+describe("parseLiveFrame", () => {
+  test("a known frame parses", () => {
+    const frame = parseLiveFrame(
+      "snapshot",
+      JSON.stringify({ type: "snapshot", runs: [] })
+    )
+    expect(frame?.type).toBe("snapshot")
+  })
+
+  test("a frame with bad JSON gives null", () => {
+    expect(parseLiveFrame("run", "{")).toBeNull()
+  })
+})
