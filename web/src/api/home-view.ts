@@ -25,6 +25,18 @@ import {
 
 const FINISHED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
+/**
+ * The order of the Now list: a run that waits for the owner first, then the
+ * newest start. A queued run has no start, so its createdAt stands in.
+ */
+export function nowListOrder(a: ApiLiveRun, b: ApiLiveRun): number {
+  const stamp = (run: ApiLiveRun) => Date.parse(run.startedAt ?? run.createdAt)
+  return (
+    Number(b.state === "waiting") - Number(a.state === "waiting") ||
+    stamp(b) - stamp(a)
+  )
+}
+
 /** The clock line of the Home header, in the zone of the browser. */
 export function nowLabel(d: Date): string {
   const day = localDay(d)

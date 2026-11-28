@@ -62,6 +62,7 @@ function toApiLiveRun(run: RunRecord, liveBuffer: LiveBuffer): ApiLiveRun {
     state: run.state,
     step: liveBuffer.step(run.id),
     startedAt: run.startedAt?.toISOString() ?? null,
+    createdAt: run.createdAt.toISOString(),
   }
 }
 

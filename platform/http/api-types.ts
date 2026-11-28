@@ -427,6 +427,8 @@ export type ApiLiveRun = {
   // The step that runs now, when the service knows it.
   step: number | null
   startedAt: string | null
+  // A queued run has no start yet, so this is its place in a sort.
+  createdAt: string
 }
 
 export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }

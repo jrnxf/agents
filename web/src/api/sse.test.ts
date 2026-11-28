@@ -960,6 +960,7 @@ const liveRun = (over: Partial<ApiLiveRun> = {}): ApiLiveRun => ({
   state: "running",
   step: null,
   startedAt: null,
+  createdAt: "2026-11-27T14:00:00.000Z",
   ...over,
 })
 

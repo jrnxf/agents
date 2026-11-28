@@ -684,6 +684,7 @@ describe("GET /api/events", () => {
       state: "running",
       step: null,
       startedAt: running.startedAt?.toISOString() ?? null,
+      createdAt: running.createdAt.toISOString(),
     })
     client.close()
   })

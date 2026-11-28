@@ -6,6 +6,7 @@ import {
   homeAgentRow,
   newestRuns,
   nowLabel,
+  nowListOrder,
   upcomingRows,
   type HomeAgentRow,
   type UpcomingRow,
@@ -233,11 +234,7 @@ function NowList({ agents }: { agents: ApiAgentEntry[] }) {
   const live = useLive()
   const now = useNow()
   // A run that waits for the owner comes first.
-  const runs = [...live].sort(
-    (a, b) =>
-      Number(b.state === "waiting") - Number(a.state === "waiting") ||
-      Date.parse(b.startedAt ?? "") - Date.parse(a.startedAt ?? "")
-  )
+  const runs = [...live].sort(nowListOrder)
   return (
     <>
       <SectionLabel count={runs.length}>Now</SectionLabel>

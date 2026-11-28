@@ -12,6 +12,7 @@ import {
   averageSeconds,
   homeAgentRow,
   inWords,
+  nowListOrder,
   newestRuns,
   nowLabel,
   slotLabel,
@@ -103,6 +104,7 @@ function liveRun(over: Partial<ApiLiveRun> = {}): ApiLiveRun {
     state: "running",
     step: 2,
     startedAt: iso(at(27, 14, 20)),
+    createdAt: iso(at(27, 14, 19)),
     ...over,
   }
 }
@@ -329,5 +331,36 @@ describe("newestRuns", () => {
     const finished = newestRuns(runs, 1, "finished", now)
     expect(finished.map((r) => r.id)).toEqual(["new"])
     expect(finished[0]?.started).toBe("13:00")
+  })
+})
+
+describe("the order of the Now list", () => {
+  test("a waiting run comes first, then the newest start", () => {
+    const runs = [
+      liveRun({ id: "old", startedAt: iso(at(27, 13, 0)) }),
+      liveRun({ id: "new", startedAt: iso(at(27, 14, 0)) }),
+      liveRun({ id: "wait", state: "waiting", startedAt: iso(at(27, 12, 0)) }),
+    ]
+    expect([...runs].sort(nowListOrder).map((r) => r.id)).toEqual([
+      "wait",
+      "new",
+      "old",
+    ])
+  })
+
+  test("a queued run sorts by its createdAt, and no compare gives NaN", () => {
+    const queued = liveRun({
+      id: "queued",
+      state: "queued",
+      startedAt: null,
+      createdAt: iso(at(27, 14, 21)),
+    })
+    const running = liveRun({ id: "running", startedAt: iso(at(27, 14, 0)) })
+    expect(Number.isNaN(nowListOrder(queued, running))).toBe(false)
+    expect(Number.isNaN(nowListOrder(running, queued))).toBe(false)
+    expect([running, queued].sort(nowListOrder).map((r) => r.id)).toEqual([
+      "queued",
+      "running",
+    ])
   })
 })
