@@ -266,7 +266,7 @@ const MONTHS = [
 ]
 
 /** The clock line of the home header, in the zone of the browser. */
-function nowLabel(d: Date) {
+export function nowLabel(d: Date) {
   const hh = String(d.getHours()).padStart(2, "0")
   const mm = String(d.getMinutes()).padStart(2, "0")
   return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}, ${hh}:${mm}`

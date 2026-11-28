@@ -6,7 +6,7 @@ import { cn } from "cn"
 
 import { Skeleton } from "@/components/ui/skeleton"
 import { FeedSkeleton } from "./runs-area"
-import { PageHeader, SectionLabel } from "./screens"
+import { nowLabel, PageHeader, SectionLabel } from "./screens"
 
 const homeGrid =
   "grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_4.5rem] items-center gap-x-4"
@@ -24,13 +24,15 @@ function TwoLines({ top, bottom }: { top: string; bottom: string }) {
 export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Home">
+      <PageHeader title="Home" sub={nowLabel(new Date())}>
         <Skeleton className="h-7 w-26 rounded-md" />
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
         <SectionLabel>Now</SectionLabel>
-        <div className="mt-2 overflow-hidden rounded-xl border px-3.5 py-5">
-          <Skeleton className="h-3.5 w-64" />
+        <div className="mt-2 overflow-hidden rounded-xl border px-3.5 py-5 text-[0.8125rem]">
+          <div className="flex h-lh items-center">
+            <Skeleton className="h-3.5 w-64" />
+          </div>
         </div>
 
         <SectionLabel className="mt-7">Agents</SectionLabel>
