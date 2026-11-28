@@ -588,6 +588,67 @@ test.describe("Machine", () => {
     }
   })
 
+  test("the clock of the header ticks, and the sparklines do not draw again", async ({
+    page,
+  }) => {
+    // A hook that React reads at its start. It counts each sparkline that
+    // gets new props in a commit. The build is minified, so the sparkline
+    // is known by its `line` prop and not by its name.
+    await page.addInitScript(() => {
+      const seen = new WeakSet<object>()
+      let draws = 0
+      type Fiber = {
+        child: Fiber | null
+        sibling: Fiber | null
+        memoizedProps: { line?: string } | null
+      }
+      Object.assign(window, { sparkDraws: () => draws })
+      Object.defineProperty(window, "__REACT_DEVTOOLS_GLOBAL_HOOK__", {
+        value: {
+          supportsFiber: true,
+          renderers: new Map(),
+          inject: () => 1,
+          checkDCE: () => {},
+          onCommitFiberUnmount: () => {},
+          onCommitFiberRoot: (_id: number, root: { current: Fiber }) => {
+            const walk = (fiber: Fiber | null) => {
+              for (let f = fiber; f; f = f.sibling) {
+                const props = f.memoizedProps
+                if (
+                  props &&
+                  typeof props.line === "string" &&
+                  !seen.has(props)
+                ) {
+                  seen.add(props)
+                  draws += 1
+                }
+                walk(f.child)
+              }
+            }
+            walk(root.current)
+          },
+        },
+      })
+    })
+    await serveMachine(page, machineBody())
+    await page.goto("/machine")
+    const screen = page.locator("[data-screen=machine]")
+    await expect(screen.locator("[data-sparkline=line]").first()).toBeVisible()
+    const header = screen.getByText(/^updated \d+ s ago$/)
+    const first = await header.innerText()
+    await expect(header).not.toHaveText(first)
+    const draws = () =>
+      page.evaluate(() =>
+        (window as unknown as { sparkDraws: () => number }).sparkDraws()
+      )
+    const before = await draws()
+    expect(before).toBeGreaterThan(0)
+    const second = await header.innerText()
+    await expect(header).not.toHaveText(second)
+    await expect(header).not.toHaveText(await header.innerText())
+    expect(await draws()).toBe(before)
+  })
+
   test("the live runs and the queue are bars, with a hole at a stop", async ({
     page,
   }) => {

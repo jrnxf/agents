@@ -252,15 +252,16 @@ function Flag({
 
 const seconds = (n: number) => (n < 60 ? `${n} s` : `${Math.round(n / 60)} min`)
 
+/** The age of the data. It keeps its own tick, so the cards do not redraw. */
+function Updated({ at }: { at: number }) {
+  return <>updated {agoWords(useNow() - at)}</>
+}
+
 export function MachineScreen() {
   const { data, dataUpdatedAt } = useSuspenseMachine()
-  const now = useNow()
   return (
     <div data-screen="machine" className="flex h-full min-h-0 flex-col">
-      <PageHeader
-        title="Machine"
-        sub={`updated ${agoWords(now - dataUpdatedAt)}`}
-      />
+      <PageHeader title="Machine" sub={<Updated at={dataUpdatedAt} />} />
       {/* The cards have no control, so the pane takes the focus itself. Then
           the arrow keys scroll it. */}
       <div
