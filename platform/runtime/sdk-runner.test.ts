@@ -1082,6 +1082,39 @@ describe("SdkRunner steer waits", () => {
     expect(events.some((event) => event.type === "steer.remove")).toBe(false)
   })
 
+  test("a remove whose cancelled frame comes before the cancel answer is removed", async () => {
+    const text = load("text")
+    const script = scriptedQuery()
+    const handle = runner(fake([]), {
+      query: script.query,
+      steerWaits: waits,
+    }).start({ agent: plainAgent, run: { id: "run-0034" }, context })
+    const draining = drain(handle)
+    script.send(text.slice(0, 2))
+    const { id } = handle.steer("Also the sea.")
+    const removal = handle.removeSteer(id)
+    await script.cancelAsked
+    // The CLI sends its frame first, and answers the cancel after it.
+    script.send([
+      {
+        type: "command_lifecycle",
+        command_uuid: id,
+        state: "cancelled",
+      } as unknown as SDKMessage,
+    ])
+    await new Promise((resolve) => setImmediate(resolve))
+    script.cancels[0]?.answer(true)
+    expect(await removal).toBe("removed")
+    script.send(text.slice(2))
+    script.end()
+    const { events, outcome } = await draining
+    expect(outcome.undeliveredSteers).toEqual([])
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
+      { type: "steer", id, text: "Also the sea.", seq: expect.any(Number) },
+      { type: "steer.remove", id, seq: expect.any(Number) },
+    ])
+  })
+
   test("a remove that waits for a sign does not hold the input open after the last result", async () => {
     const text = load("text")
     const script = scriptedQuery()

@@ -624,8 +624,11 @@ function launch(
         throw error
       }
       if (cancelled) {
-        // After the end of the stream the outcome lists it as not delivered.
-        return settle(steer, "removed") ? "removed" : "dropped"
+        // The cancelled frame can come first and settle it already. After the
+        // end of the stream the outcome lists it as not delivered.
+        settle(steer, "removed")
+        // The frame handler changes the state while the cancel is awaited.
+        return (steer.state as SteerState) === "removed" ? "removed" : "dropped"
       }
       // False: the CLI took it for the coming call, which marks it read, or
       // it held the message, and a cancelled frame follows.
