@@ -790,8 +790,8 @@ export function AgentScreen({ agentId }: { agentId: string }) {
         onValueChange={(v) => setTab(String(v))}
         className="min-h-0 flex-1 gap-0"
       >
-        <div className="shrink-0 border-b px-4">
-          <TabsList variant="underline">
+        <div className="shrink-0 px-6 pt-3">
+          <TabsList>
             <TabsTrigger value="runs" className={trigger}>
               Runs
               <span className="text-xs font-normal text-muted-foreground num">
