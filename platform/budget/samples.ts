@@ -15,6 +15,7 @@
 // token can read it. So the service has nothing to lose when it is gone.
 
 import type { Config } from "../config"
+import { noLiveSpend, type LiveSpend } from "./rules"
 import {
   latestWindowSamples,
   sumCostByAgent,
@@ -119,7 +120,8 @@ export async function readUsage(
   db: Db,
   registry: Pick<Registry, "agents">,
   settings: UsageSettings,
-  now: Date
+  now: Date,
+  live: LiveSpend = noLiveSpend
 ): Promise<UsageResponse> {
   // The plan windows come from plan-pool runs only, as in the enforcer.
   const samples = await latestWindowSamples(db, { pool: "plan" })
@@ -143,7 +145,7 @@ export async function readUsage(
         pool: "plan",
         period: "week",
         limitUsd: agent.budget.usdPerWeek,
-        spentUsd: planCost.get(agent.id) ?? 0,
+        spentUsd: (planCost.get(agent.id) ?? 0) + live.agent(agent.id),
         periodStart: week.start.toISOString(),
         periodEnd: week.end.toISOString(),
         periodFollowsPlan: week.aligned,
@@ -154,16 +156,17 @@ export async function readUsage(
       pool: "api",
       period: "month",
       limitUsd: agent.budget.usdPerMonth,
-      spentUsd: apiCost.get(agent.id) ?? 0,
+      spentUsd: (apiCost.get(agent.id) ?? 0) + live.agent(agent.id),
       periodStart: month.start.toISOString(),
       periodEnd: month.end.toISOString(),
       periodFollowsPlan: false,
     }
   })
 
-  let apiSpent = 0
+  // The same sums as the enforcer: the stored runs and the live streams.
+  let apiSpent = live.pool("api")
   for (const cost of apiCost.values()) apiSpent += cost
-  let agentPlanSpent = 0
+  let agentPlanSpent = live.pool("plan")
   for (const cost of planCost.values()) agentPlanSpent += cost
 
   return {

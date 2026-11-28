@@ -45,6 +45,7 @@ import {
   type BudgetReason,
   type BudgetView,
   type CeilingState,
+  type LiveSpend,
 } from "./rules"
 import { planBudgetWindow } from "./samples"
 
@@ -212,6 +213,12 @@ export type BudgetStream = {
 }
 
 export type Enforcer = {
+  /**
+   * The spend of the live streams, which the run rows do not hold yet. The
+   * Usage screen adds it to the stored sums, so it shows what this enforcer
+   * counts.
+   */
+  liveSpend: LiveSpend
   checkStart(run: RunRecord, agent: Agent): Promise<StartCheck>
   openStream(run: RunRecord, agent: Agent, inner: ToolDecider): BudgetStream
   /** Sets the timer of a paused run. */
@@ -576,6 +583,8 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
   }
 
   return {
+    liveSpend: { agent: liveSpend, pool: livePoolSpend },
+
     async checkStart(run, agent) {
       const reading = await read(agent)
       const decision = startDecision(reading.view)

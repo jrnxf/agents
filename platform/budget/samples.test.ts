@@ -511,6 +511,71 @@ describe("readUsage", () => {
   })
 })
 
+describe("readUsage with live streams", () => {
+  let own: Db
+  const now = new Date("2026-11-28T12:00:00Z")
+
+  beforeAll(async () => {
+    const url = await postgres.createDatabase()
+    await migrate(url)
+    own = createDb(url)
+  })
+
+  afterAll(async () => {
+    await own.close()
+  })
+
+  async function pastRun(agentId: string, pool: "plan" | "api", usd: number) {
+    const run = await createRun(own, {
+      agentId,
+      trigger: { kind: "manual" },
+      title: agentId,
+      pool,
+    })
+    await setRunUsage(own, run.id, {
+      costUsd: usd,
+      tokens: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        thinkingTokens: 0,
+      },
+    })
+    await own.query(
+      "UPDATE runs SET created_at = $2, ended_at = $2 WHERE id = $1",
+      [run.id, new Date(now.getTime() - dayMs)]
+    )
+  }
+
+  const registry = registryOf([planAgent("digest", 4), apiAgent("triage", 10)])
+  const settings = {
+    planCeiling: 0.9,
+    agentPlanUsdPerWeek: 20,
+    apiCreditMonthlyUsd: 100,
+  }
+
+  test("adds the spend of the live streams, as the enforcer counts it", async () => {
+    await pastRun("digest", "plan", 1)
+    await pastRun("triage", "api", 2)
+    const live = {
+      agent: (id: string) =>
+        id === "digest" ? 0.5 : id === "triage" ? 0.25 : 0,
+      pool: (pool: string) => (pool === "plan" ? 0.5 : 0.25),
+    }
+    const usage = await readUsage(own, registry, settings, now, live)
+    const spent = (id: string) =>
+      usage.budgets.find((budget) => budget.agentId === id)?.spentUsd
+    expect(spent("digest")).toBeCloseTo(1.5, 6)
+    expect(spent("triage")).toBeCloseTo(2.25, 6)
+    expect(usage.plan.agentShare.spentUsd).toBeCloseTo(1.5, 6)
+    expect(usage.api.spentUsd).toBeCloseTo(2.25, 6)
+    // Without the live streams, only the stored runs count.
+    const stored = await readUsage(own, registry, settings, now)
+    expect(stored.api.spentUsd).toBeCloseTo(2, 6)
+  })
+})
+
 describe("the period of the spend", () => {
   let own: Db
   const now = new Date("2026-11-28T12:00:00Z")

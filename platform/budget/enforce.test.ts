@@ -1405,6 +1405,24 @@ describe("review findings of the budget", () => {
     enforcer.close()
   })
 
+  test("liveSpend gives the spend of the live streams by agent and pool", async () => {
+    const db = await freshDb()
+    const { enforcer } = enforcerOf(db)
+    const stream = enforcer.openStream(
+      await liveRun(db, planAsk),
+      planAsk,
+      allow
+    )
+    stream.observe(costEvent(2))
+    expect(enforcer.liveSpend.agent(planAsk.id)).toBeCloseTo(2, 6)
+    expect(enforcer.liveSpend.agent(planText.id)).toBe(0)
+    expect(enforcer.liveSpend.pool("plan")).toBeCloseTo(2, 6)
+    expect(enforcer.liveSpend.pool("api")).toBe(0)
+    stream.close()
+    expect(enforcer.liveSpend.pool("plan")).toBe(0)
+    enforcer.close()
+  })
+
   test("arm waits by the injected clock", async () => {
     const db = await freshDb()
     const run = await liveRun(db, planText)

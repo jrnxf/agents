@@ -343,3 +343,11 @@ export function nextRecheck(times: readonly (Date | null)[], now: Date): Date {
   }
   return new Date(Math.max(at, now.getTime() + minRecheckMs))
 }
+
+/** The estimate of the USD that the live streams spent so far. */
+export type LiveSpend = {
+  agent(agentId: string): number
+  pool(pool: Pool): number
+}
+
+export const noLiveSpend: LiveSpend = { agent: () => 0, pool: () => 0 }

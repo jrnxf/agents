@@ -42,6 +42,7 @@ import {
   type BudgetNotice,
   type BudgetStream,
 } from "../budget/enforce"
+import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import { fromSdkName, type Agent } from "../define"
 import {
   claimResume,
@@ -242,6 +243,8 @@ export type Executor = {
   addNote(runId: string, text: string): Promise<NoteEvent & { seq: number }>
   /** The runs that hold a slot and the runs that wait for one. */
   slots(): { live: number; queued: number }
+  /** The estimated spend of the live streams. Zero with no budget. */
+  liveSpend: LiveSpend
   /** Resolves when no run holds a slot and no run waits. */
   idle(): Promise<void>
   /** Starts no more runs and waits for the live ones. */
@@ -1257,6 +1260,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     settleCancelled,
 
     slots: () => ({ live: active.size, queued: queue.length + parked.length }),
+
+    liveSpend: enforcer?.liveSpend ?? noLiveSpend,
 
     // A held run waits for its budget, not for a slot, so idle() does not
     // wait for it.

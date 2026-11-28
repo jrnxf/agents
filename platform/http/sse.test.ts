@@ -24,6 +24,7 @@ import {
   type Executor,
   type ExecutorNotice,
 } from "../runs/executor"
+import { noLiveSpend } from "../budget/rules"
 import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   DeltaEvent,
@@ -72,6 +73,7 @@ function createHub() {
       }
     },
     slots: () => ({ live: 0, queued: 0 }),
+    liveSpend: noLiveSpend,
     idle: async () => undefined,
     close: async () => undefined,
     suspend: async () => [],
