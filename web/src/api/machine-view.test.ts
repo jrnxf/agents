@@ -133,6 +133,15 @@ describe("sparkline", () => {
     expect(path.line).toBe("M0.0 20.0L100.0 20.0")
   })
 
+  test("with a zero baseline, a series of zeros is a line at the bottom", () => {
+    const path = sparkline(
+      [sample(0, { load1: 0 }), sample(59, { load1: 0 })],
+      (s) => s.load1,
+      { ...span, buckets: 2, zero: true }
+    )
+    expect(path.line).toBe("M0.0 36.0L100.0 36.0")
+  })
+
   test("a trend that changes by under a tenth stays near the middle", () => {
     const path = sparkline(
       [

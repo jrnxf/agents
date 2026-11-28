@@ -130,9 +130,12 @@ export function sparkline(
       max = middle + least / 2
     }
   }
-  // The line keeps 4 from the top and the bottom, so its stroke has room.
+  // The line keeps 4 from the top and the bottom, so its stroke has room. A
+  // flat series with no zero baseline stands in the middle. With the baseline
+  // it is all zeros, and it stands at the bottom, at its true place.
+  const flat = zero ? 36 : 20
   const y = (value: number) =>
-    max === min ? 20 : 36 - ((value - min) / (max - min)) * 32
+    max === min ? flat : 36 - ((value - min) / (max - min)) * 32
   const x = (index: number) =>
     span.buckets === 1 ? 100 : (index / (span.buckets - 1)) * 100
 
