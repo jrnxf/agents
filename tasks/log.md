@@ -1,0 +1,11 @@
+# Task log
+
+One line for each finished task (runbook section 7).
+
+| Task | Model | Effort | Wall-clock minutes | Passed at first try | Second try model |
+|---|---|---|---|---|---|
+| C1 | `claude-sonnet-5-5` | default | 7 | yes | none |
+| C1b | `claude-sonnet-5-5` | default | 10 | yes | none |
+| C1c | `claude-sonnet-5-5` | default | 4 | yes | none |
+| C2 | `claude-sonnet-5-5` | default | 6 | yes | none |
+| C4 page | `claude-sonnet-5-5` | default | 8 | yes | none |

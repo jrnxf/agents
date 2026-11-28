@@ -1,0 +1,706 @@
+# Spec: Agents Platform - V1
+
+Status: approved for now by the owner on 2026-11-27. Changes can still come from the owner's read of the summary.
+Date: 2026-11-27
+
+## 1. Objective
+
+Build a platform that runs AI agents for one person.
+
+- The owner defines an agent in one TypeScript file.
+- The platform runs the agent reliably: on a schedule, on a webhook, or by hand.
+- A web UI shows each run as it happens and gives four controls: cancel, steer, approve or deny, retry.
+
+The user is one person. This is not a product, and it has no teams.
+
+V1 is the platform plus the first agent, the scheduled digest.
+
+V1 is a success when both of these are true:
+
+1. The digest runs each day with no manual action.
+2. The next agent needs only a definition file and its tools. It needs no change to the platform or to the UI.
+
+## 2. Milestones
+
+| Milestone | Content | Known extra work beyond a definition |
+|---|---|---|
+| V1 (this spec) | The platform and the `daily-digest` agent | None |
+| M2 | Event watcher: reads an event from a webhook and acts on it | A public path for webhooks from outside the private network |
+| M3 | Long research: a run of 30 to 60 minutes with sources | A web search tool. The Plan and Sources parts of the transcript |
+| M4 | Coding agent that opens a pull request | A sandbox and shell tools. Possibly a second runner |
+
+The order is fixed. Each later milestone gets its own delta spec.
+
+V1 builds every platform capability, also those that the digest does not use (webhook trigger, approvals, steer). Fixture agents in the test suite prove them. See section 13.
+
+## 3. Decisions that this spec builds on
+
+These decisions are made. This spec does not reopen them.
+
+| Decision | Reason |
+|---|---|
+| One TypeScript service on Bun, next to Postgres, on one always-on machine that the owner operates | The Claude Max subscription needs the Claude Code process. One database holds all state |
+| The Claude Agent SDK is the only agent loop, for every agent | It documents resume, steer, approvals and streaming. One loop gives one event format for the UI |
+| No workflow engine | The SDK session is the durable unit. The service needs only a job queue with cron |
+| Two payment pools, set for each agent by one environment value | `CLAUDE_CODE_OAUTH_TOKEN` uses the plan limits. `ANTHROPIC_API_KEY` uses the monthly API credits |
+| Claude only | Owner requirement |
+| The UI is React with TanStack, and reads events over SSE | Owner preference |
+| The phone reaches the UI over the owner's existing private network | No public tunnel |
+| Tools are defined tools and MCP servers. No shell and no sandbox in V1 | Owner requirement |
+| State is the full run history plus a small key-value store for each agent | Owner requirement. The design must not block embeddings later |
+| A usage budget protects the plan limits that the owner needs for interactive work | Owner requirement |
+| Fewer than 10 runs at the same time | Owner requirement |
+| UI shape: sidebar and main pane, transcript run view, inline controls with a pinned bar, a phone approval screen, neutral primary colour, no blue | Settled on a clickable prototype in four review rounds |
+| graphile-worker is the job queue and cron | Confirmed on 2026-11-27. Test T12: it ran the cron slots that it missed while it was down |
+| Web Push sends the notifications to the phone | Confirmed on 2026-11-27. The payload is encrypted. It needs no account, no extra server and no extra app. See 5.12 |
+| The host is a Linux machine with systemd | Confirmed on 2026-11-27. See 5.15 |
+| pgvector is the choice for embeddings later. V1 does nothing for it | Confirmed on 2026-11-27. Its README states no step that must happen when the database is created |
+
+## 4. Tested behaviour that the design depends on
+
+Each result comes from a small script that ran once or twice on 2026-11-27. These are single runs, not a reliability measurement.
+
+Versions: Bun 1.4.3, `@anthropic-ai/claude-agent-sdk` 0.3.332, Postgres 17, graphile-worker 0.18.0.
+
+| # | Result | Design consequence |
+|---|---|---|
+| T1 | Bun can host the SDK. The SDK starts its own native `claude` binary | Bun is the runtime of the service |
+| T2 | With the default `sessionStoreFlush: 'batched'`, a hard kill during a tool call left nothing in the store for that turn | The service uses `sessionStoreFlush: 'eager'` |
+| T3 | With `'eager'`, the store held every entry up to the tool call. `resume` worked from the store alone | Resume after a crash needs only Postgres |
+| T4 | After that resume, the model did not call the interrupted tool again. It said that it could not confirm the result | Each tool with a side effect needs a way to find an earlier attempt. See 5.6 |
+| T5 | Text that streamed before the kill was not in the store. The resumed turn wrote the answer again from the start | The live view does not depend on the store for partial text. See 5.4 |
+| T6 | A `PreToolUse` hook that returns `permissionDecision: 'defer'` ended the turn with `stop_reason: 'tool_deferred'`. The tool did not run. A new process resumed the session with a hook that returned `allow`, and the tool ran one time. A `deny` reached the model as an error tool result | A run that waits for approval has no process. See 5.7 |
+| T7 | The resumed stream first emitted a result with `is_error: true` and `stop_reason: 'tool_deferred_unavailable'`, then the tool result and a normal result. The cause is not known | The service reads the stream to the last result |
+| T8 | A pending `canUseTool` callback also held a tool call (tested for 20 seconds) | This is the fallback for approvals. It keeps the process alive |
+| T9 | Under a stored account login, `query()` gave the agent about 30 account connector tools, also with `tools: []` and `settingSources: []`. `strictMcpConfig: true` removed them | The service always sets `strictMcpConfig: true` and tests the tool list. See 5.10 |
+| T10 | Each query emitted a `rate_limit_event` with a utilization value for the 7-day window. An experimental usage call returned every window | The budget reads the event. See 5.9 |
+| T11 | `CLAUDE_CODE_OAUTH_TOKEN` in `env` outranks a stored login. An invalid token gave a 401 with no fallback | The service sets one credential for each run, and nothing else |
+| T12 | graphile-worker with `?fill=10m` ran the three cron slots that it missed while it was down, and marked each `backfilled`. Without `fill` it skipped them. pg-boss 12.40.0 skipped its missed slot | graphile-worker is the queue, with `fill` on every cron line |
+
+## 5. Architecture
+
+```
+ Browser and phone                     One always-on machine
++------------------+      HTTP, SSE   +--------------------------------------------+
+| React UI         | <--------------> | Service (one Bun process)                  |
++------------------+                  |  HTTP API, SSE, webhook route              |
+                                      |  Triggers: cron, webhook, manual           |
+ Push service  <----- notification -- |  Runner --> Claude Agent SDK --> claude    |
+                                      |  Approvals, budget, notifier               |
+                                      +---------------------+----------------------+
+                                                            |
+                                                      +-----v------+
+                                                      |  Postgres  |
+                                                      +------------+
+```
+
+### 5.1 Process model
+
+- The service is one process. It holds the HTTP server, the queue worker and the runner.
+- Each live run is one `query()` call. The SDK starts one `claude` child process for it.
+- A run that waits for an approval has no child process and uses no tokens.
+- Postgres holds all durable state: the SDK sessions, the run history, the approvals, the agent stores, the queue and the usage samples.
+- The `runs` table is the source of truth for run state. A queue job only wakes a run.
+
+### 5.2 Modules and build order
+
+| Module id | Responsibility | Depends on |
+|---|---|---|
+| `foundation` | Config, database access, migrations, the agent registry | none |
+| `runner` | The only code that calls the SDK. Session store, event mapping, tool wrapping | `foundation` |
+| `runs` | Run records, the run lifecycle, the event log, SSE | `runner` |
+| `triggers` | Cron with catch-up, the webhook route, the manual start | `runs` |
+| `controls` | Cancel, steer, approvals, retry | `runs` |
+| `resume` | Recovery at start, the tool call ledger | `runs`, `controls` |
+| `budget` | Usage samples, budgets for each agent, the limits on new and live runs | `runs` |
+| `notify` | Notifications to the phone | `controls`, `budget` |
+| `web` | The UI | `runs`, `controls`, `budget` |
+| `daily-digest` | The first agent | all platform modules |
+
+Build order: `foundation`, `runner`, `runs` with a first slice of `web`, `triggers`, `controls`, `resume`, `budget`, `notify`, the rest of `web`, `daily-digest`.
+
+The runner is one small boundary. A second runner (for example a remote sandbox) can come later behind the same boundary. V1 does not build one.
+
+### 5.3 Run lifecycle
+
+Run states:
+
+| State | Meaning |
+|---|---|
+| `queued` | The run exists and waits for a free slot or for budget. The prototype has no picture of this state. See assumption A9 |
+| `running` | A `claude` process works on the run |
+| `waiting` | The run waits for an answer from the owner. It has no process |
+| `succeeded` | The run ended with a result |
+| `failed` | The run ended with an error. The record names the failed step |
+| `cancelled` | The owner cancelled the run, or denied a call and the agent ended |
+
+Rules:
+
+- Each run has a number that counts up for its agent, a trigger (`schedule`, `webhook`, `manual` or `retry`), an input, a title, and at its end a result sentence.
+- The agent gives the result sentence, and an optional fold label, as structured output. The run feed shows the result sentence first, and folds three or more passed runs in a row that have the same fold label.
+- A step is one model turn part (text or thinking) or one tool call. Steps have numbers that count up in the run.
+- The service stores each step with its duration, token counts and cost. Per-step cost is an estimate. See risk R8.
+- A tool call that fails after its retries ends the run as `failed` at that step. A tool can instead return the error to the model, if its definition says so.
+- The service limits the number of live runs. The limit is a config value below 10. The SDK hosting guide gives 1 GiB of RAM for each agent process as a start value, so the limit follows from the memory of the host. See 5.15.
+
+### 5.4 Events and the live view
+
+- The runner maps SDK messages to platform events and appends them to an event log for the run. Each event has a sequence number.
+- `GET /api/runs/:id/events` is an SSE stream. It replays from `Last-Event-ID`, then follows the log. A client that connects again gets no gap and no duplicate.
+- The service sets `includePartialMessages: true`. Text deltas go to SSE clients at once. Deltas are not in the event log.
+- The service keeps the partial text of the current block in memory. A client that connects in the middle of a block gets that text first.
+- After a crash, the partial text is lost. The resumed turn writes it again (T5). V1 accepts this.
+- A second SSE stream gives the state of all live runs, for the home screen and the sidebar.
+
+### 5.5 Sessions and resume
+
+- The service passes a Postgres `sessionStore` to every `query()` call, with `sessionStoreFlush: 'eager'`.
+- The store adapter starts from the Postgres reference adapter in the SDK repository. That adapter is not a package: the code is copied into this repository.
+- Each agent has a fixed working directory under the data directory of the service, because the store key derives from `cwd`. The directory is empty.
+- At start, the service finds each run with state `running` and resumes it from the store. No user action is needed.
+- A stop for a deploy uses the same path: the service interrupts live runs, exits, and resumes them at the next start.
+- The queue keeps a job of a killed worker locked for 4 hours. So the service does not wait for the queue to deliver the job again. It releases the locks of earlier workers at start. This is safe because only one service process exists.
+
+### 5.6 Tools with side effects
+
+- Each tool declares its effect: `read` or `write`.
+- The platform wraps each tool handler. It records the attempt in a ledger before the handler runs, and the result after it.
+- After a resume, the platform tells the model the recorded result of the interrupted call.
+- If a `write` call has a start record and no result, its result is not known. A tool can supply a `reconcile` function that finds the earlier attempt. Without one, the run goes to `waiting` and asks the owner if the call must run again.
+- A `write` tool never runs two times for one tool call.
+
+### 5.7 Approvals
+
+- Each agent has a policy with one rule for each tool: `auto` (runs alone) or `ask` (asks first). The default is `auto` for `read` tools and `ask` for `write` tools. The agent file can change a rule.
+- An `ask` call uses the defer flow (T6): the hook returns `defer`, the service stores the approval, sets the run to `waiting`, and the process ends.
+- The approval record holds what the UI shows: the question, the effect in plain words, the labelled fields, the body, and the reason of the agent.
+- The tool definition supplies the question, the effect and the fields from the tool input. The model supplies the reason: the platform adds a required `reason` field to the input of each `ask` tool, and removes it before the handler runs.
+- Approve: the service resumes the session with a hook that returns `allow`. The tool runs one time.
+- Deny: the service resumes with `deny`. The model gets the denial and the note of the owner, and decides how to end.
+- The owner can add a note to either answer. The agent reads the note with the answer.
+- A wait has no time limit and no cost.
+- Several `ask` calls in one turn (checks C1 and C1b, 2026-11-27; this rule is new and is marked for the owner):
+  - The SDK keeps only the last deferred call of a turn. On resume, the earlier ones are gone, and the model calls them again with new ids.
+  - The hook defers every `ask` call of the turn, and the service stores one approval for each call, with its name and input.
+  - The run stays `waiting` until the owner answers every approval of the turn. Then the service resumes one time.
+  - On resume, a call whose name and input equal those of an answered approval gets that answer. Each approval is used one time only.
+  - A call that matches no approval gets a new approval and a new wait.
+  - At the end of the run, an approved call that the model did not make again is marked "not used". The UI shows that mark.
+  - No prompt line limits the calls of a turn (the owner, 2026-11-28). The rule above handles several calls. Check C1c: the line "Call at most one tool per message." held in 3 of 3 runs, but a task that asked for parallel calls beat it in 2 of 2 runs. The line would also make `auto` calls run one at a time.
+  - Two calls with the same name and the same input in one turn cannot be told apart. They get one answer, used one time for each call.
+
+### 5.8 Cancel, steer and retry
+
+- Cancel: the service interrupts the query and sets the run to `cancelled`. The transcript keeps the partial text and gets an end marker. A cancel of a `waiting` run needs no process.
+- Steer: the query runs in streaming input mode. A steer message goes in with priority `next`, so the model reads it when its current tool calls end. The UI shows the message as queued until the model reads it, and the owner can remove it before that.
+- A message that the owner writes while the run is `waiting` is the note for the answer.
+- Retry from the failed step: a new run resumes a fork of the failed session (`resume` with `forkSession: true`). The transcript marks the earlier steps as reused. The failed run does not change.
+- Retry from the start: a new run with the same input and a new session.
+- Both retries have the trigger `retry` and a link to the failed run.
+
+### 5.9 Triggers
+
+Schedule:
+
+- A schedule is a cron expression plus an IANA time zone.
+- The queue fires cron in UTC only. The platform registers a UTC cron line for the candidate slots and starts a run only when a slot matches the expression in the time zone of the agent. One run exists for each local slot.
+- Each schedule has a catch-up window that is shorter than its period. If the service was down at the slot and starts again inside the window, the run starts at once and its transcript says that it started late.
+- If the window has passed, no run starts. The feed shows a missed entry with the reason, for example the time range in which the service was down. A heartbeat record gives that range.
+
+Webhook:
+
+- `POST /hooks/:agent` starts a run. The body is the input.
+- Each webhook has a secret. The route checks an HMAC signature of the body and rejects a request without a valid one.
+- The route stores a delivery id and ignores a repeat.
+- V1 tests this route with signed local requests. A path from the public internet is part of M2.
+
+Manual:
+
+- The owner starts a run in the UI: pick an agent and give its input. The definition says if the input is required, and gives its label.
+
+### 5.10 Usage budget
+
+Sources:
+
+- Plan pool: the utilization values of the plan windows, from `rate_limit_event`. The experimental usage call is an optional second source, and the service must work without it.
+- Check C2 (2026-11-27, marked for the owner): the event came once for each query, not once for each turn. It held one window, `seven_day`, as a fraction with two decimals (0.42), under `unifiedWindows.seven_day.utilization`. That field is not in `sdk.d.ts`, and the typed top-level `utilization` was absent. The service reads the typed field first and `unifiedWindows` second. A live test fails if neither holds a value. The usage call also gave the Fable window, but it returned an old copy for up to 2.5 minutes, and sometimes a reduced answer.
+- API pool: the `total_cost_usd` of each run. The SDK calls this a client-side estimate.
+
+Rules:
+
+- Each agent has a budget in its file: dollars at API prices for each 7-day window for the plan pool, or dollars for each month for the API pool.
+- The platform has one global ceiling for the plan pool: the share of each plan window that all agents together can use.
+- Each agent states what happens at its budget: `ask` (the run stops at its next step and asks the owner) or `queue` (new runs wait, and the owner gets a notification).
+- At the global ceiling, no plan-pool run starts, and live plan-pool runs stop at their next step and ask.
+- If the plan rejects a request, the run pauses and resumes after the reset time of the window.
+- The Usage screen shows the plan window, the API credits of the month, and the budget of each agent.
+
+How the platform assigns a share of a plan window to one run (risk R7). Check C2: the value moves in whole-percent steps. It did not move in 4 runs that cost 0.0001 to 0.0086 USD. The owner's own sessions change the same value. So the change of the value during a run cannot measure that run. The owner picked this method on 2026-11-28:
+
+- The budget of a plan-pool agent is a sum of `total_cost_usd` (an API-equal estimate, which the SDK also reports under the plan login) for each 7-day window.
+- The global ceiling stays a share of the 7-day window, from the utilization value.
+
+### 5.11 Isolation of the agent process
+
+Every `query()` call sets:
+
+- `strictMcpConfig: true`, `settingSources: []` and `tools: []`. The agent gets only the tools in its definition.
+- `mcpServers` with the defined tools (in-process, through `createSdkMcpServer`) and the MCP servers of the agent.
+- An `env` that the service builds from an allowlist. It holds exactly one credential: `CLAUDE_CODE_OAUTH_TOKEN` for the plan pool or `ANTHROPIC_API_KEY` for the API pool. No other `CLAUDE*` or `ANTHROPIC*` variable passes through.
+- A config directory that belongs to the service, so that the child reads no personal Claude Code settings or login.
+
+A test reads the `tools` array of the `system:init` message and compares it with the definition. The run fails at start if the two differ.
+
+### 5.12 Notifications
+
+- The service sends a notification to the phone when a run needs an approval, when an agent reaches its budget, and when a run fails.
+- A tap on an approval notification opens the approval screen of that run.
+- The notification text holds the agent, the question and the title of the call. It holds no tool output.
+
+The callers send through one small channel interface: send a notification with a title, a body and a URL. A second channel (Pushover, or APNs later) joins behind that interface with no change to the callers.
+
+The first channel is Web Push, sent by the service itself:
+
+- The UI is an installable web app: it has a manifest with `display: standalone` and a service worker.
+- The owner turns notifications on with a button in the UI. The browser then gives a subscription, and the service stores it.
+- The service signs each push with its VAPID key pair and encrypts the payload. The key pair comes from the environment. The payload is 4 KB or less.
+- The service worker shows a notification for every push, and opens the URL of the payload on a tap. Safari removes the permission of an app that gets a push and shows nothing.
+- When the push service answers 404 or 410 for a subscription, the service deletes that subscription.
+- On an iPhone, Web Push needs iOS 16.4 or later, and the UI must be on the Home Screen. Apple requires no developer account for it.
+- The service needs outbound HTTPS to the push services of the browser vendors. The phone needs the private network only to open the UI.
+- Not verified: that an iPhone accepts a service worker and a push subscription on an origin of a private network. See risk R12.
+
+### 5.13 Access and secrets
+
+- The service listens only on the private network. V1 has no login. See assumption A7.
+- The API rejects a request whose `Host` or `Origin` is not the configured origin. Routes that change state accept only JSON. This blocks a call from another web page in the browser of the owner.
+- The webhook route is the only route for machines. It needs the signature.
+- All secrets come from the environment: the two Claude credentials, the database URL, the webhook secrets, and the credentials for mail and push. The repository holds a `.env.example` with names and no values.
+
+### 5.14 HTTP surface
+
+| Route | Purpose |
+|---|---|
+| `GET /api/agents`, `GET /api/agents/:id` | Agents with trigger, policy, model, pool, budget, tools |
+| `GET /api/agents/:id/runs` | Run feed with counts, filters and missed slots |
+| `GET /api/agents/:id/store` | Keys, values and update times |
+| `POST /api/runs` | Start a run by hand |
+| `GET /api/runs/:id` | Run record and steps |
+| `GET /api/runs/:id/events` | SSE for one run |
+| `POST /api/runs/:id/cancel` | Cancel |
+| `POST /api/runs/:id/steer`, `DELETE /api/runs/:id/steer` | Queue a steer message, remove it |
+| `POST /api/runs/:id/retry` | Retry from the failed step or from the start |
+| `POST /api/approvals/:id` | Approve or deny, with an optional note |
+| `GET /api/usage` | Plan window, API credits, budgets |
+| `GET /api/events` | SSE for live state of all runs |
+| `POST /api/push/subscriptions`, `DELETE /api/push/subscriptions` | Store a Web Push subscription of a device, remove it |
+| `POST /hooks/:agent` | Webhook trigger |
+
+### 5.15 Host
+
+The host is named outside this repository. The spec records only what the build depends on.
+
+| Fact | Value | Consequence |
+|---|---|---|
+| Operating system | Linux, x86_64, Debian 13 | systemd keeps the service running and starts it after a boot |
+| Memory | 16 GiB | With 1 GiB for each agent process, memory allows the maximum of 9 live runs only if 9 GiB are free. Free memory is not measured. The plan phase measures one live run on the host and sets the default limit |
+| Processors | 12 | The hosting guide gives 1 CPU for each agent process |
+| Postgres | Not installed | The host needs PostgreSQL 17 before the first deploy |
+| Bun | 1.4.2 | The tests ran on 1.4.3. The host needs 1.4.3 or later |
+
+The host must also provide: the private network path for the browser and the phone, HTTPS with a certificate that the phone trusts, outbound HTTPS to the Anthropic API and to the push services, a backup of the database, and the secrets in the environment of the service.
+
+## 6. Agent definition
+
+An agent is one file in `agents/`. This is the target shape. The plan phase can change names, not the idea.
+
+```ts
+// agents/daily-digest.ts
+import { defineAgent, manual, schedule } from "@/platform/define"
+import { fetchPage, kv } from "@/platform/tools"
+
+import { mailSend } from "./tools/mail"
+import { rssFetch } from "./tools/rss"
+
+export default defineAgent({
+  id: "daily-digest",
+  description: "Morning summary of feeds",
+  model: "haiku",
+  pool: "api",
+  triggers: [
+    schedule({ cron: "0 7 * * *", timeZone: "Etc/UTC", catchUp: "12h" }),
+    manual({ input: { label: "Note for this run", required: false } }),
+  ],
+  tools: [rssFetch, fetchPage, kv.get, kv.set, mailSend],
+  policy: { "mail.send": "auto" },
+  budget: { usdPerMonth: 10, atBudget: "queue" },
+  limits: { maxTurns: 40 },
+  title: ({ now }) => `Digest for ${formatDay(now)}`,
+  prompt: ({ input }) => digestPrompt(input),
+})
+```
+
+A tool is one definition with a Zod input schema:
+
+```ts
+// agents/tools/mail.ts
+import { defineTool } from "@/platform/define"
+import { z } from "zod"
+
+export const mailSend = defineTool({
+  name: "mail.send",
+  description: "Send one mail to the owner.",
+  effect: "write",
+  input: z.object({ subject: z.string(), html: z.string() }),
+  approval: (input) => ({
+    question: "Send the digest mail?",
+    effect: "Sends 1 mail to the owner. Nothing else changes.",
+    fields: [{ label: "Subject", value: input.subject }],
+  }),
+  reconcile: ({ run }) => findSentMail(run.id),
+  handler: async (input, { run }) => sendMail({ ...input, messageId: run.id }),
+})
+```
+
+Rules:
+
+- The registry loads every file in `agents/` at start. A new agent needs a deploy and no other change.
+- A definition can be a placeholder with only an id, a description and its place in the build order. The UI shows it as "not set up yet".
+- The UI reads trigger, policy, model, pool, budget and tools from the definition. The UI does not edit them.
+- The UI shows a tool as `server.tool`. The platform maps that name to the SDK form `mcp__server__tool`.
+- The platform supplies the built-in tools: the key-value store of the agent (`kv.get`, `kv.set`) and `fetch`.
+
+## 7. UI
+
+The reference is the settled prototype. The plan phase brings its source into `web/` as the base of the UI. All data in the prototype is invented.
+
+Shell:
+
+- A sidebar and a main pane.
+- The sidebar holds Home with a count of waiting runs, Usage, the list of agents with their live state, a "Start a run" button, and a small usage card.
+
+Screens:
+
+| Screen | Content |
+|---|---|
+| Home | "Now": live and waiting runs, with Review or Open. "Agents": trigger, next run, recent runs, average cost. "Upcoming and recent" |
+| Agent | Three tabs. Runs: counts that filter the feed, then a feed by day. Settings: full-width cards for trigger, approval policy, model and budget, tools. Store: the keys of the agent |
+| Run | A header with status, time, tokens, cost and the context chip. The transcript. The steer composer at the bottom |
+| Usage | The plan window with the agent ceiling, the API credits of the month, the budget of each agent |
+| Start a run | A dialog: pick an agent, give its input, see how the run pays |
+| Phone approval | One screen at 390 px that only asks for the approval |
+
+Run feed:
+
+- Each entry shows the result sentence first, then state, number, start time and title, and the duration and cost at the right.
+- A failed run is open and shows the failed step with a retry button. A waiting run is open and shows Review.
+- Three or more passed runs in a row with the same fold label fold into one line.
+- A missed schedule slot is an entry with its reason.
+
+Run view:
+
+- The transcript stays at the newest step. Text arrives token by token.
+- Each step shows its duration and its cost without a click. A tool call opens to show its input and output. A model turn opens to show its token counts.
+- Earlier steps of a long run fold into one group line.
+- An approval is a card at its step, with Deny and Approve. A failed step has its retry buttons at the step.
+- When the buttons of a waiting approval or a failed step leave the view, a pinned bar above the composer shows Deny, Approve (or Retry) and "Jump to step".
+- The send button of the composer is a stop button while the field is empty and the run is live.
+
+Phone approval:
+
+- The notification opens the screen. It shows the effect of the call in plain words, the reason of the agent, the fields, and the start of the body.
+- Approve and Deny are at the bottom, with an optional note. After the answer the screen changes to the run view.
+- Only this screen and the run view have a phone design. Other screens must stay usable on a phone, and have no design for it.
+
+Look:
+
+- shadcn/ui on Base UI, style `base-nova`, base colour neutral. The primary colour is neutral. No blue is in the UI.
+- Green marks a live run. Amber marks a waiting run. Red marks a failure. A passed run is quiet.
+- Geist Sans and Geist Mono. Agent ids, tool names and run numbers are in mono.
+- Light and dark themes follow the system setting.
+- The transcript uses the AI Elements patterns of shadcn/ui: Chat on Message Scroller, Message, Reasoning, Tool with Code Block, Stack Trace, Confirmation, Chain of Thought, Context, Marker, Prompt Input, and the shimmer utility.
+- Four parts are custom, because no pattern fits: the grid with step number, duration, cost and tokens. The retry buttons. The pinned bar. The queued steer line in the composer.
+
+## 8. The first agent: `daily-digest`
+
+- Trigger: each day at a set local time, and by hand with an optional note.
+- It reads a list of feed URLs from its store, fetches each feed, and drops the items that it saw before.
+- It writes a short summary of each new item and names the items that matter most.
+- It sends one mail to the owner with the summary.
+- It stores the ids of the items and the time of the mail.
+- Its tools: `rss.fetch`, `fetch`, `kv.get`, `kv.set`, `mail.send`. All run alone. `mail.send` can send only to the one address in the config.
+- Its pool is the API credits, with a small model and a budget for each month.
+- Result sentence: "Digest sent, N items". Fold label: "digest sent".
+- A second run for the same day does not send the same items again, because the store holds the ids.
+
+See assumptions A1 to A3.
+
+## 9. Tech stack
+
+| Part | Choice | Version | Source of the choice |
+|---|---|---|---|
+| Runtime | Bun | 1.4.3 or later | Decision. Test T1 |
+| Language | TypeScript, strict | 6.0 | Prototype |
+| Agent loop | `@anthropic-ai/claude-agent-sdk` | 0.3.332, pinned exactly | Decision. All tests used this version |
+| Database | PostgreSQL | 17 | Decision. Tests used 17 |
+| Job queue and cron | graphile-worker | 0.18.0 | Decision. Test T12 |
+| Push | `web-push` | 4.0.0 | Decision. The release is from 2026-11-06 (the npm registry, read 2026-11-27) |
+| Database client | `pg` | 8 | graphile-worker and the SDK reference session store both use `pg`. One client serves all three |
+| HTTP and SSE | `Bun.serve` | built in | Adds no dependency. No measurement compares it with a framework |
+| Validation | Zod | 4 | The SDK `tool()` function takes Zod schemas |
+| UI | React | 19 | Decision. Prototype |
+| UI data and routes | TanStack Query, TanStack Router | current major | Decision names TanStack. Assumption A6 |
+| UI build | Vite | 8 | Prototype |
+| Components | shadcn/ui on `@base-ui/react`, as registry items | Base UI 1.9, shadcn CLI 4.23 | Prototype |
+| Styles | Tailwind CSS | 4 | Prototype |
+| Icons, fonts, code colour | lucide-react, Geist, Shiki | as in the prototype | Prototype |
+| Unit and integration tests | `bun test` | built in | Adds no dependency |
+| Browser tests | Playwright | current | Assumption A8 |
+| Lint and format | ESLint 10, Prettier 3 with the Tailwind plugin | as in the prototype | Prototype |
+
+A migration tool is not chosen. The plan phase proposes one. No measurement exists for this choice.
+
+## 10. Commands
+
+The repository has no code yet. These are the commands that the build must provide.
+
+```
+bun install              Install dependencies
+bun run dev              Service with reload, and the Vite dev server
+bun run build            Typecheck, then build the UI
+bun run start            Run the service from the build
+bun run db:migrate       Apply database migrations
+bun run typecheck        tsc --noEmit
+bun run lint             eslint .
+bun run format           prettier --write .
+bun test                 Unit and integration tests
+bun run test:e2e         Playwright tests against the fake runner
+bun run test:live        Smoke tests against the real model. Costs tokens
+bun run check            typecheck, lint, format check, bun test, test:e2e
+```
+
+## 11. Project structure
+
+```
+agents/              One file for each agent
+agents/tools/        Tools that the agents define
+platform/            The service
+platform/define/     defineAgent, defineTool, triggers
+platform/runtime/    Runner, session store, event mapping, resume, ledger
+platform/runs/       Run records, lifecycle, event log
+platform/triggers/   Cron, webhook, manual
+platform/controls/   Cancel, steer, approvals, retry
+platform/budget/     Usage samples and budget rules
+platform/notify/     Notifications
+platform/http/       Routes and SSE
+platform/db/         Database access and migrations
+platform/tools/      Built-in tools: key-value store, fetch
+web/                 The UI
+web/src/components/ui/   shadcn components
+web/src/components/run/  Transcript, steps, run view
+tests/               Integration tests and fixture agents
+e2e/                 Playwright tests
+docs/                Decision records and operator notes
+SPEC.md              This file
+```
+
+Unit tests sit next to their source as `*.test.ts`.
+
+## 12. Code style
+
+The two snippets in section 6 show the style. The rules:
+
+- Prettier decides the format: no semicolons, double quotes, 2 spaces, trailing commas `es5`, width 80.
+- TypeScript is strict, with `verbatimModuleSyntax`, `noUnusedLocals` and `noUnusedParameters`. No `any`. No `@ts-ignore`.
+- Files are kebab-case. Types are PascalCase. Functions and values are camelCase. Agent ids are kebab-case. Tool names are `server.tool`.
+- One concept has one word everywhere: agent, run, step, tool, approval, trigger, pool, budget, store.
+- Input from outside (HTTP bodies, webhook bodies, tool input, environment) passes a Zod schema before use.
+- Only `platform/runtime/` imports the Agent SDK.
+- SQL is in `platform/db/`. Other modules call typed functions.
+- UI primitives come from Base UI through shadcn components. No Radix.
+- A comment says why, not what.
+
+## 13. Testing strategy
+
+Levels:
+
+| Level | Tool | What it covers |
+|---|---|---|
+| Unit | `bun test` | Pure logic: slot matching with time zones and DST, feed folding, budget rules, event mapping from recorded SDK messages |
+| Integration | `bun test` with a real Postgres 17 | Run lifecycle, queue and cron with catch-up, session store, approvals, ledger, HTTP routes, SSE replay. A fake runner plays scripted SDK messages |
+| Browser | Playwright against the service with the fake runner | Each screen, the four controls, the pinned bar, the phone approval at 390 px, reload in the middle of a stream |
+| Live | `bun run test:live`, by hand and before a release | The real SDK and model with a small model: start, stream, defer and resume, kill and resume, the tool list of `system:init` |
+
+Rules:
+
+- The fake runner sits behind the runner boundary. It makes every test below the live level free and repeatable.
+- Fixture agents in `tests/` cover what the digest does not use: a webhook agent, an agent with an `ask` tool, an agent with a slow tool for steer and cancel, and an agent with a tool that fails.
+- Each success criterion in section 15 has at least one test, or a named manual check.
+- Web Push has two checks. An integration test sends a push to a subscription whose endpoint is a server on the test machine, and reads the request. A manual check on the phone of the owner covers the real delivery and the tap.
+- A bug fix starts with a test that shows the bug as a user sees it.
+- No coverage number is set. No data supports a specific number for this project.
+- A test that fails some of the time is a defect. It gets a fix, not a retry.
+- Test data uses invented values: `example.com`, documentation IP ranges, invented names.
+
+## 14. Boundaries
+
+Always:
+
+- Run `bun run check` before each commit.
+- Write the test first for logic and for bug fixes.
+- Pin the Agent SDK to an exact version. Run the live tests before a change of that version.
+- Set `strictMcpConfig: true`, `settingSources: []` and the built `env` on every `query()` call.
+- Keep the repository safe to publish: no hostnames, no machine names, no local paths, no private addresses, no secrets.
+- Update this spec first when a decision changes.
+
+Ask first:
+
+- A new dependency.
+- A change to the database schema after the first release.
+- A change to a decision in section 3.
+- Any CI configuration.
+- A change to the default approval rule, or an `auto` rule for a `write` tool.
+- A delete of run history or store data.
+- A production database write by hand.
+
+Never:
+
+- Give an agent a shell tool, a file tool or a built-in SDK tool in V1.
+- Read a secret file or print a secret. Commit a secret.
+- Run a `write` tool two times for one tool call.
+- Call a model provider other than Anthropic.
+- Deploy a branch that is not merged.
+- Remove or skip a failing test to get a pass.
+- Add an agent credit line to a commit or a pull request.
+
+## 15. Success criteria
+
+Targets with a number are proposals. No measurement supports them yet.
+
+Definition:
+
+1. A new agent is one file in `agents/` plus its tools. Adding the fixture agents changes no file in `platform/` or `web/`.
+
+Triggers:
+
+2. A schedule slot starts one run at the set local time, also across a DST change.
+3. The service is down at a slot and starts again inside the catch-up window: the run starts in 60 seconds or less, and its transcript says that it started late.
+4. The service starts again after the window: no run starts, and the feed shows a missed entry with the time range of the stop.
+5. A signed webhook request starts one run. A repeat of the same delivery starts none. A request with a bad signature gets a 401.
+6. A manual start from the UI opens the live run.
+
+Reliability:
+
+7. A hard kill of the service during a tool call, then a start: the run continues with no user action. Steps that finished do not run again. A `write` tool does not run two times.
+8. Every run and every step is still in the UI after a restart.
+
+Controls:
+
+9. A waiting run has no `claude` process and adds no tokens. An approval after a restart of the service runs the tool one time.
+10. A denial reaches the model with the note of the owner.
+11. A steer message that the owner sends during a tool call is in the context of the next model turn. The UI shows it as queued, then as a message in the transcript.
+12. Cancel ends a live run in 5 seconds or less. The transcript keeps the partial text.
+13. Retry from the failed step reuses the earlier steps. Retry from the start does not.
+
+Live view:
+
+14. Text shows in the UI while the model writes it.
+15. A reload in the middle of a turn shows the full transcript and the partial text of the current block.
+16. An SSE client that connects again with `Last-Event-ID` gets each event one time.
+
+Isolation and budget:
+
+17. The `tools` list of `system:init` is equal to the tools of the definition. It holds no built-in tool and no account connector.
+18. The child process gets exactly one Claude credential.
+19. An API-pool agent at its budget: a new run stays `queued`, and the owner gets a notification.
+20. A plan-pool agent at its budget: the live run stops at its next step and asks.
+21. At the global ceiling, no plan-pool run starts.
+
+Phone:
+
+22. An approval request gives a notification on the phone in 10 seconds or less. A tap opens the approval screen. Approve on that screen continues the run.
+
+UI:
+
+23. Each screen in section 7 exists and matches the prototype in layout, states and wording.
+24. No blue is in the UI, in light or dark theme.
+25. Each control works with the keyboard. An automated accessibility scan of each screen finds no violation.
+
+Digest:
+
+26. In a test with a feed server and a mail server on the test machine, a slot gives one mail with the new items. A second run sends no item again.
+27. On the host, the digest runs for 7 days in a row with no manual action.
+
+Engineering:
+
+28. `bun run check` passes with no warning.
+
+## 16. Out of scope (deferred)
+
+- Teams and more than one user. This is a tool for one person.
+- Model providers other than Anthropic. Owner requirement.
+- A workflow engine. The SDK session is the durable unit.
+- Semantic memory and embeddings. pgvector is the choice for later: release 0.8.7 supports Postgres 13 and later, and it installs as a server package plus one `CREATE EXTENSION vector` for each database. V1 adds no extension, no column and no index.
+- The embedding model. Anthropic's docs say that Anthropic offers no embedding model. So embeddings need a model from another provider or a self-hosted model, and the "Claude only" rule needs a decision at that time.
+- Fork from any step. V1 has only retry from the failed step.
+- An observability product. The run history is enough.
+- Shell tools and a sandbox. They arrive with M4.
+- A second runner. The boundary exists and V1 has one runner.
+- A public path for webhooks. It arrives with M2.
+- A web search tool. It arrives with M3. Its cost under the subscription is not checked.
+- The Plan and Sources parts of the transcript. No V1 agent makes them. They arrive with M3.
+- Stream text that survives a crash. The resumed turn writes the text again.
+- Phone designs for Home, Agent and Usage. Only the approval screen and the run view are designed.
+- Approve or deny inside the notification. The approval screen is the settled design.
+- A native iOS companion app: approve and deny buttons on the notification, a Face ID gate on Approve, and a Live Activity for a live run. The owner decided to build the web UI first. It gets its own delta spec after V1. The owner already pays for the Apple Developer Program, so it has no extra money cost.
+- Edits of agent settings or of store values in the UI. Both are read-only. Settings live in the agent file.
+- A login. The private network is the border in V1.
+- Provisioning of the host, backups of Postgres and the process supervisor. They live outside this repository. `docs/` lists what the host must provide.
+
+## 17. Open points
+
+The owner answered all four points on 2026-11-27. No point is open.
+
+| # | Point | Answer | What the answer leaves to do |
+|---|---|---|---|
+| O1 | Is graphile-worker the job queue? | Yes | Three limits from its docs are work for the platform: cron fires in UTC only (5.9), a job of a killed worker stays locked for 4 hours (5.5), and Bun is not a stated runtime (R6) |
+| O2 | Which push service sends notifications to the phone? | Web Push | The check of risk R12 runs before any build on it. If it fails, Pushover is the fallback (owner, 2026-11-27). See R12 |
+| O3 | Which machine hosts the service? | An always-on Linux machine of the owner. Its name is not in this repository | Install PostgreSQL 17, update Bun, measure the memory of one live run (5.15) |
+| O4 | Is pgvector the plan for embeddings later, and does V1 do anything for it? | pgvector later. Nothing in V1 | The embedding model is a later decision (section 16) |
+
+## 18. Assumptions
+
+Correct any of these. Each one is a guess of the author, not a decision.
+
+| # | Assumption |
+|---|---|
+| A1 | The digest reads RSS and Atom feeds only. It reads no mailbox |
+| A2 | The digest arrives as one mail, sent over SMTP with credentials from the environment |
+| A3 | The digest pays from the API credits with a small model |
+| A4 | A schedule has an IANA time zone and follows DST. The platform adds this on top of the UTC cron of the queue |
+| A5 | The default policy is `auto` for `read` tools and `ask` for `write` tools |
+| A6 | The UI is a single-page app with TanStack Router and TanStack Query. The service serves the built files. No server rendering |
+| A7 | V1 has no login. The private network is the only border, plus the `Host` and `Origin` check |
+| A8 | Playwright runs the browser tests |
+| A9 | A `queued` run looks like a scheduled entry with its reason. The prototype has no picture of it |
+| A10 | The owner gets a notification when a run fails, not only for approvals and budget |
+| A11 | The three later agents show in the UI as "not set up yet" from the first release |
+| A12 | The platform stops a run after a failed tool call, as the prototype shows. The model does not get the error unless the tool asks for that |
+| A13 | Each `ask` tool gets a required `reason` field, so the approval card can show why the agent asks |
+
+## 19. Risks and unverified points
+
+| # | Risk | Plan |
+|---|---|---|
+| R1 | A token from `claude setup-token` may not be able to read plan usage. Its docs say it can only make model requests. Not tested | Run this check first in the plan. If it fails, the budget uses only `rate_limit_event` |
+| R2 | The docs describe `defer` only for `claude -p`, and say that it is ignored when several tool calls run at the same time. Test T6 covered one call through `query()` | Tested in C1 and C1b (2026-11-27). `defer` works with several calls, but the SDK keeps only the last one. The rule in 5.7 (defer all, match on resume, use each answer one time) ran each tool one time in 3 of 3 runs. It depends on the model calling the dropped calls again, which it did in 9 of 9 runs. The ledger (5.6) does not catch a repeat, because a repeat has a new tool call id. The guard is that each answer is used one time only: a repeat of an approved call gets a new approval. The live test of T26 keeps watch on it |
+| R3 | The `tool_deferred_unavailable` result on resume (T7) has no known cause | Keep a live test for it. Read to the last result |
+| R4 | `sessionStoreFlush: 'eager'` has the label alpha | Pin the SDK version. The kill-and-resume live test guards an upgrade |
+| R5 | The usage call is experimental. Test T10 saw the 7-day window in the stable event. The 5-hour window in that event is not confirmed | Checked in C2 (2026-11-27): one window, `seven_day`, in a field that `sdk.d.ts` does not list. The five-hour window was `null` in the usage call, so its shape is not known. The Usage screen shows only what a stable source gives |
+| R6 | graphile-worker requires Node 22.18 or later and does not mention Bun. The test covered a few minutes of basic use | An integration suite on Bun covers cron, catch-up, locks and shutdown |
+| R7 | No tested method assigns a share of a plan window to one run. Interactive work of the owner changes the same value at the same time | Checked in C2 (2026-11-27): the change of the value cannot measure a run (whole-percent steps, no move in 4 runs). The owner picked a per-agent budget in `total_cost_usd` for each 7-day window (5.10, 2026-11-28) |
+| R8 | Per-step cost is an estimate. The docs call the per-step output token count a placeholder, and call `total_cost_usd` a client-side estimate | Read token counts from the stream events. Label cost as an estimate where it matters |
+| R9 | The plan limits assume "ordinary, individual usage". The docs do not define it for scheduled agents | No test can settle this. The budget keeps agent use low |
+| R10 | The billing rule for the Agent SDK under a subscription changed once (a change was announced, then paused, in June 2026) | The pool is one value for each agent. An agent can move to the API pool with one edit |
+| R11 | The docs give the monthly API credit amount for "Max" and do not split the tiers | The amount is a config value |
+| R12 | Web Push on an iPhone needs an origin that the phone trusts. No source says if a service worker and a push subscription work on an origin of a private network | The first task of `notify` is a check on the phone of the owner with a page that only subscribes and shows one push. If it fails, the fallback is Pushover, the pick of the owner on 2026-11-27: one HTTP POST from the service, a `url` parameter of 512 characters at most that opens the approval screen on a tap, $4.99 once for each platform, an account and an API token. Pushover carries the notification text in clear, so the rule "the notification text holds no tool output" (5.12) matters more there. Pushover cannot approve or deny inside the notification |
