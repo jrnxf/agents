@@ -60,6 +60,13 @@ A run fails at its start if its pool has no credential.
    ```
 
 6. Copy `.env.example` to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
+
+   For phone notifications, make one VAPID key pair with the `web-push` package of the repository. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
+
+   ```
+   cd /srv/agents/app
+   bun x web-push generate-vapid-keys
+   ```
 7. Apply the migrations. The service also applies them at each start.
 
    ```
