@@ -438,7 +438,8 @@ Gate C4 comes first. Its result picks the first channel of T35.
   Verify: `bun run test:e2e -- a11y no-blue keyboard`.
 
 ### Checkpoint D: every screen
-- [ ] `bun run check` passes. `/code-review` on the module diff, findings fixed. The owner compares the screens with the prototype (criterion 23).
+- [x] `bun run check` passes. `/code-review` on the module diff, findings fixed.
+- [ ] The owner compares the screens with the prototype (criterion 23).
 
 ## daily-digest
 
