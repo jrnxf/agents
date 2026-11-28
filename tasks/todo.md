@@ -65,7 +65,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - `server.tool` maps to `mcp__server__tool` and back. A bad name fails at definition time.
   Verify: `bun test platform/define`.
 
-- [ ] **T05: `defineAgent`, triggers and the default policy**
+- [x] **T05: `defineAgent`, triggers and the default policy**
   Spec: 5.7, 5.9, 5.10, 6. Assumptions: A5, A13. Model: `claude-sonnet-5-5`. Depends: T04.
   Files: `platform/define/agent.ts`, `platform/define/triggers.ts`, `platform/define/index.ts`, `platform/define/agent.test.ts`.
   Acceptance:
