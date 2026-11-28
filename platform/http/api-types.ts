@@ -547,3 +547,13 @@ export type ScheduleControlResponse = { schedule: ApiSchedule }
 // POST /api/schedule/:id/run: the run has the trigger `schedule` with the
 // detail `{ runNow: true, schedule: <id> }`.
 export type ScheduleRunResponse = { run: ApiRun }
+
+// GET /api/push/key: the VAPID public key for `pushManager.subscribe`, or
+// null when the service has no VAPID keys (push is off).
+export type PushKeyResponse = { publicKey: string | null }
+
+// POST /api/push/subscriptions.
+export type PushSubscribeResponse = { subscribed: true }
+
+// DELETE /api/push/subscriptions. `removed` is false for an unknown endpoint.
+export type PushUnsubscribeResponse = { removed: boolean }

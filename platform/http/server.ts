@@ -14,6 +14,7 @@ import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { machineRoutes } from "./routes/machine"
+import { pushRoutes } from "./routes/push"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
 import { usageRoutes } from "./routes/usage"
@@ -69,6 +70,7 @@ export function defaultRoutes(
     | "apiCreditMonthlyUsd"
     | "dataDir"
     | "liveRunLimit"
+    | "push"
   >,
   streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
 ): Route[] {
@@ -79,6 +81,7 @@ export function defaultRoutes(
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
+    ...pushRoutes({ db: deps.db, push: config.push }),
     ...machineRoutes({
       db: deps.db,
       dataDir: config.dataDir,
