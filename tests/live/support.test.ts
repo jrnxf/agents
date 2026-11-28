@@ -1,0 +1,72 @@
+import { expect, test } from "bun:test"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { claudeProjectName, removeClaudeProject } from "./support"
+
+test("the folder name is the cwd with every non-alphanumeric character as a dash", () => {
+  expect(
+    claudeProjectName(
+      "/private/var/folders/mr/w035/T/live-smoke-5G7sqF/work/live-smoke"
+    )
+  ).toBe("-private-var-folders-mr-w035-T-live-smoke-5G7sqF-work-live-smoke")
+  expect(claudeProjectName("/a b/c.d_e")).toBe("-a-b-c-d-e")
+})
+
+function fixture() {
+  const projects = realpathSync(mkdtempSync(join(tmpdir(), "support-test-")))
+  const dataDir = join(projects, "T", "live-smoke-5G7sqF")
+  return { projects, dataDir }
+}
+
+test("it removes only the folder of the live work dir", () => {
+  const { projects, dataDir } = fixture()
+  const own = join(
+    projects,
+    claudeProjectName(join(dataDir, "work", "live-smoke"))
+  )
+  const other = join(
+    projects,
+    "-private-var-folders-T-live-smoke-zzzzzz-work-live-smoke"
+  )
+  mkdirSync(own)
+  mkdirSync(other)
+  removeClaudeProject(dataDir, "live-smoke", projects)
+  expect(existsSync(own)).toBe(false)
+  expect(existsSync(other)).toBe(true)
+  rmSync(projects, { recursive: true, force: true })
+})
+
+test("it does nothing when the folder is absent", () => {
+  const { projects, dataDir } = fixture()
+  removeClaudeProject(dataDir, "live-smoke", projects)
+  rmSync(projects, { recursive: true, force: true })
+})
+
+test("it refuses a work dir that is not a live temp dir", () => {
+  const { projects } = fixture()
+  const real = join(projects, "-Users-someone-code-agents")
+  mkdirSync(real)
+  expect(() =>
+    removeClaudeProject("/home/user/code", "agents", projects)
+  ).toThrow()
+  expect(() =>
+    removeClaudeProject(
+      "/home/user/code/live-smoke-5G7sqF",
+      "live-smoke",
+      projects
+    )
+  ).toThrow()
+  expect(() =>
+    removeClaudeProject("/tmp/live-smoke", "live-smoke", projects)
+  ).toThrow()
+  expect(existsSync(real)).toBe(true)
+  rmSync(projects, { recursive: true, force: true })
+})

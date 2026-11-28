@@ -45,12 +45,16 @@ import { configDirVariable, type Credentials } from "@/platform/runtime/env"
 import type { PlatformEvent } from "@/platform/runtime/events"
 import { checkInitTools, expectedSdkTools } from "@/platform/runtime/init-check"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
+import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
 
 const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "live-smoke-")))
-afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
+afterAll(() => {
+  rmSync(dataDir, { recursive: true, force: true })
+  removeClaudeProject(dataDir, "live-smoke")
+})
 
 const handlerIds: string[] = []
 

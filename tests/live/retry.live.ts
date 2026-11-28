@@ -49,6 +49,7 @@ import type { RunOutcome } from "@/platform/runtime/runner"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
 import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
@@ -154,6 +155,7 @@ afterAll(async () => {
   await db?.close()
   await postgres?.stop()
   rmSync(dataDir, { recursive: true, force: true })
+  removeClaudeProject(dataDir, "live-retry")
 })
 
 type Row = { project_key: string; subpath: string | null; entry: string }

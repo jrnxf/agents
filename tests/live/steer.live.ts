@@ -43,12 +43,16 @@ import { configDirVariable, type Credentials } from "@/platform/runtime/env"
 import type { PlatformEvent } from "@/platform/runtime/events"
 import type { RunOutcome } from "@/platform/runtime/runner"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
+import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
 
 const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "live-steer-")))
-afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
+afterAll(() => {
+  rmSync(dataDir, { recursive: true, force: true })
+  removeClaudeProject(dataDir, "live-steer")
+})
 
 let onWaitStart: () => void = () => {}
 

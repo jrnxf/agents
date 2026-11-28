@@ -39,6 +39,7 @@ import { configDirVariable, type Credentials } from "@/platform/runtime/env"
 import type { StoredEvent } from "@/platform/runtime/events"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
@@ -181,6 +182,7 @@ afterAll(async () => {
   await db?.close()
   await postgres?.stop()
   rmSync(dataDir, { recursive: true, force: true })
+  removeClaudeProject(dataDir, "live-approval")
 })
 
 async function settled(runId: string, states: string[]): Promise<RunRecord> {
