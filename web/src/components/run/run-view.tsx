@@ -351,7 +351,7 @@ function RunViewInner({
 export function RunView(props: RunViewProps) {
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
-      <RunControlsProvider runId={props.run.id}>
+      <RunControlsProvider runId={props.run.id} steps={props.view.steps}>
         <RunViewInner {...props} />
       </RunControlsProvider>
     </MessageScrollerProvider>
