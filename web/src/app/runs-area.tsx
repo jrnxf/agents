@@ -498,7 +498,7 @@ export function RunsArea({
       </div>
       <div
         data-slot="runs-feed"
-        className="mt-3 min-h-0 flex-1 overflow-y-auto rounded-xl border"
+        className="mt-3 min-h-0 overflow-y-auto rounded-xl border"
       >
         <div className="relative px-3 py-3 before:absolute before:inset-y-3 before:left-[calc(0.75rem+3rem+0.625rem+0.625rem-0.5px)] before:w-px before:bg-border">
           {entries.length === 0 && (
@@ -581,7 +581,7 @@ export function FeedSkeleton({ className }: { className?: string }) {
           <Skeleton key={width} className={cn("h-7 rounded-full", width)} />
         ))}
       </div>
-      <div className="mt-3 min-h-0 flex-1 overflow-hidden rounded-xl border">
+      <div className="mt-3 min-h-0 overflow-hidden rounded-xl border">
         <div className="relative px-3 py-3 before:absolute before:inset-y-3 before:left-[calc(0.75rem+3rem+0.625rem+0.625rem-0.5px)] before:w-px before:bg-border">
           <div className={rowGrid}>
             <span />
