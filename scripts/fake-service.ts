@@ -2,15 +2,36 @@
 // throwaway Postgres, applies the migrations, loads the fixture agents and
 // plays recorded runs with the fake runner. No model runs and no real key is
 // used.
+//
+// Two fixture agents play their own recordings, for the controls of the run
+// view:
+// - `ask-agent` asks before it saves a note. An approval plays the recorded
+//   run of an approval, and a denial plays the recorded run of a denial. With
+//   the input "two" it asks for two calls in one turn.
+// - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
+//   from that step plays echo-read.
+// Every other agent plays the recording of the options.
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { loadConfig } from "@/platform/config"
-import { createDb } from "@/platform/db/pool"
+import { listApprovals } from "@/platform/db/approvals"
+import { createDb, type Db } from "@/platform/db/pool"
 import { migrate } from "@/platform/db/migrate"
 import { startServer } from "@/platform/http/server"
 import { loadRegistry } from "@/platform/registry"
 import { createExecutor } from "@/platform/runs/executor"
-import { createFakeRunner } from "@/platform/runtime/fake-runner"
+import {
+  createFakeRunner,
+  defaultFixtureDir,
+  type FakeRunnerDeps,
+} from "@/platform/runtime/fake-runner"
+import {
+  RunNotLiveError,
+  type RunHandle,
+  type Runner,
+} from "@/platform/runtime/runner"
 import { startTriggers, type Triggers } from "@/platform/triggers/queue"
 
 import { startPostgres } from "../tests/support/postgres"
@@ -18,7 +39,10 @@ import { startPostgres } from "../tests/support/postgres"
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
   port?: number
-  /** A recording of tests/fixtures/sdk, played for each run. */
+  /**
+   * A recording of tests/fixtures/sdk, played for each run of an agent with
+   * no recordings of its own (see the top of this file).
+   */
   recording: string
   /** Milliseconds between two messages of a recording. */
   delayMs: number
@@ -43,11 +67,105 @@ async function freePort(): Promise<number> {
   return port
 }
 
+async function recordedLines(dir: string, name: string): Promise<string[]> {
+  const text = await readFile(join(dir, `${name}.jsonl`), "utf8")
+  return text.split("\n").filter((line) => line.trim() !== "")
+}
+
+// ask-two.resume was recorded with `reason` in the match key, so it ends with
+// a second defer of the repeat call. Under the rule of spec 5.7 that call
+// runs at once. This writes that stream from the recorded lines: the resume
+// up to the repeat call, then the result of the call and the end of the run
+// from ask-two.resume-2. platform/controls/approvals.test.ts plays the same
+// lines.
+const twoApproved = "ask-two.resume-approved"
+
+async function writeTwoApproved(dir: string): Promise<void> {
+  const resume = await recordedLines(dir, "ask-two.resume")
+  const end = await recordedLines(dir, "ask-two.resume-2")
+  const lines = [...resume.slice(0, 32), ...end.slice(4, 5), ...end.slice(6)]
+  await writeFile(join(dir, `${twoApproved}.jsonl`), `${lines.join("\n")}\n`)
+}
+
+// A handle for a stream that starts after a read of the database. The run
+// takes no steer before its stream starts.
+function lateHandle(runId: string, ready: Promise<RunHandle>): RunHandle {
+  let handle: RunHandle | null = null
+  void ready.then((started) => (handle = started))
+  return {
+    events: {
+      async *[Symbol.asyncIterator]() {
+        yield* (await ready).events
+      },
+    },
+    outcome: ready.then((started) => started.outcome),
+    steer(text) {
+      if (handle === null) throw new RunNotLiveError(runId)
+      return handle.steer(text)
+    },
+    removeSteer: async (id) => (await ready).removeSteer(id),
+    interrupt: async () => (await ready).interrupt(),
+  }
+}
+
+// One runner for all fixture agents. The fake runner picks its recordings by
+// agent only, and it does not see the answer of the owner. This runner picks
+// by the input of the run too, and reads the answer before a resume.
+function fixtureRunner(
+  db: Db,
+  base: Omit<FakeRunnerDeps, "recordings" | "runTools">,
+  recording: string
+): Runner {
+  const play = (
+    start: string,
+    resumes: string[] = [],
+    runTools = false
+  ): Runner =>
+    createFakeRunner({ ...base, recordings: { start, resumes }, runTools })
+  const fallback = play(recording)
+  const failing = play("notes-plan", ["echo-read"], true)
+  const askTwo = play("ask-two.start", [twoApproved])
+  const askApproved = play("defer-allow.start", ["defer-allow.resume"])
+  const askDenied = play("defer-allow.start", ["defer-deny.resume"])
+  // The runs that started with two calls in one turn.
+  const twoCalls = new Set<string>()
+
+  return {
+    start(input) {
+      if (input.agent.id === "failing-tool") return failing.start(input)
+      if (input.agent.id !== "ask-agent") return fallback.start(input)
+      if (input.context.input !== "two") return askApproved.start(input)
+      twoCalls.add(input.run.id)
+      return askTwo.start(input)
+    },
+    resume(input) {
+      if (input.agent.id === "failing-tool") return failing.resume(input)
+      if (input.agent.id !== "ask-agent") return fallback.resume(input)
+      if (twoCalls.has(input.run.id)) return askTwo.resume(input)
+      const denied = listApprovals(db, input.run.id).then(
+        (approvals) => approvals.some((a) => a.state === "denied"),
+        // The stream of an approval also ends the run, so a failed read
+        // leaves no run open.
+        () => false
+      )
+      return lateHandle(
+        input.run.id,
+        denied.then((yes) => (yes ? askDenied : askApproved).resume(input))
+      )
+    },
+  }
+}
+
 export async function startFakeService(
   options: FakeServiceOptions
 ): Promise<FakeService> {
   const port = options.port ?? (await freePort())
-  const postgres = await startPostgres()
+  // The recordings, plus the stream that this file writes next to them.
+  const fixtureDir = await mkdtemp(join(tmpdir(), "fake-service-"))
+  const postgres = await startPostgres().catch(async (error: unknown) => {
+    await rm(fixtureDir, { recursive: true, force: true })
+    throw error
+  })
   let db: ReturnType<typeof createDb> | undefined
   let server: ReturnType<typeof startServer> | undefined
   let executor: ReturnType<typeof createExecutor> | undefined
@@ -62,15 +180,21 @@ export async function startFakeService(
     const registry = await loadRegistry(
       join(import.meta.dir, "../tests/fixtures/agents")
     )
+    await cp(defaultFixtureDir, fixtureDir, { recursive: true })
+    await writeTwoApproved(fixtureDir)
     db = createDb(config.databaseUrl)
     executor = createExecutor({
       db,
       registry,
-      runner: createFakeRunner({
-        recordings: options.recording,
-        delayMs: options.delayMs,
-        deltaDelayMs: options.deltaDelayMs,
-      }),
+      runner: fixtureRunner(
+        db,
+        {
+          fixtureDir,
+          delayMs: options.delayMs,
+          deltaDelayMs: options.deltaDelayMs,
+        },
+        options.recording
+      ),
       liveRunLimit: config.liveRunLimit,
     })
     server = startServer({
@@ -90,6 +214,7 @@ export async function startFakeService(
     await executor?.close()
     await db?.close()
     await postgres.stop()
+    await rm(fixtureDir, { recursive: true, force: true })
     throw error
   }
   const running = { server, db, executor, postgres, triggers }
@@ -104,6 +229,7 @@ export async function startFakeService(
       await running.server.stop()
       await running.db.close()
       await running.postgres.stop()
+      await rm(fixtureDir, { recursive: true, force: true })
     },
   }
 }

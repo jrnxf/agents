@@ -77,7 +77,9 @@ export default defineAgent({
   model: "claude-haiku-5-5",
   pool: "plan",
   budget: { usdPerWeek: 5, atBudget: "ask" },
-  triggers: [manual()],
+  // The input changes nothing here. The fake service of the browser tests
+  // reads it to pick the recording that a run plays.
+  triggers: [manual({ input: { label: "Recording", required: false } })],
   tools: [addEvent, readNote, saveNote, sendMail],
   limits: { maxTurns: 6 },
   title: () => "Ask agent",

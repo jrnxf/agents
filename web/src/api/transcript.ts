@@ -38,7 +38,9 @@ export const FOLD_CHUNK = 4
 
 /**
  * How many of the first steps fold into the group line. A step that runs
- * never folds, and `keepFrom` names a step number that must stay in view.
+ * never folds, and neither does a call that waits for the answer of the
+ * owner: its card holds the buttons. `keepFrom` names a step number that
+ * must stay in view.
  */
 export function foldedCount(
   steps: StreamStep[],
@@ -47,7 +49,10 @@ export function foldedCount(
   const byLength =
     Math.floor(Math.max(0, steps.length - FOLD_KEEP) / FOLD_CHUNK) * FOLD_CHUNK
   const firstKept = steps.findIndex(
-    (s) => s.status === "running" || s.step === keepFrom
+    (s) =>
+      s.status === "running" ||
+      s.approval?.state === "pending" ||
+      s.step === keepFrom
   )
   return firstKept === -1 ? byLength : Math.min(byLength, firstKept)
 }
@@ -119,6 +124,43 @@ export function summarizeGroup(
     tokens,
     lines,
   }
+}
+
+/* ------------------------------------------------------------------
+   Approval cards
+------------------------------------------------------------------ */
+
+/** `open` has the buttons. `answered` shows the answer of the owner. */
+export type ApprovalCardState = "open" | "answered"
+
+/**
+ * The steps of a waiting run that show an approval card, by step number: the
+ * calls of the open wait. An answered call keeps its card until the last
+ * answer, so the owner sees what each answer was. No card is left when no
+ * call waits.
+ *
+ * The events do not say which wait an approval belongs to. The SDK keeps the
+ * last deferred call of a turn and drops the others (spec 5.7), so the kept
+ * call after a dropped one says it: that call runs only after the resume.
+ */
+export function approvalCards(
+  steps: StreamStep[]
+): Map<number, ApprovalCardState> {
+  const cards = new Map<number, ApprovalCardState>()
+  if (!steps.some((s) => s.approval?.state === "pending")) return cards
+  // Backwards, so each dropped call knows the kept call of its turn.
+  let keptWaits = false
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]
+    if (step === undefined || step.approval === null) continue
+    if (step.status !== "dropped") keptWaits = step.status === "running"
+    const { state } = step.approval
+    if (state === "pending") cards.set(step.step, "open")
+    else if (keptWaits && (state === "approved" || state === "denied")) {
+      cards.set(step.step, "answered")
+    }
+  }
+  return new Map([...cards].reverse())
 }
 
 /* ------------------------------------------------------------------

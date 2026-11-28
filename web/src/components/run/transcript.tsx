@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import type { TranscriptItem } from "@/api/transcript"
+import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -14,22 +14,27 @@ import {
   StepRow,
   ThinkingLine,
   UserRow,
-  type AnchorRef,
 } from "./steps"
+import { useAnchorRef } from "./pinned-bar"
+
+type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 
 function ItemView({
   item,
-  waiting,
+  card,
   failureMessage,
-  anchorRef,
+  registerAnchor,
   onUnfold,
 }: {
   item: TranscriptItem
-  waiting: boolean
+  /** Set when the item is a step that shows its approval card. */
+  card: ApprovalCardState | null
   failureMessage: string | null
-  anchorRef: AnchorRef
+  registerAnchor: RegisterAnchor
   onUnfold: () => void
 }) {
+  // The buttons of the item report here, for the pinned bar.
+  const anchorRef = useAnchorRef(registerAnchor, item.id)
   switch (item.type) {
     case "marker":
       return <MarkerRow text={item.text} />
@@ -48,19 +53,15 @@ function ItemView({
           />
         </div>
       )
-    case "step": {
-      const { step } = item
-      const asks = waiting && step.approval?.state === "pending"
+    case "step":
       return (
         <StepRow
-          step={step}
-          waiting={asks}
+          step={item.step}
+          card={card}
           failure={item.failed ? { message: failureMessage } : null}
-          // Only the step with the buttons reports to the pinned bar.
-          anchorRef={asks || item.failed ? anchorRef : undefined}
+          anchorRef={anchorRef}
         />
       )
-    }
   }
 }
 
@@ -70,21 +71,22 @@ function ItemView({
  */
 export function Transcript({
   items,
-  waiting,
+  cards,
   failureMessage,
   thinking,
-  anchorRef,
+  registerAnchor,
   onUnfold,
   className,
 }: {
   items: TranscriptItem[]
-  /** The run waits for the owner. */
-  waiting: boolean
+  /** The steps of a waiting run that show an approval card, by step number. */
+  cards: ReadonlyMap<number, ApprovalCardState>
   /** Why the run failed. Null for a run that did not fail. */
   failureMessage: string | null
   /** The number of the next step, shown with a shimmer line. */
   thinking: number | null
-  anchorRef: AnchorRef
+  /** Receives the buttons of each item that has some, for the pinned bar. */
+  registerAnchor: RegisterAnchor
   onUnfold: () => void
   className?: string
 }) {
@@ -103,9 +105,13 @@ export function Transcript({
             >
               <ItemView
                 item={item}
-                waiting={waiting}
+                card={
+                  item.type === "step"
+                    ? (cards.get(item.step.step) ?? null)
+                    : null
+                }
                 failureMessage={failureMessage}
-                anchorRef={anchorRef}
+                registerAnchor={registerAnchor}
                 onUnfold={onUnfold}
               />
             </MessageScrollerItem>

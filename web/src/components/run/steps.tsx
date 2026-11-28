@@ -15,7 +15,9 @@ import {
   PenLineIcon,
   RotateCcwIcon,
   SearchIcon,
+  ShieldCheckIcon,
   ShieldQuestionIcon,
+  ShieldXIcon,
   UnfoldVerticalIcon,
   WorkflowIcon,
   WrenchIcon,
@@ -31,6 +33,7 @@ import {
   stepTokenLabel,
   toolArgument,
   toolResultLine,
+  type ApprovalCardState,
   type GroupLine,
   type StepGroup,
 } from "@/api/transcript"
@@ -52,6 +55,7 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item"
+import { Input } from "@/components/ui/input"
 import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Message, MessageContent, MessageFooter } from "@/components/ui/message"
 import {
@@ -64,9 +68,8 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
-
-/** Receives the element whose visibility decides the pinned bar. */
-export type AnchorRef = (el: HTMLElement | null) => void
+import { useRunControls } from "./controls"
+import type { AnchorRef } from "./pinned-bar"
 
 function toolIcon(tool: string) {
   if (tool.includes("search")) return <SearchIcon />
@@ -347,7 +350,39 @@ function fieldValue(value: ApiJson): string {
   return typeof value === "string" ? value : JSON.stringify(value)
 }
 
-/** AI Elements: Confirmation. An Item outside Trace. */
+// As many lines of the body as the card shows before "Show more".
+const BODY_LINES = 2
+
+function ApprovalBody({ text }: { text: string }) {
+  const [open, setOpen] = React.useState(false)
+  const lines = text.split("\n")
+  const more = lines.length - BODY_LINES
+  // One hidden line is not worth a control.
+  const folds = more > 1
+  return (
+    <>
+      <pre className="font-sans wrap-break-word whitespace-pre-wrap text-foreground">
+        {(open || !folds ? lines : lines.slice(0, BODY_LINES)).join("\n")}
+      </pre>
+      {folds && (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="mt-1 rounded-sm text-xs text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {open ? "Show less" : `Show ${more} more lines`}
+        </button>
+      )}
+    </>
+  )
+}
+
+/**
+ * AI Elements: Confirmation. An Item outside Trace. The card has the
+ * buttons while its call waits, and then the answer of the owner until the
+ * run goes on.
+ */
 function ApprovalCard({
   step,
   anchorRef,
@@ -355,26 +390,50 @@ function ApprovalCard({
   step: StreamStep
   anchorRef?: AnchorRef
 }) {
+  const controls = useRunControls()
   const approval = step.approval
+  const id = approval?.id ?? null
+  const state = approval?.state ?? "pending"
+  const denied = state === "denied"
   // The stored approval has the view of the tool. Before it comes, the card
   // shows the raw input.
   const fields =
-    approval?.id != null
-      ? approval.fields.map((field) => ({ key: field.label, ...field }))
+    id !== null
+      ? (approval?.fields ?? []).map((field) => ({
+          key: field.label,
+          ...field,
+        }))
       : Object.entries(approval?.input ?? {}).map(([key, value]) => ({
           key,
           label: fieldLabel(key),
           value: fieldValue(value),
         }))
+  const hasFacts = fields.length > 0 || !!approval?.body || !!approval?.reason
+  // One answer is on its way at a time, so a second click cannot race it.
+  const busy = id === null || controls.answering !== null
   return (
     <div
       data-slot="approval-card"
       data-approval-card
+      data-approval-state={state}
       className="overflow-hidden rounded-xl border bg-card shadow-xs"
     >
       <Item size="sm" className="rounded-none border-0 px-3.5 pt-3 pb-2.5">
-        <ItemMedia variant="icon" className="bg-attn-soft text-attn">
-          <ShieldQuestionIcon />
+        <ItemMedia
+          variant="icon"
+          className={
+            state === "pending"
+              ? "bg-attn-soft text-attn"
+              : "bg-muted text-muted-foreground"
+          }
+        >
+          {state === "pending" ? (
+            <ShieldQuestionIcon />
+          ) : denied ? (
+            <ShieldXIcon />
+          ) : (
+            <ShieldCheckIcon />
+          )}
         </ItemMedia>
         <ItemContent>
           <ItemTitle>{approval?.question ?? "Allow this call?"}</ItemTitle>
@@ -386,7 +445,7 @@ function ApprovalCard({
           </ItemDescription>
         </ItemContent>
       </Item>
-      {fields.length > 0 && (
+      {hasFacts && (
         <dl className="grid grid-cols-[minmax(3.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 border-t px-3.5 py-3 text-[0.8125rem] leading-5">
           {fields.map((field) => (
             <React.Fragment key={field.key}>
@@ -396,37 +455,92 @@ function ApprovalCard({
               </dd>
             </React.Fragment>
           ))}
+          {approval?.body && (
+            <>
+              <dt className="text-muted-foreground">Body</dt>
+              <dd className="min-w-0">
+                <ApprovalBody text={approval.body} />
+              </dd>
+            </>
+          )}
+          {approval?.reason && (
+            <>
+              <dt className="text-muted-foreground">Why</dt>
+              <dd className="min-w-0 wrap-break-word text-muted-foreground">
+                "{approval.reason}"
+              </dd>
+            </>
+          )}
         </dl>
       )}
-      {approval?.body && (
-        <div className="border-t px-3.5 py-3 text-[0.8125rem] leading-5 wrap-break-word whitespace-pre-wrap text-foreground">
-          {approval.body}
+      {state === "pending" ? (
+        <div className="flex flex-col gap-2.5 border-t bg-subtle px-3.5 py-2.5">
+          <Input
+            aria-label="Note for the agent"
+            placeholder="Add a note for the agent (optional)"
+            value={id === null ? "" : controls.noteOf(id)}
+            onChange={(event) => {
+              if (id !== null) controls.setNote(id, event.target.value)
+            }}
+            disabled={busy}
+            // The phone keeps the 16 px of Input, so it does not zoom in.
+            className="bg-background md:text-[0.8125rem]"
+          />
+          <div
+            ref={anchorRef}
+            data-slot="approval-actions"
+            className="flex flex-wrap items-center justify-end gap-2"
+          >
+            <span className="mr-auto text-xs text-muted-foreground">
+              The run waits until you answer.
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => id !== null && controls.answer(id, "deny")}
+            >
+              Deny
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => id !== null && controls.answer(id, "approve")}
+            >
+              Approve
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div
+          data-slot="approval-answer"
+          className="flex flex-col gap-0.5 border-t bg-subtle px-3.5 py-2.5 text-xs leading-5 text-muted-foreground"
+        >
+          <p>
+            <span className="font-medium text-foreground">
+              {denied ? "You denied this call." : "You approved this call."}
+            </span>{" "}
+            The run goes on after your last answer.
+          </p>
+          {approval?.note && (
+            <p className="wrap-break-word whitespace-pre-wrap">
+              Your note: "{approval.note}"
+            </p>
+          )}
         </div>
       )}
-      {approval?.reason && (
-        <div className="border-t px-3.5 py-3 text-[0.8125rem] leading-5 text-muted-foreground">
-          <span className="font-medium text-foreground">Why: </span>
-          {approval.reason}
-        </div>
-      )}
-      <div
-        ref={anchorRef}
-        data-slot="approval-actions"
-        className="flex flex-wrap items-center justify-end gap-2 border-t bg-subtle px-3.5 py-2.5"
-      >
-        <span className="mr-auto text-xs text-muted-foreground">
-          The run waits until you answer.
-        </span>
-        {/* T28: wire, on the approval routes of T26 */}
-        <Button size="sm" variant="outline" disabled>
-          Deny
-        </Button>
-        {/* T28: wire, on the approval routes of T26 */}
-        <Button size="sm" disabled>
-          Approve
-        </Button>
-      </div>
     </div>
+  )
+}
+
+/** Why the last answer of this approval did not count. It stays at the step. */
+function AnswerError({ approvalId }: { approvalId: string }) {
+  const { answerError } = useRunControls()
+  if (answerError?.approvalId !== approvalId) return null
+  return (
+    <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
+      {answerError.message}
+    </p>
   )
 }
 
@@ -442,43 +556,65 @@ export function RetryCard({
   message?: string | null
   anchorRef?: AnchorRef
 }) {
+  const controls = useRunControls()
+  const busy = controls.retrying !== null
   return (
-    <Item
-      variant="outline"
-      size="sm"
-      ref={anchorRef}
-      data-slot="retry-actions"
-      className="bg-card"
-    >
-      <ItemMedia variant="icon" className="bg-destructive/10 text-destructive">
-        <RotateCcwIcon />
-      </ItemMedia>
-      <ItemContent>
-        <ItemTitle>
-          {stepNumber === null
-            ? "The run failed"
-            : `The run stopped at step ${stepNumber}`}
-        </ItemTitle>
-        <ItemDescription className="line-clamp-none">
-          {message && <span className="block text-foreground">{message}</span>}
-          {stepNumber !== null && stepNumber > 1
-            ? `Steps 1 to ${stepNumber - 1} are kept. A retry from this step reuses them.`
-            : "A retry starts the run again."}
-        </ItemDescription>
-      </ItemContent>
-      <ItemActions>
-        {/* T28: wire, on the retry routes of T27 */}
-        <Button size="sm" variant="outline" disabled>
-          Retry from the start
-        </Button>
-        {stepNumber !== null && (
-          // T28: wire, on the retry routes of T27
-          <Button size="sm" disabled>
-            Retry from step {stepNumber}
+    <>
+      <Item
+        variant="outline"
+        size="sm"
+        ref={anchorRef}
+        data-slot="retry-actions"
+        className="bg-card"
+      >
+        <ItemMedia
+          variant="icon"
+          className="bg-destructive/10 text-destructive"
+        >
+          <RotateCcwIcon />
+        </ItemMedia>
+        <ItemContent>
+          <ItemTitle>
+            {stepNumber === null
+              ? "The run failed"
+              : `The run stopped at step ${stepNumber}`}
+          </ItemTitle>
+          <ItemDescription className="line-clamp-none">
+            {message && (
+              <span className="block text-foreground">{message}</span>
+            )}
+            {stepNumber !== null && stepNumber > 1
+              ? `Steps 1 to ${stepNumber - 1} are kept. A retry from this step reuses them.`
+              : "A retry starts the run again."}
+          </ItemDescription>
+        </ItemContent>
+        <ItemActions>
+          <Button
+            size="sm"
+            // With no failed step this is the one way to retry.
+            variant={stepNumber === null ? "default" : "outline"}
+            disabled={busy}
+            onClick={() => controls.retry("start")}
+          >
+            Retry from the start
           </Button>
-        )}
-      </ItemActions>
-    </Item>
+          {stepNumber !== null && (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => controls.retry("step")}
+            >
+              Retry from step {stepNumber}
+            </Button>
+          )}
+        </ItemActions>
+      </Item>
+      {controls.retryError !== null && (
+        <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
+          {controls.retryError}
+        </p>
+      )}
+    </>
   )
 }
 
@@ -495,16 +631,69 @@ function showsError(step: StreamStep): boolean {
 
 function ToolStep({
   step,
-  waiting,
+  card,
+  failureMessage,
   anchorRef,
 }: {
   step: StreamStep
-  waiting: boolean
+  /** The call shows its approval card. */
+  card: boolean
+  /** Why the run failed, when it failed at this call. */
+  failureMessage: string | null
   anchorRef?: AnchorRef
 }) {
   const tool = step.toolName ?? "tool"
   const input = inputText(step)
-  if (waiting) return <ApprovalCard step={step} anchorRef={anchorRef} />
+  if (card) return <ApprovalCard step={step} anchorRef={anchorRef} />
+  if (step.approval?.state === "cancelled") {
+    // The run ended while the call waited, so the call never ran.
+    return (
+      <Trace>
+        <TraceCollapsible>
+          <TraceCollapsibleTrigger>
+            <TraceLine>
+              <TraceIcon>{toolIcon(tool)}</TraceIcon>
+              <ToolTitle step={step} verb="Not run" />
+              <TraceDescription>
+                the run ended before your answer
+              </TraceDescription>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent className="flex flex-col gap-2">
+            {input && <IoBlock label="Input" value={input} />}
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+      </Trace>
+    )
+  }
+  if (step.approval?.state === "denied") {
+    // The owner said no. That is an answer and not a failure, so the line
+    // is quiet. It opens to what the model got.
+    const note = step.approval.note
+    return (
+      <Trace>
+        <TraceCollapsible>
+          <TraceCollapsibleTrigger>
+            <TraceLine>
+              <TraceIcon>{toolIcon(tool)}</TraceIcon>
+              <ToolTitle step={step} verb="Denied" />
+              <TraceDescription>you denied this call</TraceDescription>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent className="flex flex-col gap-2">
+            {input && <IoBlock label="Input" value={input} />}
+            {step.output !== null ? (
+              <IoBlock label="Output" value={step.output} />
+            ) : (
+              // A dropped call gets no result. The model reads the denial
+              // when it makes the call again.
+              note && <IoBlock label="Your note" value={note} />
+            )}
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+      </Trace>
+    )
+  }
   if (step.status === "running") {
     return (
       <Trace>
@@ -529,11 +718,24 @@ function ToolStep({
             </TraceLine>
           </TraceCollapsibleTrigger>
           <TraceCollapsibleContent className="flex flex-col gap-2">
-            {step.output && (
-              <div className="rounded-md bg-muted p-3 font-mono text-xs leading-5">
-                <p className="wrap-break-word whitespace-pre-wrap text-destructive">
-                  {step.output}
-                </p>
+            {(failureMessage || step.output) && (
+              <div className="flex flex-col gap-2 rounded-md bg-muted p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap">
+                {/* The error of the tool is the reason of the run. The
+                    model gets only the result below it. */}
+                {failureMessage && (
+                  <p className="text-destructive">{failureMessage}</p>
+                )}
+                {step.output && (
+                  <p
+                    className={
+                      failureMessage
+                        ? "text-muted-foreground"
+                        : "text-destructive"
+                    }
+                  >
+                    {step.output}
+                  </p>
+                )}
               </div>
             )}
             {input && <IoBlock label="Input" value={input} />}
@@ -553,6 +755,11 @@ function ToolStep({
             {result && (
               <TraceDescription className="hidden @md/tr:inline">
                 {result}
+              </TraceDescription>
+            )}
+            {step.reused && (
+              <TraceDescription className="rounded-full border px-1.5 text-[0.6875rem] leading-4">
+                reused
               </TraceDescription>
             )}
           </TraceLine>
@@ -630,25 +837,32 @@ const LIVE_WORD: Record<StreamStep["kind"], string> = {
 /** One step of the run: a model text, a thinking block or a tool call. */
 export const StepRow = React.memo(function StepRow({
   step,
-  waiting,
+  card,
   failure,
   anchorRef,
 }: {
   step: StreamStep
-  /** The step holds a call that waits for the answer of the owner. */
-  waiting: boolean
+  /** Set when the step shows the approval card of its call. */
+  card: ApprovalCardState | null
   /** Set when the run failed at this step, with the reason of the run row. */
   failure: { message: string | null } | null
   anchorRef?: AnchorRef
 }) {
   const [open, setOpen] = React.useState(false)
   const tokens = stepTokenLabel(step.tokens)
-  const live = step.status === "running" && !waiting
+  // A call that the owner denied, or that the end of the run cancelled, does
+  // not run, also before the stream says so.
+  const answer = step.approval?.state
+  const live =
+    step.status === "running" &&
+    card === null &&
+    answer !== "denied" &&
+    answer !== "cancelled"
   const meta: Meta = {
     live: live
       ? { startedAt: step.startedAt, word: LIVE_WORD[step.kind] }
       : undefined,
-    waiting,
+    waiting: card === "open",
     duration:
       step.durationMs === null ? "" : formatStepDuration(step.durationMs),
     cost: formatStepCost(step.costUsd),
@@ -667,6 +881,9 @@ export const StepRow = React.memo(function StepRow({
       below={
         <>
           {open && !live && <TokenCounts step={step} />}
+          {step.approval?.id != null && (
+            <AnswerError approvalId={step.approval.id} />
+          )}
           {failure && (
             <div className="mt-2.5">
               <RetryCard
@@ -683,7 +900,12 @@ export const StepRow = React.memo(function StepRow({
       {step.kind === "text" && <TextStep step={step} />}
       {step.kind === "thinking" && <ThinkingStep step={step} />}
       {step.kind === "tool" && (
-        <ToolStep step={step} waiting={waiting} anchorRef={anchorRef} />
+        <ToolStep
+          step={step}
+          card={card !== null}
+          failureMessage={failure?.message ?? null}
+          anchorRef={anchorRef}
+        />
       )}
     </StepShell>
   )

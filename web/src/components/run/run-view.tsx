@@ -1,18 +1,12 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
-import {
-  ArrowDownToLineIcon,
-  ArrowUpIcon,
-  CircleXIcon,
-  RotateCcwIcon,
-  ShieldQuestionIcon,
-  SquareIcon,
-} from "lucide-react"
+import { SquareIcon } from "lucide-react"
 import type { ApiRun, ApiRunState } from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
 import type { Connection, RunView as RunStream, StreamStep } from "@/api/sse"
 import {
+  approvalCards,
   buildTranscript,
   contextTokens,
   foldTarget,
@@ -21,8 +15,9 @@ import {
   liveTotals,
   runStateOf,
   toolArgument,
+  type ApprovalCardState,
 } from "@/api/transcript"
-import { useCancelRun, useSteerRun } from "@/api/queries"
+import { useCancelRun } from "@/api/queries"
 import { runStatusOf } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import {
@@ -31,18 +26,19 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
 import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupTextarea,
-} from "@/components/ui/input-group"
-import { Kbd } from "@/components/ui/kbd"
-import {
   MessageScrollerProvider,
   useMessageScroller,
   useMessageScrollerScrollable,
 } from "@/components/ui/message-scroller"
 import { useNow } from "@/hooks/use-now"
+import { Composer } from "./composer"
+import { RunControlsProvider } from "./controls"
+import {
+  PinnedBar,
+  useAnchors,
+  useLeftView,
+  type PinnedTarget,
+} from "./pinned-bar"
 import { StatusBadge } from "./status"
 import { Transcript } from "./transcript"
 
@@ -215,205 +211,7 @@ function RunHeader({
   )
 }
 
-/* ------------------------------------------------------------------
-   The steer composer. AI Elements: Prompt Input, on Input Group.
-   The submit button is Stop while the run is live and the field is empty.
------------------------------------------------------------------- */
-
-function Composer({
-  runId,
-  state,
-  view,
-}: {
-  runId: string
-  state: "running" | "waiting"
-  view: RunStream
-}) {
-  const waiting = state === "waiting"
-  const cancel = useCancelRun(runId)
-  const steer = useSteerRun(runId)
-  const [text, setText] = React.useState("")
-  const stop = !waiting && text.trim() === ""
-  // A steer shows here until the model reads it. A note shows until the
-  // answer takes it.
-  const queued = [
-    ...view.steers.filter((s) => s.status === "queued"),
-    ...view.notes,
-  ]
-
-  function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const message = text.trim()
-    if (message === "" || steer.isPending) return
-    steer.mutate({ text: message }, { onSuccess: () => setText("") })
-  }
-
-  return (
-    <form onSubmit={submit}>
-      <InputGroup className="rounded-xl bg-card shadow-xs">
-        {/* T28: the queued steer line with remove replaces this plain list */}
-        {queued.length > 0 && (
-          <InputGroupAddon
-            align="block-start"
-            className="items-stretch gap-0.5 px-3 pt-2 pb-0 text-xs font-normal"
-          >
-            {queued.map((item) => (
-              <span
-                key={item.id}
-                data-slot="queued-steer"
-                className="truncate text-left"
-              >
-                {waiting ? "With your answer" : "Queued"}
-                <span className="text-muted-foreground/40"> · </span>
-                <span className="text-foreground">{item.text}</span>
-              </span>
-            ))}
-          </InputGroupAddon>
-        )}
-        <InputGroupTextarea
-          rows={1}
-          name="steer"
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            // Enter sends. Shift+Enter makes a new line, and an IME keeps
-            // its Enter to finish a word.
-            if (
-              event.key !== "Enter" ||
-              event.shiftKey ||
-              event.nativeEvent.isComposing
-            ) {
-              return
-            }
-            event.preventDefault()
-            event.currentTarget.form?.requestSubmit()
-          }}
-          aria-label={waiting ? "Note for your answer" : "Steer the run"}
-          placeholder={
-            waiting
-              ? "Add a note. The agent reads it with your answer."
-              : "Steer the run. The agent reads your message at its next step."
-          }
-          className="min-h-9 px-3 pt-2.5 pb-1 text-sm"
-        />
-        <InputGroupAddon align="block-end" className="px-2 pt-0.5 pb-2">
-          <span className="hidden items-center gap-1.5 pl-1 text-[0.6875rem] font-normal text-muted-foreground @md/composer:flex">
-            <Kbd>Enter</Kbd> sends
-            <span className="text-muted-foreground/40">·</span>
-            <Kbd>Shift</Kbd>
-            <Kbd>Enter</Kbd> new line
-          </span>
-          <InputGroupButton
-            type={stop ? "button" : "submit"}
-            size="icon-sm"
-            variant={stop ? "outline" : "default"}
-            className="ml-auto size-7 rounded-full"
-            disabled={
-              stop ? cancel.isPending : steer.isPending || text.trim() === ""
-            }
-            onClick={stop ? () => cancel.mutate() : undefined}
-            aria-label={stop ? "Cancel the run" : "Send"}
-            title={stop ? "Cancel the run" : "Send"}
-          >
-            {stop ? (
-              <SquareIcon className="size-3 fill-current" />
-            ) : (
-              <ArrowUpIcon />
-            )}
-          </InputGroupButton>
-        </InputGroupAddon>
-      </InputGroup>
-      {steer.error !== null && (
-        <p role="alert" className="mt-1.5 px-1 text-xs text-destructive">
-          {steer.error.message}
-        </p>
-      )}
-    </form>
-  )
-}
-
-/** Custom: the compact bar that takes over when the buttons of a waiting approval or a failed step leave the frame. */
-function PinnedBar({
-  kind,
-  title,
-  detail,
-  stepNumber,
-  onJump,
-}: {
-  kind: "approval" | "failed"
-  title: string
-  detail: string
-  stepNumber: number | null
-  onJump: () => void
-}) {
-  return (
-    <div
-      data-slot="pinned-bar"
-      className="bar-in mb-2 flex items-center gap-2.5 rounded-xl border bg-card py-2 pr-2 pl-3 shadow-sm"
-    >
-      <span
-        className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
-          kind === "approval"
-            ? "bg-attn-soft text-attn"
-            : "bg-destructive/10 text-destructive"
-        )}
-      >
-        {kind === "approval" ? <ShieldQuestionIcon /> : <CircleXIcon />}
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[0.8125rem] leading-5 font-medium">
-          {title}
-        </div>
-        <div className="truncate text-xs leading-4 text-muted-foreground">
-          {detail}
-        </div>
-      </div>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="shrink-0 text-muted-foreground"
-        onClick={onJump}
-      >
-        <ArrowDownToLineIcon />
-        <span className="hidden @md/composer:inline">
-          {stepNumber === null
-            ? "Jump to the end"
-            : `Jump to step ${stepNumber}`}
-        </span>
-      </Button>
-      {kind === "approval" ? (
-        <>
-          {/* T28: wire, on the approval routes of T26 */}
-          <Button variant="outline" size="sm" disabled>
-            Deny
-          </Button>
-          {/* T28: wire, on the approval routes of T26 */}
-          <Button size="sm" disabled>
-            Approve
-          </Button>
-        </>
-      ) : (
-        // T28: wire, on the retry routes of T27
-        <Button size="sm" disabled>
-          <RotateCcwIcon />
-          {stepNumber === null
-            ? "Retry from the start"
-            : `Retry from step ${stepNumber}`}
-        </Button>
-      )}
-    </div>
-  )
-}
-
-/** What the pinned bar says, and the transcript item that it jumps to. */
-type Pending = {
-  kind: "approval" | "failed"
-  itemId: string
-  stepNumber: number | null
-  title: string
-  detail: string
-}
+const NO_CARDS: ReadonlyMap<number, ApprovalCardState> = new Map()
 
 function RunViewInner({
   run,
@@ -442,18 +240,25 @@ function RunViewInner({
     now,
   })
 
-  let pending: Pending | null = null
+  const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
+  let pinned: PinnedTarget | null = null
   if (state === "waiting") {
-    const asks = view.steps.findLast((s) => s.approval?.state === "pending")
-    if (asks !== undefined) {
-      pending = {
+    // The bar stands for the first call with no answer, so the owner answers
+    // the calls in their order.
+    const asks = view.steps.find((s) => cards.get(s.step) === "open")
+    if (asks?.approval != null) {
+      const { approval } = asks
+      pinned = {
         kind: "approval",
+        approvalId: approval.id,
         itemId: `step-${asks.step}`,
         stepNumber: asks.step,
-        title: "Allow this call?",
-        detail: [asks.toolName, toolArgument(asks.approval?.input ?? null)]
-          .filter(Boolean)
-          .join(" "),
+        title: approval.question ?? "Allow this call?",
+        detail:
+          approval.effect ||
+          [approval.toolName, toolArgument(approval.input)]
+            .filter(Boolean)
+            .join(" "),
       }
     }
   } else if (state === "failed") {
@@ -462,16 +267,18 @@ function RunViewInner({
     )
     if (failed?.type === "step") {
       const n = failed.step.step
-      pending = {
+      pinned = {
         kind: "failed",
+        from: "step",
         itemId: failed.id,
         stepNumber: n,
         title: `The run failed at step ${n}`,
         detail: n > 1 ? `Steps 1 to ${n - 1} are kept.` : "No step is kept.",
       }
     } else if (failed?.type === "failure") {
-      pending = {
+      pinned = {
         kind: "failed",
+        from: "start",
         itemId: failed.id,
         stepNumber: null,
         title: "The run failed",
@@ -480,27 +287,13 @@ function RunViewInner({
     }
   }
 
-  // The pinned bar: watch the inline buttons. Show the bar when they leave the frame.
-  const [anchor, setAnchor] = React.useState<HTMLElement | null>(null)
-  const [inView, setInView] = React.useState(true)
-  React.useEffect(() => {
-    if (!anchor) return
-    const root = anchor.closest<HTMLElement>(
-      "[data-slot=message-scroller-viewport]"
-    )
-    const io = new IntersectionObserver(
-      ([entry]) =>
-        setInView(
-          !!entry && entry.isIntersecting && entry.intersectionRatio >= 0.6
-        ),
-      { root, threshold: [0, 0.6, 1] }
-    )
-    io.observe(anchor)
-    return () => io.disconnect()
-  }, [anchor])
+  // The pinned bar stands in for the buttons at the steps when they leave
+  // the frame of the transcript.
+  const { anchors, register } = useAnchors()
+  const leftView = useLeftView(anchors)
 
   const live = state === "running" || state === "waiting"
-  const showBar = pending !== null && anchor !== null && !inView
+  const showBar = pinned !== null && leftView
   // The line that says the agent works, between two steps of a live run.
   const thinking =
     state === "running" && view.openStep === null && !view.ended
@@ -520,10 +313,10 @@ function RunViewInner({
       <RunHeader run={run} state={state} view={view} now={now} />
       <Transcript
         items={items}
-        waiting={state === "waiting"}
+        cards={cards}
         failureMessage={state === "failed" ? run.failureMessage : null}
         thinking={thinking}
-        anchorRef={setAnchor}
+        registerAnchor={register}
         onUnfold={() => setUnfolded(true)}
         className="min-h-0 flex-1"
       />
@@ -533,14 +326,11 @@ function RunViewInner({
           className="@container/composer shrink-0 px-5 pt-1 pb-4"
         >
           <div className="mx-auto w-full max-w-3xl">
-            {showBar && pending && (
+            {showBar && pinned && (
               <PinnedBar
-                kind={pending.kind}
-                title={pending.title}
-                detail={pending.detail}
-                stepNumber={pending.stepNumber}
+                target={pinned}
                 onJump={() =>
-                  scrollToMessage(pending.itemId, {
+                  scrollToMessage(pinned.itemId, {
                     align: "end",
                     behavior: "smooth",
                   })
@@ -559,7 +349,9 @@ function RunViewInner({
 export function RunView(props: RunViewProps) {
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
-      <RunViewInner {...props} />
+      <RunControlsProvider runId={props.run.id}>
+        <RunViewInner {...props} />
+      </RunControlsProvider>
     </MessageScrollerProvider>
   )
 }

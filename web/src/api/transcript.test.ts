@@ -6,6 +6,7 @@ import { initialRunView, type RunView, type StreamStep } from "./sse"
 import {
   FOLD_CHUNK,
   FOLD_KEEP,
+  approvalCards,
   buildTranscript,
   contextTokens,
   foldTarget,
@@ -134,6 +135,127 @@ describe("foldedCount", () => {
     const all = steps(FOLD_KEEP + 2 * FOLD_CHUNK)
     all[2] = step(3, { status: "running", durationMs: null })
     expect(foldedCount(all)).toBe(2)
+  })
+
+  test("a call that waits for the answer of the owner never folds", () => {
+    const all = steps(FOLD_KEEP + 2 * FOLD_CHUNK)
+    // The SDK dropped this call of the turn, so it does not run, but its
+    // approval card still needs its answer.
+    all[1] = tool(2, "demo.save_note", {
+      status: "dropped",
+      approval: {
+        id: "22222222-2222-4222-8222-222222222222",
+        toolName: "demo.save_note",
+        toolUseId: "toolu_2",
+        input: { title: "trip" },
+        state: "pending",
+        question: "Save the note?",
+        effect: "Writes a note.",
+        fields: [],
+        body: null,
+        reason: null,
+        note: null,
+        calls: 1,
+      },
+    })
+    expect(foldedCount(all)).toBe(1)
+  })
+})
+
+function asked(
+  n: number,
+  state: NonNullable<StreamStep["approval"]>["state"],
+  status: StreamStep["status"]
+): StreamStep {
+  return tool(n, "demo.save_note", {
+    status,
+    durationMs: status === "running" ? null : 1_000,
+    approval: {
+      id: `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`,
+      toolName: "demo.save_note",
+      toolUseId: `toolu_${n}`,
+      input: { title: "trip" },
+      state,
+      question: "Save the note?",
+      effect: "Writes a note.",
+      fields: [],
+      body: null,
+      reason: null,
+      note: null,
+      calls: 1,
+    },
+  })
+}
+
+describe("approvalCards", () => {
+  test("a run with no call that waits has no card", () => {
+    expect(approvalCards(steps(3))).toEqual(new Map())
+  })
+
+  test("each call of the turn that waits has a card", () => {
+    // The SDK keeps the last deferred call of a turn and drops the others.
+    const cards = approvalCards([
+      step(1),
+      asked(2, "pending", "dropped"),
+      asked(3, "pending", "running"),
+    ])
+    expect(cards).toEqual(
+      new Map([
+        [2, "open"],
+        [3, "open"],
+      ])
+    )
+  })
+
+  test("an answered call keeps its card while the run waits for the others", () => {
+    const cards = approvalCards([
+      asked(1, "approved", "dropped"),
+      asked(2, "denied", "dropped"),
+      asked(3, "pending", "running"),
+    ])
+    expect(cards).toEqual(
+      new Map([
+        [1, "answered"],
+        [2, "answered"],
+        [3, "open"],
+      ])
+    )
+  })
+
+  test("the calls of an earlier wait have no card", () => {
+    const cards = approvalCards([
+      // The first wait: the owner answered, and the kept call ran.
+      asked(1, "approved", "dropped"),
+      asked(2, "approved", "done"),
+      step(3),
+      // The second wait.
+      asked(4, "approved", "dropped"),
+      asked(5, "pending", "running"),
+    ])
+    expect(cards).toEqual(
+      new Map([
+        [4, "answered"],
+        [5, "open"],
+      ])
+    )
+  })
+
+  test("after the last answer no card is left", () => {
+    expect(
+      approvalCards([
+        asked(1, "approved", "dropped"),
+        asked(2, "approved", "running"),
+      ])
+    ).toEqual(new Map())
+  })
+
+  test("an approval that the end of the run marked has no card", () => {
+    expect(
+      approvalCards([
+        asked(1, "not_used", "dropped"),
+        asked(2, "cancelled", "running"),
+      ])
+    ).toEqual(new Map())
   })
 })
 

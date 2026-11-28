@@ -289,7 +289,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - Both have the trigger `retry` and a link to the failed run.
   Verify: `bun test platform/controls/retry.test.ts && bun run test:live -- retry`.
 
-- [ ] **T28: The controls in the run view**
+- [x] **T28: The controls in the run view**
   Spec: 7 (Run view). Criteria: 9 to 13. Model: `claude-fable-5-2`, high. Depends: T23, T25, T26, T27.
   Files: `web/src/components/run/steps.tsx`, `web/src/components/run/run-view.tsx`, `web/src/components/run/pinned-bar.tsx`, `web/src/components/run/composer.tsx`, `e2e/controls.spec.ts`.
   Acceptance:

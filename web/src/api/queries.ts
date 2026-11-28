@@ -13,6 +13,7 @@ import type {
   AnswerApprovalResponse,
   CancelRunResponse,
   AgentResponse,
+  RemoveSteerResponse,
   RetryRunRequest,
   RetryRunResponse,
   RunDetailResponse,
@@ -157,6 +158,20 @@ export function useSteerRun(runId: string) {
       api.post<SteerRunResponse>(
         `/api/runs/${encodeURIComponent(runId)}/steer`,
         request
+      ),
+  })
+}
+
+/**
+ * Takes a queued steer back before the model reads it. The run stream brings
+ * the removal. A 409 says that the model read the message first, or that the
+ * run gave its last answer.
+ */
+export function useRemoveSteer(runId: string) {
+  return useMutation({
+    mutationFn: (steerId: string) =>
+      api.delete<RemoveSteerResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}`
       ),
   })
 }
