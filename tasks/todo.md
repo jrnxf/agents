@@ -39,7 +39,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - Prettier: no semicolons, double quotes, 2 spaces, trailing commas `es5`, width 80.
   Verify: `bun install && bun run check`.
 
-- [ ] **T02: Config from the environment**
+- [x] **T02: Config from the environment**
   Spec: 5.3, 5.13, 5.15. Model: `claude-sonnet-5-5`. Depends: T01.
   Files: `platform/config.ts`, `platform/config.test.ts`, `.env.example`.
   Acceptance:

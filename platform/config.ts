@@ -1,0 +1,182 @@
+import { z } from "zod"
+
+export type Env = Record<string, string | undefined>
+
+// The message names variables and never holds a value, so a log line or a
+// crash report cannot leak a secret.
+export class ConfigError extends Error {
+  readonly variables: string[]
+
+  constructor(problems: { variable: string; problem: string }[]) {
+    super(
+      `Invalid configuration:\n${problems
+        .map(({ variable, problem }) => `- ${variable}: ${problem}`)
+        .join("\n")}`
+    )
+    this.name = "ConfigError"
+    this.variables = problems.map(({ variable }) => variable)
+  }
+}
+
+const text = z.string().min(1)
+const integer = z
+  .string()
+  .regex(/^\d+$/, "must be a whole number")
+  .transform(Number)
+
+const port = integer.pipe(z.number().int().min(1).max(65535))
+
+// Only the origin counts: scheme, host and optional port, with no path.
+const origin = z.url().pipe(
+  z
+    .string()
+    .refine((value) => new URL(value).origin === value.replace(/\/$/, ""), {
+      message: "must be an origin without a path, such as https://host:port",
+    })
+    .transform((value) => new URL(value).origin)
+)
+
+const share = z
+  .string()
+  .regex(/^\d*\.?\d+$/, "must be a number")
+  .transform(Number)
+  .pipe(z.number().gt(0).max(1))
+
+const amount = z
+  .string()
+  .regex(/^\d*\.?\d+$/, "must be a positive number")
+  .transform(Number)
+  .pipe(z.number().positive())
+
+const schema = z.object({
+  DATABASE_URL: z.url(),
+  DATA_DIR: text.default("./data"),
+  PUBLIC_ORIGIN: origin,
+  LISTEN_HOST: text.default("127.0.0.1"),
+  LISTEN_PORT: port.default(3000),
+  // Spec 5.15 leaves the default to the plan phase: 4 is a conservative start
+  // under the 1 GiB for each agent process on a 16 GiB host.
+  LIVE_RUN_LIMIT: integer.pipe(z.number().int().min(1).max(9)).default(4),
+  PLAN_CEILING: share.default(0.8),
+  API_CREDIT_MONTHLY_USD: amount.optional(),
+  CLAUDE_CODE_OAUTH_TOKEN: text.optional(),
+  ANTHROPIC_API_KEY: text.optional(),
+  SMTP_HOST: text.optional(),
+  SMTP_PORT: port.optional(),
+  SMTP_USER: text.optional(),
+  SMTP_PASSWORD: text.optional(),
+  MAIL_FROM: text.optional(),
+  MAIL_TO: text.optional(),
+  VAPID_PUBLIC_KEY: text.optional(),
+  VAPID_PRIVATE_KEY: text.optional(),
+  VAPID_SUBJECT: text.optional(),
+})
+
+const mailVariables = [
+  "SMTP_HOST",
+  "SMTP_PORT",
+  "SMTP_USER",
+  "SMTP_PASSWORD",
+  "MAIL_FROM",
+  "MAIL_TO",
+] as const
+
+const pushVariables = [
+  "VAPID_PUBLIC_KEY",
+  "VAPID_PRIVATE_KEY",
+  "VAPID_SUBJECT",
+] as const
+
+// One secret per agent id: WEBHOOK_SECRET_DAILY_DIGEST belongs to the agent
+// `daily-digest`. Agent ids are kebab-case, so `_` maps back to `-`.
+const webhookPrefix = "WEBHOOK_SECRET_"
+
+export function loadConfig(source: Env) {
+  // An empty value counts as unset, so `.env.example` can be copied as is.
+  const env: Env = {}
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && value !== "") env[name] = value
+  }
+
+  const problems: { variable: string; problem: string }[] = []
+  const parsed = schema.safeParse(env)
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      problems.push({
+        variable: String(issue.path[0] ?? "environment"),
+        problem: issue.message,
+      })
+    }
+  }
+
+  for (const group of [mailVariables, pushVariables]) {
+    const missing = group.filter((name) => env[name] === undefined)
+    if (missing.length > 0 && missing.length < group.length) {
+      for (const variable of missing) {
+        problems.push({
+          variable,
+          problem: `required because the rest of its group is set (${group.join(", ")})`,
+        })
+      }
+    }
+  }
+
+  if (!parsed.success || problems.length > 0) throw new ConfigError(problems)
+  const values = parsed.data
+
+  const webhookSecrets: Record<string, string> = {}
+  for (const [name, value] of Object.entries(env)) {
+    if (!name.startsWith(webhookPrefix) || value === undefined) continue
+    const id = name
+      .slice(webhookPrefix.length)
+      .toLowerCase()
+      .replaceAll("_", "-")
+    if (id !== "") webhookSecrets[id] = value
+  }
+
+  const mail =
+    values.SMTP_HOST !== undefined &&
+    values.SMTP_PORT !== undefined &&
+    values.SMTP_USER !== undefined &&
+    values.SMTP_PASSWORD !== undefined &&
+    values.MAIL_FROM !== undefined &&
+    values.MAIL_TO !== undefined
+      ? {
+          host: values.SMTP_HOST,
+          port: values.SMTP_PORT,
+          user: values.SMTP_USER,
+          password: values.SMTP_PASSWORD,
+          from: values.MAIL_FROM,
+          to: values.MAIL_TO,
+        }
+      : undefined
+
+  const push =
+    values.VAPID_PUBLIC_KEY !== undefined &&
+    values.VAPID_PRIVATE_KEY !== undefined &&
+    values.VAPID_SUBJECT !== undefined
+      ? {
+          publicKey: values.VAPID_PUBLIC_KEY,
+          privateKey: values.VAPID_PRIVATE_KEY,
+          subject: values.VAPID_SUBJECT,
+        }
+      : undefined
+
+  return {
+    databaseUrl: values.DATABASE_URL,
+    dataDir: values.DATA_DIR,
+    publicOrigin: values.PUBLIC_ORIGIN,
+    listenHost: values.LISTEN_HOST,
+    listenPort: values.LISTEN_PORT,
+    liveRunLimit: values.LIVE_RUN_LIMIT,
+    planCeiling: values.PLAN_CEILING,
+    apiCreditMonthlyUsd: values.API_CREDIT_MONTHLY_USD,
+    planToken: values.CLAUDE_CODE_OAUTH_TOKEN,
+    apiKey: values.ANTHROPIC_API_KEY,
+    mail,
+    push,
+    webhookSecrets,
+  }
+}
+
+export type Config = ReturnType<typeof loadConfig>
