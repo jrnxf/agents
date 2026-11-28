@@ -340,6 +340,7 @@ export function useStartRun() {
       api.post<RunResponse>("/api/runs", request),
     onSuccess: ({ run }) => {
       void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
+      void client.invalidateQueries({ queryKey: keys.allFeeds })
     },
   })
 }
@@ -354,6 +355,7 @@ export function useCancelRun(runId: string) {
       ),
     onSettled: (data) => {
       void client.invalidateQueries({ queryKey: keys.run(runId) })
+      void client.invalidateQueries({ queryKey: keys.allFeeds })
       if (data !== undefined) {
         void client.invalidateQueries({
           queryKey: keys.agentRuns(data.run.agentId),
@@ -413,6 +415,7 @@ export function useAnswerApproval(runId: string) {
       ),
     onSettled: (data) => {
       void client.invalidateQueries({ queryKey: keys.run(runId) })
+      void client.invalidateQueries({ queryKey: keys.allFeeds })
       if (data !== undefined) {
         void client.invalidateQueries({
           queryKey: keys.agentRuns(data.run.agentId),
@@ -441,6 +444,7 @@ export function useRetryRun(runId: string) {
     onSuccess: ({ run }) => {
       void client.invalidateQueries({ queryKey: keys.run(runId) })
       void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
+      void client.invalidateQueries({ queryKey: keys.allFeeds })
     },
   })
 }
