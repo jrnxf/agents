@@ -14,6 +14,7 @@ import type {
   AgentListResponse,
   AgentSourceResponse,
   AnswerApprovalRequest,
+  ApiFeedFilter,
   AnswerApprovalResponse,
   CancelRunResponse,
   AgentResponse,
@@ -25,6 +26,7 @@ import type {
   RunResponse,
   ScheduleResponse,
   StartRunRequest,
+  StoreResponse,
   SteerRunRequest,
   SteerRunResponse,
   UsageResponse,
@@ -53,13 +55,17 @@ export const keys = {
   agents: ["agents", "list"] as const,
   agent: (id: string) => ["agents", "detail", id] as const,
   source: (id: string) => ["agents", "source", id] as const,
+  store: (id: string) => ["agents", "store", id] as const,
   // All run lists of one agent share this prefix, so one call refreshes them.
   agentRuns: (id: string) => ["agents", "runs", id] as const,
-  feed: (id: string) => ["agents", "runs", id, "feed"] as const,
+  // One feed for each filter. The service cuts the feed to the filter.
+  feed: (id: string, filter: ApiFeedFilter) =>
+    ["agents", "runs", id, "feed", filter] as const,
   recent: (id: string) => ["agents", "runs", id, "recent"] as const,
   run: (id: string) => ["runs", id] as const,
   // The prefixes of all stored run data, for a refresh after a gap.
   allAgentRuns: ["agents", "runs"] as const,
+  allStores: ["agents", "store"] as const,
   allRuns: ["runs"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,
@@ -102,18 +108,45 @@ export const sourceQuery = (id: string) =>
     staleTime: Infinity,
   })
 
-function runsPath(agentId: string, limit: number, before: number | null) {
+export const storeQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.store(id),
+    queryFn: ({ signal }) =>
+      api.get<StoreResponse>(
+        `/api/agents/${encodeURIComponent(id)}/store`,
+        signal
+      ),
+  })
+
+/** The runs of one page of the feed. */
+export const FEED_PAGE = 50
+
+function runsPath(
+  agentId: string,
+  limit: number,
+  before: number | null,
+  filter: ApiFeedFilter = "all"
+) {
   const query = new URLSearchParams({ limit: String(limit) })
   if (before !== null) query.set("before", String(before))
+  if (filter !== "all") query.set("filter", filter)
   return `/api/agents/${encodeURIComponent(agentId)}/runs?${query}`
 }
 
-export const feedQuery = (agentId: string) =>
+/**
+ * The feed of one agent, newest first. The service folds the runs, adds the
+ * missed slots and cuts the entries to the filter. Its counts cover all runs
+ * of the agent with every filter.
+ */
+export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
   infiniteQueryOptions({
-    queryKey: keys.feed(agentId),
+    queryKey: keys.feed(agentId, filter),
     initialPageParam: null as number | null,
     queryFn: ({ pageParam, signal }) =>
-      api.get<RunListResponse>(runsPath(agentId, 50, pageParam), signal),
+      api.get<RunListResponse>(
+        runsPath(agentId, FEED_PAGE, pageParam, filter),
+        signal
+      ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
 
@@ -161,9 +194,14 @@ export function useSuspenseAgentSource(id: string) {
   return useSuspenseQuery(sourceQuery(id))
 }
 
-/** The run feed of one agent, newest first, with a cursor for older runs. */
-export function useSuspenseAgentRuns(agentId: string) {
-  return useSuspenseInfiniteQuery(feedQuery(agentId))
+/** The keys of the store of one agent. */
+export function useSuspenseAgentStore(id: string) {
+  return useSuspenseQuery(storeQuery(id))
+}
+
+/** The feed of one agent under one filter, with a cursor for older runs. */
+export function useSuspenseAgentFeed(agentId: string, filter: ApiFeedFilter) {
+  return useSuspenseInfiniteQuery(feedQuery(agentId, filter))
 }
 
 /** The newest runs of several agents, for the strips and the home list. */

@@ -419,7 +419,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - The counts filter the feed.
   Verify: `bun test platform/runs/feed.test.ts`.
 
-- [ ] **T40: Agent page**
+- [x] **T40: Agent page**
   Spec: 7 (Agent). Assumption: A11. Model: `claude-fable-5-2`, high. Depends: T37, T39.
   Files: `web/src/routes/agent.tsx`, `web/src/components/runs-feed.tsx`, `web/src/components/agent-settings.tsx`, `e2e/agent.spec.ts`.
   Acceptance:

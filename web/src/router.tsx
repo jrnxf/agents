@@ -16,11 +16,10 @@ import {
   runQuery,
   scheduleQuery,
   sourceQuery,
+  storeQuery,
   usageQuery,
 } from "@/api/queries"
-import { AgentScreen } from "@/app/screens"
 import {
-  AgentSkeleton,
   HomeSkeleton,
   ListScreenSkeleton,
   RunSkeleton,
@@ -28,6 +27,12 @@ import {
 } from "@/app/skeletons"
 import { PageHeader, ScreenError } from "@/components/page"
 import { Shell } from "@/components/shell"
+import {
+  AgentScreen,
+  AgentSkeleton,
+  parseAgentTab,
+  type AgentTab,
+} from "@/routes/agent"
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { RunPage } from "@/routes/run"
@@ -74,18 +79,40 @@ const homeRoute = createRoute({
 const agentRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/agents/$agentId",
-  loader: async ({ params: { agentId } }) => {
-    // The source is small and the Source tab is one click away, so it loads
+  // The open tab is in the URL, so a reload and a link keep it. The Runs tab
+  // is the default and has no value.
+  validateSearch: (search: Record<string, unknown>): { tab?: AgentTab } => {
+    const tab = parseAgentTab(search.tab)
+    return tab === "runs" ? {} : { tab }
+  },
+  loader: async ({ params: { agentId }, location }) => {
+    // The page waits for the agent and for the data of the open tab only.
+    // The cards of the Settings tab show what the agent gives and hold the
+    // place of the rest, so that tab waits for nothing more.
+    const search: Record<string, unknown> = location.search
+    const open = {
+      runs: () => queryClient.ensureInfiniteQueryData(feedQuery(agentId)),
+      settings: () => undefined,
+      store: () => queryClient.ensureQueryData(storeQuery(agentId)),
+      source: () => queryClient.ensureQueryData(sourceQuery(agentId)),
+    }[parseAgentTab(search.tab)]
+    // The other tabs are one click away. Their data is small, so it loads
     // early without holding the page.
+    void queryClient.prefetchInfiniteQuery(feedQuery(agentId))
+    void queryClient.prefetchQuery(storeQuery(agentId))
     void queryClient.prefetchQuery(sourceQuery(agentId))
+    void queryClient.prefetchQuery(recentQuery(agentId))
+    void queryClient.prefetchQuery(scheduleQuery)
+    void queryClient.prefetchQuery(usageQuery)
     await Promise.all([
       queryClient.ensureQueryData(agentQuery(agentId)),
-      queryClient.ensureInfiniteQueryData(feedQuery(agentId)),
+      open(),
     ])
   },
   pendingComponent: function AgentPending() {
     const { agentId } = agentRoute.useParams()
-    return <AgentSkeleton agentId={agentId} />
+    const { tab } = agentRoute.useSearch()
+    return <AgentSkeleton agentId={agentId} tab={tab ?? "runs"} />
   },
   errorComponent: function AgentError({ error }) {
     const { agentId } = agentRoute.useParams()
@@ -104,7 +131,21 @@ const agentRoute = createRoute({
   },
   component: function AgentRoute() {
     const { agentId } = agentRoute.useParams()
-    return <AgentScreen key={agentId} agentId={agentId} />
+    const { tab } = agentRoute.useSearch()
+    const navigate = agentRoute.useNavigate()
+    return (
+      <AgentScreen
+        key={agentId}
+        agentId={agentId}
+        tab={tab ?? "runs"}
+        onTab={(next) =>
+          void navigate({
+            search: next === "runs" ? {} : { tab: next },
+            replace: true,
+          })
+        }
+      />
+    )
   },
 })
 

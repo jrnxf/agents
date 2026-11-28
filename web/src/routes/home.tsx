@@ -1,4 +1,3 @@
-import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import type { ApiAgentEntry, ApiLiveRun } from "@platform/http/api-types"
 import { cn } from "cn"
@@ -25,6 +24,7 @@ import {
   StatusText,
   TriggerIcon,
 } from "@/components/run/status"
+import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
 
 /** The columns of the Agents table. The skeleton uses the same ones. */
@@ -261,16 +261,6 @@ function NowList({ agents }: { agents: ApiAgentEntry[] }) {
       </div>
     </>
   )
-}
-
-/** A minute clock: the words "in 16h 38m" change once a minute. */
-function useMinute(): number {
-  const [now, setNow] = React.useState(() => Date.now())
-  React.useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000)
-    return () => clearInterval(timer)
-  }, [])
-  return now
 }
 
 export function HomeScreen() {

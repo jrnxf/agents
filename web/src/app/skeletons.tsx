@@ -9,7 +9,6 @@ import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Skeleton } from "@/components/ui/skeleton"
 import { agentGrid, recentGrid } from "@/routes/home"
-import { FeedSkeleton } from "./runs-area"
 
 /** Two lines of text: a value and a smaller note under it. */
 function TwoLines({ top, bottom }: { top: string; bottom: string }) {
@@ -119,24 +118,6 @@ export function ListScreenSkeleton({
             )
           )}
         </div>
-      </div>
-    </div>
-  )
-}
-
-/** The agent page while the agent and its first runs load. */
-export function AgentSkeleton({ agentId }: { agentId: string }) {
-  return (
-    <div data-screen="agent" aria-busy className="flex h-full min-h-0 flex-col">
-      <PageHeader
-        title={<span className="font-mono text-sm">{agentId}</span>}
-        sub={<Skeleton className="inline-block h-3.5 w-72 align-middle" />}
-      />
-      <div className="shrink-0 px-6 pt-3">
-        <Skeleton className="h-8.5 w-65 rounded-lg" />
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col px-6 pt-4 pb-5">
-        <FeedSkeleton />
       </div>
     </div>
   )

@@ -18,7 +18,7 @@ import {
   stripOf,
   toViewRun,
   weekday,
-  type Agent,
+  type TriggerKind,
   type Run,
   type StripState,
 } from "./view"
@@ -107,7 +107,7 @@ export type HomeAgentRow = {
   setup: boolean
   /** The line under the id. */
   sub: string
-  trigger: { kind: Agent["trigger"]["kind"]; label: string }
+  trigger: { kind: TriggerKind; label: string }
   /** The live run, when the "Next run" cell shows it and not a slot. */
   live: ApiLiveRun | undefined
   next: string

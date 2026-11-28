@@ -83,29 +83,44 @@ const SKELETON_LINES = [
   52, 38, 0, 44, 30, 58, 46, 64, 40, 0, 50, 34, 70, 56, 28, 12,
 ] as const
 
+// The header and the code of the block share these classes with the
+// skeleton, so the file takes the place of the skeleton and nothing moves.
+const blockClass = "rounded-xl bg-background"
+const headerClass = "px-4 pt-3.5 pb-2.5"
+const titleClass =
+  "text-[0.9375rem] font-normal [&_svg:not([class*='size-'])]:size-4.5 *:[svg]:me-2.5"
+const actionsClass = "me-0 gap-0.5 [&_svg:not([class*='size-'])]:size-4"
+const codeClass = "px-4 pb-4 text-[0.8125rem]"
+
 /** The shape of the source block, for the Suspense boundary of the tab. */
 export function SourceSkeleton() {
   return (
     <CodeBlock
       data-slot="agent-source-skeleton"
       aria-busy
-      className="rounded-xl bg-background"
+      className={blockClass}
     >
-      <CodeBlockHeader className="justify-between px-4 pt-3.5 pb-2.5">
-        <div className="flex items-center">
-          <Skeleton className="me-2.5 size-4.5 rounded-sm" />
-          <Skeleton className="h-4 w-44" />
-        </div>
-        <div className="flex gap-0.5">
+      <CodeBlockHeader className={headerClass}>
+        {/* The icon and the path, in the line of the title. */}
+        <CodeBlockTitle className={titleClass}>
+          <Skeleton className="me-2.5 inline-block size-4.5 rounded-sm align-middle" />
+          <Skeleton className="inline-block h-3.5 w-44 align-middle" />
+        </CodeBlockTitle>
+        <CodeBlockActions className={actionsClass}>
           {[0, 1, 2].map((key) => (
-            <Skeleton key={key} className="m-1 size-6 rounded-md" />
+            <span key={key} className="flex size-7 items-center justify-center">
+              <Skeleton className="size-4 rounded-sm" />
+            </span>
           ))}
-        </div>
+        </CodeBlockActions>
       </CodeBlockHeader>
-      <div className="grid gap-[0.4375rem] px-4 pt-1 pb-4">
+      {/* The paddings and the line height of the code, with no text. */}
+      <div className={cn(codeClass, "grid pt-2 font-mono")}>
         {SKELETON_LINES.map((width, index) => (
-          <div key={index} className="flex h-3.5 items-center gap-4">
-            <Skeleton className="h-3 w-4 shrink-0 opacity-60" />
+          <div key={index} className="flex h-lh items-center gap-3">
+            <span className="flex w-6 shrink-0 justify-end">
+              <Skeleton className="h-3 w-4 opacity-60" />
+            </span>
             {width > 0 && (
               <Skeleton className="h-3" style={{ width: `${width}%` }} />
             )}
@@ -127,13 +142,13 @@ export function AgentSource({ agentId }: { agentId: string }) {
   const [wrap, setWrap] = React.useState(false)
   const plain = text.replace(/\n$/, "").split("\n")
   return (
-    <CodeBlock data-slot="agent-source" className="rounded-xl bg-background">
-      <CodeBlockHeader className="px-4 pt-3.5 pb-2.5">
-        <CodeBlockTitle className="text-[0.9375rem] font-normal [&_svg:not([class*='size-'])]:size-4.5 *:[svg]:me-2.5">
+    <CodeBlock data-slot="agent-source" className={blockClass}>
+      <CodeBlockHeader className={headerClass}>
+        <CodeBlockTitle className={titleClass}>
           <FileCode2Icon />
           {path}
         </CodeBlockTitle>
-        <CodeBlockActions className="me-0 gap-0.5 [&_svg:not([class*='size-'])]:size-4">
+        <CodeBlockActions className={actionsClass}>
           <Action
             label={wrap ? "Do not wrap lines" : "Wrap lines"}
             aria-pressed={wrap}
@@ -152,11 +167,7 @@ export function AgentSource({ agentId }: { agentId: string }) {
           />
         </CodeBlockActions>
       </CodeBlockHeader>
-      <CodeBlockContent
-        lineNumbers
-        wrap={wrap}
-        className="px-4 pb-4 text-[0.8125rem]"
-      >
+      <CodeBlockContent lineNumbers wrap={wrap} className={codeClass}>
         {plain.map((line, index) => (
           <CodeBlockLine key={index}>
             {lines?.[index]?.length ? lines[index] : line}

@@ -35,6 +35,31 @@ const aliases: Record<string, keyof typeof languages> = {
   zsh: "bash",
 }
 
+// The UI has no blue (spec 7, Look). The two themes paint strings and
+// constants in blue, names of functions and types in a violet next to blue,
+// and their plain text in a grey with a blue cast. Those colours change
+// here: strings to the green of the theme, the rest to the neutral text
+// colours of the app. The red, the orange and the green of the themes stay.
+const colorReplacements = {
+  "github-light": {
+    "#24292e": "var(--foreground)",
+    "#005cc5": "var(--foreground)",
+    "#6f42c1": "var(--foreground)",
+    "#6a737d": "var(--muted-foreground)",
+    "#586069": "var(--muted-foreground)",
+    "#032f62": "#22863a",
+  },
+  "github-dark": {
+    "#e1e4e8": "var(--foreground)",
+    "#79b8ff": "var(--foreground)",
+    "#b392f0": "var(--foreground)",
+    "#6a737d": "var(--muted-foreground)",
+    "#d1d5da": "var(--muted-foreground)",
+    "#9ecbff": "#85e89d",
+    "#dbedff": "#85e89d",
+  },
+}
+
 let highlighter: Promise<HighlighterCore> | undefined
 
 function getHighlighter() {
@@ -88,6 +113,7 @@ export async function loadHighlighter(language: string) {
           lang,
           themes: { light: "github-light", dark: "github-dark" },
           defaultColor: false,
+          colorReplacements,
           grammarState: state,
         }).tokens
 

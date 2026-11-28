@@ -1,10 +1,10 @@
 // Adapters from the API shapes to the shapes the screens draw. They keep the
 // look of the settled UI while the data comes from the service.
 import type {
+  ApiAgent,
   ApiAgentEntry,
   ApiRun,
   ApiRunState,
-  ApiTrigger,
 } from "@platform/http/api-types"
 
 /** The state of a run as the screens draw it. A queued run draws as scheduled. */
@@ -13,31 +13,21 @@ export type RunStatus =
 
 export type Pool = "plan" | "api"
 
-/** One agent as the screens draw it. `toViewAgent` builds it. */
+/** How a run of an agent starts. A webhook is an event. */
+export type TriggerKind = "schedule" | "event" | "manual"
+
+/**
+ * One agent as the sidebar and the start dialog draw it. `toViewAgent` builds
+ * it. The agent page has its own shapes in `agent-view.ts`.
+ */
 export type Agent = {
   id: string
   blurb: string
   file: string
   setup: boolean
-  trigger: {
-    kind: "schedule" | "event" | "manual"
-    label: string
-    detail: string
-  }
-  next: string
-  nextSub: string
   pool: Pool
   model: string
-  avgCost: string
-  avgDur: string
   budget: string
-  used: string
-  usedPct: number
-  atLimit: string
-  policy: { tool: string; rule: "auto" | "ask"; note: string }[]
-  mcp: { name: string; tools: number; note: string }[]
-  kv: { key: string; value: string; updated: string }[]
-  stripNote: string
   input: {
     label: string
     placeholder: string
@@ -67,8 +57,8 @@ export type Run = {
   secs: number
   /** Runs with the same fold label fold into one line in the feed. */
   fold?: string
-  /** The failed step, for a failed run. */
-  fail?: { step: number; tool: string; message: string }
+  /** Why a failed run failed. The step is null when it failed before step 1. */
+  fail?: { step: number | null; message: string }
   transcript: string
 }
 
@@ -160,7 +150,7 @@ export function stripOf(agent: string, runs: Run[], count = 11): StripState[] {
 }
 
 export function runStatusOf(state: ApiRunState): RunStatus {
-  // T39: a queued run needs its own look. It borrows the scheduled one.
+  // A queued run looks like a scheduled entry (assumption A9).
   return state === "queued" ? "scheduled" : state
 }
 
@@ -207,33 +197,9 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
     secs,
     ...(run.foldLabel ? { fold: run.foldLabel } : {}),
     ...(run.state === "failed"
-      ? // The API has no failed tool name yet. T18 may add it.
-        { fail: { step: run.failedStep ?? 0, tool: "", message } }
+      ? { fail: { step: run.failedStep, message } }
       : {}),
     transcript: "",
-  }
-}
-
-function toViewTrigger(trigger: ApiTrigger | undefined): Agent["trigger"] {
-  if (!trigger) return { kind: "manual", label: "Manual start", detail: "" }
-  if (trigger.kind === "schedule") {
-    return {
-      kind: "schedule",
-      label: "Schedule",
-      detail: `${trigger.cron} (${trigger.timeZone})`,
-    }
-  }
-  if (trigger.kind === "webhook") {
-    return {
-      kind: "event",
-      label: "Webhook",
-      detail: "Starts when a signed delivery arrives.",
-    }
-  }
-  return {
-    kind: "manual",
-    label: "Manual start",
-    detail: trigger.input ? `You start it with ${trigger.input.label}.` : "",
   }
 }
 
@@ -242,67 +208,32 @@ export const AT_BUDGET = {
   queue: "New runs queue until the budget resets.",
 } as const
 
+/** "$5.00 each month" for the API pool, "$12.00 each week" for the plan pool. */
+export function budgetLine(entry: ApiAgent): string {
+  return entry.pool === "api"
+    ? `$${entry.budget.usdPerMonth.toFixed(2)} each month`
+    : `$${entry.budget.usdPerWeek.toFixed(2)} each week`
+}
+
 export function toViewAgent(entry: ApiAgentEntry): Agent {
-  const base = {
-    id: entry.id,
-    blurb: entry.description,
-    file: entry.file,
-    // T21/T39: replace with the API
-    next: "-",
-    nextSub: "",
-    avgCost: "-",
-    avgDur: "-",
-    // T32/T33: replace with the API
-    used: "No usage data yet",
-    usedPct: 0,
-    // T37: replace with the API
-    kv: [],
-    stripNote: "",
-  }
+  const base = { id: entry.id, blurb: entry.description, file: entry.file }
   if (entry.kind === "placeholder") {
     return {
       ...base,
       setup: false,
-      trigger: { kind: "manual", label: "Not set up", detail: "" },
       pool: "plan",
       model: "-",
       budget: "-",
-      atLimit: "-",
-      policy: [],
-      mcp: [],
       input: { label: "Input", placeholder: "", example: "", required: false },
     }
   }
   const manual = entry.triggers.find((t) => t.kind === "manual")
-  const budgetLine =
-    entry.pool === "api"
-      ? `$${entry.budget.usdPerMonth.toFixed(2)} each month`
-      : `$${entry.budget.usdPerWeek.toFixed(2)} each week`
-  const servers = new Map<string, string[]>()
-  for (const tool of entry.tools) {
-    const dot = tool.name.indexOf(".")
-    const server = dot < 0 ? tool.name : tool.name.slice(0, dot)
-    const name = dot < 0 ? tool.name : tool.name.slice(dot + 1)
-    servers.set(server, [...(servers.get(server) ?? []), name])
-  }
   return {
     ...base,
     setup: true,
-    trigger: toViewTrigger(entry.triggers[0]),
     pool: entry.pool,
     model: entry.model,
-    budget: budgetLine,
-    atLimit: AT_BUDGET[entry.budget.atBudget],
-    policy: entry.tools.map((tool) => ({
-      tool: tool.name,
-      rule: entry.policy[tool.name] ?? "ask",
-      note: tool.effect === "write" ? "Writes" : "Read only",
-    })),
-    mcp: [...servers].map(([name, names]) => ({
-      name,
-      tools: names.length,
-      note: names.join(", "),
-    })),
+    budget: budgetLine(entry),
     input: {
       label: manual?.kind === "manual" ? (manual.input?.label ?? "Input") : "",
       placeholder: "",

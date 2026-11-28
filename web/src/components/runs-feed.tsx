@@ -1,0 +1,683 @@
+// The run feed (spec 7): the counts that filter it, then the entries by day.
+// The service builds the entries. This file only draws them, so the agent
+// page and a screen of all agents can share it.
+import * as React from "react"
+import { Link, useNavigate } from "@tanstack/react-router"
+import {
+  ChevronRightIcon,
+  LayersIcon,
+  PowerOffIcon,
+  RotateCcwIcon,
+} from "lucide-react"
+import type { ApiFeedCounts, ApiFeedFilter } from "@platform/http/api-types"
+
+import { cn } from "@/lib/utils"
+import { feedChips, feedHead, type FeedItem } from "@/api/feed-view"
+import { useRetryRun } from "@/api/queries"
+import { localDay, type Run, type RunStatus } from "@/api/view"
+import { StatusIcon } from "@/components/run/status"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+
+export type RunsFeedProps = {
+  /** The entries under the filter, newest first. */
+  items: FeedItem[]
+  /** The counts over all runs. They do not change with the filter. */
+  counts: ApiFeedCounts
+  filter: ApiFeedFilter
+  onFilter: (filter: ApiFeedFilter) => void
+  /** True while the entries of a new filter load. The old ones stay, dimmed. */
+  pending?: boolean
+  /** The parts of the line at the right of the counts: the median, the cost. */
+  summary?: string[]
+  /** Shows the agent of each entry, for a feed of several agents. */
+  agentColumn?: boolean
+  /** The message of a feed with no run at all. */
+  empty?: string
+  /** A control under the entries, such as "Load older runs". */
+  footer?: React.ReactNode
+  className?: string
+}
+
+const stateWord: Record<RunStatus, string> = {
+  running: "Running",
+  waiting: "Waiting for approval",
+  failed: "Failed",
+  succeeded: "Passed",
+  cancelled: "Cancelled",
+  scheduled: "Queued",
+}
+const stateTone: Record<RunStatus, string> = {
+  running: "text-live",
+  waiting: "text-attn",
+  failed: "text-destructive",
+  succeeded: "",
+  cancelled: "",
+  scheduled: "",
+}
+
+/** The icon of a count. The count of all runs has none. */
+const chipStatus: Partial<Record<ApiFeedFilter, RunStatus>> = {
+  succeeded: "succeeded",
+  failed: "failed",
+  waiting: "waiting",
+  running: "running",
+  queued: "scheduled",
+  cancelled: "cancelled",
+}
+
+const focusRing = "outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+
+const Sep = () => <span className="mx-1.5 text-muted-foreground/50">·</span>
+
+/* ------------------------------------------------------------------
+   The counts above the feed. Each count filters the feed.
+------------------------------------------------------------------ */
+
+function Counts({
+  counts,
+  filter,
+  onFilter,
+  summary,
+}: Pick<RunsFeedProps, "counts" | "filter" | "onFilter" | "summary">) {
+  return (
+    <div
+      data-slot="runs-counts"
+      className="flex min-h-7 flex-wrap items-center gap-1.5"
+    >
+      {feedChips(counts, filter).map((chip) => {
+        const status = chipStatus[chip.filter]
+        return (
+          <button
+            key={chip.filter}
+            type="button"
+            data-filter={chip.filter}
+            aria-pressed={filter === chip.filter}
+            // A second click on the active count shows all runs again.
+            onClick={() =>
+              onFilter(filter === chip.filter ? "all" : chip.filter)
+            }
+            className={cn(
+              "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground aria-pressed:border-foreground/40 aria-pressed:bg-selected aria-pressed:text-foreground",
+              focusRing
+            )}
+          >
+            {status && <StatusIcon status={status} className="size-3.5" />}
+            {chip.filter === "missed" && (
+              <PowerOffIcon aria-hidden className="size-3.5" />
+            )}
+            <span className="font-medium text-foreground num">
+              {chip.count}
+            </span>
+            {chip.label}
+          </button>
+        )
+      })}
+      {summary && summary.length > 0 && (
+        <span
+          data-slot="runs-summary"
+          className="ml-auto text-xs leading-5 whitespace-nowrap text-muted-foreground num"
+        >
+          {summary.map((part, index) => (
+            <React.Fragment key={part}>
+              {index > 0 && <Sep />}
+              {part}
+            </React.Fragment>
+          ))}
+        </span>
+      )}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------
+   The feed: a timeline by day. A failed run and a waiting run are open.
+------------------------------------------------------------------ */
+
+// Time, node of the timeline, entry.
+const rowGrid = "grid grid-cols-[3rem_1.25rem_minmax(0,1fr)] gap-x-2.5"
+const timeCell =
+  "pt-[0.4375rem] text-right text-xs leading-5 text-muted-foreground num"
+// The line of the timeline, through the middle of the nodes.
+const timeline =
+  "relative px-3 py-3 before:absolute before:inset-y-3 before:left-[calc(0.75rem+3rem+0.625rem+0.625rem-0.5px)] before:w-px before:bg-border"
+
+// The entry: its text, then the duration and the cost. A narrow feed has no
+// room for the two numbers, so they move into the second line of the text.
+const entryBase =
+  "grid w-full grid-cols-[minmax(0,1fr)] items-start gap-x-3 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-muted/60"
+const entryCols = "@lg/feed:grid-cols-[minmax(0,1fr)_4.5rem_3.25rem]"
+const entryColsAgent =
+  "@lg/feed:grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)_4.5rem_3.25rem]"
+const numberCell =
+  "hidden pt-px text-right text-[0.8125rem] leading-5 text-muted-foreground num @lg/feed:block"
+
+function entryClass(agentColumn: boolean | undefined) {
+  return cn(entryBase, agentColumn ? entryColsAgent : entryCols, focusRing)
+}
+
+function Node({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="relative z-10 flex size-5 items-center justify-center rounded-full bg-background">
+      {children}
+    </span>
+  )
+}
+
+/** The agent of an entry, as a column. A narrow feed shows it in the text. */
+function AgentCell({ agent }: { agent: string }) {
+  return (
+    <span className="hidden truncate pt-px font-mono text-xs leading-5 font-medium @lg/feed:block">
+      {agent}
+    </span>
+  )
+}
+
+function AgentInline({ agent }: { agent: string }) {
+  return (
+    <span className="@lg/feed:hidden">
+      <span className="font-mono">{agent}</span>
+      <Sep />
+    </span>
+  )
+}
+
+/** The duration and the cost, in the text of a narrow feed. */
+function NumbersInline({ dur, cost }: { dur: string; cost: string }) {
+  return (
+    <span className="@lg/feed:hidden">
+      {dur && (
+        <>
+          <Sep />
+          {dur}
+        </>
+      )}
+      <Sep />
+      {cost}
+    </span>
+  )
+}
+
+/** The words of one run: the result first, then state, number and title. */
+function RunText({
+  run,
+  agentColumn,
+  note,
+}: {
+  run: Run
+  agentColumn?: boolean
+  /** Replaces the title, for example the reason of a queued run. */
+  note?: string
+}) {
+  // A run with no result sentence shows its title as the result.
+  const last = note ?? (run.title === run.summary ? "" : run.title)
+  return (
+    <span className="min-w-0">
+      <span
+        className={cn(
+          "block truncate text-[0.8125rem] leading-5 font-medium",
+          run.status === "failed" && "text-destructive"
+        )}
+      >
+        {run.summary}
+      </span>
+      <span className="block truncate text-xs leading-5 text-muted-foreground num">
+        <span className={stateTone[run.status]}>{stateWord[run.status]}</span>
+        <Sep />
+        {agentColumn && <AgentInline agent={run.agent} />}
+        <span className="font-mono">#{run.n}</span>
+        {/* A queued run has no duration and no cost yet. */}
+        {run.status !== "scheduled" && (
+          <NumbersInline dur={run.dur} cost={run.cost} />
+        )}
+        {last && (
+          <>
+            <Sep />
+            {last}
+          </>
+        )}
+      </span>
+    </span>
+  )
+}
+
+function RunLink({
+  run,
+  agentColumn,
+  note,
+  className,
+}: {
+  run: Run
+  agentColumn?: boolean
+  note?: string
+  className?: string
+}) {
+  // A queued run has no duration and no cost yet.
+  const started = run.status !== "scheduled"
+  return (
+    <Link
+      to="/runs/$runId"
+      params={{ runId: run.id }}
+      data-run={run.id}
+      className={cn(entryClass(agentColumn), className)}
+    >
+      {agentColumn && <AgentCell agent={run.agent} />}
+      <RunText run={run} agentColumn={agentColumn} note={note} />
+      <span className={numberCell}>{started ? run.dur : ""}</span>
+      <span className={numberCell}>{started ? run.cost : ""}</span>
+    </Link>
+  )
+}
+
+const openBox =
+  "mt-1 mb-1.5 ml-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-card px-3 py-2.5 text-[0.8125rem] leading-5"
+
+/** The failed step of a failed run, with its retry button. */
+function FailedBox({ run }: { run: Run }) {
+  const navigate = useNavigate()
+  const retry = useRetryRun(run.id)
+  const step = run.fail?.step ?? null
+  const message = run.fail?.message ?? ""
+  // The first line of the entry shows the message when the run has no result
+  // sentence. The box then says what a retry keeps.
+  const repeats = message === "" || message === run.summary
+  return (
+    <div data-feed-open="failed" className={openBox}>
+      <span className="min-w-0 flex-1 basis-56 text-muted-foreground">
+        {step === null ? (
+          repeats ? (
+            "The run failed before its first step."
+          ) : (
+            message
+          )
+        ) : repeats ? (
+          <>
+            The run stopped at step {step}.{" "}
+            {step > 1
+              ? `A retry reuses ${step === 2 ? "step 1" : `steps 1 to ${step - 1}`}.`
+              : "A retry starts it again."}
+          </>
+        ) : (
+          <>
+            <span className="text-foreground">Step {step}</span> {message}
+          </>
+        )}
+      </span>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={retry.isPending}
+        onClick={() =>
+          retry.mutate(
+            // With no failed step, the start is the one place to retry from.
+            { from: step === null ? "start" : "step" },
+            {
+              onSuccess: ({ run: next }) =>
+                void navigate({
+                  to: "/runs/$runId",
+                  params: { runId: next.id },
+                }),
+            }
+          )
+        }
+      >
+        <RotateCcwIcon />
+        {step === null ? "Retry from the start" : `Retry from step ${step}`}
+      </Button>
+      {retry.isError && (
+        <p
+          role="alert"
+          className="basis-full text-xs leading-5 text-destructive"
+        >
+          {retry.error.message}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function WaitingBox({ run }: { run: Run }) {
+  return (
+    <div data-feed-open="waiting" className={openBox}>
+      <span className="min-w-0 flex-1 basis-56 text-muted-foreground">
+        The run waits for your answer. It uses no tokens while it waits.
+      </span>
+      <Link
+        to="/runs/$runId"
+        params={{ runId: run.id }}
+        className={buttonVariants({ size: "sm" })}
+      >
+        Review
+      </Link>
+    </div>
+  )
+}
+
+function Row({
+  time,
+  node,
+  children,
+  ...props
+}: {
+  time: string
+  node: React.ReactNode
+  children: React.ReactNode
+} & React.ComponentProps<"div">) {
+  return (
+    <div className={rowGrid} {...props}>
+      <span className={timeCell}>{time}</span>
+      <span className="pt-[0.4375rem]">
+        <Node>{node}</Node>
+      </span>
+      <div className="min-w-0 pb-1">{children}</div>
+    </div>
+  )
+}
+
+function FoldRow({
+  item,
+  agentColumn,
+}: {
+  item: Extract<FeedItem, { kind: "fold" }>
+  agentColumn?: boolean
+}) {
+  const [open, setOpen] = React.useState(false)
+  const newest = item.runs[0]
+  const oldest = item.runs[item.runs.length - 1]
+  if (!newest || !oldest) return null
+  const sameDay = item.firstDay === item.day
+  return (
+    <Row
+      data-feed-fold={item.key}
+      time={sameDay ? item.time : ""}
+      node={<LayersIcon aria-hidden className="size-4 text-pass" />}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className={entryClass(agentColumn)}
+      >
+        {agentColumn && <AgentCell agent={item.agent} />}
+        <span className="min-w-0">
+          <span className="flex items-center gap-1 text-[0.8125rem] leading-5 font-medium">
+            <span className="truncate">
+              {item.runs.length} runs, {item.label}
+            </span>
+            <ChevronRightIcon
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                open && "rotate-90"
+              )}
+            />
+          </span>
+          <span className="block truncate text-xs leading-5 text-muted-foreground num">
+            All passed
+            <Sep />
+            {agentColumn && <AgentInline agent={item.agent} />}
+            <span className="font-mono">#{oldest.n}</span> to{" "}
+            <span className="font-mono">#{newest.n}</span>
+            <NumbersInline dur={item.dur} cost={item.cost} />
+            {item.span && (
+              <>
+                <Sep />
+                {item.span}
+              </>
+            )}
+          </span>
+        </span>
+        <span className={numberCell}>{item.dur}</span>
+        <span className={numberCell}>{item.cost}</span>
+      </button>
+      {open && (
+        <div className="mt-1 mb-1.5 ml-2.5 divide-y overflow-hidden rounded-lg border">
+          {item.runs.map((run) => (
+            <RunLink
+              key={run.id}
+              run={run}
+              className="rounded-none px-3 py-2 focus-visible:ring-inset"
+            />
+          ))}
+        </div>
+      )}
+    </Row>
+  )
+}
+
+function Entry({
+  item,
+  agentColumn,
+}: {
+  item: FeedItem
+  agentColumn?: boolean
+}) {
+  switch (item.kind) {
+    case "run":
+      return (
+        <Row
+          data-feed-entry={item.run.id}
+          data-state={item.run.status}
+          time={item.time}
+          node={<StatusIcon status={item.run.status} />}
+        >
+          <RunLink run={item.run} agentColumn={agentColumn} />
+          {item.run.status === "failed" && <FailedBox run={item.run} />}
+          {item.run.status === "waiting" && <WaitingBox run={item.run} />}
+        </Row>
+      )
+    case "queued":
+      return (
+        <Row
+          data-feed-queued={item.run.id}
+          time={item.time}
+          node={<StatusIcon status="scheduled" />}
+        >
+          <RunLink
+            run={item.run}
+            agentColumn={agentColumn}
+            note={item.reason}
+          />
+        </Row>
+      )
+    case "fold":
+      return <FoldRow item={item} agentColumn={agentColumn} />
+    case "missed":
+      return (
+        <Row
+          data-feed-missed={item.key}
+          time={item.time}
+          node={
+            <PowerOffIcon
+              aria-hidden
+              className="size-4 text-muted-foreground"
+            />
+          }
+        >
+          <div
+            className={cn(
+              entryBase,
+              agentColumn ? entryColsAgent : entryCols,
+              "mb-1 hover:bg-transparent"
+            )}
+          >
+            {agentColumn && <AgentCell agent={item.agent} />}
+            <span className="min-w-0 text-[0.8125rem] leading-5">
+              <span className="block truncate font-medium">{item.title}</span>
+              <span className="block text-xs text-muted-foreground">
+                {agentColumn && <AgentInline agent={item.agent} />}
+                {item.reason}
+              </span>
+            </span>
+          </div>
+        </Row>
+      )
+  }
+}
+
+function DayHead({ children }: { children: React.ReactNode }) {
+  return (
+    <div className={cn(rowGrid, "pt-3 pb-1 first:pt-0")}>
+      <span />
+      <span className="flex justify-center pt-1.5">
+        <span className="relative z-10 size-1.5 rounded-full bg-foreground/40 ring-4 ring-background" />
+      </span>
+      <span className="px-2.5 text-xs leading-5 font-medium text-muted-foreground">
+        {children}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * The counts, then the feed. The card of the feed is as tall as its entries.
+ * In a parent with a fixed height it scrolls when the entries are taller.
+ */
+export function RunsFeed({
+  items,
+  counts,
+  filter,
+  onFilter,
+  pending = false,
+  summary,
+  agentColumn,
+  empty = "No run yet.",
+  footer,
+  className,
+}: RunsFeedProps) {
+  const today = localDay(new Date())
+  const none = counts.all === 0 && counts.missed === 0
+  return (
+    <div
+      data-slot="runs-feed"
+      className={cn(
+        "@container/feed flex max-h-full min-h-0 flex-col",
+        className
+      )}
+    >
+      <div className="shrink-0">
+        <Counts
+          counts={counts}
+          filter={filter}
+          onFilter={onFilter}
+          summary={summary}
+        />
+      </div>
+      <div
+        data-slot="runs-feed-card"
+        aria-busy={pending || undefined}
+        className="mt-3 min-h-0 overflow-y-auto rounded-xl border"
+      >
+        {items.length === 0 ? (
+          <p
+            data-slot="runs-feed-empty"
+            className="px-3.5 py-5 text-[0.8125rem] leading-5 text-muted-foreground"
+          >
+            {none ? empty : pending ? " " : "No run matches this filter."}
+          </p>
+        ) : (
+          <div
+            className={cn(
+              timeline,
+              "transition-opacity",
+              pending && "opacity-60"
+            )}
+          >
+            {items.map((item, index) => {
+              const head = feedHead(item, today)
+              const before = items[index - 1]
+              return (
+                <React.Fragment key={item.key}>
+                  {(!before || head !== feedHead(before, today)) && (
+                    <DayHead>{head}</DayHead>
+                  )}
+                  <Entry item={item} agentColumn={agentColumn} />
+                </React.Fragment>
+              )
+            })}
+          </div>
+        )}
+        {footer && (
+          <div className="flex justify-center px-3 pb-3">{footer}</div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const SKELETON_ROWS = [
+  ["w-3/5", "w-2/5"],
+  ["w-2/5", "w-1/3"],
+  ["w-1/2", "w-2/5"],
+  ["w-2/5", "w-1/4"],
+  ["w-3/5", "w-1/3"],
+  ["w-1/3", "w-1/4"],
+]
+
+/**
+ * The feed while its first page loads. It uses the grid, the paddings and the
+ * timeline of the real feed, so the rows do not move when the runs come.
+ */
+export function RunsFeedSkeleton({ className }: { className?: string }) {
+  return (
+    <div
+      data-slot="runs-feed-skeleton"
+      aria-hidden
+      className={cn(
+        "@container/feed flex max-h-full min-h-0 flex-col",
+        className
+      )}
+    >
+      {/* The line of the summary wraps under the counts in a narrow feed. */}
+      <div className="flex min-h-7 shrink-0 flex-wrap items-center gap-1.5">
+        {["w-16", "w-22", "w-20"].map((width) => (
+          <Skeleton key={width} className={cn("h-7 rounded-full", width)} />
+        ))}
+        <span className="ml-auto flex h-5 items-center">
+          <Skeleton className="h-3 w-44" />
+        </span>
+      </div>
+      <div className="mt-3 min-h-0 overflow-hidden rounded-xl border">
+        <div className={timeline}>
+          <DayHead>
+            <span className="flex h-5 items-center">
+              <Skeleton className="h-3 w-28" />
+            </span>
+          </DayHead>
+          {SKELETON_ROWS.map(([title, line], row) => (
+            <div key={row} className={rowGrid}>
+              <span className={cn(timeCell, "flex h-[1.6875rem] justify-end")}>
+                <Skeleton className="mt-1 h-3 w-8" />
+              </span>
+              <span className="pt-[0.4375rem]">
+                <Node>
+                  <Skeleton className="size-3.5 rounded-full" />
+                </Node>
+              </span>
+              <div className="min-w-0 pb-1">
+                <div
+                  className={cn(entryBase, entryCols, "hover:bg-transparent")}
+                >
+                  <span className="grid">
+                    <span className="flex h-5 items-center">
+                      <Skeleton className={cn("h-3.5", title)} />
+                    </span>
+                    <span className="flex h-5 items-center">
+                      <Skeleton className={cn("h-3", line)} />
+                    </span>
+                  </span>
+                  <span className={cn(numberCell, "h-5")}>
+                    <Skeleton className="mt-1 ml-auto h-3.5 w-11" />
+                  </span>
+                  <span className={cn(numberCell, "h-5")}>
+                    <Skeleton className="mt-1 ml-auto h-3.5 w-9" />
+                  </span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}

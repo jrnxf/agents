@@ -9,7 +9,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { Agent, RunStatus, StripState } from "@/api/view"
+import type { RunStatus, StripState, TriggerKind } from "@/api/view"
 
 const label: Record<RunStatus, string> = {
   running: "Running",
@@ -180,7 +180,7 @@ export function TriggerIcon({
   kind,
   className,
 }: {
-  kind: Agent["trigger"]["kind"]
+  kind: TriggerKind
   className?: string
 }) {
   const Icon = { schedule: ClockIcon, event: WebhookIcon, manual: PlayIcon }[

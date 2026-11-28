@@ -127,7 +127,14 @@ describe("toViewRun", () => {
     )
     expect(run.status).toBe("failed")
     expect(run.summary).toBe("timed out")
-    expect(run.fail).toEqual({ step: 3, tool: "", message: "timed out" })
+    expect(run.fail).toEqual({ step: 3, message: "timed out" })
+  })
+
+  test("a run that failed before step 1 has no failed step", () => {
+    const run = toViewRun(
+      apiRun({ state: "failed", failedStep: null, failureMessage: "no key" })
+    )
+    expect(run.fail).toEqual({ step: null, message: "no key" })
   })
 
   test("a run with no result sentence falls back to its title", () => {
@@ -178,10 +185,10 @@ describe("toViewAgent", () => {
     expect(agent.setup).toBe(true)
     expect(agent.id).toBe("echo")
     expect(agent.blurb).toBe("An agent for the run tests.")
+    expect(agent.file).toBe("agents/echo.ts")
     expect(agent.pool).toBe("api")
     expect(agent.model).toBe("claude-haiku-5-5")
     expect(agent.budget).toBe("$5.00 each month")
-    expect(agent.atLimit).toMatch(/queue/i)
   })
 
   test("a plan agent has a weekly dollar budget", () => {
@@ -192,30 +199,10 @@ describe("toViewAgent", () => {
     })
     expect(agent.pool).toBe("plan")
     expect(agent.budget).toBe("$12.00 each week")
-    expect(agent.atLimit).toMatch(/asks you/i)
-  })
-
-  test("the approval policy lists each tool with its rule", () => {
-    const agent = toViewAgent(echo)
-    expect(agent.policy).toEqual([
-      { tool: "demo.read_note", rule: "auto", note: "Read only" },
-      { tool: "demo.write_note", rule: "ask", note: "Writes" },
-      { tool: "mail.send", rule: "ask", note: "Writes" },
-    ])
-  })
-
-  test("tools group by server in the tools panel", () => {
-    const agent = toViewAgent(echo)
-    expect(agent.mcp).toEqual([
-      { name: "demo", tools: 2, note: "read_note, write_note" },
-      { name: "mail", tools: 1, note: "send" },
-    ])
   })
 
   test("the manual trigger gives the label and the input", () => {
     const agent = toViewAgent(echo)
-    expect(agent.trigger.kind).toBe("manual")
-    expect(agent.trigger.label).toBe("Manual start")
     expect(agent.input.label).toBe("Note name")
     expect(agent.input.required).toBe(true)
   })
@@ -226,40 +213,6 @@ describe("toViewAgent", () => {
       triggers: [{ kind: "manual", input: null }],
     })
     expect(agent.input.required).toBe(false)
-  })
-
-  test("a schedule trigger shows the cron line and the time zone", () => {
-    const agent = toViewAgent({
-      ...echo,
-      triggers: [
-        {
-          kind: "schedule",
-          cron: "0 7 * * *",
-          timeZone: "Europe/Berlin",
-          catchUp: "2h",
-          catchUpMs: 7_200_000,
-        },
-      ],
-    })
-    expect(agent.trigger.kind).toBe("schedule")
-    expect(agent.trigger.label).toBe("Schedule")
-    expect(agent.trigger.detail).toContain("0 7 * * *")
-    expect(agent.trigger.detail).toContain("Europe/Berlin")
-  })
-
-  test("a webhook trigger maps to the event kind", () => {
-    const agent = toViewAgent({
-      ...echo,
-      triggers: [
-        {
-          kind: "webhook",
-          signatureHeader: "x-sig",
-          deliveryIdHeader: "x-id",
-          checksInput: true,
-        },
-      ],
-    })
-    expect(agent.trigger.kind).toBe("event")
   })
 
   test("a placeholder is not set up", () => {
@@ -275,7 +228,6 @@ describe("toViewAgent", () => {
     expect(agent.id).toBe("coding-agent")
     expect(agent.blurb).toBe("Writes code")
     expect(agent.file).toBe("agents/coding-agent.ts")
-    expect(agent.policy).toEqual([])
   })
 })
 
