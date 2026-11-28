@@ -1,0 +1,320 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+
+import { loadConfig } from "@/platform/config"
+import {
+  defineAgent,
+  defineTool,
+  definePlaceholder,
+  manual,
+  webhook,
+  type Agent,
+} from "@/platform/define"
+import echo from "@/tests/fixtures/agents/echo"
+import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import { z } from "zod"
+
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import type { Registry } from "../registry"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import type {
+  ApiError,
+  RunDetailResponse,
+  RunListResponse,
+  RunResponse,
+} from "./api-types"
+import { startServer, type HttpServer } from "./server"
+
+const origin = "https://agents.example.com"
+const config = loadConfig({
+  DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
+  PUBLIC_ORIGIN: origin,
+})
+
+const noInput = defineAgent({
+  id: "no-input",
+  description: "A manual agent that takes no input.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual()],
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "No input",
+  prompt: () => "Say hello.",
+})
+const hookOnly = defineAgent({
+  id: "hook-only",
+  description: "An agent that only a webhook starts.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [webhook()],
+  tools: [
+    defineTool({
+      name: "demo.read_note",
+      description: "Read.",
+      effect: "read",
+      input: z.object({ name: z.string() }),
+      handler: async () => "x",
+    }),
+  ],
+  limits: { maxTurns: 3 },
+  title: () => "Hook",
+  prompt: () => "Hook.",
+})
+const placeholder = definePlaceholder({
+  id: "later",
+  description: "A placeholder.",
+  order: 1,
+})
+
+const agents: Agent[] = [echo, noInput, hookOnly]
+const registry: Registry = {
+  list: () => [...agents, placeholder],
+  agents: () => agents,
+  get: (id) => [...agents, placeholder].find((entry) => entry.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+}
+
+let postgres: TestPostgres
+let db: Db
+let executor: Executor
+let server: HttpServer
+let base: string
+
+function boot() {
+  executor = createExecutor({
+    db,
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    runner: createFakeRunner({
+      recordings: (agent) =>
+        agent.id === "echo" ? { start: "echo-read" } : { start: "text" },
+    }),
+  })
+  server = startServer({
+    config,
+    deps: { registry, db, executor },
+    staticDir: "/nonexistent",
+    port: 0,
+  })
+  base = `http://127.0.0.1:${server.port}`
+}
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  boot()
+})
+
+afterAll(async () => {
+  await server.stop()
+  await executor.close()
+  await db.close()
+  await postgres.stop()
+})
+
+function post(path: string, body?: unknown, raw?: string) {
+  return fetch(`${base}${path}`, {
+    method: "POST",
+    headers: {
+      origin: `http://127.0.0.1:${server.port}`,
+      "content-type": "application/json",
+    },
+    body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+  })
+}
+
+async function errorOf(response: Response): Promise<ApiError["error"]> {
+  return ((await response.json()) as ApiError).error
+}
+
+describe("POST /api/runs", () => {
+  test("starts a manual run and returns the run record", async () => {
+    const response = await post("/api/runs", {
+      agentId: "echo",
+      input: "  groceries ",
+    })
+    expect(response.status).toBe(201)
+    const { run } = (await response.json()) as RunResponse
+    expect(run).toMatchObject({
+      agentId: "echo",
+      number: 1,
+      state: "queued",
+      trigger: { kind: "manual", detail: null },
+      input: "groceries",
+      title: "Echo groceries",
+      pool: "api",
+      resultSentence: null,
+      failedStep: null,
+    })
+    expect(run.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(run).not.toHaveProperty("mapperState")
+    await executor.idle()
+
+    const read = await fetch(`${base}/api/runs/${run.id}`)
+    const detail = (await read.json()) as RunDetailResponse
+    expect(detail.run.state).toBe("succeeded")
+    expect(detail.run.resultSentence).toBeTruthy()
+    expect(detail.run.costUsd).toBeGreaterThan(0)
+    expect(detail.steps.map((step) => step.step)).toEqual(
+      detail.steps.map((_, index) => index + 1)
+    )
+    expect(detail.steps.find((step) => step.kind === "tool")).toMatchObject({
+      toolName: "demo.read_note",
+      status: "done",
+    })
+  })
+
+  test("POST /api/agents/:id/runs does the same", async () => {
+    const response = await post("/api/agents/echo/runs", { input: "tea" })
+    expect(response.status).toBe(201)
+    const { run } = (await response.json()) as RunResponse
+    expect(run).toMatchObject({ agentId: "echo", title: "Echo tea" })
+    await executor.idle()
+  })
+
+  test("starts an agent with a manual trigger and no input", async () => {
+    const response = await post("/api/agents/no-input/runs")
+    expect(response.status).toBe(201)
+    const { run } = (await response.json()) as RunResponse
+    expect(run.input).toBeNull()
+    await executor.idle()
+  })
+
+  test("answers 404 for an unknown agent", async () => {
+    const one = await post("/api/runs", { agentId: "nope" })
+    expect(one.status).toBe(404)
+    expect((await errorOf(one)).code).toBe("not_found")
+    const two = await post("/api/agents/nope/runs", {})
+    expect(two.status).toBe(404)
+  })
+
+  test("answers 409 for a placeholder", async () => {
+    const response = await post("/api/runs", { agentId: "later" })
+    expect(response.status).toBe(409)
+    const error = await errorOf(response)
+    expect(error.code).toBe("conflict")
+    expect(error.message).toContain("placeholder")
+  })
+
+  test("answers 400 for input that does not fit the trigger", async () => {
+    const cases: [string, unknown][] = [
+      ["/api/runs", { agentId: "echo" }],
+      ["/api/runs", { agentId: "echo", input: "   " }],
+      ["/api/runs", { agentId: "echo", input: 5 }],
+      ["/api/runs", { agentId: "echo", input: "x".repeat(10_001) }],
+      ["/api/runs", { agentId: "echo", input: "a", extra: true }],
+      ["/api/runs", { agentId: "no-input", input: "unwanted" }],
+      ["/api/runs", { agentId: "hook-only" }],
+      ["/api/runs", {}],
+      ["/api/runs", { agentId: 7 }],
+      ["/api/agents/echo/runs", {}],
+    ]
+    for (const [path, body] of cases) {
+      const response = await post(path, body)
+      expect([path, body, response.status]).toEqual([path, body, 400])
+      expect((await errorOf(response)).code).toBe("bad_request")
+    }
+    const broken = await post("/api/runs", undefined, "{not json")
+    expect(broken.status).toBe(400)
+    const array = await post("/api/runs", undefined, "[1]")
+    expect(array.status).toBe(400)
+  })
+})
+
+describe("GET /api/runs/:id", () => {
+  test("answers 404 for an unknown run and for a bad id", async () => {
+    const missing = await fetch(
+      `${base}/api/runs/00000000-0000-4000-8000-000000000099`
+    )
+    expect(missing.status).toBe(404)
+    const bad = await fetch(`${base}/api/runs/not-an-id`)
+    expect(bad.status).toBe(404)
+    expect((await errorOf(bad)).code).toBe("not_found")
+  })
+})
+
+describe("GET /api/agents/:id/runs", () => {
+  test("lists the runs newest first with a cursor", async () => {
+    for (let index = 0; index < 5; index++) {
+      const response = await post("/api/runs", {
+        agentId: "echo",
+        input: `note ${index}`,
+      })
+      expect(response.status).toBe(201)
+    }
+    await executor.idle()
+
+    const first = await fetch(`${base}/api/agents/echo/runs?limit=3`)
+    const page = (await first.json()) as RunListResponse
+    const numbers = page.runs.map((run) => run.number)
+    expect(numbers).toEqual([...numbers].sort((a, b) => b - a))
+    expect(page.runs).toHaveLength(3)
+    expect(page.nextCursor).toBe(numbers.at(-1) ?? null)
+
+    const second = await fetch(
+      `${base}/api/agents/echo/runs?limit=100&before=${page.nextCursor}`
+    )
+    const rest = (await second.json()) as RunListResponse
+    expect(rest.runs.every((run) => run.number < (page.nextCursor ?? 0))).toBe(
+      true
+    )
+    expect(rest.nextCursor).toBeNull()
+    expect(page.runs.length + rest.runs.length).toBe(7)
+  })
+
+  test("answers an empty list for a placeholder and 404 for an unknown agent", async () => {
+    const empty = await fetch(`${base}/api/agents/later/runs`)
+    expect(empty.status).toBe(200)
+    expect(await empty.json()).toEqual({ runs: [], nextCursor: null })
+    const missing = await fetch(`${base}/api/agents/nope/runs`)
+    expect(missing.status).toBe(404)
+  })
+
+  test("answers 400 for a bad limit or cursor", async () => {
+    for (const query of [
+      "limit=0",
+      "limit=201",
+      "limit=x",
+      "limit=1.5",
+      "before=0",
+      "before=abc",
+    ]) {
+      const response = await fetch(`${base}/api/agents/echo/runs?${query}`)
+      expect([query, response.status]).toEqual([query, 400])
+    }
+  })
+})
+
+describe("after a restart", () => {
+  test("a new executor and server return the same records", async () => {
+    const response = await post("/api/runs", { agentId: "echo", input: "old" })
+    const { run } = (await response.json()) as RunResponse
+    await executor.idle()
+    const before = (await (
+      await fetch(`${base}/api/runs/${run.id}`)
+    ).json()) as RunDetailResponse
+    const listBefore = (await (
+      await fetch(`${base}/api/agents/echo/runs?limit=200`)
+    ).json()) as RunListResponse
+
+    await server.stop()
+    await executor.close()
+    boot()
+
+    const after = (await (
+      await fetch(`${base}/api/runs/${run.id}`)
+    ).json()) as RunDetailResponse
+    expect(after).toEqual(before)
+    expect(after.steps.length).toBeGreaterThan(0)
+    const listAfter = (await (
+      await fetch(`${base}/api/agents/echo/runs?limit=200`)
+    ).json()) as RunListResponse
+    expect(listAfter).toEqual(listBefore)
+  })
+})

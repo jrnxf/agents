@@ -4,8 +4,12 @@ import { resolve, sep } from "node:path"
 import type { Config } from "@/platform/config"
 import type { Registry } from "@/platform/registry"
 
+import type { Db } from "../db/pool"
+import type { Executor } from "../runs/executor"
+
 import { checkRequest, guardPolicy } from "./guards"
 import { agentRoutes } from "./routes/agents"
+import { runRoutes } from "./routes/runs"
 import {
   errorResponse,
   HttpError,
@@ -14,9 +18,11 @@ import {
   type RouteContext,
 } from "./router"
 
-// What the routes need. Later tasks add the run store and the executor here.
+// What the routes need. Later tasks add their own deps here.
 export type ServerDeps = {
   registry: Registry
+  db: Db
+  executor: Executor
 }
 
 export type ServerOptions = {
@@ -41,7 +47,7 @@ export type HttpServer = {
 // One line for each route module. A later task adds its factory here and
 // edits nothing else.
 export function defaultRoutes(deps: ServerDeps): Route[] {
-  return [...agentRoutes(deps)]
+  return [...agentRoutes(deps), ...runRoutes(deps)]
 }
 
 // Fits a Vite build of a React app: its scripts and styles are files of this

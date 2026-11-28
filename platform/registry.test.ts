@@ -40,11 +40,13 @@ describe("loadRegistry", () => {
   test("lists real agents first, then placeholders by order", async () => {
     const registry = await loadRegistry(fixtures)
     expect(registry.list().map((entry) => entry.id)).toEqual([
+      "echo",
       "fixture-agent",
       "fixture-early",
       "fixture-placeholder",
     ])
     expect(registry.agents().map((agent) => agent.id)).toEqual([
+      "echo",
       "fixture-agent",
     ])
   })

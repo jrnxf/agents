@@ -426,6 +426,54 @@ export async function upsertStep(
 }
 
 /**
+ * Adds the tokens or the cost of a step to its row and changes nothing else.
+ * The usage of a step can come after the end of the step, so this does not
+ * need the kind or the status. Returns false when the step has no row.
+ */
+export async function addStepMetrics(
+  db: Db,
+  runId: string,
+  step: number,
+  metrics: { tokens?: TokenCounts; costUsd?: number }
+): Promise<boolean> {
+  const tokens = metrics.tokens
+  const rows = await db.query(
+    `UPDATE run_steps SET
+       input_tokens = COALESCE($3, input_tokens),
+       output_tokens = COALESCE($4, output_tokens),
+       cache_read_tokens = COALESCE($5, cache_read_tokens),
+       cache_creation_tokens = COALESCE($6, cache_creation_tokens),
+       thinking_tokens = COALESCE($7, thinking_tokens),
+       cost_usd = COALESCE($8, cost_usd)
+     WHERE run_id = $1 AND step = $2
+     RETURNING step`,
+    [
+      runId,
+      step,
+      tokens?.inputTokens ?? null,
+      tokens?.outputTokens ?? null,
+      tokens?.cacheReadTokens ?? null,
+      tokens?.cacheCreationTokens ?? null,
+      tokens?.thinkingTokens ?? null,
+      metrics.costUsd ?? null,
+    ]
+  )
+  return rows.length > 0
+}
+
+/** The runs in one state, oldest first: the order of a queue. */
+export async function listRunsInState(
+  db: Db,
+  state: RunState
+): Promise<RunRecord[]> {
+  const rows = await db.query<RunRow>(
+    "SELECT * FROM runs WHERE state = $1 ORDER BY created_at, number, id",
+    [state]
+  )
+  return rows.map(toRun)
+}
+
+/**
  * Appends stored events in seq order. An event whose (run, seq) is in the log
  * is skipped, so a replay adds nothing. Returns the number of new rows.
  */

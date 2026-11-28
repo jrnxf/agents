@@ -7,11 +7,13 @@ import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import {
   RunNotFoundError,
+  addStepMetrics,
   appendEvents,
   createRun,
   getRun,
   getRunWithSteps,
   listRuns,
+  listRunsInState,
   moveRun,
   readEventsAfter,
   setRunSession,
@@ -515,5 +517,60 @@ describe("schema", () => {
       [run.id]
     )
     expect(counts).toEqual({ steps: "0", events: "0" })
+  })
+})
+
+describe("addStepMetrics", () => {
+  const tokens = {
+    inputTokens: 3,
+    outputTokens: 5,
+    cacheReadTokens: 7,
+    cacheCreationTokens: 11,
+    thinkingTokens: 2,
+  }
+
+  test("adds tokens and cost to a step and keeps its other fields", async () => {
+    const run = await createRun(db, newRun(freshAgent()))
+    await upsertStep(db, run.id, {
+      step: 1,
+      kind: "tool",
+      status: "done",
+      toolName: "demo.read_note",
+      durationMs: 40,
+    })
+    expect(await addStepMetrics(db, run.id, 1, { tokens })).toBe(true)
+    expect(await addStepMetrics(db, run.id, 1, { costUsd: 0.0125 })).toBe(true)
+    const read = await getRunWithSteps(db, run.id)
+    expect(read?.steps[0]).toMatchObject({
+      kind: "tool",
+      status: "done",
+      toolName: "demo.read_note",
+      durationMs: 40,
+      tokens,
+      costUsd: 0.0125,
+    })
+  })
+
+  test("returns false for a step that does not exist", async () => {
+    const run = await createRun(db, newRun(freshAgent()))
+    expect(await addStepMetrics(db, run.id, 9, { costUsd: 1 })).toBe(false)
+  })
+})
+
+describe("listRunsInState", () => {
+  test("returns the runs of one state, oldest first", async () => {
+    const agent = freshAgent()
+    const first = await createRun(db, newRun(agent))
+    const second = await createRun(db, newRun(agent))
+    const third = await createRun(db, newRun(agent))
+    await moveRun(db, second.id, "running")
+    const queued = (await listRunsInState(db, "queued")).filter(
+      (run) => run.agentId === agent
+    )
+    expect(queued.map((run) => run.id)).toEqual([first.id, third.id])
+    const running = (await listRunsInState(db, "running")).filter(
+      (run) => run.agentId === agent
+    )
+    expect(running.map((run) => run.id)).toEqual([second.id])
   })
 })

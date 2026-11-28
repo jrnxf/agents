@@ -154,7 +154,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - The result sentence and the fold label come from structured output.
   Verify: `bun test platform/runs platform/db/runs.test.ts`.
 
-- [ ] **T14: Run executor and the run routes**
+- [x] **T14: Run executor and the run routes**
   Spec: 5.3, 5.14. Criterion: 8. Model: `claude-sonnet-5-5`. Depends: T11, T12, T13.
   Files: `platform/runs/executor.ts`, `platform/runs/executor.test.ts`, `platform/http/routes/runs.ts`, `tests/fixtures/agents/echo.ts`.
   Acceptance:

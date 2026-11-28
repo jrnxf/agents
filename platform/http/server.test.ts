@@ -6,6 +6,10 @@ import { join } from "node:path"
 import { loadConfig } from "@/platform/config"
 import { loadRegistry, type Registry } from "@/platform/registry"
 
+import { createDb, type Db } from "../db/pool"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+
 import type { ApiAgent, ApiError, ApiPlaceholder } from "./api-types"
 import { json } from "./router"
 import { startServer, type HttpServer } from "./server"
@@ -20,6 +24,8 @@ let root: string
 let staticDir: string
 let server: HttpServer
 let registry: Registry
+let db: Db
+let executor: Executor
 let base: string
 
 const hostHeader = { host: "agents.example.com" }
@@ -42,9 +48,17 @@ beforeAll(async () => {
   registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents")
   )
+  // The pool connects on its first query, and these tests run none.
+  db = createDb(config.databaseUrl)
+  executor = createExecutor({
+    db,
+    registry,
+    runner: createFakeRunner({ recordings: "text" }),
+    liveRunLimit: config.liveRunLimit,
+  })
   server = startServer({
     config,
-    deps: { registry },
+    deps: { registry, db, executor },
     staticDir,
     port: 0,
     routes: [
@@ -84,6 +98,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server.stop()
+  await db.close()
   await rm(root, { recursive: true, force: true })
 })
 
@@ -96,6 +111,7 @@ describe("agent routes", () => {
       agents: (ApiAgent | ApiPlaceholder)[]
     }
     expect(body.agents.map((a) => [a.id, a.kind])).toEqual([
+      ["echo", "agent"],
       ["fixture-agent", "agent"],
       ["fixture-early", "placeholder"],
       ["fixture-placeholder", "placeholder"],
@@ -355,7 +371,7 @@ describe("UI files", () => {
   test("without a built UI, a page request gets a JSON 404", async () => {
     const empty = startServer({
       config,
-      deps: { registry },
+      deps: { registry, db, executor },
       staticDir: join(root, "no-such-dist"),
       port: 0,
     })

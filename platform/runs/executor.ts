@@ -1,0 +1,534 @@
+// The run executor (spec 5.3). It takes a run from `queued` to its end on a
+// Runner. It stores the events, the steps, the totals and the result, and it
+// moves the run through the lifecycle. It knows only the Runner interface, so
+// the service can pass the SDK runner or the fake one.
+//
+// What it leaves to later tasks: the resume of a `waiting` run (T26), cancel
+// and steer (T24, T25), and the recovery of `running` runs after a crash
+// (T30). SSE (T15) builds on subscribe() and subscribeAll().
+
+import { fromSdkName, type Agent } from "../define"
+import {
+  addStepMetrics,
+  createRun,
+  getRun,
+  listRunsInState,
+  moveRun,
+  setRunSession,
+  setRunUsage,
+  storeRunResult,
+  upsertStep,
+  appendEvents,
+  type RunRecord,
+  type RunTrigger,
+} from "../db/runs"
+import type { Db } from "../db/pool"
+import type { Registry } from "../registry"
+import {
+  isStored,
+  type Json,
+  type PlatformEvent,
+  type StoredEvent,
+} from "../runtime/events"
+import type { RunFailure, RunOutcome, Runner } from "../runtime/runner"
+
+/** Why submit() refused a run. The routes map the reason to a status. */
+export class RunRejectedError extends Error {
+  readonly reason: "unknown_agent" | "placeholder"
+
+  constructor(reason: "unknown_agent" | "placeholder", agentId: string) {
+    super(
+      reason === "unknown_agent"
+        ? `No agent with id "${agentId}".`
+        : `The agent "${agentId}" is a placeholder and cannot run yet.`
+    )
+    this.name = "RunRejectedError"
+    this.reason = reason
+  }
+}
+
+/**
+ * What the live streams (T15) read. A state notice comes after each move of
+ * a run. An event notice comes after the event is in the log, so a client
+ * that replays the log and then follows has no gap.
+ */
+export type ExecutorNotice =
+  | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
+  | { type: "state"; run: RunRecord }
+
+export type SubmitInput = {
+  agentId: string
+  trigger: RunTrigger
+  input?: Json
+  /** The failed run that a retry follows (T27). */
+  retryOf?: string
+}
+
+export type RecoverReport = {
+  /** The queued runs that start again, in creation order. */
+  requeued: string[]
+  /** Runs in `running` that this process does not run. T30 owns them. */
+  leftRunning: string[]
+}
+
+export type Executor = {
+  /** Creates a queued run and starts it when a slot is free. */
+  submit(input: SubmitInput): Promise<RunRecord>
+  /** For the start of the service: queues the `queued` runs again. */
+  recover(): Promise<RecoverReport>
+  /** Hears the stored events and the deltas of one run. Returns the stop. */
+  subscribe(runId: string, listener: (event: PlatformEvent) => void): () => void
+  /** Hears the events and the state changes of all runs. Returns the stop. */
+  subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
+  /** The runs that hold a slot and the runs that wait for one. */
+  slots(): { live: number; queued: number }
+  /** Resolves when no run holds a slot and no run waits. */
+  idle(): Promise<void>
+  /** Starts no more runs and waits for the live ones. */
+  close(): Promise<void>
+}
+
+export type ExecutorDeps = {
+  db: Db
+  runner: Runner
+  registry: Registry
+  /** `config.liveRunLimit`. */
+  liveRunLimit: number
+  now?: () => Date
+  log?: (message: string) => void
+}
+
+function describeError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.split("\n")[0] ?? text
+}
+
+// The events carry the SDK name of a tool. The step rows use the name of the
+// agent definition (spec 12). A name that is not an SDK name stays as it is.
+function platformToolName(sdkName: string): string {
+  try {
+    return fromSdkName(sdkName)
+  } catch {
+    return sdkName
+  }
+}
+
+// What the stream showed of the steps, to find the failed step.
+type StreamState = {
+  /** The step of each tool call, to find the failed step of a tool error. */
+  stepOfTool: Map<string, number>
+  lastStep: number | null
+}
+
+export function createExecutor(deps: ExecutorDeps): Executor {
+  const { db, runner, registry, liveRunLimit } = deps
+  const clock = deps.now ?? (() => new Date())
+  const log = deps.log ?? ((message: string) => console.warn(message))
+
+  const queue: string[] = []
+  const active = new Map<string, Promise<void>>()
+  const runListeners = new Map<string, Set<(event: PlatformEvent) => void>>()
+  const allListeners = new Set<(notice: ExecutorNotice) => void>()
+  const idleWaiters: (() => void)[] = []
+  let closed = false
+  // Creation and queueing happen one at a time, so the queue has the order
+  // of the creation times.
+  let tail: Promise<unknown> = Promise.resolve()
+  let claimTail: Promise<unknown> = Promise.resolve()
+
+  function serial<T>(work: () => Promise<T>): Promise<T> {
+    const result = tail.then(work)
+    tail = result.catch(() => undefined)
+    return result
+  }
+
+  // A listener is outside code. Its failure must not touch the run.
+  function guarded(call: () => void): void {
+    try {
+      call()
+    } catch (error) {
+      log(`A run listener failed: ${describeError(error)}`)
+    }
+  }
+
+  function notifyState(run: RunRecord): void {
+    for (const listener of allListeners) {
+      guarded(() => listener({ type: "state", run }))
+    }
+  }
+
+  function notifyEvent(run: RunRecord, event: PlatformEvent): void {
+    for (const listener of runListeners.get(run.id) ?? []) {
+      guarded(() => listener(event))
+    }
+    for (const listener of allListeners) {
+      guarded(() =>
+        listener({ type: "event", runId: run.id, agentId: run.agentId, event })
+      )
+    }
+  }
+
+  function settleIdle(): void {
+    if (active.size > 0 || queue.length > 0) return
+    for (const resolve of idleWaiters.splice(0)) resolve()
+  }
+
+  function pump(): void {
+    while (!closed && active.size < liveRunLimit && queue.length > 0) {
+      const id = queue.shift()
+      if (id === undefined) break
+      const claimed = claimTail.then(() => claim(id))
+      claimTail = claimed
+      const done = claimed
+        .then((work) => (work === null ? undefined : execute(work)))
+        .finally(() => {
+          active.delete(id)
+          pump()
+          settleIdle()
+        })
+      active.set(id, done)
+    }
+  }
+
+  // Writes what one event changes. The event is in the log first, then the
+  // rows of the steps.
+  async function record(
+    run: RunRecord,
+    event: StoredEvent,
+    stream: StreamState
+  ): Promise<void> {
+    await appendEvents(db, run.id, [event])
+    switch (event.type) {
+      case "step.start":
+        stream.lastStep = event.step
+        if (event.kind === "tool") {
+          stream.stepOfTool.set(event.toolUseId, event.step)
+        }
+        await upsertStep(db, run.id, {
+          step: event.step,
+          kind: event.kind,
+          status: "running",
+          toolName: event.toolName && platformToolName(event.toolName),
+          toolUseId: event.toolUseId,
+        })
+        break
+      case "step.end":
+        await upsertStep(db, run.id, {
+          step: event.step,
+          kind: event.kind,
+          status: event.status,
+          durationMs: event.durationMs,
+        })
+        break
+      case "step.usage":
+        await addStepMetrics(db, run.id, event.step, {
+          tokens: {
+            inputTokens: event.inputTokens,
+            outputTokens: event.outputTokens,
+            cacheReadTokens: event.cacheReadTokens,
+            cacheCreationTokens: event.cacheCreationTokens,
+            thinkingTokens: event.thinkingTokens,
+          },
+        })
+        break
+      case "cost":
+        for (const step of event.steps) {
+          await addStepMetrics(db, run.id, step.step, {
+            costUsd: step.costUsd,
+          })
+        }
+        break
+      default:
+        break
+    }
+  }
+
+  async function consume(
+    run: RunRecord,
+    events: AsyncIterable<PlatformEvent>,
+    stream: StreamState
+  ): Promise<string | null> {
+    try {
+      for await (const event of events) {
+        if (isStored(event)) {
+          try {
+            await record(run, event, stream)
+          } catch (error) {
+            // The run goes on. The event is lost for the log, not for
+            // the clients that are connected now.
+            log(
+              `The run ${run.id} could not store its event ${event.seq}: ${describeError(error)}`
+            )
+          }
+        }
+        notifyEvent(run, event)
+      }
+      return null
+    } catch (error) {
+      return describeError(error)
+    }
+  }
+
+  // The step that a failure belongs to. A run that failed before its first
+  // step (no credential, tools that do not match) has none.
+  function failedStep(failure: RunFailure, stream: StreamState): number | null {
+    switch (failure.kind) {
+      case "start":
+      case "init_tools":
+        return null
+      case "tool":
+        return (
+          (failure.toolUseId === null
+            ? undefined
+            : stream.stepOfTool.get(failure.toolUseId)) ?? stream.lastStep
+        )
+      case "result":
+      case "process":
+        return stream.lastStep
+    }
+  }
+
+  async function fail(
+    run: RunRecord,
+    message: string,
+    step: number | null
+  ): Promise<void> {
+    const failed = await moveRun(db, run.id, "failed", {
+      failure: { message, step },
+    })
+    notifyState(failed)
+  }
+
+  async function finish(
+    run: RunRecord,
+    agent: Agent,
+    outcome: RunOutcome,
+    stream: StreamState,
+    streamError: string | null
+  ): Promise<void> {
+    if (outcome.sessionId !== null || outcome.status === "deferred") {
+      await setRunSession(db, run.id, {
+        sessionId: outcome.sessionId,
+        mapperState: outcome.mapperState,
+      })
+    }
+    if (outcome.result !== null) {
+      await setRunUsage(db, run.id, {
+        costUsd: outcome.result.totalCostUsd,
+        tokens: outcome.result.usage,
+      })
+    }
+    // A stream that threw is a failure, also when the runner saw a result.
+    if (streamError !== null && outcome.status !== "failed") {
+      await fail(
+        run,
+        `The event stream failed: ${streamError}`,
+        stream.lastStep
+      )
+      return
+    }
+    switch (outcome.status) {
+      case "finished": {
+        await storeRunResult(db, run.id, {
+          structuredOutput: outcome.result.structuredOutput,
+          text: outcome.result.text,
+          schema: agent.result,
+        })
+        notifyState(await moveRun(db, run.id, "succeeded"))
+        return
+      }
+      case "failed": {
+        const message = outcome.failure.message
+        // moveRun gives the failure message as the sentence of the run.
+        await fail(run, message, failedStep(outcome.failure, stream))
+        return
+      }
+      case "deferred":
+        notifyState(await moveRun(db, run.id, "waiting"))
+        return
+      case "interrupted":
+        notifyState(await moveRun(db, run.id, "cancelled"))
+        return
+    }
+  }
+
+  type Claimed = { run: RunRecord; entry: Agent }
+
+  // Moves a queued run to running. Never throws. The pump claims one run at a
+  // time, so the runs start in the order of the queue, also when two slots
+  // free up together. A run that cannot start is failed or left, and the
+  // result is null.
+  async function claim(runId: string): Promise<Claimed | null> {
+    try {
+      const queued = await getRun(db, runId)
+      if (queued === null) {
+        log(`The run ${runId} does not exist, so it does not start.`)
+        return null
+      }
+      let run: RunRecord
+      try {
+        run = await moveRun(db, runId, "running")
+      } catch (error) {
+        // Someone moved the run first, for example a cancel of a queued run.
+        log(`The run ${runId} did not start: ${describeError(error)}`)
+        return null
+      }
+      notifyState(run)
+      const entry = registry.getAgent(run.agentId)
+      if (entry === undefined) {
+        await fail(
+          run,
+          `The agent "${run.agentId}" is not in the registry, so the run cannot start.`,
+          null
+        )
+        return null
+      }
+      return { run, entry }
+    } catch (error) {
+      log(`The run ${runId} could not be claimed: ${describeError(error)}`)
+      return null
+    }
+  }
+
+  // Never throws: a failure of a run is a failed run.
+  async function execute({ run, entry }: Claimed): Promise<void> {
+    const runId = run.id
+    try {
+      const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
+      let handleEvents: AsyncIterable<PlatformEvent>
+      let outcomePromise: Promise<RunOutcome>
+      try {
+        const handle = runner.start({
+          agent: entry,
+          run: { id: run.id },
+          context: { now: clock(), input: run.input },
+        })
+        handleEvents = handle.events
+        outcomePromise = handle.outcome
+      } catch (error) {
+        await fail(
+          run,
+          `The run could not start: ${describeError(error)}`,
+          null
+        )
+        return
+      }
+      const streamError = await consume(run, handleEvents, stream)
+      let outcome: RunOutcome
+      try {
+        outcome = await outcomePromise
+      } catch (error) {
+        await fail(
+          run,
+          `The runner failed: ${describeError(error)}`,
+          stream.lastStep
+        )
+        return
+      }
+      await finish(run, entry, outcome, stream, streamError)
+    } catch (error) {
+      log(`The run ${runId} hit an error: ${describeError(error)}`)
+      try {
+        await fail(run, `The run failed: ${describeError(error)}`, null)
+      } catch (secondError) {
+        // The database is out. The run stays as it is, and T30 finds it.
+        log(
+          `The run ${runId} could not be marked failed: ${describeError(secondError)}`
+        )
+      }
+    }
+  }
+
+  function safeTitle(agent: Agent, input: unknown): string {
+    try {
+      const title = agent.title({ now: clock(), input })
+      if (title.trim() !== "") return title
+    } catch (error) {
+      log(`The title of the agent ${agent.id} failed: ${describeError(error)}`)
+    }
+    return agent.id
+  }
+
+  return {
+    async submit(input) {
+      const entry = registry.get(input.agentId)
+      if (entry === undefined) {
+        throw new RunRejectedError("unknown_agent", input.agentId)
+      }
+      if (entry.kind !== "agent") {
+        throw new RunRejectedError("placeholder", input.agentId)
+      }
+      const title = safeTitle(entry, input.input ?? null)
+      return serial(async () => {
+        const run = await createRun(db, {
+          agentId: entry.id,
+          trigger: input.trigger,
+          input: input.input,
+          title,
+          pool: entry.pool,
+          retryOf: input.retryOf,
+        })
+        queue.push(run.id)
+        notifyState(run)
+        pump()
+        return run
+      })
+    },
+
+    async recover() {
+      return serial(async () => {
+        const known = new Set([...queue, ...active.keys()])
+        const queued = (await listRunsInState(db, "queued")).filter(
+          (run) => !known.has(run.id)
+        )
+        for (const run of queued) queue.push(run.id)
+        const leftRunning = (await listRunsInState(db, "running"))
+          .filter((run) => !active.has(run.id))
+          .map((run) => run.id)
+        if (leftRunning.length > 0) {
+          // T30 resumes these from the session store.
+          log(
+            `${leftRunning.length} run(s) were left in running and are not touched here: ${leftRunning.join(", ")}`
+          )
+        }
+        pump()
+        return { requeued: queued.map((run) => run.id), leftRunning }
+      })
+    },
+
+    subscribe(runId, listener) {
+      let set = runListeners.get(runId)
+      if (set === undefined) {
+        set = new Set()
+        runListeners.set(runId, set)
+      }
+      set.add(listener)
+      return () => {
+        const current = runListeners.get(runId)
+        current?.delete(listener)
+        if (current?.size === 0) runListeners.delete(runId)
+      }
+    },
+
+    subscribeAll(listener) {
+      allListeners.add(listener)
+      return () => {
+        allListeners.delete(listener)
+      }
+    },
+
+    slots: () => ({ live: active.size, queued: queue.length }),
+
+    async idle() {
+      await tail
+      if (active.size === 0 && queue.length === 0) return
+      await new Promise<void>((resolve) => idleWaiters.push(resolve))
+    },
+
+    async close() {
+      closed = true
+      await tail
+      await Promise.allSettled([...active.values()])
+    },
+  }
+}
