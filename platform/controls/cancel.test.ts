@@ -270,6 +270,42 @@ describe("cancel of a waiting run", () => {
     await executor.close()
   })
 
+  test("a resume that claims the run first is not overridden by a cancel from waiting", async () => {
+    const { executor } = setup()
+    const run = await createRun(db, {
+      agentId: "slow-tool",
+      trigger: manual,
+      title: "Racing",
+      pool: "api",
+    })
+    await moveRun(db, run.id, "running")
+    await moveRun(db, run.id, "waiting")
+    // The resume claims the run after the cancel read `waiting` and before
+    // the cancel writes: the test plays the claim in that gap.
+    let claimed = false
+    const racing: Executor = {
+      ...executor,
+      async settleCancelled(runId, from) {
+        if (!claimed) {
+          claimed = true
+          await moveRun(db, runId, "running")
+        }
+        return executor.settleCancelled(runId, from)
+      },
+    }
+    const cancelled = await createCanceller({
+      db,
+      executor: racing,
+    }).cancel(run.id)
+    expect(cancelled.state).toBe("cancelled")
+    // The run was running at the write, so the marker must say so.
+    expect((await storedEvents(run.id)).at(-1)).toMatchObject({
+      type: "run.cancel",
+      from: "running",
+    })
+    await executor.close()
+  })
+
   test("a run left in running with no process ends the same way", async () => {
     const { executor, canceller } = setup()
     const run = await createRun(db, {

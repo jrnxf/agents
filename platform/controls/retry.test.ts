@@ -280,6 +280,53 @@ describe("retry from the failed step", () => {
     await executor.close()
   })
 
+  test("a retry of a retry takes off the totals of the whole session chain", async () => {
+    const { executor, retrier } = setup()
+    const failed = await failedRun(executor)
+    failOn.note = null
+    // The totals that every resume of the fake runner reports.
+    const plain = await retrier.retry(failed.id, "step")
+    await executor.idle()
+    const reported = await mustGet(plain.id)
+
+    const base = {
+      inputTokens: 2,
+      outputTokens: 10,
+      cacheReadTokens: 100,
+      cacheCreationTokens: 50,
+      thinkingTokens: 0,
+    }
+    await setRunUsage(db, failed.id, { costUsd: 0.0001, tokens: base })
+    // A first fork of the session that fails again. The session now has the
+    // reported totals, and the fork stores its part of them.
+    failOn.note = "groceries"
+    const first = await retrier.retry(failed.id, "step")
+    await executor.idle()
+    expect((await mustGet(first.id)).state).toBe("failed")
+    await setRunUsage(db, first.id, {
+      costUsd: reported.costUsd - 0.0001,
+      tokens: {
+        ...reported.tokens,
+        inputTokens: reported.tokens.inputTokens - base.inputTokens,
+        outputTokens: reported.tokens.outputTokens - base.outputTokens,
+        cacheReadTokens: reported.tokens.cacheReadTokens - base.cacheReadTokens,
+        cacheCreationTokens:
+          reported.tokens.cacheCreationTokens - base.cacheCreationTokens,
+      },
+    })
+
+    // The second fork goes on from the whole session of the first fork. The
+    // fake reports the same totals again, so this fork spent nothing.
+    failOn.note = null
+    const second = await retrier.retry(first.id, "step")
+    await executor.idle()
+    const secondRun = await mustGet(second.id)
+    expect(secondRun.state).toBe("succeeded")
+    expect(secondRun.costUsd).toBeCloseTo(0, 6)
+    expect(secondRun.tokens.outputTokens).toBe(0)
+    await executor.close()
+  })
+
   test("a retry twice gives two runs with their own sessions", async () => {
     const { executor, retrier } = setup()
     const failed = await failedRun(executor)

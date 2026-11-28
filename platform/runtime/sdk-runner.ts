@@ -77,6 +77,12 @@ export type SdkRunnerDeps = {
    * it. The default keeps a cancel under the 5 s of T24.
    */
   interruptGraceMs?: number
+  /**
+   * The waits for a steer, in milliseconds: for the queued frame before a
+   * take-back, for the answer of a cancel, and for a sign after a cancel that
+   * answered false. The tests set them small.
+   */
+  steerWaits?: { queuedMs?: number; cancelMs?: number; removeMs?: number }
 }
 
 // The SDK ends stdin at an abort and sends SIGTERM 2 s later, so the
@@ -85,12 +91,12 @@ const defaultInterruptGraceMs = 2_000
 
 // The live test saw the queued frame 2 ms after the push. A CLI may hold a
 // message for longer, behind start-up work, and a cancel then answers false.
-const queuedWaitMs = 2_000
+const defaultQueuedWaitMs = 2_000
 // A cancel that gets no answer must not keep the input of the child open.
-const cancelWaitMs = 2_000
+const defaultCancelWaitMs = 2_000
 // After a cancel that answered false, the sign of the read or the cancelled
 // frame comes at the next model call. A tool call can hold that call back.
-const removeWaitMs = 60_000
+const defaultRemoveWaitMs = 60_000
 
 /**
  * Where a steer is. sent: pushed, with no queued frame yet. queued: in the
@@ -179,6 +185,9 @@ function launch(
   const channel = createEventChannel<PlatformEvent>()
   const prompt = createEventChannel<SDKUserMessage>()
   const abortController = new AbortController()
+  const queuedWaitMs = deps.steerWaits?.queuedMs ?? defaultQueuedWaitMs
+  const cancelWaitMs = deps.steerWaits?.cancelMs ?? defaultCancelWaitMs
+  const removeWaitMs = deps.steerWaits?.removeMs ?? defaultRemoveWaitMs
   const mapper = createEventMapper({
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
@@ -234,8 +243,14 @@ function launch(
       watch()
     })
 
-  const settle = (steer: Steer, state: "read" | "removed" | "dropped") => {
-    if (!openStates.has(steer.state)) return
+  // False when the steer changed no more: it ended already, or the stream
+  // ended. After the end, the outcome has listed the open steers, and the
+  // channel takes no event, so a late change must not claim a new state.
+  const settle = (
+    steer: Steer,
+    state: "read" | "removed" | "dropped"
+  ): boolean => {
+    if (ended || !openStates.has(steer.state)) return false
     steer.state = state
     if (state === "read") {
       channel.push(mapper.record({ type: "steer.read", id: steer.id }))
@@ -244,6 +259,7 @@ function launch(
       channel.push(mapper.record({ type: "steer.remove", id: steer.id }))
     }
     changed()
+    return true
   }
 
   const onFrame = (message: object) => {
@@ -512,12 +528,29 @@ function launch(
     const open = [...steers.values()].filter(
       (steer) => steer.state === "sent" || steer.state === "queued"
     )
-    // A remove in flight also ends before the input closes.
-    const removing = [...removals.values()].map((removal) =>
-      removal.catch(() => undefined)
-    )
+    // A remove in flight also ends before the input closes, but only for
+    // the time of a cancel. A remove that waits for a sign after a cancel
+    // that answered false needs no process: it ends with the stream.
+    const removing = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, cancelWaitMs)
+      })
+      try {
+        await Promise.race([
+          Promise.all(
+            [...removals.values()].map((removal) =>
+              removal.catch(() => undefined)
+            )
+          ),
+          late,
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    })()
     await Promise.all([
-      ...removing,
+      removing,
       ...open.map(async (steer) => {
         steer.state = "withdrawing"
         const cancelled = !ended && (await cancelInTime(steer.id))
@@ -540,8 +573,11 @@ function launch(
     for (;;) {
       switch (steer.state) {
         case "read":
-        case "taken":
           return "read"
+        case "taken":
+          // The CLI holds it for a call that may run. The owner hears read,
+          // so the log says read too, unless the stream is over.
+          return settle(steer, "read") ? "read" : "dropped"
         case "removed":
           return "removed"
         case "dropped":
@@ -569,8 +605,8 @@ function launch(
         throw error
       }
       if (cancelled) {
-        settle(steer, "removed")
-        return "removed"
+        // After the end of the stream the outcome lists it as not delivered.
+        return settle(steer, "removed") ? "removed" : "dropped"
       }
       // False: the CLI took it for the coming call, which marks it read, or
       // it held the message, and a cancelled frame follows.
@@ -580,8 +616,9 @@ function launch(
         settle(steer, "dropped")
         return "dropped"
       }
-      steer.state = "taken"
-      return "read"
+      // The CLI took it for the coming call, which reads it. The owner
+      // hears read, so the log says read now.
+      return settle(steer, "read") ? "read" : "dropped"
     }
   }
 }

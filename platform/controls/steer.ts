@@ -110,7 +110,7 @@ export function createSteerer(deps: { db: Db; executor: Executor }): Steerer {
         }
         if (run.state !== "running") throw notLive(run)
         try {
-          const accepted = executor.steer(runId, text)
+          const accepted = await executor.steer(runId, text)
           if (accepted === null) throw notLive(run)
           return { id: accepted.id, kind: "steer" }
         } catch (error) {

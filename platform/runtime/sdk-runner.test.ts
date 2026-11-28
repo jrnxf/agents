@@ -29,6 +29,7 @@ import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
+  createEventChannel,
   RunNotLiveError,
   type RunHandle,
   type RunOutcome,
@@ -957,5 +958,125 @@ describe("SdkRunner", () => {
     } finally {
       globalThis.setTimeout = realSetTimeout
     }
+  })
+})
+
+// A query that the test drives by hand: it sends the messages of a recording
+// when the test says so, and it answers a take-back of a steer from a
+// deferred promise. The races of the steer waits then need no sleeps.
+function scriptedQuery() {
+  const messages = createEventChannel<SDKMessage>()
+  const cancels: { id: string; answer: (cancelled: boolean) => void }[] = []
+  let cancelCalled: () => void = () => {}
+  const cancelAsked = new Promise<void>((resolve) => (cancelCalled = resolve))
+  let promptClosed: () => void = () => {}
+  const promptEnded = new Promise<void>((resolve) => (promptClosed = resolve))
+  let autoAnswer: boolean | null = null
+  const fakeQuery: NonNullable<SdkRunnerDeps["query"]> = (args) => {
+    void (async () => {
+      for await (const message of args.prompt as AsyncIterable<unknown>) {
+        void message
+      }
+      promptClosed()
+    })()
+    return {
+      [Symbol.asyncIterator]: () => messages.iterable[Symbol.asyncIterator](),
+      interrupt: async () => {},
+      cancelAsyncMessage: (id: string) =>
+        new Promise<boolean>((resolve) => {
+          cancelCalled()
+          if (autoAnswer !== null) return resolve(autoAnswer)
+          cancels.push({ id, answer: resolve })
+        }),
+    } as unknown as ReturnType<NonNullable<SdkRunnerDeps["query"]>>
+  }
+  return {
+    query: fakeQuery,
+    send(list: SDKMessage[]) {
+      for (const message of list) messages.push(message)
+    },
+    end: () => messages.close(),
+    cancelAsked,
+    promptEnded,
+    /** Every later take-back answers at once. */
+    answerAll(answer: boolean) {
+      autoAnswer = answer
+    },
+    cancels,
+  }
+}
+
+describe("SdkRunner steer waits", () => {
+  const waits = { queuedMs: 1, cancelMs: 20, removeMs: 30 }
+
+  test("a remove that no read follows tells the owner read, and the steer is read in the log", async () => {
+    const text = load("text")
+    const script = scriptedQuery()
+    script.answerAll(false)
+    const handle = runner(fake([]), {
+      query: script.query,
+      steerWaits: waits,
+    }).start({ agent: plainAgent, run: { id: "run-0031" }, context })
+    const draining = drain(handle)
+    script.send(text.slice(0, 2))
+    const { id } = handle.steer("Also the sea.")
+    expect(await handle.removeSteer(id)).toBe("read")
+    script.send(text.slice(2))
+    script.end()
+    const { events, outcome } = await draining
+    expect(outcome.undeliveredSteers).toEqual([])
+    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
+      { type: "steer", id, text: "Also the sea.", seq: expect.any(Number) },
+      { type: "steer.read", id, seq: expect.any(Number) },
+    ])
+  })
+
+  test("a remove that answers after the stream ended is dropped, with no event after the end", async () => {
+    const text = load("text")
+    const script = scriptedQuery()
+    const handle = runner(fake([]), {
+      query: script.query,
+      steerWaits: waits,
+    }).start({ agent: plainAgent, run: { id: "run-0032" }, context })
+    const draining = drain(handle)
+    script.send(text.slice(0, 2))
+    const { id } = handle.steer("Also the sea.")
+    const removal = handle.removeSteer(id)
+    await script.cancelAsked
+    script.send(text.slice(2))
+    script.end()
+    const { events, outcome } = await draining
+    // The stream ended while the take-back was in flight.
+    expect(outcome.undeliveredSteers).toEqual([{ id, text: "Also the sea." }])
+    script.cancels[0]?.answer(true)
+    expect(await removal).toBe("dropped")
+    expect(events.some((event) => event.type === "steer.remove")).toBe(false)
+  })
+
+  test("a remove that waits for a sign does not hold the input open after the last result", async () => {
+    const text = load("text")
+    const script = scriptedQuery()
+    script.answerAll(false)
+    const handle = runner(fake([]), {
+      query: script.query,
+      steerWaits: { queuedMs: 1, cancelMs: 20, removeMs: 1_000_000 },
+    }).start({ agent: plainAgent, run: { id: "run-0033" }, context })
+    const draining = drain(handle)
+    script.send(text.slice(0, 2))
+    const { id } = handle.steer("Also the sea.")
+    const removal = handle.removeSteer(id)
+    await script.cancelAsked
+    script.send(text.slice(2))
+    // The input closes within the cancel wait, not after the remove wait.
+    const closed = await Promise.race([
+      script.promptEnded.then(() => true),
+      new Promise<boolean>((resolve) =>
+        setTimeout(() => resolve(false), 3_000)
+      ),
+    ])
+    script.end()
+    await draining
+    expect(await removal).toBe("dropped")
+    expect(closed).toBe(true)
   })
 })

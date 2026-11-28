@@ -5,6 +5,7 @@
 import type { PoolClient } from "pg"
 
 import {
+  InvalidRunMoveError,
   isTerminalState,
   type MoveDetail,
   type RunState,
@@ -336,9 +337,19 @@ export async function endRun(
   db: Db,
   runId: string,
   to: Extract<RunState, "succeeded" | "failed" | "cancelled">,
-  detail: MoveDetail = {}
+  detail: MoveDetail = {},
+  /** Throws InvalidRunMoveError when the run is not in this state. */
+  expectedFrom?: RunState
 ): Promise<{ run: RunRecord; events: StoredEvent[] }> {
   return inTransaction(db, async (client) => {
+    if (expectedFrom !== undefined) {
+      const current = await lockRunIn(client, runId)
+      if (current.state !== expectedFrom) {
+        throw new InvalidRunMoveError(
+          `The run is ${current.state}, not ${expectedFrom}.`
+        )
+      }
+    }
     const run = await moveRunIn(client, runId, to, detail)
     const events = await endApprovalsIn(client, runId)
     return { run, events }

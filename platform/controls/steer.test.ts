@@ -169,6 +169,32 @@ describe("steer of a live run", () => {
     await executor.close()
   })
 
+  test("a steer in the moment between the claim and the handle waits for the handle", async () => {
+    const { executor } = setup()
+    // The state notice of the claim comes before the runner has a handle.
+    let called = false
+    let early: ReturnType<Executor["steer"]> | null = null
+    executor.subscribeAll((notice) => {
+      if (notice.type === "state" && notice.run.state === "running") {
+        if (called) return
+        called = true
+        early = executor.steer(notice.run.id, "Early.")
+      }
+    })
+    const run = await executor.submit({
+      agentId: "echo",
+      trigger: manual,
+      input: "plan",
+    })
+    await waitFor(() => called, "the claim")
+    const accepted = await early
+    expect(accepted).not.toBeNull()
+    await executor.idle()
+    const stored = await storedEvents(run.id)
+    expect(stored.some((event) => event.type === "steer")).toBe(true)
+    await executor.close()
+  })
+
   test("a queued steer is removed before the model reads it", async () => {
     const { executor, steerer, events } = setup()
     const run = await executor.submit({

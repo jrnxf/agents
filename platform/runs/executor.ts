@@ -147,6 +147,12 @@ export function usageAfter(total: Usage, base: Usage | null): Usage {
   return { costUsd: total.costUsd - base.costUsd, tokens }
 }
 
+function addUsage(a: Usage, b: Usage): Usage {
+  const tokens = { ...a.tokens }
+  for (const field of tokenFields) tokens[field] += b.tokens[field]
+  return { costUsd: a.costUsd + b.costUsd, tokens }
+}
+
 export type RecoverReport = {
   /** The queued runs that start again, in creation order. */
   requeued: string[]
@@ -195,9 +201,10 @@ export type Executor = {
   ): Promise<RunRecord>
   /**
    * Gives a live run of this executor a steer. Null when it has no such run.
+   * A run that the pump took and that has no handle yet makes it wait.
    * Throws RunNotLiveError when the stream takes no more input.
    */
-  steer(runId: string, text: string): { id: string } | null
+  steer(runId: string, text: string): Promise<{ id: string } | null>
   /** Takes a steer back. Null when this executor has no such live run. */
   removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
   /**
@@ -256,6 +263,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   const allListeners = new Set<(notice: ExecutorNotice) => void>()
   const idleWaiters: (() => void)[] = []
   const handles = new Map<string, RunHandle>()
+  // Open from the take of a run out of the queue to the point where the
+  // runner has a handle for it, or the start failed. A steer in that gap
+  // waits for it.
+  const starting = new Map<string, () => void>()
+  const startGate = new Map<string, Promise<void>>()
   // A cancel that came before the runner had a handle, as for a run that the
   // pump just took out of the queue.
   const stopRequested = new Set<string>()
@@ -314,11 +326,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     while (!closed && active.size < liveRunLimit && queue.length > 0) {
       const id = queue.shift()
       if (id === undefined) break
+      startGate.set(
+        id,
+        new Promise<void>((resolve) => starting.set(id, resolve))
+      )
       const claimed = claimTail.then(() => claim(id))
       claimTail = claimed
       const done = claimed
         .then((work) => (work === null ? undefined : execute(work)))
         .finally(() => {
+          starting.get(id)?.()
+          starting.delete(id)
+          startGate.delete(id)
           active.delete(id)
           stopRequested.delete(id)
           resuming.delete(id)
@@ -549,7 +568,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // is written. The marker comes before the state notice, so a stream
     // sends it before its end.
     // The marks of the open approvals come before the marker too.
-    const { run: cancelled, events } = await endRun(db, runId, "cancelled")
+    // The move names the state that the cancel saw, so a resume that
+    // claimed the run in between is not ended without an interrupt.
+    const { run: cancelled, events } = await endRun(
+      db,
+      runId,
+      "cancelled",
+      {},
+      from
+    )
     for (const event of events) notifyEvent(cancelled, event)
     const marker = await appendCancelMarker(db, runId, from)
     notifyEvent(cancelled, marker)
@@ -587,12 +614,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // A fork, and each resume of a fork after an approval, reports totals
   // that go on from the failed session. A retry from the start has a new
   // session, so it has no base.
+  // The totals of the session that the fork goes on from. A fork stores only
+  // its own part, so the totals of the session are the sum along the chain
+  // of step retries, back to the first run of the session.
   async function usageBaseOf(run: RunRecord): Promise<Usage | null> {
-    if (run.retryOf === null || !isStepRetry(run)) return null
-    const failed = await getRun(db, run.retryOf)
-    return failed === null
-      ? null
-      : { costUsd: failed.costUsd, tokens: failed.tokens }
+    let base: Usage | null = null
+    let current = run
+    const seen = new Set<string>()
+    while (current.retryOf !== null && isStepRetry(current)) {
+      if (seen.has(current.id)) break
+      seen.add(current.id)
+      const failed = await getRun(db, current.retryOf)
+      if (failed === null) break
+      const part: Usage = { costUsd: failed.costUsd, tokens: failed.tokens }
+      base = base === null ? part : addUsage(base, part)
+      current = failed
+    }
+    return base
   }
 
   // What a resume needs, from the database only: the session, the saved
@@ -694,6 +732,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       handles.set(runId, handle)
+      starting.get(runId)?.()
       if (stopRequested.has(runId))
         await handle.interrupt().catch(() => undefined)
       const streamError = await consume(run, handle, stream)
@@ -735,7 +774,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   return {
-    steer(runId, text) {
+    async steer(runId, text) {
+      // A run that the pump took, whose runner has no handle yet.
+      if (!handles.has(runId)) await startGate.get(runId)
       const handle = handles.get(runId)
       return handle === undefined ? null : handle.steer(text)
     },

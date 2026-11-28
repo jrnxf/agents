@@ -461,7 +461,7 @@ describe("steers that the model never read", () => {
   test("a defer turns them into notes with their ids, for the answer", async () => {
     const executor = makeExecutor(fakeRunner(5))
     const seen: PlatformEvent[] = []
-    let steered: { id: string } | null = null
+    let steered: ReturnType<Executor["steer"]> | null = null
     const run = await executor.submit({
       agentId: "demo",
       trigger: manualTrigger,
@@ -473,7 +473,7 @@ describe("steers that the model never read", () => {
       }
     })
     await executor.idle()
-    const id = (steered as { id: string } | null)?.id ?? ""
+    const id = ((await steered) as { id: string } | null)?.id ?? ""
     expect(id).not.toBe("")
     expect((await getRun(db, run.id))?.state).toBe("waiting")
     const stored = await readEventsAfter(db, run.id, 0)
@@ -501,7 +501,7 @@ describe("steers that the model never read", () => {
   test("a run that ends drops them, and a listener hears the drop", async () => {
     const executor = makeExecutor(fakeRunner(5))
     const seen: PlatformEvent[] = []
-    let steered: { id: string } | null = null
+    let steered: ReturnType<Executor["steer"]> | null = null
     const run = await executor.submit({
       agentId: "plain",
       trigger: manualTrigger,
@@ -513,7 +513,7 @@ describe("steers that the model never read", () => {
       }
     })
     await executor.idle()
-    const id = (steered as { id: string } | null)?.id ?? ""
+    const id = ((await steered) as { id: string } | null)?.id ?? ""
     expect((await getRun(db, run.id))?.state).toBe("succeeded")
     const stored = await readEventsAfter(db, run.id, 0)
     expect(stored.filter((event) => event.type.startsWith("steer"))).toEqual([
@@ -526,7 +526,7 @@ describe("steers that the model never read", () => {
   test("a run that this executor does not run takes no steer", async () => {
     const executor = makeExecutor(fakeRunner())
     expect(
-      executor.steer("00000000-0000-4000-8000-000000000000", "Hi.")
+      await executor.steer("00000000-0000-4000-8000-000000000000", "Hi.")
     ).toBeNull()
     expect(
       await executor.removeSteer("00000000-0000-4000-8000-000000000000", "x")

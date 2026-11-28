@@ -307,7 +307,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   Verify: `bun run test:e2e -- phone-approval`, and a screenshot at 390 px beside the prototype.
 
 ### Checkpoint B: the four controls work
-- [ ] `bun run check` passes. `/code-review` on the module diff, findings fixed. Report to the owner.
+- [x] `bun run check` passes. `/code-review` on the module diff, findings fixed. Report to the owner.
 
 ## resume
 
