@@ -866,3 +866,26 @@ export async function listRuns(
     nextCursor: rows.length > limit && last ? last.number : null,
   }
 }
+
+/** The number of runs of one agent in each state. A state with none is 0. */
+export async function countRunsByState(
+  db: Db,
+  agentId: string
+): Promise<Record<RunState, number>> {
+  const rows = await db.query<{ state: string; count: string }>(
+    "SELECT state, count(*) AS count FROM runs WHERE agent_id = $1 GROUP BY state",
+    [agentId]
+  )
+  const counts: Record<RunState, number> = {
+    queued: 0,
+    running: 0,
+    waiting: 0,
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+  }
+  for (const row of rows) {
+    if (isRunState(row.state)) counts[row.state] = Number(row.count)
+  }
+  return counts
+}

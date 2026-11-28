@@ -361,6 +361,17 @@ describe("GET /api/agents/:id/runs", () => {
       runs: [],
       nextCursor: null,
       missed: [],
+      feed: [],
+      counts: {
+        all: 0,
+        queued: 0,
+        running: 0,
+        waiting: 0,
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+        missed: 0,
+      },
     })
     const missing = await fetch(`${base}/api/agents/nope/runs`)
     expect(missing.status).toBe(404)

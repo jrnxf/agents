@@ -228,13 +228,38 @@ export type ApiMissedSlots = {
   lastSlot: string
 }
 
+// The filters of the feed (spec 7, Run feed). `all` keeps every entry.
+export type ApiFeedFilter = "all" | ApiRunState | "missed"
+
+// Counts over the whole feed of the agent, not over the filtered part. Each
+// run counts once, also inside a fold. `missed` counts missed entries (one for
+// each stop), not slots. `all` is the number of runs.
+export type ApiFeedCounts = Record<ApiFeedFilter, number>
+
+// One entry of the feed, newest first.
+// - `run`: one run. A failed or waiting run is open in the UI.
+// - `queued`: a queued run. It looks like a scheduled entry with its reason
+//   (assumption A9).
+// - `fold`: three or more passed runs in a row with the same fold label.
+//   `runs` are newest first. The newest entry of the feed never starts a fold.
+// - `missed`: slots that the service did not run, with the reason.
+export type ApiFeedEntry =
+  | { kind: "run"; run: ApiRun }
+  | { kind: "queued"; run: ApiRun; reason: string }
+  | { kind: "fold"; label: string; runs: ApiRun[] }
+  | { kind: "missed"; missed: ApiMissedSlots; reason: string }
+
 // `nextCursor` is the `before` value of the next page, null on the last page.
 // `missed` holds the missed entries of the agent, newest first. Only the first
 // page (no `before`) carries them. The later pages have an empty list.
+// `feed` is built from the runs of this page and the missed entries, then cut
+// to the `filter` query (default `all`). `counts` cover all runs of the agent.
 export type RunListResponse = {
   runs: ApiRun[]
   nextCursor: number | null
   missed: ApiMissedSlots[]
+  feed: ApiFeedEntry[]
+  counts: ApiFeedCounts
 }
 
 // GET /api/usage (spec 5.10). Every dollar value is a sum of `total_cost_usd`,

@@ -410,7 +410,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - Below 768 px the sidebar moves into a sheet behind a menu button, so the run view and every other screen get the full width (spec 7: the run view has a phone design, other screens stay usable). Added after T29: at 390 px the run route had about 158 px beside the 232 px sidebar.
   Verify: `bun run test:e2e -- home`, and screenshots beside the prototype.
 
-- [ ] **T39: Run feed logic**
+- [x] **T39: Run feed logic**
   Spec: 5.3, 7 (Run feed). Assumptions: A9, A11. Model: `claude-sonnet-5-5`. Depends: T21.
   Files: `platform/runs/feed.ts`, `platform/runs/feed.test.ts`, `platform/http/routes/agents.ts`.
   Acceptance:

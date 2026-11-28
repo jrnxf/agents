@@ -5,6 +5,7 @@ import type { Registry } from "@/platform/registry"
 
 import { listMissedSlots, type MissedSlots } from "../../db/triggers"
 import {
+  countRunsByState,
   getRunWithSteps,
   listRetries,
   listRuns,
@@ -12,6 +13,7 @@ import {
   type StepRecord,
 } from "../../db/runs"
 import type { Db } from "../../db/pool"
+import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
 import { RunRejectedError, type Executor } from "../../runs/executor"
 import type {
   ApiMissedSlots,
@@ -299,14 +301,34 @@ export function runRoutes(deps: {
           url.searchParams.get("before"),
           maxRunNumber
         )
+        const filter = parseFeedFilter(url.searchParams.get("filter"))
+        if (filter === null) {
+          throw new HttpError(
+            400,
+            "bad_request",
+            'The query "filter" must be all, queued, running, waiting, succeeded, failed, cancelled or missed.'
+          )
+        }
         const page = await listRuns(deps.db, id, { limit, before })
+        const allMissed = (await listMissedSlots(deps.db, id)).map(toApiMissed)
+        // The missed entries show on the first page only.
+        const missed = before === undefined ? allMissed : []
+        const runs = page.runs.map(toApiRun)
+        // The counts cover all runs of the agent, not this page.
+        const states = await countRunsByState(deps.db, id)
+        const counts = {
+          ...emptyCounts(),
+          ...states,
+          all: Object.values(states).reduce((sum, n) => sum + n, 0),
+          missed: allMissed.length,
+        }
+        const feed = buildFeed({ runs, missed, filter, counts })
         const body: RunListResponse = {
-          runs: page.runs.map(toApiRun),
+          runs,
           nextCursor: page.nextCursor,
-          missed:
-            before === undefined
-              ? (await listMissedSlots(deps.db, id)).map(toApiMissed)
-              : [],
+          missed,
+          feed: feed.entries,
+          counts: feed.counts,
         }
         return json(body)
       },
