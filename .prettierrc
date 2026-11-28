@@ -4,5 +4,14 @@
   "tabWidth": 2,
   "trailingComma": "es5",
   "printWidth": 80,
-  "plugins": ["prettier-plugin-tailwindcss"]
+  "plugins": ["prettier-plugin-tailwindcss"],
+  "overrides": [
+    {
+      "files": "web/**",
+      "options": {
+        "tailwindStylesheet": "./web/src/index.css",
+        "tailwindFunctions": ["cn", "cva"]
+      }
+    }
+  ]
 }

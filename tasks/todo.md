@@ -172,7 +172,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - `GET /api/events` streams the state of all live runs.
   Verify: `bun test platform/http/sse.test.ts`.
 
-- [ ] **T16: Bring the prototype into `web/`**
+- [x] **T16: Bring the prototype into `web/`**
   Spec: 7. Assumption: A6. Model: `claude-sonnet-5-5`. Depends: T01.
   Files copied with no change: `web/src/components/ui/*`, `web/src/components/run/*`, `web/src/lib/*`, `web/src/hooks/*`, `web/src/index.css`. Files changed: `web/vite.config.ts`, `web/tsconfig.json`, `web/components.json`, `web/index.html`, `web/src/main.tsx`.
   Acceptance:

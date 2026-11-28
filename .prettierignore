@@ -7,3 +7,8 @@ test-results
 bun.lock
 # Prose files keep their own line breaks.
 *.md
+# Copied from the settled UI prototype as is. Keep them byte-equal.
+web/src/components
+web/src/lib
+web/src/hooks
+web/src/index.css
