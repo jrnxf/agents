@@ -141,7 +141,9 @@ describe("the schedule routes", () => {
     const response = await fetch(`${base}/api/schedule`)
     expect(response.status).toBe(200)
     const body = (await response.json()) as ScheduleResponse
-    expect(body.unscheduled).toEqual(["by-hand"])
+    expect(body.unscheduled).toEqual([
+      { agentId: "by-hand", triggers: ["manual"] },
+    ])
     expect(body.schedules).toHaveLength(1)
     expect(body.schedules[0]).toMatchObject({
       id: "digest-s1",

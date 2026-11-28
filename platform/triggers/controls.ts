@@ -70,11 +70,16 @@ export type MissedView =
       startedAt: Date
     }
 
+export type UnscheduledView = {
+  agentId: string
+  triggers: Array<"manual" | "webhook">
+}
+
 export type ScheduleOverview = {
   now: Date
   schedules: ScheduleView[]
-  /** Agents with no schedule. They start by hand only. */
-  unscheduled: string[]
+  /** Agents with no schedule, each with the other ways it can start. */
+  unscheduled: UnscheduledView[]
   /** Newest first. */
   missed: MissedView[]
 }
@@ -256,7 +261,12 @@ export function createScheduleControls(deps: {
         unscheduled: deps.registry
           .agents()
           .filter((agent) => !scheduled.has(agent.id))
-          .map((agent) => agent.id),
+          .map((agent) => ({
+            agentId: agent.id,
+            triggers: agent.triggers.flatMap((trigger) =>
+              trigger.kind === "schedule" ? [] : [trigger.kind]
+            ),
+          })),
         missed,
       }
     },

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { ApiMissedSlot, ApiSchedule } from "@platform/http/api-types"
 
-import { missedRows, scheduleRows } from "./schedule-view"
+import { missedRows, scheduleRows, unscheduledWords } from "./schedule-view"
 
 // The labels are in the zone of the browser, so the tests build each time
 // from local fields. They pass in every zone.
@@ -146,5 +146,16 @@ describe("missedRows", () => {
     const [row] = missedRows([{ ...late, startedAt: iso(at(27, 8, 5)) }], now)
     expect(row?.title).toBe("Ran at restart, 08:05")
     expect(row?.note).toBe("The run started 1 h 05 min late.")
+  })
+})
+
+describe("unscheduledWords", () => {
+  test("names each way the agent starts", () => {
+    expect(unscheduledWords(["manual"])).toBe("It starts by hand only.")
+    expect(unscheduledWords(["webhook"])).toBe("It starts by webhook only.")
+    expect(unscheduledWords(["manual", "webhook"])).toBe(
+      "It starts by hand or by webhook."
+    )
+    expect(unscheduledWords([])).toBe("It has no trigger.")
   })
 })

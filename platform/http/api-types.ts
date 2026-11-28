@@ -532,11 +532,16 @@ export type ApiMissedSlot =
       startedAt: string
     }
 
+export type ApiUnscheduled = {
+  agentId: string
+  triggers: Array<"manual" | "webhook">
+}
+
 export type ScheduleResponse = {
   now: string
   schedules: ApiSchedule[]
-  // Agents with no schedule. They start by hand only.
-  unscheduled: string[]
+  // Agents with no schedule, each with the other ways it can start.
+  unscheduled: ApiUnscheduled[]
   // The last 7 days, newest first.
   missed: ApiMissedSlot[]
 }

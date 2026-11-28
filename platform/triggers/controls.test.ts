@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import { defineAgent, manual, schedule, type Agent } from "@/platform/define"
+import {
+  defineAgent,
+  manual,
+  schedule,
+  webhook,
+  type Agent,
+} from "@/platform/define"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -139,12 +145,28 @@ describe("the overview", () => {
       title: () => "By hand",
       prompt: () => "Do the work.",
     })
+    const hookOnly = defineAgent({
+      id: "hook-only",
+      description: "Starts by webhook.",
+      model: "haiku",
+      pool: "api",
+      triggers: [webhook()],
+      tools: [],
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "Hook",
+      prompt: () => "Do the work.",
+    })
     const { controls } = setup(db, [
       makeAgent("daily", "0 7 * * *"),
       manualOnly,
+      hookOnly,
     ])
     const overview = await controls.overview()
-    expect(overview.unscheduled).toEqual(["by-hand"])
+    expect(overview.unscheduled).toEqual([
+      { agentId: "by-hand", triggers: ["manual"] },
+      { agentId: "hook-only", triggers: ["webhook"] },
+    ])
     const [row] = overview.schedules
     expect(row).toMatchObject({
       id: "daily-s1",

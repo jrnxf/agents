@@ -12,6 +12,7 @@ import type {
   ApiMissedSlot,
   ApiSchedule,
   ApiTrigger,
+  ApiUnscheduled,
   MachineResponse,
 } from "../../platform/http/api-types"
 import { cronInWords } from "../../platform/triggers/controls"
@@ -74,7 +75,7 @@ export async function serveScheduledAgents(
   page: Page,
   baseURL: string | undefined,
   schedules: ApiSchedule[]
-): Promise<string[]> {
+): Promise<ApiUnscheduled[]> {
   const answer = await page.request.get(`${baseURL}/api/agents`)
   const list = (await answer.json()) as AgentListResponse
   const agents = list.agents.map((agent) => {
@@ -97,12 +98,18 @@ export async function serveScheduledAgents(
     route.fulfill({ json: { agents } satisfies AgentListResponse })
   )
   return agents
-    .filter(
-      (agent) =>
-        agent.kind === "agent" &&
-        !agent.triggers.some((trigger) => trigger.kind === "schedule")
+    .flatMap((agent) =>
+      agent.kind === "agent" &&
+      !agent.triggers.some((trigger) => trigger.kind === "schedule")
+        ? [agent]
+        : []
     )
-    .map((agent) => agent.id)
+    .map((agent) => ({
+      agentId: agent.id,
+      triggers: agent.triggers.flatMap((trigger) =>
+        trigger.kind === "schedule" ? [] : [trigger.kind]
+      ),
+    }))
 }
 
 /** The slot of a schedule `days` before its next one. */

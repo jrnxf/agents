@@ -176,8 +176,8 @@ function ScheduleRowSkeleton({ words }: { words: string }) {
   )
 }
 
-/** The row of an agent with no schedule: one line and one button. */
-function NoScheduleRowSkeleton() {
+/** The row of an agent with no schedule: one line, and a button if it has a manual trigger. */
+function NoScheduleRowSkeleton({ manual }: { manual: boolean }) {
   return (
     <div data-slot="schedule-row" className={scheduleGrid}>
       <Line bar="h-3.5 w-[4.5rem]" />
@@ -185,9 +185,11 @@ function NoScheduleRowSkeleton() {
         <Line bar="h-3.5 w-24" className="@xl/schedule:hidden" />
         <Line bar="h-3.5 w-36 @xl/schedule:w-64" />
       </span>
-      <span className={scheduleButtons}>
-        <Skeleton className={cn(scheduleButton, "w-[5.25rem]")} />
-      </span>
+      {manual && (
+        <span className={scheduleButtons}>
+          <Skeleton className={cn(scheduleButton, "w-[5.25rem]")} />
+        </span>
+      )}
     </div>
   )
 }
@@ -209,7 +211,7 @@ export function ScheduleSkeleton() {
   )
   const none = known?.filter(
     (agent) => !agent.triggers.some((t) => t.kind === "schedule")
-  ).length
+  )
   return (
     <div
       data-screen="schedule"
@@ -226,8 +228,11 @@ export function ScheduleSkeleton() {
               words={WORDS[row % WORDS.length] ?? "w-44"}
             />
           ))}
-          {Array.from({ length: none ?? 0 }, (_, row) => (
-            <NoScheduleRowSkeleton key={row} />
+          {none?.map((agent) => (
+            <NoScheduleRowSkeleton
+              key={agent.id}
+              manual={agent.triggers.some((t) => t.kind === "manual")}
+            />
           ))}
         </div>
         <SectionLabel className="mt-7">Missed slots, last 7 days</SectionLabel>

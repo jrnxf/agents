@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 
 import type {
   ApiMissedSlot,
+  ApiUnscheduled,
   MachineResponse,
   ApiSchedule,
   ScheduleResponse,
@@ -260,7 +261,7 @@ async function serveSchedule(
   page: Page,
   state: {
     schedules: ApiSchedule[]
-    unscheduled: string[]
+    unscheduled: ApiUnscheduled[]
     missed: ApiMissedSlot[]
   }
 ): Promise<string[]> {
@@ -326,7 +327,7 @@ test.describe("Schedule", () => {
     )
     await serveSchedule(page, {
       schedules: [later, soon],
-      unscheduled: ["ask-agent"],
+      unscheduled: [{ agentId: "ask-agent", triggers: ["manual"] }],
       missed: [ranLate(later)],
     })
     await page.goto("/schedule")
@@ -392,12 +393,34 @@ test.describe("Schedule", () => {
   }) => {
     await serveSchedule(page, {
       schedules: [],
-      unscheduled: ["echo"],
+      unscheduled: [{ agentId: "echo", triggers: ["manual"] }],
       missed: [],
     })
     await page.goto("/schedule")
     const { screen } = schedulePage(page)
     await screen.getByRole("button", { name: "Run now" }).click()
+    await expect(page.getByRole("dialog")).toContainText("echo")
+  })
+
+  test("an agent that starts by webhook only has no Run now", async ({
+    page,
+  }) => {
+    await serveSchedule(page, {
+      schedules: [],
+      unscheduled: [
+        { agentId: "hook-agent", triggers: ["webhook"] },
+        { agentId: "echo", triggers: ["manual"] },
+      ],
+      missed: [],
+    })
+    await page.goto("/schedule")
+    const { screen } = schedulePage(page)
+    const hook = screen.locator("[data-schedule-none=hook-agent]")
+    await expect(hook).toContainText("It starts by webhook only.")
+    await expect(hook.getByRole("button")).toHaveCount(0)
+    const echo = screen.locator("[data-schedule-none=echo]")
+    await expect(echo).toContainText("It starts by hand only.")
+    await echo.getByRole("button", { name: "Run now" }).click()
     await expect(page.getByRole("dialog")).toContainText("echo")
   })
 
@@ -494,7 +517,7 @@ test.describe("Schedule", () => {
     const schedule = scheduleOf("echo-s0", "echo", HOUR)
     await serveSchedule(page, {
       schedules: [schedule],
-      unscheduled: ["ask-agent"],
+      unscheduled: [{ agentId: "ask-agent", triggers: ["manual"] }],
       missed: [ranLate(schedule)],
     })
     await page.setViewportSize({ width: 390, height: 844 })

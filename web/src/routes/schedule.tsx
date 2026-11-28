@@ -11,6 +11,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import type { ApiUnscheduled } from "@platform/http/api-types"
 import { nowLabel } from "@/api/home-view"
 import {
   useScheduleControl,
@@ -22,6 +23,7 @@ import {
   scheduleRows,
   type MissedRow,
   type ScheduleRow,
+  unscheduledWords,
 } from "@/api/schedule-view"
 import { useStartDialog } from "@/app/start-dialog-state"
 import { Mono, PageHeader, SectionLabel } from "@/components/page"
@@ -178,9 +180,10 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
   )
 }
 
-/** An agent with no schedule: it starts by hand, through the start dialog. */
-function NoScheduleLine({ agentId }: { agentId: string }) {
+/** An agent with no schedule. A manual one has Run now, through the start dialog. */
+function NoScheduleLine({ entry }: { entry: ApiUnscheduled }) {
   const { openFor } = useStartDialog()
+  const { agentId, triggers } = entry
   return (
     <div
       data-schedule-none={agentId}
@@ -192,15 +195,19 @@ function NoScheduleLine({ agentId }: { agentId: string }) {
         <span className="block truncate @xl/schedule:inline">
           <Mono className="mr-2">{agentId}</Mono>
         </span>
-        <span className="text-muted-foreground">It starts by hand only.</span>
+        <span className="text-muted-foreground">
+          {unscheduledWords(triggers)}
+        </span>
       </span>
-      <span className={scheduleButtons}>
-        <Control
-          label="Run now"
-          icon={<PlayIcon />}
-          onClick={() => openFor(agentId)}
-        />
-      </span>
+      {triggers.includes("manual") && (
+        <span className={scheduleButtons}>
+          <Control
+            label="Run now"
+            icon={<PlayIcon />}
+            onClick={() => openFor(agentId)}
+          />
+        </span>
+      )}
     </div>
   )
 }
@@ -267,8 +274,8 @@ export function ScheduleScreen() {
           {rows.map((row) => (
             <ScheduleLine key={row.id} row={row} />
           ))}
-          {data.unscheduled.map((agentId) => (
-            <NoScheduleLine key={agentId} agentId={agentId} />
+          {data.unscheduled.map((entry) => (
+            <NoScheduleLine key={entry.agentId} entry={entry} />
           ))}
         </div>
 

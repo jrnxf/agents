@@ -1,6 +1,10 @@
 // What the Schedule screen shows, from GET /api/schedule: the coming slots
 // with their wait, and the slots that the service missed in the last 7 days.
-import type { ApiMissedSlot, ApiSchedule } from "@platform/http/api-types"
+import type {
+  ApiMissedSlot,
+  ApiSchedule,
+  ApiUnscheduled,
+} from "@platform/http/api-types"
 
 import { inWords } from "./home-view"
 import { localDay, localTime, startedLabel } from "./view"
@@ -113,4 +117,16 @@ export function missedRows(
       runNumber: null,
     }
   })
+}
+
+/** What an agent with no schedule says about the way it starts. */
+export function unscheduledWords(triggers: ApiUnscheduled["triggers"]): string {
+  const ways = [
+    ...(triggers.includes("manual") ? ["by hand"] : []),
+    ...(triggers.includes("webhook") ? ["by webhook"] : []),
+  ]
+  if (ways.length === 0) return "It has no trigger."
+  return ways.length === 1
+    ? `It starts ${ways[0]} only.`
+    : `It starts ${ways.join(" or ")}.`
 }
