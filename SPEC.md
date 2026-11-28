@@ -372,21 +372,28 @@ Rules:
 
 ## 7. UI
 
-The reference is the settled prototype. The plan phase brings its source into `web/` as the base of the UI. All data in the prototype is invented.
+The reference is the settled prototype, changed by the owner's round 4 picks (`tasks/todo.md`, "Round 4"). The plan phase brings its source into `web/` as the base of the UI. All data in the prototype is invented.
 
 Shell:
 
 - A sidebar and a main pane.
-- The sidebar holds Home with a count of waiting runs, Usage, the list of agents with their live state, a "Start a run" button, and a small usage card.
+- The top of the sidebar holds the logo, a 28 px plus button that opens the start dialog, and a "Search ⌘K" row.
+- Then the screens: Home with a count of waiting runs, Runs, Schedule, Machine, and Usage. The Usage row shows a ring with the percent of the agent plan cap, with the details on hover.
+- Then the list of agents with their live state.
+- ⌘K opens a command menu with "Start a run", "Go to" and "Recent runs". The N key opens the start dialog when no field has focus.
+- Below 768 px the sidebar moves into a sheet behind a menu button in the header of each screen.
 
 Screens:
 
 | Screen | Content |
 |---|---|
 | Home | "Now": live and waiting runs, with Review or Open. "Agents": trigger, next run, recent runs, average cost. "Upcoming and recent" |
-| Agent | Three tabs. Runs: counts that filter the feed, then a feed by day. Settings: full-width cards for trigger, approval policy, model and budget, tools. Store: the keys of the agent |
+| Runs | The run feed of all agents, with an agent column and the same filters as the agent page |
+| Schedule | "Up next": each schedule with its countdown, the cron in words, pause, skip and run now. The missed slots |
+| Machine | Hero cards for CPU, memory and live runs. Small cards for disk, Postgres, the queue, uptime and the version. Each card has a 24 h sparkline |
+| Agent | Four pill tabs. Runs: counts that filter the feed, then a feed by day. Settings: full-width cards for trigger, approval policy, model and budget, tools. Store: the keys of the agent. Source: the agent file, read only, with no line wrap |
 | Run | A header with status, time, tokens, cost and the context chip. The transcript. The steer composer at the bottom |
-| Usage | The plan window with the agent ceiling, the API credits of the month, the budget of each agent |
+| Usage | The agent plan dollars of the 7-day window against their cap, the API dollars of the month against their cap, the safety stop of the account, the budget of each agent |
 | Start a run | A dialog: pick an agent, give its input, see how the run pays |
 | Phone approval | One screen at 390 px that only asks for the approval |
 
@@ -402,7 +409,7 @@ Run view:
 - The transcript stays at the newest step. Text arrives token by token.
 - Each step shows its duration and its cost without a click. A tool call opens to show its input and output. A model turn opens to show its token counts.
 - Earlier steps of a long run fold into one group line.
-- An approval is a card at its step, with Deny and Approve. A failed step has its retry buttons at the step.
+- An approval is a card at its step, with Deny and Approve. The card has no note field: the composer holds the note and sends it with the answer. A failed step has its retry buttons at the step.
 - When the buttons of a waiting approval or a failed step leave the view, a pinned bar above the composer shows Deny, Approve (or Retry) and "Jump to step".
 - The send button of the composer is a stop button while the field is empty and the run is live.
 
