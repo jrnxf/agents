@@ -428,7 +428,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - A placeholder agent shows "not set up yet".
   Verify: `bun run test:e2e -- agent`, and screenshots beside the prototype.
 
-- [ ] **T41: Accessibility, keyboard and no blue**
+- [x] **T41: Accessibility, keyboard and no blue**
   Spec: 7 (Look). Criteria: 23, 24, 25. Assumption: A8. Model: `claude-sonnet-5-5`. Depends: T29, T38, T40.
   Files: `e2e/a11y.spec.ts`, `e2e/no-blue.spec.ts`, `e2e/keyboard.spec.ts`.
   Acceptance:

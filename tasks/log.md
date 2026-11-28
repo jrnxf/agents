@@ -59,3 +59,4 @@ One line for each finished task (runbook section 7).
 | T49 | `sonnet` | medium | 9 | yes | none |
 - Checkpoint notify: /code-review high found 10, 2 already fixed, 8 fixed by sonnet (9 min). check: 1219 unit, 89 e2e.
 - Checkpoint budget: /code-review high found 10, all fixed by sonnet (12 min). check: 1228 unit, 91 e2e.
+| T41 | `sonnet` | medium | 53 | yes | none |
