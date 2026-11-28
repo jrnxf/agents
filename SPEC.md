@@ -370,6 +370,7 @@ Rules:
 - The UI reads trigger, policy, model, pool, budget and tools from the definition. The UI does not edit them.
 - The UI shows a tool as `server.tool`. The platform maps that name to the SDK form `mcp__server__tool`.
 - The platform supplies the built-in tools: the key-value store of the agent (`kv.get`, `kv.set`) and `fetch`.
+- `fetch` and `rss.fetch` refuse a URL whose host is a private, loopback or link-local address, and they check each redirect hop (at most 5). An agent allows a host with `createFetchTool({ allowHosts: [...] })` or `createRssFetchTool({ allowHosts: [...] })`. The default tools allow none.
 
 ## 7. UI
 
@@ -455,6 +456,7 @@ See assumptions A1 to A3.
 | Push | `web-push` | 4.0.0 | Decision. The release is from 2026-11-06 (the npm registry, read 2026-11-27) |
 | Database client | `pg` | 8 | graphile-worker and the SDK reference session store both use `pg`. One client serves all three |
 | HTTP and SSE | `Bun.serve` | built in | Adds no dependency. No measurement compares it with a framework |
+| Address check | `ipaddr.js` | 2.5.0, pinned exactly | Parses IPv4 and IPv6 and matches ranges for the address guard of `fetch` and `rss.fetch`. The release is from 2026-08-04 (the npm registry, read 2026-11-28) |
 | Validation | Zod | 4 | The SDK `tool()` function takes Zod schemas |
 | UI | React | 19 | Decision. Prototype |
 | UI data and routes | TanStack Query, TanStack Router | current major | Decision names TanStack. Assumption A6 |

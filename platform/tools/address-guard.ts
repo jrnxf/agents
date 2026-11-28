@@ -57,10 +57,7 @@ export function isBlockedAddress(text: string): boolean {
   const v6 = address as ipaddr.IPv6
   if (v6.isIPv4MappedAddress()) return blockedV4Address(v6.toIPv4Address())
   if (v6.match(nat64)) {
-    const [, , , , , , high, low] = v6.parts
-    return blockedV4Address(
-      new ipaddr.IPv4([high >> 8, high & 0xff, low >> 8, low & 0xff])
-    )
+    return blockedV4Address(new ipaddr.IPv4(v6.toByteArray().slice(12)))
   }
   return blockedV6.some((range) => v6.match(range))
 }
@@ -93,7 +90,9 @@ function isRedirect(status: number): boolean {
  * again. A host that changes its answer between the two (DNS rebinding) can
  * still pass.
  */
-export function createGuardedFetch(options: GuardedFetchOptions): FetchFunction {
+export function createGuardedFetch(
+  options: GuardedFetchOptions
+): FetchFunction {
   const doFetch = options.fetch ?? globalThis.fetch
   const resolve = options.resolve ?? defaultResolver
   const allowed = new Set(

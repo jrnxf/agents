@@ -108,7 +108,8 @@ const mail = createMailSendTool({
     to: "owner@example.com",
   }),
 })
-const agent = createDailyDigest({ mail })
+// The feed server of this test is on the loopback address.
+const agent = createDailyDigest({ mail, allowHosts: ["127.0.0.1"] })
 
 const registry: Registry = {
   list: () => [agent],

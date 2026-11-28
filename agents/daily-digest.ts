@@ -7,7 +7,7 @@ import {
   type AgentResult,
   type AnyTool,
 } from "@/platform/define"
-import { fetchPage, kv } from "@/platform/tools"
+import { createFetchTool, fetchPage, kv } from "@/platform/tools"
 
 import {
   digestFoldLabel,
@@ -16,7 +16,7 @@ import {
   quietSentence,
 } from "./digest-prompt"
 import { mailSend } from "./tools/mail"
-import { rssFetch } from "./tools/rss"
+import { createRssFetchTool, rssFetch } from "./tools/rss"
 
 function formatDay(now: Date): string {
   return now.toISOString().slice(0, 10)
@@ -36,10 +36,16 @@ const digestResult: z.ZodType<AgentResult> = z.union([
 ])
 
 /**
- * The definition of the digest. The default export uses the real mail tool.
- * A test passes a mail tool that talks to a local SMTP server.
+ * The definition of the digest. The default export uses the real mail tool and
+ * allows no private host. A test passes a mail tool that talks to a local SMTP
+ * server, and the host of its local feed server in `allowHosts`.
  */
-export function createDailyDigest(options: { mail?: AnyTool } = {}) {
+export function createDailyDigest(
+  options: { mail?: AnyTool; allowHosts?: readonly string[] } = {}
+) {
+  const { allowHosts } = options
+  const feedTool = allowHosts ? createRssFetchTool({ allowHosts }) : rssFetch
+  const pageTool = allowHosts ? createFetchTool({ allowHosts }) : fetchPage
   return defineAgent({
     id: "daily-digest",
     description: "Morning summary of feeds",
@@ -51,7 +57,7 @@ export function createDailyDigest(options: { mail?: AnyTool } = {}) {
       schedule({ cron: "0 7 * * *", timeZone: "Etc/UTC", catchUp: "12h" }),
       manual({ input: { label: "Note for this run", required: false } }),
     ],
-    tools: [rssFetch, fetchPage, kv.get, kv.set, options.mail ?? mailSend],
+    tools: [feedTool, pageTool, kv.get, kv.set, options.mail ?? mailSend],
     policy: { "mail.send": "auto", "kv.set": "auto" },
     budget: { usdPerMonth: 10, atBudget: "queue" },
     limits: { maxTurns: 40 },

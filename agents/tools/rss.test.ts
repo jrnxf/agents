@@ -48,9 +48,13 @@ afterAll(async () => {
   await server.stop(true)
 })
 
+// The test server is on the loopback address, so the tool must allow it.
+const localOptions = { allowHosts: ["127.0.0.1"] }
+const local = createRssFetchTool(localOptions)
+
 async function run(path: string, extra: { limit?: number } = {}) {
-  const input = rssFetch.input.parse({ url: `${base}${path}`, ...extra })
-  return rssFetch.handler(input, context)
+  const input = local.input.parse({ url: `${base}${path}`, ...extra })
+  return local.handler(input, context)
 }
 
 describe("rss.fetch definition", () => {
@@ -162,7 +166,7 @@ describe("rss.fetch errors", () => {
   })
 
   test("throws when the feed passes the size limit", async () => {
-    const tool = createRssFetchTool({ maxBytes: 200 })
+    const tool = createRssFetchTool({ ...localOptions, maxBytes: 200 })
     const input = tool.input.parse({ url: `${base}/huge` })
     await expect(tool.handler(input, context)).rejects.toThrow(
       /larger than 200 bytes/
@@ -170,7 +174,7 @@ describe("rss.fetch errors", () => {
   })
 
   test("throws when the host is too slow", async () => {
-    const tool = createRssFetchTool({ timeoutMs: 100 })
+    const tool = createRssFetchTool({ ...localOptions, timeoutMs: 100 })
     const input = tool.input.parse({ url: `${base}/slow` })
     await expect(tool.handler(input, context)).rejects.toThrow(
       /did not answer within 100 ms/
@@ -181,9 +185,66 @@ describe("rss.fetch errors", () => {
     const tool = createRssFetchTool({
       fetch: async () =>
         new Response(await Bun.file(`${fixtures}/atom.xml`).text()),
+      resolve: async () => ["93.184.216.34"],
     })
     const input = tool.input.parse({ url: "https://example.com/feed" })
     const result = await tool.handler(input, context)
     expect(result.items).toHaveLength(2)
+  })
+
+  test("refuses the loopback address by default", async () => {
+    const input = rssFetch.input.parse({ url: `${base}/rss2.xml` })
+    await expect(rssFetch.handler(input, context)).rejects.toThrow(
+      "rss.fetch does not read private or loopback addresses: 127.0.0.1 resolves to 127.0.0.1. An agent can allow a host with allowHosts."
+    )
+  })
+
+  test("refuses a feed host that resolves to a private address", async () => {
+    const tool = createRssFetchTool({
+      fetch: async () => new Response("never"),
+      resolve: async () => ["192.168.1.20"],
+    })
+    const input = tool.input.parse({ url: "https://feeds.example.com/rss" })
+    await expect(tool.handler(input, context)).rejects.toThrow(
+      /feeds\.example\.com resolves to 192\.168\.1\.20/
+    )
+  })
+
+  test("reads a feed host that the agent allows", async () => {
+    const tool = createRssFetchTool({
+      fetch: async () =>
+        new Response(await Bun.file(`${fixtures}/atom.xml`).text()),
+      resolve: async () => ["192.168.1.20"],
+      allowHosts: ["feeds.example.com"],
+    })
+    const input = tool.input.parse({ url: "https://feeds.example.com/rss" })
+    expect((await tool.handler(input, context)).items).toHaveLength(2)
+  })
+
+  test("refuses a feed that redirects to a private address", async () => {
+    const tool = createRssFetchTool({
+      fetch: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "http://169.254.169.254/latest/meta-data/" },
+        }),
+      resolve: async () => ["93.184.216.34"],
+    })
+    const input = tool.input.parse({ url: "https://example.com/feed" })
+    await expect(tool.handler(input, context)).rejects.toThrow(
+      /rss\.fetch does not read private or loopback addresses: 169\.254\.169\.254/
+    )
+  })
+
+  test("follows a feed redirect", async () => {
+    const tool = createRssFetchTool({
+      fetch: async (url) =>
+        url.endsWith("/old")
+          ? new Response(null, { status: 301, headers: { location: "/new" } })
+          : new Response(await Bun.file(`${fixtures}/atom.xml`).text()),
+      resolve: async () => ["93.184.216.34"],
+    })
+    const input = tool.input.parse({ url: "https://example.com/old" })
+    expect((await tool.handler(input, context)).items).toHaveLength(2)
   })
 })

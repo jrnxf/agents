@@ -9,6 +9,10 @@ import { z } from "zod"
 
 import { defineTool } from "@/platform/define"
 import {
+  createGuardedFetch,
+  type Resolver,
+} from "@/platform/tools/address-guard"
+import {
   type FetchFunction,
   fetchLimits,
   readBody,
@@ -21,6 +25,13 @@ export const rssLimits = {
 
 export type RssFetchToolOptions = {
   fetch?: FetchFunction
+  /** Tests inject one. The default asks the system resolver. */
+  resolve?: Resolver
+  /**
+   * Host names and IP addresses that the tool may read although they are
+   * private or loopback. The default allows none.
+   */
+  allowHosts?: readonly string[]
   maxBytes?: number
   timeoutMs?: number
 }
@@ -170,7 +181,12 @@ function pickLink(
 export function createRssFetchTool(options: RssFetchToolOptions = {}) {
   const maxBytes = options.maxBytes ?? fetchLimits.maxBytes
   const timeoutMs = options.timeoutMs ?? fetchLimits.timeoutMs
-  const doFetch = options.fetch ?? globalThis.fetch
+  const doFetch = createGuardedFetch({
+    tool: "rss.fetch",
+    fetch: options.fetch,
+    resolve: options.resolve,
+    allowHosts: options.allowHosts,
+  })
   return defineTool({
     name: "rss.fetch",
     description: `Read one RSS 2.0 or Atom feed. It returns the feed title and the items. Each item has a stable id, a title, a link and an ISO date, or null when the feed gives no valid date. It reads at most ${maxBytes} bytes.`,

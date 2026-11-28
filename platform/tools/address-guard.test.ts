@@ -155,9 +155,9 @@ describe("createGuardedFetch", () => {
     await expect(guarded("http://[::1]/", signal())).rejects.toThrow(
       /::1 resolves to ::1/
     )
-    await expect(guarded("http://[::ffff:10.0.0.1]/", signal())).rejects.toThrow(
-      /private or loopback/
-    )
+    await expect(
+      guarded("http://[::ffff:10.0.0.1]/", signal())
+    ).rejects.toThrow(/private or loopback/)
     expect(resolve.calls).toEqual([])
     expect(seen).toEqual([])
   })
