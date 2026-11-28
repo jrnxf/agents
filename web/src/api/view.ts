@@ -53,8 +53,10 @@ export type Run = {
   /** Calendar day, YYYY-MM-DD, and start time, HH:MM, in the browser zone. */
   day: string
   time: string
-  /** Duration in seconds. */
+  /** Duration in seconds, up to the time that the run was loaded. */
   secs: number
+  /** The start of a run that has not ended, so its duration counts up. Else null. */
+  liveSince: number | null
   /** Runs with the same fold label fold into one line in the feed. */
   fold?: string
   /** Why a failed run failed. The step is null when it failed before step 1. */
@@ -126,6 +128,10 @@ export function startedLabel(day: string, time: string, today: string) {
 
 export const fmtDur = (secs: number) =>
   `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`
+
+/** The duration of a run that has not ended, at `nowMs`. */
+export const liveDur = (since: number, nowMs: number) =>
+  fmtDur(Math.max(0, Math.round((nowMs - since) / 1000)))
 
 const toStrip: Record<Exclude<RunStatus, "scheduled">, StripState> = {
   succeeded: "ok",
@@ -203,6 +209,10 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
     day,
     time,
     secs,
+    liveSince:
+      run.startedAt !== null && run.endedAt === null
+        ? Date.parse(run.startedAt)
+        : null,
     ...(run.foldLabel ? { fold: run.foldLabel } : {}),
     ...(run.state === "failed"
       ? { fail: { step: run.failedStep, message } }

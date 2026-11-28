@@ -5,6 +5,7 @@ import type { ApiAgent, ApiPlaceholder, ApiRun } from "@platform/http/api-types"
 import {
   averageCost,
   formatCost,
+  liveDur,
   runStatusOf,
   startedLabel,
   stripOf,
@@ -83,6 +84,29 @@ describe("formatCost", () => {
     expect(formatCost(0.0231)).toBe("$0.02")
     expect(formatCost(1.5)).toBe("$1.50")
     expect(formatCost(0.0042)).toBe("$0.004")
+  })
+})
+
+describe("liveDur", () => {
+  test("counts from the start to the time given", () => {
+    expect(liveDur(1_000, 73_400)).toBe("1m 12s")
+    expect(liveDur(5_000, 1_000)).toBe("0m 00s")
+  })
+
+  test("only a run that has not ended is live", () => {
+    expect(toViewRun(apiRun()).liveSince).toBeNull()
+    const live = toViewRun(
+      apiRun({
+        state: "running",
+        endedAt: null,
+        startedAt: "2026-11-27T10:00:00.000Z",
+      })
+    )
+    expect(live.liveSince).toBe(Date.parse("2026-11-27T10:00:00.000Z"))
+    expect(
+      toViewRun(apiRun({ state: "queued", startedAt: null, endedAt: null }))
+        .liveSince
+    ).toBeNull()
   })
 })
 

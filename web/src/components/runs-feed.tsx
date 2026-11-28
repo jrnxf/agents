@@ -30,11 +30,19 @@ import {
   type FeedItem,
 } from "@/api/feed-view"
 import { useRetryRun } from "@/api/queries"
-import { localDay, startedBy, type Run, type RunStatus } from "@/api/view"
+import {
+  liveDur,
+  localDay,
+  startedBy,
+  type Run,
+  type RunStatus,
+} from "@/api/view"
 import { StatusIcon } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
+import { useMinute } from "@/hooks/use-minute"
+import { useNow } from "@/hooks/use-now"
 
 export type RunsFeedProps = {
   /** The entries under the filter, newest first. */
@@ -226,8 +234,24 @@ function AgentInline({ agent }: { agent: string }) {
   )
 }
 
+/**
+ * The duration of a run. A run that has not ended counts up each second, and
+ * only its own text redraws on the tick. Other runs have no timer.
+ */
+function Duration({ run }: { run: Run }) {
+  return run.liveSince === null ? (
+    run.dur
+  ) : (
+    <LiveDuration since={run.liveSince} />
+  )
+}
+
+function LiveDuration({ since }: { since: number }) {
+  return liveDur(since, useNow())
+}
+
 /** The duration and the cost, in the text of a narrow feed. */
-function NumbersInline({ dur, cost }: { dur: string; cost: string }) {
+function NumbersInline({ dur, cost }: { dur: React.ReactNode; cost: string }) {
   return (
     <span className="@lg/feed:hidden">
       {dur && (
@@ -272,7 +296,7 @@ function RunText({
         <span className="font-mono">#{run.n}</span>
         {/* A queued run has no duration and no cost yet. */}
         {run.status !== "scheduled" && (
-          <NumbersInline dur={run.dur} cost={run.cost} />
+          <NumbersInline dur={<Duration run={run} />} cost={run.cost} />
         )}
         {agentColumn && (
           <>
@@ -313,7 +337,9 @@ function RunLink({
     >
       {agentColumn && <AgentCell agent={run.agent} />}
       <RunText run={run} agentColumn={agentColumn} note={note} />
-      <span className={numberCell}>{started ? run.dur : ""}</span>
+      <span className={numberCell}>
+        {started ? <Duration run={run} /> : ""}
+      </span>
       <span className={numberCell}>{started ? run.cost : ""}</span>
     </Link>
   )
@@ -596,7 +622,8 @@ export function RunsFeed({
   footer,
   className,
 }: RunsFeedProps) {
-  const today = localDay(new Date())
+  // The day heads move on when the day does.
+  const today = localDay(new Date(useMinute()))
   const none = counts.all === 0 && counts.missed === 0
   return (
     <div

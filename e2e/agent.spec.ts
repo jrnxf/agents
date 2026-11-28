@@ -137,6 +137,35 @@ test("the Runs tab shows the counts, then the feed by day", async ({
   )
 })
 
+test("a live run counts its duration up, with no new data", async ({
+  page,
+}) => {
+  await serveHistory(page, agent, history(agent))
+  await page.goto(`/agents/${agent}`)
+  const live = parts(page).card.locator("[data-run]", { hasText: "#18" })
+  const duration = () =>
+    live.innerText().then((text) => /\d+m \d\ds/.exec(text)?.[0] ?? "")
+  const before = await duration()
+  expect(before).toMatch(/^3m /)
+  await expect.poll(duration).not.toBe(before)
+})
+
+test.describe("a tab open past midnight", () => {
+  test.use({ timezoneId: "Etc/UTC" })
+
+  test("moves its day heads on", async ({ page }) => {
+    const evening = Date.UTC(2026, 10, 27, 23, 59, 40)
+    await page.clock.install({ time: evening })
+    await serveHistory(page, agent, history(agent, evening))
+    await page.goto(`/agents/${agent}`)
+    const card = parts(page).card
+    await expect(card.getByText("Today, Fri 27 Nov")).toBeVisible()
+    await page.clock.fastForward(90_000)
+    await expect(card.getByText("Yesterday, Fri 27 Nov")).toBeVisible()
+    await expect(card.getByText("Today, Fri 27 Nov")).toHaveCount(0)
+  })
+})
+
 test("three passed runs with one fold label are one line that opens", async ({
   page,
 }) => {
