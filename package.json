@@ -11,6 +11,7 @@
     "build": "vite build --config web/vite.config.ts",
     "start": "bun platform/main.ts",
     "db:migrate": "bun platform/db/migrate.ts",
+    "store": "bun platform/db/store-cli.ts",
     "typecheck": "tsc --noEmit -p platform/tsconfig.json && tsc --noEmit -p web/tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",
