@@ -122,6 +122,34 @@ describe("the notifier", () => {
     expect(sent[0]?.url).toBe(approvalUrl("run-1"))
   })
 
+  test("a second budget ask of the same kind in one run sends again", async () => {
+    const { emit, sent } = setup()
+    for (const id of ["ap-b1", "ap-b2"]) {
+      emit(approvalNotice({ id, toolName: "budget" }))
+      emit({ type: "budget", runId: "run-1", agentId: "digest", budget })
+      // The same ask again for the same approval stays one notification.
+      emit({ type: "budget", runId: "run-1", agentId: "digest", budget })
+    }
+    await flush()
+    expect(sent).toHaveLength(2)
+  })
+
+  test("the keys of a run go when the run ends", async () => {
+    const { emit, sent } = setup()
+    emit(approvalNotice())
+    emit(approvalNotice())
+    await flush()
+    expect(sent).toHaveLength(1)
+    emit({
+      type: "state",
+      run: { id: "run-1", agentId: "digest", state: "succeeded" } as RunRecord,
+    })
+    // The same key sends again: the memory of the run is gone.
+    emit(approvalNotice())
+    await flush()
+    expect(sent).toHaveLength(2)
+  })
+
   test("a queued hold opens the run page", async () => {
     const { emit, sent } = setup()
     emit({

@@ -9,6 +9,7 @@
 
 import type { BudgetNotice } from "../budget/enforce"
 import type { ExecutorNotice } from "../runs/executor"
+import { isTerminalState } from "../runs/lifecycle"
 import type { NotificationChannel } from "./channel"
 
 export type Notifier = { stop(): void }
@@ -49,11 +50,32 @@ export function startNotifier(options: {
   const { source, channel } = options
   const log = options.log ?? ((line: string) => console.warn(line))
   // One notification for each fact: a held run is checked again and again.
-  const sent = new Set<string>()
+  // The keys of a run go when the run ends, so the map stays small.
+  const sent = new Map<string, Set<string>>()
+  // The newest budget approval of each run. The executor opens it before it
+  // sends the budget notice, so the notice finds it here. Each budget ask of
+  // a run has its own approval, so each one has its own key.
+  const budgetApproval = new Map<string, string>()
+  // The failed notice outlives its run, as a repeat of the end state must
+  // not send again. The set holds the newest ones only.
+  const failedSent = new Set<string>()
+  const failedLimit = 1000
 
-  function send(key: string, title: string, body: string, url: string): void {
-    if (sent.has(key)) return
-    sent.add(key)
+  function send(
+    runId: string,
+    key: string,
+    title: string,
+    body: string,
+    url: string
+  ): void {
+    const keys = sent.get(runId) ?? new Set<string>()
+    if (keys.has(key)) return
+    keys.add(key)
+    sent.set(runId, keys)
+    deliver(title, body, url)
+  }
+
+  function deliver(title: string, body: string, url: string): void {
     // Never awaited, and never thrown: a slow or broken channel must not
     // slow or break a run.
     void Promise.resolve()
@@ -72,8 +94,13 @@ export function startNotifier(options: {
       case "event": {
         const { event } = notice
         // The budget approval has its own notification, from the budget notice.
-        if (event.type !== "approval" || event.toolName === "budget") return
+        if (event.type !== "approval") return
+        if (event.toolName === "budget") {
+          budgetApproval.set(notice.runId, event.id)
+          return
+        }
         send(
+          notice.runId,
           `approval:${event.id}`,
           `Approval needed: ${notice.agentId}`,
           `${event.question} (${event.toolName})`,
@@ -83,8 +110,14 @@ export function startNotifier(options: {
       }
       case "budget": {
         const { budget } = notice
+        // A queued hold has no approval: it is one fact for each reason.
+        const approval =
+          budget.action === "queued" ? undefined : budgetApproval.get(notice.runId)
         send(
-          `budget:${notice.runId}:${budget.reason}:${budget.action}`,
+          notice.runId,
+          approval === undefined
+            ? `budget:${budget.reason}:${budget.action}`
+            : `budget:${approval}`,
           `Budget reached: ${notice.agentId}`,
           budgetSentence(budget),
           budget.action === "queued"
@@ -95,15 +128,24 @@ export function startNotifier(options: {
       }
       case "state": {
         const { run } = notice
-        if (run.state !== "failed") return
-        send(
-          `failed:${run.id}`,
-          `Run failed: ${run.agentId}`,
-          `Run ${run.number} of ${run.agentId} failed${
-            run.failedStep === null ? "" : ` at step ${run.failedStep}`
-          }.`,
-          runUrl(run.id)
-        )
+        if (run.state === "failed" && !failedSent.has(run.id)) {
+          failedSent.add(run.id)
+          if (failedSent.size > failedLimit) {
+            const oldest = failedSent.values().next().value
+            if (oldest !== undefined) failedSent.delete(oldest)
+          }
+          deliver(
+            `Run failed: ${run.agentId}`,
+            `Run ${run.number} of ${run.agentId} failed${
+              run.failedStep === null ? "" : ` at step ${run.failedStep}`
+            }.`,
+            runUrl(run.id)
+          )
+        }
+        if (isTerminalState(run.state)) {
+          sent.delete(run.id)
+          budgetApproval.delete(run.id)
+        }
         return
       }
     }
