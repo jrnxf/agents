@@ -114,7 +114,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - Tools become SDK tools in one in-process server. The wrapper removes `reason` before the handler. The task records how the handler learns its `tool_use_id` (U1) in `tasks/plan.md`.
   Verify: `bun test platform/runtime/options.test.ts`.
 
-- [ ] **T10: Runner boundary and the SDK runner**
+- [x] **T10: Runner boundary and the SDK runner**
   Spec: 5.1, 5.2, 5.8, 5.11. Model: `claude-opus-5-5`, high. Depends: T07, T09.
   Files: `platform/runtime/runner.ts`, `platform/runtime/sdk-runner.ts`, `platform/runtime/init-check.ts`, `platform/runtime/init-check.test.ts`.
   Acceptance:

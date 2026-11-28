@@ -29,9 +29,11 @@ import {
 import { MissingCredentialError } from "./env"
 import {
   buildQueryOptions,
+  policyHooks,
   prepareRunDirs,
   type QueryOptionsInput,
 } from "./options"
+import type { ToolCall } from "./runner"
 
 const feedRead = defineTool({
   name: "rss.fetch",
@@ -109,14 +111,18 @@ function preToolUse(options: Options): HookCallback {
   return callback
 }
 
-async function decide(options: Options, toolName: string) {
+async function decide(
+  options: Options,
+  toolName: string,
+  toolInput: unknown = {}
+) {
   const hookInput: HookInput = {
     hook_event_name: "PreToolUse",
     session_id: "session-1",
     transcript_path: "/home/user/data/claude-config/session-1.jsonl",
     cwd: dirs.cwd,
     tool_name: toolName,
-    tool_input: {},
+    tool_input: toolInput,
     tool_use_id: "toolu_test_0001",
   }
   const output = await preToolUse(options)(hookInput, "toolu_test_0001", {
@@ -252,6 +258,69 @@ describe("buildQueryOptions", () => {
   test("hooks from the caller replace the default hook", () => {
     const hooks: Options["hooks"] = { PreToolUse: [{ hooks: [] }] }
     expect(buildQueryOptions(input({ hooks })).hooks).toBe(hooks)
+  })
+
+  test("a decider decides the calls of agent tools, with the platform name and the input", async () => {
+    const seen: ToolCall[] = []
+    const hooks = policyHooks(agent, {
+      decide: (call) => {
+        seen.push(call)
+        return { decision: "deny", reason: "The owner said no." }
+      },
+    })
+    const output = await decide(
+      buildQueryOptions(input({ hooks })),
+      "mcp__mail__send",
+      { subject: "Digest" }
+    )
+    expect(output.permissionDecision).toBe("deny")
+    expect(output.permissionDecisionReason).toBe("The owner said no.")
+    expect(seen).toEqual([
+      {
+        toolName: "mail.send",
+        toolUseId: "toolu_test_0001",
+        input: { subject: "Digest" },
+      },
+    ])
+  })
+
+  test("a decider never sees the structured output or a tool that the agent does not define", async () => {
+    const seen: ToolCall[] = []
+    const hooks = policyHooks(agent, {
+      decide: (call) => {
+        seen.push(call)
+        return { decision: "allow" }
+      },
+    })
+    const options = buildQueryOptions(input({ hooks }))
+    expect((await decide(options, "StructuredOutput")).permissionDecision).toBe(
+      "allow"
+    )
+    expect(
+      (await decide(options, "mcp__mail__delete")).permissionDecision
+    ).toBe("deny")
+    expect(seen).toEqual([])
+  })
+
+  test("a gate that says no denies the call before the decider sees it", async () => {
+    const seen: ToolCall[] = []
+    const gated: string[] = []
+    const hooks = policyHooks(agent, {
+      gate: async (toolUseId) => {
+        gated.push(toolUseId)
+        return false
+      },
+      decide: (call) => {
+        seen.push(call)
+        return { decision: "allow" }
+      },
+    })
+    const options = buildQueryOptions(input({ hooks }))
+    for (const name of ["mcp__rss__fetch", "StructuredOutput"]) {
+      expect((await decide(options, name)).permissionDecision).toBe("deny")
+    }
+    expect(gated).toEqual(["toolu_test_0001", "toolu_test_0001"])
+    expect(seen).toEqual([])
   })
 
   test("the config dir must be absolute", () => {

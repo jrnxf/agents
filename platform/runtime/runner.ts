@@ -1,0 +1,161 @@
+// The boundary between the executor and the agent loop (spec 5.1, 5.2). The
+// executor (T14) and the fake runner (T11) know only these types, so this
+// file imports no SDK type. The SDK runner in sdk-runner.ts is the one that
+// talks to the Agent SDK.
+
+import type { Agent, PromptContext, ToolName } from "../define"
+import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
+import type { MapperState } from "./map-events"
+
+/** One call of an agent tool, as the policy hook sees it. */
+export type ToolCall = {
+  toolName: ToolName
+  toolUseId: string
+  input: JsonObject
+}
+
+export type ToolDecision =
+  | { decision: "allow" }
+  | { decision: "defer" }
+  | { decision: "deny"; reason: string }
+
+/**
+ * Decides one call of an agent tool. The default is the policy of the agent:
+ * auto allows, ask defers. A resume (T26) passes the decisions of the owner.
+ * The runner itself allows StructuredOutput and denies every tool that the
+ * agent does not define, so a decider sees only agent tools.
+ */
+export type ToolDecider = (
+  call: ToolCall
+) => ToolDecision | Promise<ToolDecision>
+
+export type StartRunInput = {
+  agent: Agent
+  run: { id: string }
+  context: PromptContext
+  decide?: ToolDecider
+}
+
+/** A new stream of a run after a defer, from the state that the last one saved. */
+export type ResumeRunInput = StartRunInput & {
+  sessionId: string
+  /** The mapperState of the outcome before, so steps and seq go on. */
+  mapperState: MapperState
+  /** The first user message of the stream. The default is "". */
+  prompt?: string
+  /** Start a new session from the old one, for a retry (T27). */
+  forkSession?: boolean
+}
+
+export type RunFailure =
+  /** The run could not start, for example with no credential. */
+  | { kind: "start"; message: string }
+  /** The tools of system:init differ from the definition (spec 5.11). */
+  | { kind: "init_tools"; message: string; missing: string[]; extra: string[] }
+  /** A tool handler failed, and the tool does not return its errors. */
+  | {
+      kind: "tool"
+      message: string
+      toolName: string
+      toolUseId: string | null
+    }
+  /** The last result is an error, for example error_max_turns. */
+  | { kind: "result"; message: string; subtype: string }
+  /** The child failed or ended with no result. */
+  | { kind: "process"; message: string }
+
+type OutcomeBase = {
+  /** The session of the stream, null when the child never reported one. */
+  sessionId: string | null
+  /** Saved with the run, for the resume after a defer. */
+  mapperState: MapperState
+}
+
+export type RunOutcome = OutcomeBase &
+  (
+    | { status: "finished"; result: ResultEvent }
+    | { status: "failed"; failure: RunFailure; result: ResultEvent | null }
+    | {
+        status: "deferred"
+        result: ResultEvent
+        /**
+         * Every call that the decider deferred in this stream, in order. The
+         * result names only the last one, and the owner must answer all.
+         */
+        deferred: ToolCall[]
+      }
+    | { status: "interrupted"; result: ResultEvent | null }
+  )
+
+export type RunHandle = {
+  /**
+   * The events of the stream, in order. One consumer reads them. The run
+   * does not wait for the consumer, so the outcome comes even when nobody
+   * reads the events.
+   */
+  events: AsyncIterable<PlatformEvent>
+  /** Resolves when the child has ended. It never rejects. */
+  outcome: Promise<RunOutcome>
+  /**
+   * Gives the run a new user message for its next turn. Throws
+   * RunNotLiveError when the run takes no more input.
+   */
+  steer(text: string): { id: string }
+  /** Stops the run. The outcome is interrupted. */
+  interrupt(): Promise<void>
+}
+
+export interface Runner {
+  start(input: StartRunInput): RunHandle
+  resume(input: ResumeRunInput): RunHandle
+}
+
+export class RunNotLiveError extends Error {
+  constructor(runId: string) {
+    super(`The run ${runId} takes no more input.`)
+    this.name = "RunNotLiveError"
+  }
+}
+
+export type EventChannel<T> = {
+  push(value: T): void
+  close(): void
+  iterable: AsyncIterable<T>
+}
+
+/**
+ * An unbounded queue with one reader. A runner pushes while the reader can
+ * lag behind, and the reader gets every value, also after close.
+ */
+export function createEventChannel<T>(): EventChannel<T> {
+  const values: T[] = []
+  let closed = false
+  let wake: (() => void) | null = null
+  const notify = () => {
+    wake?.()
+    wake = null
+  }
+  async function* read(): AsyncGenerator<T> {
+    for (;;) {
+      const value = values.shift()
+      if (value !== undefined) {
+        yield value
+        continue
+      }
+      if (closed) return
+      await new Promise<void>((resolve) => (wake = resolve))
+    }
+  }
+  return {
+    push(value) {
+      if (closed) return
+      values.push(value)
+      notify()
+    },
+    close() {
+      closed = true
+      notify()
+    },
+    iterable: { [Symbol.asyncIterator]: read },
+  }
+}

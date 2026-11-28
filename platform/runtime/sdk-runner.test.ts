@@ -1,0 +1,612 @@
+// The SDK runner against a fake claude binary (tests/support/fake-claude.ts)
+// that plays the recordings over the stream-json protocol. The SDK, the
+// hooks and the in-process tools are the real ones. Only the model is not.
+
+import { afterAll, describe, expect, test } from "bun:test"
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { SDKMessage, SessionStore } from "@anthropic-ai/claude-agent-sdk"
+import { z } from "zod"
+
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  type AgentDefinition,
+  type ToolContext,
+} from "@/platform/define"
+import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
+
+import { isStored, type PlatformEvent, type ResultEvent } from "./events"
+import { createEventMapper, type MapperState } from "./map-events"
+import {
+  RunNotLiveError,
+  type RunHandle,
+  type RunOutcome,
+  type ToolDecider,
+} from "./runner"
+import { createSdkRunner, type SdkRunnerDeps } from "./sdk-runner"
+
+const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
+const fakePath = join(import.meta.dir, "..", "..", "tests", "support")
+const fixtureSession = "00000000-0000-4000-8000-000000000001"
+const root = realpathSync(mkdtempSync(join(tmpdir(), "sdk-runner-test-")))
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+function load(name: string): SDKMessage[] {
+  return readFileSync(join(fixtureDir, `${name}.jsonl`), "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as SDKMessage)
+}
+
+type Call = { input: unknown; context: ToolContext }
+const calls: Call[] = []
+
+// The tools of the recordings (scripts/record-sdk.ts).
+const readNote = defineTool({
+  name: "demo.read_note",
+  description: "Reads a note by its name.",
+  effect: "read",
+  input: z.object({ name: z.string() }),
+  handler: async (input, context) => {
+    calls.push({ input, context })
+    if (input.name === "broken") throw new Error("the note store is down")
+    return `Note ${input.name}: eggs, milk, bread.`
+  },
+})
+const saveNote = defineTool({
+  name: "demo.save_note",
+  description: "Saves a note.",
+  effect: "write",
+  input: z.object({ title: z.string(), body: z.string() }),
+  handler: async (input, context) => {
+    calls.push({ input, context })
+    return `Saved the note ${input.title}.`
+  },
+})
+const sendMail = defineTool({
+  name: "demo.send_mail",
+  description: "Sends a mail.",
+  effect: "write",
+  input: z.object({ to: z.string(), subject: z.string() }),
+  handler: async () => "sent",
+})
+const addEvent = defineTool({
+  name: "demo.add_event",
+  description: "Adds a calendar event.",
+  effect: "write",
+  input: z.object({ title: z.string(), date: z.string() }),
+  handler: async () => "added",
+})
+const kvGet = defineTool({
+  name: "kv.get",
+  description: "Reads one key.",
+  effect: "read",
+  input: z.object({ key: z.string() }),
+  handler: async () => "value",
+})
+
+const base: AgentDefinition = {
+  id: "demo-agent",
+  description: "An agent for the tests",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual()],
+  tools: [addEvent, readNote, saveNote, sendMail],
+  limits: { maxTurns: 6 },
+  title: () => "Demo",
+  prompt: () => "Read the note groceries.",
+}
+const demoAgent = defineAgent(base)
+const plainAgent = defineAgent({ ...base, tools: [] })
+
+const store: SessionStore = { append: async () => {}, load: async () => null }
+const now = () => 1_000
+const context = { now: new Date("2026-11-28T07:00:00Z"), input: null }
+
+type LogEntry = { kind: string; [key: string]: unknown }
+
+let fakes = 0
+
+// A fake claude that plays the steps. The SDK spawns it with an env that
+// holds only the allowlisted names, so the paths go into a wrapper script.
+function fake(steps: FakeStep[]) {
+  const dir = join(root, `fake-${++fakes}`)
+  const logPath = join(dir, "log.jsonl")
+  const scriptPath = join(dir, "script.json")
+  const executable = join(dir, "claude")
+  const script: FakeScript = { steps, log: logPath, fixtureDir }
+  rmSync(dir, { recursive: true, force: true })
+  Bun.spawnSync(["mkdir", "-p", dir])
+  writeFileSync(scriptPath, JSON.stringify(script))
+  writeFileSync(
+    executable,
+    `#!/bin/sh\nexec "${process.execPath}" "${join(fakePath, "fake-claude.ts")}" "${scriptPath}" "$@"\n`
+  )
+  chmodSync(executable, 0o755)
+  return {
+    executable,
+    dataDir: join(dir, "data"),
+    log(): LogEntry[] {
+      if (!existsSync(logPath)) return []
+      return readFileSync(logPath, "utf8")
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .map((line) => JSON.parse(line) as LogEntry)
+    },
+  }
+}
+
+function runner(
+  fakeClaude: ReturnType<typeof fake>,
+  deps: Partial<SdkRunnerDeps> = {}
+) {
+  return createSdkRunner({
+    sessionStore: store,
+    dataDir: fakeClaude.dataDir,
+    credentials: { planToken: "plan-token-for-tests" },
+    sourceEnv: { PATH: process.env.PATH, HOME: root },
+    now,
+    executable: fakeClaude.executable,
+    ...deps,
+  })
+}
+
+// Reads every event, and calls `onEvent` on each one as it comes.
+async function drain(
+  handle: RunHandle,
+  onEvent: (event: PlatformEvent) => void = () => {}
+): Promise<{ events: PlatformEvent[]; outcome: RunOutcome }> {
+  const events: PlatformEvent[] = []
+  for await (const event of handle.events) {
+    events.push(event)
+    onEvent(event)
+  }
+  return { events, outcome: await handle.outcome }
+}
+
+function mapped(name: string, state?: MapperState): PlatformEvent[] {
+  const mapper = createEventMapper({ state, now })
+  return load(name).flatMap((message) => mapper.map(message))
+}
+
+function lastResult(events: PlatformEvent[]): ResultEvent & { seq: number } {
+  const results = events.filter(
+    (event): event is ResultEvent & { seq: number } =>
+      isStored(event) && event.type === "result"
+  )
+  const last = results.at(-1)
+  if (!last) throw new Error("no result event")
+  return last
+}
+
+function userTexts(log: LogEntry[]): unknown[] {
+  return log
+    .filter((entry) => entry.kind === "user")
+    .map((entry) => {
+      const message = entry.message as {
+        message: { content: { text: string }[] }
+      }
+      return message.message.content.map((part) => part.text).join("")
+    })
+}
+
+// What the fake ends an interrupted turn with. The shape is a guess from
+// sdk.d.ts (terminal_reason aborted_streaming). T11 checks it live.
+function interruptResult(): SDKMessage {
+  const result = load("text").at(-1)
+  if (result?.type !== "result" || result.subtype !== "success") {
+    throw new Error("the text recording ends with no result")
+  }
+  return {
+    ...result,
+    subtype: "error_during_execution" as const,
+    is_error: true,
+    stop_reason: null,
+    terminal_reason: "aborted_streaming" as const,
+    errors: [],
+  }
+}
+
+const readGroceries: FakeStep = {
+  type: "tool",
+  server: "demo",
+  tool: "read_note",
+  toolUseId: "toolu_fixture_01",
+  input: { name: "groceries" },
+}
+
+describe("SdkRunner", () => {
+  test("a run passes on the mapped events, finishes at its result and closes the input", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl" },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0001" },
+      context,
+    })
+    const { events, outcome } = await drain(handle)
+    const expected = mapped("text")
+    expect(events).toEqual(expected)
+    expect(outcome.status).toBe("finished")
+    expect(outcome.sessionId).toBe(fixtureSession)
+    if (outcome.status === "finished") {
+      expect(outcome.result).toEqual(lastResult(expected))
+    }
+    expect(outcome.mapperState.nextSeq).toBe(lastResult(expected).seq + 1)
+    const log = claude.log()
+    expect(userTexts(log)).toEqual(["Read the note groceries."])
+    expect(log.at(-2)).toEqual({ kind: "eof" })
+    expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
+    const argv = log[0]?.argv as string[]
+    expect(argv).toContain("--input-format")
+    expect(argv.some((arg) => arg.startsWith("--resume"))).toBe(false)
+  })
+
+  test("a tool call runs the handler with the tool_use_id of the model call", async () => {
+    calls.length = 0
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "tool-call.jsonl", to: 7 },
+      readGroceries,
+      { type: "fixture", file: "tool-call.jsonl", from: 7 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: demoAgent,
+        run: { id: "run-0002" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("finished")
+    expect(calls).toEqual([
+      {
+        input: { name: "groceries" },
+        context: {
+          run: { id: "run-0002" },
+          agent: { id: "demo-agent" },
+          toolCall: { id: "toolu_fixture_01" },
+        },
+      },
+    ])
+    expect(claude.log().filter((entry) => entry.kind === "hook")).toEqual([
+      {
+        kind: "hook",
+        toolUseId: "toolu_fixture_01",
+        decision: "allow",
+        reason: null,
+      },
+    ])
+  })
+
+  test("the run fails at start when the init tools differ, before any tool runs", async () => {
+    calls.length = 0
+    const agent = defineAgent({ ...base, tools: [readNote, kvGet] })
+    // The fake calls the tool at once after system:init, as fast as the
+    // protocol allows.
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "tool-call.jsonl", to: 1 },
+      readGroceries,
+      { type: "fixture", file: "tool-call.jsonl", from: 1 },
+    ])
+    const { events, outcome } = await drain(
+      runner(claude).start({ agent, run: { id: "run-0003" }, context })
+    )
+    expect(calls).toEqual([])
+    expect(claude.log().some((entry) => entry.kind === "tool")).toBe(false)
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure).toEqual({
+      kind: "init_tools",
+      missing: ["mcp__kv__get"],
+      extra: [
+        "mcp__demo__add_event",
+        "mcp__demo__save_note",
+        "mcp__demo__send_mail",
+      ],
+      message: expect.stringContaining("mcp__kv__get"),
+    })
+    expect(outcome.result).toBeNull()
+    expect(events.some((event) => event.type === "result")).toBe(false)
+  })
+
+  test("a defer ends the stream, and the resume runs the call and goes on with the numbers", async () => {
+    calls.length = 0
+    const tripInput = {
+      title: "trip",
+      body: "pack the tent",
+      reason: "The user asked for the note.",
+    }
+    const saveTrip: FakeStep = {
+      type: "tool",
+      server: "demo",
+      tool: "save_note",
+      toolUseId: "toolu_fixture_01",
+      input: tripInput,
+    }
+    const start = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "defer-allow.start.jsonl", to: 14 },
+      saveTrip,
+      { type: "fixture", file: "defer-allow.start.jsonl", from: 14 },
+    ])
+    const first = await drain(
+      runner(start).start({
+        agent: demoAgent,
+        run: { id: "run-0004" },
+        context,
+      })
+    )
+    expect(calls).toEqual([])
+    expect(first.outcome.status).toBe("deferred")
+    if (first.outcome.status !== "deferred") return
+    expect(first.outcome.sessionId).toBe(fixtureSession)
+    expect(first.outcome.deferred).toEqual([
+      {
+        toolName: "demo.save_note",
+        toolUseId: "toolu_fixture_01",
+        input: tripInput,
+      },
+    ])
+    expect(start.log().at(-2)).toEqual({ kind: "eof" })
+
+    // On resume, the CLI runs the deferred call before system:init.
+    const resume = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "defer-allow.resume.jsonl", to: 3 },
+      saveTrip,
+      { type: "fixture", file: "defer-allow.resume.jsonl", from: 3 },
+    ])
+    const decide: ToolDecider = () => ({ decision: "allow" })
+    const second = await drain(
+      runner(resume).resume({
+        agent: demoAgent,
+        run: { id: "run-0004" },
+        context,
+        decide,
+        sessionId: first.outcome.sessionId ?? "",
+        mapperState: first.outcome.mapperState,
+      })
+    )
+    expect(second.outcome.status).toBe("finished")
+    expect(calls.map((call) => call.input)).toEqual([
+      { title: "trip", body: "pack the tent" },
+    ])
+    expect(second.events).toEqual(
+      mapped("defer-allow.resume", first.outcome.mapperState)
+    )
+    const log = resume.log()
+    const argv = log[0]?.argv as string[]
+    expect(argv).toContain(`--resume=${fixtureSession}`)
+    expect(userTexts(log)).toEqual([""])
+  })
+
+  test("a mirror_error goes on to the events, and the run reads past its result", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "mirror-error.jsonl" },
+    ])
+    const { events, outcome } = await drain(
+      runner(claude).start({
+        agent: plainAgent,
+        run: { id: "run-0005" },
+        context,
+      })
+    )
+    expect(
+      events.filter((event) => event.type === "mirror_error")
+    ).toHaveLength(2)
+    expect(events).toEqual(mapped("mirror-error"))
+    expect(outcome.status).toBe("finished")
+  })
+
+  test("the input stays open while the result says that turns wait", async () => {
+    const text = load("text")
+    const result = text.at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 28 },
+      { type: "emit", message: { ...result, queued_turn_count: 1 } },
+      { type: "sleep", ms: 300 },
+      { type: "mark", label: "second turn" },
+      { type: "fixture", file: "text.jsonl", from: 24 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: plainAgent,
+        run: { id: "run-0006" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("finished")
+    const kinds = claude.log().map((entry) => entry.kind)
+    expect(kinds.indexOf("mark")).toBeGreaterThan(-1)
+    expect(kinds.indexOf("eof")).toBeGreaterThan(kinds.indexOf("mark"))
+  })
+
+  test("an error result fails the run, and the throw of the iterator after it keeps the result", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "error-max-turns.jsonl", to: 7 },
+      readGroceries,
+      { type: "fixture", file: "error-max-turns.jsonl", from: 7 },
+      { type: "exit", code: 1 },
+    ])
+    const { events, outcome } = await drain(
+      runner(claude).start({
+        agent: demoAgent,
+        run: { id: "run-0007" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure).toEqual({
+      kind: "result",
+      subtype: "error_max_turns",
+      message: expect.stringContaining("error_max_turns"),
+    })
+    expect(outcome.result).toEqual(lastResult(events))
+  })
+
+  test("a child that ends with no result fails the run", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "exit", code: 1 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: plainAgent,
+        run: { id: "run-0008" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure.kind).toBe("process")
+    expect(outcome.result).toBeNull()
+    expect(outcome.sessionId).toBe(fixtureSession)
+  })
+
+  test("a tool handler that fails stops the run with a tool failure", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "tool-call.jsonl", to: 7 },
+      { ...readGroceries, input: { name: "broken" } },
+      { type: "sleep", ms: 60_000 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: demoAgent,
+        run: { id: "run-0009" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure).toEqual({
+      kind: "tool",
+      toolName: "demo.read_note",
+      toolUseId: "toolu_fixture_01",
+      message: "the note store is down",
+    })
+  })
+
+  test("a run that cannot start fails with the reason, and the events end", async () => {
+    const claude = fake([{ type: "wait_user" }])
+    const handle = runner(claude, { credentials: {} }).start({
+      agent: plainAgent,
+      run: { id: "run-0010" },
+      context,
+    })
+    const { events, outcome } = await drain(handle)
+    expect(events).toEqual([])
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure.kind).toBe("start")
+    expect(outcome.failure.message).toContain("CLAUDE_CODE_OAUTH_TOKEN")
+    expect(claude.log()).toEqual([])
+  })
+
+  test("a steer sends a user message with priority next into the live run", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0011" },
+      context,
+    })
+    let steered: { id: string } | null = null
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") {
+        steered = handle.steer("Also add the weather.")
+      }
+    })
+    expect(outcome.status).toBe("finished")
+    const users = claude
+      .log()
+      .filter((entry) => entry.kind === "user")
+      .map((entry) => entry.message as Record<string, unknown>)
+    expect(users).toHaveLength(2)
+    expect(users[1]).toMatchObject({
+      type: "user",
+      priority: "next",
+      uuid: (steered as { id: string } | null)?.id,
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "Also add the weather." }],
+      },
+    })
+    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
+  })
+
+  test("an interrupt stops the live run through the SDK, with no abort", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_interrupt", result: interruptResult() },
+    ])
+    // A grace time far above the test proves that the child stopped on the
+    // interrupt, and not on the abort.
+    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
+      agent: plainAgent,
+      run: { id: "run-0012" },
+      context,
+    })
+    const started = Date.now()
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") void handle.interrupt()
+    })
+    expect(Date.now() - started).toBeLessThan(4_000)
+    expect(outcome.status).toBe("interrupted")
+    expect(outcome.sessionId).toBe(fixtureSession)
+    expect(outcome.result?.terminalReason).toBe("aborted_streaming")
+    const log = claude.log()
+    expect(log.some((entry) => entry.subtype === "interrupt")).toBe(true)
+    expect(log.at(-2)).toEqual({ kind: "eof" })
+    expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
+    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
+  })
+
+  test("a child that does not stop after the interrupt is killed after the grace time", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "hang" },
+    ])
+    const handle = runner(claude, { interruptGraceMs: 100 }).start({
+      agent: plainAgent,
+      run: { id: "run-0013" },
+      context,
+    })
+    const started = Date.now()
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") void handle.interrupt()
+    })
+    // The SDK sends SIGTERM 2 s after the abort ends the input.
+    expect(Date.now() - started).toBeLessThan(4_000)
+    expect(outcome.status).toBe("interrupted")
+    expect(outcome.result).toBeNull()
+    expect(claude.log().some((entry) => entry.kind === "exit")).toBe(false)
+  }, 10_000)
+})

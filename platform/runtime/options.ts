@@ -9,8 +9,15 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
-import { fromSdkName, type Agent, type PromptContext } from "../define"
+import {
+  fromSdkName,
+  type Agent,
+  type PromptContext,
+  type ToolName,
+} from "../define"
 import { buildChildEnv, type Credentials } from "./env"
+import type { JsonObject } from "./events"
+import type { ToolCall, ToolDecider, ToolDecision } from "./runner"
 import { wrapTools, type ToolFailure } from "./wrap-tools"
 
 // The SDK tool that carries the structured result of a run.
@@ -69,27 +76,68 @@ function decision(
   }
 }
 
-// The policy of the agent on the first pass (spec 5.7). An `ask` call
-// defers, and the service stores its approval. A tool that the agent does
-// not define never runs.
-export function policyHooks(agent: Agent): NonNullable<Options["hooks"]> {
+// The default decider: the policy of the agent on the first pass (spec
+// 5.7). An `ask` call defers, and the service stores its approval.
+export function policyDecision(agent: Agent, toolName: ToolName): ToolDecision {
+  return agent.policy[toolName] === "auto"
+    ? { decision: "allow" }
+    : { decision: "defer" }
+}
+
+export type PolicyControl = {
+  /**
+   * Holds a call until the runner has checked the tools of the child. A
+   * false verdict denies the call.
+   */
+  gate?: (toolUseId: string) => Promise<boolean>
+  /** Decides the calls of agent tools. The default is policyDecision. */
+  decide?: ToolDecider
+}
+
+// The tool input comes from the child, so it passes a schema before a
+// decider sees it.
+const toolInput = z.record(z.string(), z.json())
+
+function agentToolName(agent: Agent, sdkName: string): ToolName | null {
+  try {
+    const name = fromSdkName(sdkName)
+    return Object.hasOwn(agent.policy, name) ? name : null
+  } catch {
+    return null
+  }
+}
+
+// A tool that the agent does not define never runs.
+export function policyHooks(
+  agent: Agent,
+  control: PolicyControl = {}
+): NonNullable<Options["hooks"]> {
+  const decide =
+    control.decide ?? ((call: ToolCall) => policyDecision(agent, call.toolName))
   const callback: HookCallback = async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {}
+    if (control.gate && !(await control.gate(input.tool_use_id))) {
+      return decision("deny", "The run stopped before this call.")
+    }
     if (input.tool_name === structuredOutputTool && agent.result) {
       return decision("allow")
     }
-    let rule: string | undefined
-    try {
-      rule = agent.policy[fromSdkName(input.tool_name)]
-    } catch {
-      rule = undefined
+    const toolName = agentToolName(agent, input.tool_name)
+    if (toolName === null) {
+      return decision(
+        "deny",
+        `${input.tool_name} is not a tool of the agent ${agent.id}.`
+      )
     }
-    if (rule === "auto") return decision("allow")
-    if (rule === "ask") return decision("defer")
-    return decision(
-      "deny",
-      `${input.tool_name} is not a tool of the agent ${agent.id}.`
-    )
+    const parsed = toolInput.safeParse(input.tool_input ?? {})
+    const verdict = await decide({
+      toolName,
+      toolUseId: input.tool_use_id,
+      input: parsed.success ? (parsed.data as JsonObject) : {},
+    })
+    return verdict.decision === "deny"
+      ? decision("deny", verdict.reason)
+      : decision(verdict.decision)
   }
   // A hook that fails must not let the call run without its decision.
   return { PreToolUse: [{ hooks: [callback], onFailure: "block" }] }
