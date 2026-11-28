@@ -1,0 +1,304 @@
+// A runner that plays recorded SDK messages instead of a model (spec 13).
+// The e2e tests and the UI development use it, so every level below the
+// live tests is free and repeatable.
+//
+// It sits behind the same Runner interface and maps each message with the
+// mapper of the SDK runner, so its events are the events of a real run. It
+// loads no part of the Agent SDK and starts no process. A recording must fit
+// the agent: the tools of its system:init pass the same check as a real run.
+//
+// What it does not do: it runs no tool handler, and a decision of the
+// decider does not change the recording. The caller picks recordings that
+// match, for example defer-allow or defer-deny for the answer of the owner.
+
+import { randomUUID } from "node:crypto"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+
+import { fromSdkName, type Agent, type ToolName } from "../define"
+import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
+import { checkInitTools } from "./init-check"
+import { createEventMapper, type EventMapper } from "./map-events"
+import {
+  createEventChannel,
+  RunNotLiveError,
+  streamOutcome,
+  type ResumeRunInput,
+  type RunFailure,
+  type RunHandle,
+  type Runner,
+  type StartRunInput,
+  type ToolCall,
+  type ToolDecider,
+  type ToolDecision,
+} from "./runner"
+
+// The message type of the mapper, so that this file needs no SDK import.
+type SdkMessage = Parameters<EventMapper["map"]>[0]
+type ResultMessage = Extract<SdkMessage, { type: "result" }>
+
+/** The recordings of one run, by name: a file `<name>.jsonl` in the dir. */
+export type FakeRecordings = {
+  /** The first stream of the run. */
+  start: string
+  /** The stream after each defer, in order. */
+  resumes?: readonly string[]
+}
+
+export type FakeRunnerDeps = {
+  /**
+   * What to play. A name plays that recording at each start. A function
+   * picks the recordings for each agent, so one runner serves all agents.
+   */
+  recordings: string | FakeRecordings | ((agent: Agent) => FakeRecordings)
+  /** The dir of the recordings. The default is tests/fixtures/sdk. */
+  fixtureDir?: string
+  /** Milliseconds between two messages. 0, the default, plays at once. */
+  delayMs?: number
+  /** Milliseconds, for the step durations. The default is Date.now. */
+  now?: () => number
+}
+
+export const defaultFixtureDir = join(
+  import.meta.dir,
+  "..",
+  "..",
+  "tests",
+  "fixtures",
+  "sdk"
+)
+
+// The resume count lives in the runner, so a new runner (for example after
+// a restart of the service) plays the first resume recording again.
+export function createFakeRunner(deps: FakeRunnerDeps): Runner {
+  const resumes = new Map<string, number>()
+  const choose = (agent: Agent): FakeRecordings => {
+    const { recordings } = deps
+    if (typeof recordings === "string") return { start: recordings }
+    return typeof recordings === "function" ? recordings(agent) : recordings
+  }
+  return {
+    start: (input) => play(deps, input, null, choose(input.agent).start),
+    resume(input) {
+      const index = resumes.get(input.run.id) ?? 0
+      resumes.set(input.run.id, index + 1)
+      const name = choose(input.agent).resumes?.[index] ?? null
+      return play(deps, input, input, name)
+    },
+  }
+}
+
+async function load(dir: string, name: string): Promise<SdkMessage[]> {
+  const text = await readFile(join(dir, `${name}.jsonl`), "utf8")
+  return text
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as SdkMessage)
+}
+
+// The same rule as the default decider of the SDK runner (options.ts),
+// which this file cannot import: options.ts loads the SDK.
+function policyDecision(agent: Agent, toolName: ToolName): ToolDecision {
+  return agent.policy[toolName] === "auto"
+    ? { decision: "allow" }
+    : { decision: "defer" }
+}
+
+function agentToolName(agent: Agent, sdkName: string): ToolName | null {
+  try {
+    const name = fromSdkName(sdkName)
+    return Object.hasOwn(agent.policy, name) ? name : null
+  } catch {
+    return null
+  }
+}
+
+function toJsonObject(value: unknown): JsonObject {
+  const json: unknown = JSON.parse(JSON.stringify(value ?? {}))
+  return json !== null && typeof json === "object" && !Array.isArray(json)
+    ? (json as JsonObject)
+    : {}
+}
+
+// The result that ends an interrupted turn, in the shape that the SDK
+// runner test uses (terminal_reason aborted_streaming). The cut query costs
+// nothing here, so the total stays at the saved baseline.
+function interruptResult(
+  template: ResultMessage,
+  totalCostUsd: number
+): ResultMessage {
+  return {
+    ...template,
+    subtype: "error_during_execution",
+    is_error: true,
+    stop_reason: null,
+    terminal_reason: "aborted_streaming",
+    errors: [],
+    total_cost_usd: totalCostUsd,
+    modelUsage: {},
+  }
+}
+
+function isModelCallStart(message: SdkMessage): boolean {
+  return (
+    message.type === "stream_event" && message.event.type === "message_start"
+  )
+}
+
+function play(
+  deps: FakeRunnerDeps,
+  input: StartRunInput,
+  resume: ResumeRunInput | null,
+  recording: string | null
+): RunHandle {
+  const { agent } = input
+  const channel = createEventChannel<PlatformEvent>()
+  const mapper = createEventMapper({
+    state: resume?.mapperState,
+    now: deps.now ?? Date.now,
+  })
+  const decide: ToolDecider =
+    input.decide ?? ((call) => policyDecision(agent, call.toolName))
+
+  let live = true
+  let interrupted = false
+  let sessionId: string | null = resume?.sessionId ?? null
+  let failure: RunFailure | null = null
+  let lastResult: ResultEvent | null = null
+  const deferred: ToolCall[] = []
+  const steers: { id: string; text: string }[] = []
+  let wake: () => void = () => {}
+
+  const push = (events: PlatformEvent[]) => {
+    for (const event of events) {
+      if (event.type === "result") lastResult = event
+      channel.push(event)
+    }
+  }
+
+  const flushSteers = () => {
+    for (const steer of steers.splice(0)) push([mapper.steer(steer)])
+  }
+
+  // A wait yields to the timers even at 0 ms, so a reader that acts on an
+  // event (a steer, an interrupt) acts before the next message plays.
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      wake = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+
+  // The SDK runner asks its decider in the PreToolUse hook. Here each call
+  // of an agent tool in the recording stands for that hook call.
+  const decideCalls = async (message: SdkMessage) => {
+    if (message.type !== "assistant") return
+    for (const content of message.message.content) {
+      if (content.type !== "tool_use") continue
+      const toolName = agentToolName(agent, content.name)
+      if (toolName === null) continue
+      const call = {
+        toolName,
+        toolUseId: content.id,
+        input: toJsonObject(content.input),
+      }
+      const verdict = await decide(call)
+      if (verdict.decision === "defer") deferred.push(call)
+    }
+  }
+
+  const pump = async (): Promise<string | null> => {
+    try {
+      if (recording === null) {
+        failure = {
+          kind: "start",
+          message: `The fake runner has no resume recording left for the run ${input.run.id}.`,
+        }
+        return null
+      }
+      let messages: SdkMessage[]
+      try {
+        messages = await load(deps.fixtureDir ?? defaultFixtureDir, recording)
+      } catch {
+        failure = {
+          kind: "start",
+          message: `The fake runner cannot read the recording ${recording}.`,
+        }
+        return null
+      }
+      const results = messages.filter((m) => m.type === "result")
+      const template = results.at(-1) ?? null
+      const lastResultAt = template === null ? -1 : messages.indexOf(template)
+
+      for (const [index, message] of messages.entries()) {
+        await pause(index === 0 ? 0 : (deps.delayMs ?? 0))
+        if (interrupted) break
+        // A steer enters the context at the next model call, as priority
+        // "next" does in the SDK runner.
+        if (isModelCallStart(message) || index === lastResultAt) flushSteers()
+        // The input of the SDK runner closes at the last result.
+        if (index === lastResultAt) live = false
+        push(mapper.map(message))
+        if (message.type === "system" && message.subtype === "init") {
+          sessionId = message.session_id
+          const check = checkInitTools(agent, message.tools)
+          if (!check.ok) {
+            failure = {
+              kind: "init_tools",
+              message: check.message,
+              missing: check.missing,
+              extra: check.extra,
+            }
+            return null
+          }
+        }
+        await decideCalls(message)
+      }
+      if (interrupted && template !== null) {
+        push(
+          mapper.map(interruptResult(template, mapper.state().costBaselineUsd))
+        )
+      }
+      return null
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      return text.split("\n")[0] ?? text
+    } finally {
+      live = false
+      channel.close()
+    }
+  }
+
+  const done = pump()
+  const outcome = done.then((thrown) =>
+    streamOutcome({
+      sessionId,
+      mapperState: mapper.state(),
+      failure,
+      interrupted,
+      lastResult,
+      deferred,
+      thrown,
+    })
+  )
+
+  return {
+    events: channel.iterable,
+    outcome,
+    steer(text) {
+      if (!live) throw new RunNotLiveError(input.run.id)
+      const id = randomUUID()
+      steers.push({ id, text })
+      return { id }
+    },
+    async interrupt() {
+      if (!live) return
+      live = false
+      interrupted = true
+      wake()
+      await done
+    },
+  }
+}

@@ -19,3 +19,4 @@ One line for each finished task (runbook section 7).
 | T08 | `claude-opus-5-5` | high | 19 | yes | none |
 | T09 | `claude-opus-5-5` | high | 13 | yes | none |
 | T10 | `claude-opus-5-5` | high | 19 | yes | none |
+| T11 | `claude-opus-5-5` | high | 12 | yes | none |

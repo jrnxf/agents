@@ -105,6 +105,70 @@ export type RunHandle = {
   interrupt(): Promise<void>
 }
 
+/** What a runner saw of one stream, for its outcome. */
+export type StreamEnd = {
+  sessionId: string | null
+  mapperState: MapperState
+  /** The first failure of the run, which is its reason. */
+  failure: RunFailure | null
+  interrupted: boolean
+  /** The last mapped result of the stream. */
+  lastResult: ResultEvent | null
+  deferred: ToolCall[]
+  /** The first line of what the stream threw, null when it ended. */
+  thrown: string | null
+}
+
+/**
+ * The outcome of a stream. Both runners use it, so a fake run ends the way
+ * a real one does.
+ */
+export function streamOutcome(end: StreamEnd): RunOutcome {
+  const base = { sessionId: end.sessionId, mapperState: end.mapperState }
+  const { failure, lastResult } = end
+  if (failure !== null) {
+    return { ...base, status: "failed", failure, result: lastResult }
+  }
+  if (end.interrupted) {
+    return { ...base, status: "interrupted", result: lastResult }
+  }
+  // The iterator throws after an error result. The result is the reason.
+  if (lastResult === null) {
+    const message =
+      end.thrown === null
+        ? "The child ended with no result."
+        : `The child failed: ${end.thrown}`
+    return {
+      ...base,
+      status: "failed",
+      failure: { kind: "process", message },
+      result: null,
+    }
+  }
+  if (lastResult.status === "deferred") {
+    return {
+      ...base,
+      status: "deferred",
+      result: lastResult,
+      deferred: end.deferred,
+    }
+  }
+  if (lastResult.status === "error") {
+    const errors = lastResult.errors.join("; ")
+    return {
+      ...base,
+      status: "failed",
+      failure: {
+        kind: "result",
+        subtype: lastResult.subtype,
+        message: `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
+      },
+      result: lastResult,
+    }
+  }
+  return { ...base, status: "finished", result: lastResult }
+}
+
 export interface Runner {
   start(input: StartRunInput): RunHandle
   resume(input: ResumeRunInput): RunHandle

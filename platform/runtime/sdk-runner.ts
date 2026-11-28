@@ -42,6 +42,7 @@ import {
   type RunHandle,
   type RunOutcome,
   type Runner,
+  streamOutcome,
   type StartRunInput,
   type ToolCall,
   type ToolDecider,
@@ -58,6 +59,12 @@ export type SdkRunnerDeps = {
   now?: () => number
   /** The claude binary. The tests pass a fake. */
   executable?: string
+  /**
+   * The query function of the SDK. Only the live smoke test passes one: it
+   * reads the raw messages, and on a machine with no setup token it takes
+   * the credential and the config dir out of the env.
+   */
+  query?: typeof query
   /**
    * How long an interrupted child may take to stop before the runner kills
    * it. The default keeps a cancel under the 5 s of T24.
@@ -189,7 +196,7 @@ function launch(
     prompt.push(
       userMessage(resume ? (resume.prompt ?? "") : agent.prompt(input.context))
     )
-    run = query({ prompt: prompt.iterable, options })
+    run = (deps.query ?? query)({ prompt: prompt.iterable, options })
   } catch (error) {
     closeInput()
     channel.close()
@@ -246,44 +253,16 @@ function launch(
     }
   }
 
-  const outcome = pump().then((thrown): RunOutcome => {
-    const base = outcomeBase()
-    if (failure !== null) {
-      return { ...base, status: "failed", failure, result: lastResult }
-    }
-    if (interrupted)
-      return { ...base, status: "interrupted", result: lastResult }
-    // The iterator throws after an error result. The result is the reason.
-    if (lastResult === null) {
-      const message =
-        thrown === null
-          ? "The child ended with no result."
-          : `The child failed: ${firstLine(thrown)}`
-      return {
-        ...base,
-        status: "failed",
-        failure: { kind: "process", message },
-        result: null,
-      }
-    }
-    if (lastResult.status === "deferred") {
-      return { ...base, status: "deferred", result: lastResult, deferred }
-    }
-    if (lastResult.status === "error") {
-      const errors = lastResult.errors.join("; ")
-      return {
-        ...base,
-        status: "failed",
-        failure: {
-          kind: "result",
-          subtype: lastResult.subtype,
-          message: `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
-        },
-        result: lastResult,
-      }
-    }
-    return { ...base, status: "finished", result: lastResult }
-  })
+  const outcome = pump().then((thrown) =>
+    streamOutcome({
+      ...outcomeBase(),
+      failure,
+      interrupted,
+      lastResult,
+      deferred,
+      thrown: thrown === null ? null : firstLine(thrown),
+    })
+  )
 
   return {
     events: channel.iterable,

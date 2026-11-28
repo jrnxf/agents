@@ -169,6 +169,17 @@ export type MirrorErrorEvent = {
   sessionId: string
 }
 
+/**
+ * A message that the owner sent into the live run (spec 5.8). It sits where
+ * the message enters the context of the model: before the next model call.
+ */
+export type SteerEvent = {
+  type: "steer"
+  /** The id that steer() of the runner gave. */
+  id: string
+  text: string
+}
+
 export type StoredEventBody =
   | RunStartEvent
   | StepStartEvent
@@ -181,6 +192,7 @@ export type StoredEventBody =
   | RateLimitSampleEvent
   | ResultEvent
   | MirrorErrorEvent
+  | SteerEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }

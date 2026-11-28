@@ -123,7 +123,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - The run fails at start when the `tools` of `system:init` differ from the definition.
   Verify: `bun test platform/runtime`.
 
-- [ ] **T11: Fake runner and the live smoke test**
+- [x] **T11: Fake runner and the live smoke test**
   Spec: 13. Criteria: 14, 17. Model: `claude-opus-5-5`, high. Depends: T10.
   Files: `platform/runtime/fake-runner.ts`, `platform/runtime/fake-runner.test.ts`, `tests/live/smoke.live.ts`, `package.json`.
   Acceptance:

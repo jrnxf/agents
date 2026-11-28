@@ -533,6 +533,25 @@ describe("mirror error", () => {
   })
 })
 
+describe("steer", () => {
+  test("a steer becomes an event with the next seq number, and the numbers go on", () => {
+    const mapper = createEventMapper({ now: () => 0 })
+    const messages = load("text")
+    const head = messages.slice(0, 2).flatMap((m) => mapper.map(m))
+    const steer = mapper.steer({ id: "steer-01", text: "Make it short." })
+    const tail = messages.slice(2).flatMap((m) => mapper.map(m))
+    const lastSeq = stored(head).at(-1)?.seq ?? 0
+    expect(steer).toEqual({
+      type: "steer",
+      id: "steer-01",
+      text: "Make it short.",
+      seq: lastSeq + 1,
+    })
+    expect(stored(tail)[0]?.seq).toBe(lastSeq + 2)
+    expect(mapper.state().nextSeq).toBe((stored(tail).at(-1)?.seq ?? 0) + 1)
+  })
+})
+
 describe("structured output", () => {
   const { events } = play("structured-output")
 

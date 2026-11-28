@@ -22,6 +22,7 @@ import type {
   RateLimitSampleEvent,
   StepKind,
   StepStatus,
+  StoredEvent,
   StoredEventBody,
   TokenCounts,
 } from "./events"
@@ -37,6 +38,11 @@ export type MapperState = {
 
 export type EventMapper = {
   map(message: SDKMessage): PlatformEvent[]
+  /**
+   * Records a steer message at the point where it enters the context. The
+   * SDK stream does not echo it, so the runner tells the mapper.
+   */
+  steer(message: { id: string; text: string }): StoredEvent
   state(): MapperState
 }
 
@@ -483,6 +489,10 @@ export function createEventMapper(options: {
     return out
   }
 
+  function steer(message: { id: string; text: string }): StoredEvent {
+    return { type: "steer", id: message.id, text: message.text, seq: nextSeq++ }
+  }
+
   function state(): MapperState {
     return {
       nextSeq,
@@ -496,7 +506,7 @@ export function createEventMapper(options: {
     }
   }
 
-  return { map, state }
+  return { map, steer, state }
 }
 
 function runUsage(result: SDKResultMessage): TokenCounts {

@@ -17,7 +17,7 @@
     "format:check": "prettier --check .",
     "test": "bun test --pass-with-no-tests",
     "test:e2e": "echo 'not set up yet'",
-    "test:live": "echo 'not set up yet'",
+    "test:live": "bun test ./tests/live/smoke.live.ts",
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e"
   },
   "devDependencies": {
