@@ -1,14 +1,26 @@
 import type { z } from "zod"
 
+import type { Json } from "../runtime/events"
 import { assertToolName, type ToolName } from "./names"
 
 export type ToolEffect = "read" | "write"
 
-// Later tasks add the store and the logger.
+// One entry of the key-value store of an agent.
+export type StoreEntry = { key: string; value: Json; updatedAt: Date }
+
+// The key-value store of the agent of the run (spec 6). The platform fixes the
+// agent, so a tool can reach no other agent's keys.
+export type ToolStore = {
+  get: (key: string) => Promise<StoreEntry | null>
+  set: (key: string, value: Json) => Promise<void>
+}
+
+// A later task adds the logger.
 export type ToolContext = {
   run: { id: string }
   agent: { id: string }
   toolCall: { id: string }
+  store: ToolStore
 }
 
 export type ApprovalField = { label: string; value: string }

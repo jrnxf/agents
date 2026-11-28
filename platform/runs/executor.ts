@@ -67,6 +67,7 @@ import {
   type RunTrigger,
 } from "../db/runs"
 import type { Db } from "../db/pool"
+import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
 import { createLedger } from "../runtime/ledger"
 import {
@@ -1010,6 +1011,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           context: { now: clock(), input: run.input },
           decide: budget?.decide ?? decide,
           ledger,
+          store: createAgentStore(db, entry.id),
         }
         handle =
           resume === null

@@ -1,12 +1,16 @@
 import type { Agent, AgentEntry, Trigger } from "@/platform/define"
 import type { Registry } from "@/platform/registry"
 
+import { listStore } from "../../db/store"
+import type { Db } from "../../db/pool"
+
 import type {
   AgentListResponse,
   AgentSourceResponse,
   AgentResponse,
   ApiAgentEntry,
   ApiTrigger,
+  StoreResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 
@@ -70,7 +74,7 @@ export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
       }
 }
 
-export function agentRoutes(deps: { registry: Registry }): Route[] {
+export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
   const toApi = (entry: AgentEntry) =>
     toApiEntry(entry, deps.registry.source(entry.id)?.path ?? "")
   const find = (id: string | undefined) => {
@@ -114,6 +118,23 @@ export function agentRoutes(deps: { registry: Registry }): Route[] {
           path: source.path,
           language: "typescript",
           text: source.text,
+        }
+        return json(body)
+      },
+    },
+    {
+      // Only the store of the agent in the path. A placeholder has none.
+      method: "GET",
+      path: "/api/agents/:id/store",
+      handler: async ({ params }) => {
+        const entry = find(params.id)
+        const entries = await listStore(deps.db, entry.id)
+        const body: StoreResponse = {
+          entries: entries.map((stored) => ({
+            key: stored.key,
+            value: stored.value,
+            updatedAt: stored.updatedAt.toISOString(),
+          })),
         }
         return json(body)
       },

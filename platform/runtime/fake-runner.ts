@@ -289,6 +289,7 @@ function play(
     ledger: input.ledger ?? memoryLedger(),
     run: input.run,
     agent: { id: agent.id },
+    store: input.store,
   })
 
   // Runs one allowed call through the ledger, as wrap-tools does. Returns

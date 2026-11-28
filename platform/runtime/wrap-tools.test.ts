@@ -178,6 +178,7 @@ describe("wrapTools", () => {
           run: { id: "run-0001" },
           agent: { id: "daily-digest" },
           toolCall: { id: "toolu_abc" },
+          store: expect.anything(),
         },
       },
     ])

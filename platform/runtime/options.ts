@@ -9,7 +9,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
-import type { Agent, PromptContext } from "../define"
+import type { Agent, PromptContext, ToolStore } from "../define"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
@@ -52,6 +52,8 @@ export type QueryOptionsInput = {
   abortController: AbortController
   /** The ledger of the tool calls of the run (spec 5.6). */
   ledger: ToolLedger
+  /** The store of the agent, for kv.get and kv.set (spec 6). */
+  store?: ToolStore
   onToolFailure: (failure: ToolFailure) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
@@ -164,6 +166,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       agent,
       run: input.run,
       ledger: input.ledger,
+      store: input.store,
       onToolFailure: input.onToolFailure,
     }),
     hooks: input.hooks ?? policyHooks(agent),

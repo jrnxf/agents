@@ -279,6 +279,15 @@ export type ApiAgentBudget = {
   periodFollowsPlan: boolean
 }
 
+export type ApiStoreEntry = {
+  key: string
+  value: unknown
+  updatedAt: string
+}
+
+// GET /api/agents/:id/store (spec 5.14)
+export type StoreResponse = { entries: ApiStoreEntry[] }
+
 export type UsageResponse = {
   plan: {
     windows: ApiPlanWindow[]

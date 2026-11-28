@@ -13,6 +13,7 @@ import {
   type Agent,
   type AnyTool,
   type ToolName,
+  type ToolStore,
 } from "../define"
 import {
   createToolCaller,
@@ -37,6 +38,8 @@ export type WrapToolsInput = {
   run: { id: string }
   /** Each call goes through the ledger (spec 5.6). */
   ledger: ToolLedger
+  /** The store of the agent, for kv.get and kv.set (spec 6). */
+  store?: ToolStore
   // The runner records the failure, stops the turn and ends the run as
   // failed (spec 5.3). The wrapper does not abort: an abort ends the input
   // of the child, and the runner then cannot interrupt the turn.
@@ -123,6 +126,7 @@ export function wrapTools(
     ledger: input.ledger,
     run: input.run,
     agent: { id: input.agent.id },
+    store: input.store,
   })
   const groups = new Map<string, ReturnType<typeof wrapTool>[]>()
   for (const tool of input.agent.tools) {

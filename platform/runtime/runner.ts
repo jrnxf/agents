@@ -3,7 +3,7 @@
 // file imports no SDK type. The SDK runner in sdk-runner.ts is the one that
 // talks to the Agent SDK.
 
-import type { Agent, PromptContext, ToolName } from "../define"
+import type { Agent, PromptContext, ToolName, ToolStore } from "../define"
 import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
 import type { ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
@@ -41,6 +41,8 @@ export type StartRunInput = {
    * tests of the runners.
    */
   ledger?: ToolLedger
+  /** The store of the agent (spec 6). The default is a store in memory. */
+  store?: ToolStore
 }
 
 /** A new stream of a run after a defer, from the state that the last one saved. */

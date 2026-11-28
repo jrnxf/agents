@@ -287,6 +287,7 @@ describe("SdkRunner", () => {
           run: { id: "run-0002" },
           agent: { id: "demo-agent" },
           toolCall: { id: "toolu_fixture_01" },
+          store: expect.anything(),
         },
       },
     ])

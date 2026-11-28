@@ -332,6 +332,7 @@ function launch(
         sessionStore: deps.sessionStore,
         abortController,
         ledger: input.ledger ?? memoryLedger(),
+        store: input.store,
         onToolFailure: (toolFailure) => {
           // The input stays open until stop() sends the interrupt.
           failure ??= { kind: "tool", ...toolFailure }

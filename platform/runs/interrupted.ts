@@ -19,6 +19,7 @@ import {
 } from "../db/ledger"
 import type { Db } from "../db/pool"
 import { readEventLog } from "../db/runs"
+import { createAgentStore } from "../db/store"
 import {
   abandonedText,
   endResult,
@@ -33,11 +34,12 @@ function toolOf(agent: Agent, call: ToolCallRecord): AnyTool | undefined {
   return agent.tools.find((tool) => tool.name === call.toolName)
 }
 
-function contextOf(agent: Agent, call: ToolCallRecord): ToolContext {
+function contextOf(db: Db, agent: Agent, call: ToolCallRecord): ToolContext {
   return {
     run: { id: call.runId },
     agent: { id: agent.id },
     toolCall: { id: call.toolUseId },
+    store: createAgentStore(db, agent.id),
   }
 }
 
@@ -82,6 +84,7 @@ function rerunApproval(
 // Asks the reconcile of the tool. The result is null when the call did not
 // take effect, and "unknown" when the reconcile cannot tell.
 async function reconciled(
+  db: Db,
   agent: Agent,
   tool: AnyTool,
   call: ToolCallRecord
@@ -96,7 +99,7 @@ async function reconciled(
   ) => unknown
   try {
     const value = await reconcile({
-      ...contextOf(agent, call),
+      ...contextOf(db, agent, call),
       input: parsed.data,
     })
     return value === null ? null : { output: outputText(value) }
@@ -134,7 +137,7 @@ export async function settleInterruptedCalls(
       continue
     }
     const found =
-      tool === undefined ? "unknown" : await reconciled(agent, tool, call)
+      tool === undefined ? "unknown" : await reconciled(db, agent, tool, call)
     if (found === "unknown") {
       toAsk.push(rerunApproval(agent, call))
     } else if (found === null) {
@@ -190,7 +193,7 @@ export async function runReruns(
       })
       return { failure: message }
     }
-    const end = await runHandler(tool, parsed.data, contextOf(agent, call))
+    const end = await runHandler(tool, parsed.data, contextOf(db, agent, call))
     const finished = await finishToolCall(
       db,
       runId,

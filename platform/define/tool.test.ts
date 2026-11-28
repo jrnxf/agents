@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { z } from "zod"
 
+import { memoryStore } from "../tools/kv"
 import { fromSdkName, toSdkName } from "./names"
 import { defineTool, type AnyTool, type ToolContext } from "./tool"
 
@@ -8,6 +9,7 @@ const context: ToolContext = {
   run: { id: "run-1" },
   agent: { id: "daily-digest" },
   toolCall: { id: "call-1" },
+  store: memoryStore(),
 }
 
 describe("defineTool", () => {

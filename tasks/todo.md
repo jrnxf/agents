@@ -390,7 +390,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
 
 ## built-in tools
 
-- [ ] **T37: Key-value store and `fetch`**
+- [x] **T37: Key-value store and `fetch`**
   Spec: 3, 6, 5.14. Model: `claude-sonnet-5-5`. Depends: T30.
   Files: `platform/tools/kv.ts`, `platform/tools/fetch.ts`, `platform/db/migrations/0012_store.sql`, `platform/tools/kv.test.ts`, `platform/http/routes/agents.ts`.
   Acceptance:

@@ -9,7 +9,8 @@
 
 import { z } from "zod"
 
-import type { Agent, AnyTool, ToolContext } from "../define"
+import type { Agent, AnyTool, ToolContext, ToolStore } from "../define"
+import { memoryStore } from "../tools/kv"
 import {
   beginToolCall,
   finishToolCall,
@@ -249,6 +250,12 @@ export type ToolCallerInput = {
   ledger: ToolLedger
   run: { id: string }
   agent: { id: string }
+  /**
+   * The store of the agent (spec 6). The executor passes the one in Postgres.
+   * The default keeps the store of one stream in memory, for the tests of the
+   * runners.
+   */
+  store?: ToolStore
 }
 
 export type ToolCallInput = {
@@ -318,6 +325,7 @@ export function forgetRunningCalls(): void {
  */
 export function createToolCaller(input: ToolCallerInput): ToolCaller {
   const { ledger, run, agent } = input
+  const store = input.store ?? memoryStore()
 
   function failed(message: string): ToolResult {
     return { text: failedText, isError: true, failure: message }
@@ -331,6 +339,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       run: { id: run.id },
       agent: { id: agent.id },
       toolCall: { id: call.toolUseId },
+      store,
     }
     const end = await runHandler(call.tool, call.parsed, context)
     let finished: ToolCallRecord | null

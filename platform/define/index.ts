@@ -21,10 +21,12 @@ export {
   type AnyTool,
   type ApprovalField,
   type ApprovalView,
+  type StoreEntry,
   type Tool,
   type ToolContext,
   type ToolDefinition,
   type ToolEffect,
+  type ToolStore,
 } from "./tool"
 export {
   manual,
