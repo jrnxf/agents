@@ -105,7 +105,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - The mapper turns each recording into platform events with sequence numbers, steps, token counts and cost.
   Verify: `bun test platform/runtime/map-events.test.ts`.
 
-- [ ] **T09: Query options, isolation and tool wrapping**
+- [x] **T09: Query options, isolation and tool wrapping**
   Spec: 5.6, 5.7, 5.11. Criteria: 17, 18. Risk: U1. Model: `claude-opus-5-5`, high. Depends: T05, T08.
   Files: `platform/runtime/options.ts`, `platform/runtime/env.ts`, `platform/runtime/wrap-tools.ts`, `platform/runtime/options.test.ts`.
   Acceptance:

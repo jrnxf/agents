@@ -218,7 +218,7 @@ The tasks run one at a time, in this order. The runbook allows one child at a ti
 | Risk | Impact | Plan |
 |---|---|---|
 | R2 (defer with parallel calls) | High: criterion 9 | C1, C1b and C1c answered it: the rule in spec 5.7. T26 has fixture tests with two and three calls, and a live test |
-| U1: how a tool handler learns its `tool_use_id`. The ledger keys on it. The `PreToolUse` hook gets the id. No test shows if the in-process MCP handler gets it | High: criterion 7 | T09 finds it first. If the handler has no id, the wrapper pairs hook and handler by session, tool name and a hash of the input, and T30 tests two equal calls |
+| U1: how a tool handler learns its `tool_use_id`. The ledger keys on it. The `PreToolUse` hook gets the id. No test shows if the in-process MCP handler gets it | High: criterion 7 | Answered by T09: the handler gets the id in `_meta`. See "U1: the tool_use_id of a handler" below. T30 needs no pairing by hash |
 | U2: `mail.send` cannot ask an SMTP server if a mail went out, so its `reconcile` has nothing to read | Medium: an unknown result asks the owner | Without `reconcile`, an unknown `write` result asks the owner (spec 5.6). T43 sets a fixed `Message-ID` from the run and step, so a repeat is visible in the mailbox. A2 decides if a better source exists |
 | U3: steer with priority `next` and `forkSession` are not tested | Medium: criteria 11 and 13 | T25 and T27 start with a live test and run on Opus 5.5 |
 | R6 (graphile-worker on Bun) | Medium | T21 is an integration suite on Bun: cron, catch-up, locks, shutdown |
@@ -227,6 +227,15 @@ The tasks run one at a time, in this order. The runbook allows one child at a ti
 | U4: recorded SDK messages can hold a local path or account data | Medium: the repository must be safe to publish | T08 scrubs each recording, and a test fails on a path, an email or a UUID that is not invented |
 | U5: Playwright under Bun | Low | T19 tries `bunx playwright test` first. If the runner needs Node, it says why |
 | Quota | High: the run stops | No data gives the token use of one task. The runbook rule holds: read `quota-axi` before each child, and stop when the runway of a model does not reach its reset |
+
+### U1: the tool_use_id of a handler
+
+Answered in T09 (2026-11-28).
+
+- Mechanism: the CLI sends `_meta: { "claudecode/toolUseId": <tool_use_id>, progressToken }` in each MCP `tools/call` request. The MCP server of the SDK gives that `_meta` to the handler as `extra._meta`. `platform/runtime/wrap-tools.ts` reads it and puts it in `toolCall.id` of the `ToolContext`.
+- Evidence: one live query on `claude-haiku-5-5` cost 0.00047 USD. The model made two parallel calls of one in-process tool. For each call, the `tool_use` id of the model, the `tool_use_id` of the `PreToolUse` hook and the `_meta` id of the handler were equal. The strings of the CLI 2.1.332 binary also show the `_meta` key in the `tools/call` request.
+- Tests: `platform/runtime/wrap-tools.test.ts` drives the real MCP server over an in-memory transport, with no network. It checks that the id in `_meta` reaches the handler, and that a call without the id fails the run before the handler runs.
+- Watch: the key is not a public API of the SDK. The live smoke test of T11 must check that a handler gets the id of its `tool_use` block. If a later SDK drops the key, the wrapper fails each call, and the fallback is to pair hook and handler by session, tool name and a hash of the input.
 
 ## Time
 
