@@ -393,8 +393,9 @@ test("each item of the sidebar leads to a screen", async ({ page }) => {
   }
   // A new route opens from its own address too.
   await page.goto("/machine")
+  // The title of the screen. Each card of the screen has a smaller heading.
   await expect(
-    page.locator("[data-screen=machine]").getByRole("heading")
+    page.locator("[data-screen=machine]").getByRole("heading", { level: 3 })
   ).toHaveText("Machine")
   await expect(page.getByText(/loading|coming soon/i)).toHaveCount(0)
 })

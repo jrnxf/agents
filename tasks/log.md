@@ -55,3 +55,4 @@ One line for each finished task (runbook section 7).
 | T40 | `fable` | high | 14 (second run; the first run was stopped and not timed) | yes | none |
 | T35 | `sonnet` | default | 10 | yes | none |
 | T36 | `sonnet` | default | 9 | yes | none |
+| T48 | `sonnet+fable` | medium+high | 66 | yes | none |

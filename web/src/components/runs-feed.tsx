@@ -93,54 +93,74 @@ const Sep = () => <span className="mx-1.5 text-muted-foreground/50">·</span>
    The counts above the feed. Each count filters the feed.
 ------------------------------------------------------------------ */
 
+// The row of the counts. With controls, the counts and the controls are two
+// groups, so a narrow row breaks between them and not inside the controls.
+const countsRow = "flex min-h-7 flex-wrap items-center gap-1.5"
+const countsGroup = "flex flex-wrap items-center gap-1.5"
+const countsRowOf = (controls: React.ReactNode) =>
+  cn(countsRow, controls && "gap-x-5")
+const countsGroupOf = (controls: React.ReactNode) =>
+  controls ? countsGroup : "contents"
+// The summary stands at the right of the counts. With controls the row is
+// too full for it in a feed under 74rem, so it has its own line there. The
+// line does not depend on the counts, so the skeleton can hold its place.
+const summaryLook =
+  "text-xs leading-5 whitespace-nowrap text-muted-foreground num"
+const summaryBeside = "ml-auto"
+const summaryUnder =
+  "min-h-5 basis-full text-right @[74rem]/feed:ml-auto @[74rem]/feed:basis-auto"
+
 function Counts({
   counts,
   filter,
   onFilter,
-  summary,
+  summary = [],
   controls,
 }: Pick<
   RunsFeedProps,
   "counts" | "filter" | "onFilter" | "summary" | "controls"
 >) {
   return (
-    <div
-      data-slot="runs-counts"
-      className="flex min-h-7 flex-wrap items-center gap-1.5"
-    >
-      {feedChips(counts, filter).map((chip) => {
-        const status = chipStatus[chip.filter]
-        return (
-          <button
-            key={chip.filter}
-            type="button"
-            data-filter={chip.filter}
-            aria-pressed={filter === chip.filter}
-            // A second click on the active count shows all runs again.
-            onClick={() =>
-              onFilter(filter === chip.filter ? "all" : chip.filter)
-            }
-            className={cn(
-              "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground aria-pressed:border-foreground/40 aria-pressed:bg-selected aria-pressed:text-foreground",
-              focusRing
-            )}
-          >
-            {status && <StatusIcon status={status} className="size-3.5" />}
-            {chip.filter === "missed" && (
-              <PowerOffIcon aria-hidden className="size-3.5" />
-            )}
-            <span className="font-medium text-foreground num">
-              {chip.count}
-            </span>
-            {chip.label}
-          </button>
-        )
-      })}
-      {controls}
-      {summary && summary.length > 0 && (
+    <div data-slot="runs-counts" className={countsRowOf(controls)}>
+      <div className={countsGroupOf(controls)}>
+        {feedChips(counts, filter).map((chip) => {
+          const status = chipStatus[chip.filter]
+          return (
+            <button
+              key={chip.filter}
+              type="button"
+              data-filter={chip.filter}
+              aria-pressed={filter === chip.filter}
+              // A second click on the active count shows all runs again.
+              onClick={() =>
+                onFilter(filter === chip.filter ? "all" : chip.filter)
+              }
+              className={cn(
+                "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground aria-pressed:border-foreground/40 aria-pressed:bg-selected aria-pressed:text-foreground",
+                focusRing
+              )}
+            >
+              {status && <StatusIcon status={status} className="size-3.5" />}
+              {chip.filter === "missed" && (
+                <PowerOffIcon aria-hidden className="size-3.5" />
+              )}
+              <span className="font-medium text-foreground num">
+                {chip.count}
+              </span>
+              {chip.label}
+            </button>
+          )
+        })}
+      </div>
+      {controls && (
+        <div data-slot="runs-controls" className={countsGroup}>
+          {controls}
+        </div>
+      )}
+      {(summary.length > 0 || controls) && (
         <span
           data-slot="runs-summary"
-          className="ml-auto text-xs leading-5 whitespace-nowrap text-muted-foreground num"
+          className={cn(summaryLook, controls ? summaryUnder : summaryBeside)}
         >
           {summary.map((part, index) => (
             <React.Fragment key={part}>
@@ -172,7 +192,7 @@ const entryBase =
   "grid w-full grid-cols-[minmax(0,1fr)] items-start gap-x-3 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-muted/60"
 const entryCols = "@lg/feed:grid-cols-[minmax(0,1fr)_4.5rem_3.25rem]"
 const entryColsAgent =
-  "@lg/feed:grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)_4.5rem_3.25rem]"
+  "@lg/feed:grid-cols-[6.5rem_minmax(0,1fr)_4.5rem_3.25rem]"
 const numberCell =
   "hidden pt-px text-right text-[0.8125rem] leading-5 text-muted-foreground num @lg/feed:block"
 
@@ -191,7 +211,7 @@ function Node({ children }: { children: React.ReactNode }) {
 /** The agent of an entry, as a column. A narrow feed shows it in the text. */
 function AgentCell({ agent }: { agent: string }) {
   return (
-    <span className="hidden truncate pt-px font-mono text-xs leading-5 font-medium @lg/feed:block">
+    <span className="hidden truncate font-mono text-[0.8125rem] leading-5 font-medium @lg/feed:block">
       {agent}
     </span>
   )
@@ -685,7 +705,14 @@ export function FeedPanel<Page extends FeedPage>({
     if (seeks && !isFetchingNextPage) void fetchNextPage()
   }, [seeks, isFetchingNextPage, fetchNextPage])
 
-  if (counts === undefined) return <RunsFeedSkeleton />
+  if (counts === undefined) {
+    return (
+      <RunsFeedSkeleton
+        controls={props.controls}
+        agentColumn={props.agentColumn}
+      />
+    )
+  }
   return (
     <RunsFeed
       {...props}
@@ -718,19 +745,23 @@ export function FeedPanel<Page extends FeedPage>({
 }
 
 const SKELETON_ROWS = [
-  ["w-3/5", "w-2/5"],
-  ["w-2/5", "w-1/3"],
-  ["w-1/2", "w-2/5"],
-  ["w-2/5", "w-1/4"],
-  ["w-3/5", "w-1/3"],
-  ["w-1/3", "w-1/4"],
+  ["w-3/5", "w-2/5", "w-24"],
+  ["w-2/5", "w-1/3", "w-20"],
+  ["w-1/2", "w-2/5", "w-24"],
+  ["w-2/5", "w-1/4", "w-16"],
+  ["w-3/5", "w-1/3", "w-20"],
+  ["w-1/3", "w-1/4", "w-24"],
 ]
 
 /**
  * The feed while its first page loads. It uses the grid, the paddings and the
  * timeline of the real feed, so the rows do not move when the runs come.
  */
-export function RunsFeedSkeleton({ className }: { className?: string }) {
+export function RunsFeedSkeleton({
+  controls,
+  agentColumn,
+  className,
+}: Pick<RunsFeedProps, "controls" | "agentColumn" | "className">) {
   return (
     <div
       data-slot="runs-feed-skeleton"
@@ -740,23 +771,33 @@ export function RunsFeedSkeleton({ className }: { className?: string }) {
         className
       )}
     >
-      {/* The line of the summary wraps under the counts in a narrow feed. */}
-      <div className="flex min-h-7 shrink-0 flex-wrap items-center gap-1.5">
-        {["w-16", "w-22", "w-20"].map((width) => (
-          <Skeleton key={width} className={cn("h-7 rounded-full", width)} />
-        ))}
-        <span className="ml-auto flex h-5 items-center">
+      <div className={cn(countsRowOf(controls), "shrink-0")}>
+        <div className={countsGroupOf(controls)}>
+          {["w-16", "w-22", "w-20"].map((width) => (
+            <Skeleton key={width} className={cn("h-7 rounded-full", width)} />
+          ))}
+        </div>
+        {controls && <div className={countsGroup}>{controls}</div>}
+        <span
+          className={cn(
+            "flex h-5 items-center justify-end",
+            controls ? summaryUnder : summaryBeside
+          )}
+        >
           <Skeleton className="h-3 w-44" />
         </span>
       </div>
-      <div className="mt-3 min-h-0 overflow-hidden rounded-xl border">
+      <div
+        data-slot="runs-feed-skeleton-card"
+        className="mt-3 min-h-0 overflow-hidden rounded-xl border"
+      >
         <div className={timeline}>
           <DayHead>
             <span className="flex h-5 items-center">
               <Skeleton className="h-3 w-28" />
             </span>
           </DayHead>
-          {SKELETON_ROWS.map(([title, line], row) => (
+          {SKELETON_ROWS.map(([title, line, agent], row) => (
             <div key={row} className={rowGrid}>
               <span className={cn(timeCell, "flex h-[1.6875rem] justify-end")}>
                 <Skeleton className="mt-1 h-3 w-8" />
@@ -768,8 +809,17 @@ export function RunsFeedSkeleton({ className }: { className?: string }) {
               </span>
               <div className="min-w-0 pb-1">
                 <div
-                  className={cn(entryBase, entryCols, "hover:bg-transparent")}
+                  className={cn(
+                    entryBase,
+                    agentColumn ? entryColsAgent : entryCols,
+                    "hover:bg-transparent"
+                  )}
                 >
+                  {agentColumn && (
+                    <span className="hidden h-5 items-center @lg/feed:flex">
+                      <Skeleton className={cn("h-3.5", agent)} />
+                    </span>
+                  )}
                   <span className="grid">
                     <span className="flex h-5 items-center">
                       <Skeleton className={cn("h-3.5", title)} />

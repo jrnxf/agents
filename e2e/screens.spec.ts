@@ -1,17 +1,29 @@
 import { expect, test, type Page } from "@playwright/test"
 
 import type {
-  ApiMachineSample,
   ApiMissedSlot,
   MachineResponse,
   ApiSchedule,
   ScheduleResponse,
 } from "../platform/http/api-types"
 import { history, serveAllRuns, twoAgents } from "./support/feed"
+import {
+  GIB,
+  HOUR,
+  MINUTE,
+  machineBody,
+  notRun,
+  ranLate,
+  scheduleOf,
+  serveScheduledAgents,
+  timeZone,
+} from "./support/screens"
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+// The browser has the zone of the schedules, so the clock times of a row
+// agree with the words of its cron.
+test.use({ baseURL, timezoneId: timeZone })
 
 // Two agents of the fake service. The Runs screen shows their runs as one
 // feed, built from a fixed history (e2e/support/feed.ts).
@@ -83,6 +95,68 @@ test.describe("Runs", () => {
     await expect.poll(() => queries.at(-1)?.get("filter")).toBe("succeeded")
   })
 
+  test("the menus stand after the counts, and the summary under them", async ({
+    page,
+  }) => {
+    await serveAllRuns(page, twoAgents(first, second))
+    await page.goto("/runs")
+    const { counts, card, chip } = runs(page)
+    await expect(chip("all")).toContainText(/38\s*runs/)
+    const box = async (selector: string) => {
+      const found = await counts.locator(selector).boundingBox()
+      if (!found) throw new Error(`No box for ${selector}`)
+      return found
+    }
+    // The two menus are one group on the line of the counts, 20 px after
+    // the last count.
+    const last = await box("[data-filter=missed]")
+    const agent = await box("[data-cut=agent]")
+    const trigger = await box("[data-cut=trigger]")
+    expect(agent.y).toBe(last.y)
+    expect(trigger.y).toBe(last.y)
+    expect(agent.x - (last.x + last.width)).toBe(20)
+    expect(trigger.x - (agent.x + agent.width)).toBe(6)
+    // The summary has its own line, and it ends at the right of the card.
+    const summary = await box("[data-slot=runs-summary]")
+    const feed = await card.boundingBox()
+    if (!feed) throw new Error("No box for the card")
+    await expect(counts.locator("[data-slot=runs-summary]")).toContainText(
+      /median .* in total/
+    )
+    expect(summary.y).toBeGreaterThanOrEqual(last.y + last.height)
+    expect(summary.x + summary.width).toBeCloseTo(feed.x + feed.width, 0)
+    // The agent of a run is its own column, at the left of the result.
+    const run = card.locator("[data-feed-entry]").first()
+    const name = await run
+      .getByText(first, { exact: true })
+      .first()
+      .boundingBox()
+    const text = await run
+      .getByText(/round 18/)
+      .first()
+      .boundingBox()
+    if (!name || !text) throw new Error("The run has no agent column.")
+    expect(name.x).toBeLessThan(text.x)
+    expect(text.x - name.x).toBe(116)
+  })
+
+  test("a feed with no run says why", async ({ page }) => {
+    await serveAllRuns(page, { runs: [], missed: [] })
+    await page.goto("/runs")
+    const { screen, card, chip } = runs(page)
+    await expect(chip("all")).toContainText(/0\s*runs/)
+    await expect(card).toHaveText("No run yet.")
+    await screen.getByRole("button", { name: /^Agent/ }).click()
+    await page.getByRole("menuitemradio", { name: second }).click()
+    await expect(card).toHaveText("This agent has no run yet.")
+    await screen.getByRole("button", { name: /^Trigger/ }).click()
+    await page.getByRole("menuitemradio", { name: "Webhook" }).click()
+    await expect(card).toHaveText("This agent has no run with this trigger.")
+    await screen.getByRole("button", { name: /^Agent/ }).click()
+    await page.getByRole("menuitemradio", { name: "All" }).click()
+    await expect(card).toHaveText("No run has this trigger.")
+  })
+
   test("older runs load by the cursor, with no run twice", async ({ page }) => {
     const queries = await serveAllRuns(page, twoAgents(first, second), 10)
     await page.goto("/runs")
@@ -119,16 +193,26 @@ test.describe("Runs", () => {
     await expect(screen).toHaveAttribute("aria-busy", "true")
     await expect(screen).not.toContainText(/loading/i)
     await expect(screen.getByRole("heading", { name: "Runs" })).toBeVisible()
-    const top = () =>
+    // The menus are in the skeleton already, and the card keeps its place.
+    for (const name of ["agent", "trigger"]) {
+      await expect(skeleton.locator(`[data-cut=${name}]`)).toBeDisabled()
+    }
+    // The feed, its card and the two menus. The menus move to the right when
+    // the counts come, and they stay on their line.
+    const tops = () =>
       screen
-        .locator("[data-slot=runs-feed-skeleton], [data-slot=runs-feed]")
-        .first()
-        .evaluate((el) => el.getBoundingClientRect().y)
-    const before = await top()
+        .locator(
+          "[data-slot=runs-feed-skeleton], [data-slot=runs-feed], [data-slot=runs-feed-skeleton-card], [data-slot=runs-feed-card], [data-cut]"
+        )
+        .evaluateAll((nodes) =>
+          nodes.map((node) => node.getBoundingClientRect().y)
+        )
+    const before = await tops()
+    expect(before).toHaveLength(4)
     release()
     await expect(card).toBeVisible()
     await expect(skeleton).toHaveCount(0)
-    expect(await top()).toBe(before)
+    expect(await tops()).toEqual(before)
   })
 
   test("a phone screen has no horizontal scroll, in light and dark", async ({
@@ -144,6 +228,22 @@ test.describe("Runs", () => {
         .locator("html")
         .evaluate((root) => root.scrollWidth - root.clientWidth)
       expect(overflow).toBeLessThanOrEqual(0)
+      // The two menus stay on one line, under the counts.
+      const [agent, trigger, last] = await Promise.all(
+        ["[data-cut=agent]", "[data-cut=trigger]", "[data-filter=missed]"].map(
+          (selector) => page.locator(selector).boundingBox()
+        )
+      )
+      expect(agent?.y).toBe(trigger?.y)
+      expect(agent?.y).toBeGreaterThan(last?.y ?? Infinity)
+      // The button of the sidebar is an icon, so it has a tooltip.
+      const menu = page.getByRole("button", { name: "Open the menu" })
+      await menu.hover()
+      await expect(page.locator("[data-slot=tooltip-content]")).toHaveText(
+        "Open the menu"
+      )
+      await page.mouse.move(200, 400)
+      await expect(page.locator("[data-slot=tooltip-content]")).toHaveCount(0)
     }
   })
 })
@@ -151,32 +251,6 @@ test.describe("Runs", () => {
 /* ------------------------------------------------------------------
    Schedule
 ------------------------------------------------------------------ */
-
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-
-// The slots count from the start of the test, so the waits are fixed words.
-function scheduleOf(
-  id: string,
-  agentId: string,
-  waitMs: number,
-  over: Partial<ApiSchedule> = {}
-): ApiSchedule {
-  const at = new Date(Date.now() + waitMs + 30_000).toISOString()
-  return {
-    id,
-    agentId,
-    cron: "15 14 * * *",
-    timeZone: "Etc/UTC",
-    words: "Every day at 14:15 UTC",
-    catchUp: "1h",
-    catchUpMs: HOUR,
-    paused: false,
-    next: { at, key: `${at.slice(0, 16)}[Etc/UTC]`, skipped: false },
-    nextRun: { at, key: `${at.slice(0, 16)}[Etc/UTC]` },
-    ...over,
-  }
-}
 
 /**
  * Serves a schedule that the controls change, as the service does. Each
@@ -240,27 +314,20 @@ function schedulePage(page: Page) {
   }
 }
 
-const lateSlot: ApiMissedSlot = {
-  kind: "ran_late",
-  agentId: "echo",
-  slot: "2026-11-27T07:00[Etc/UTC]",
-  slotAt: "2026-11-27T07:00:00.000Z",
-  runId: "00000000-0000-4000-8000-000000000027",
-  runNumber: 27,
-  startedAt: "2026-11-27T07:26:00.000Z",
-}
-
 test.describe("Schedule", () => {
   test("Up next lists the coming runs with the wait, the cron and the controls", async ({
     page,
   }) => {
+    const later = scheduleOf("echo-s0", "echo", 9 * HOUR + 10 * MINUTE)
+    const soon = scheduleOf(
+      "fixture-agent-s0",
+      "fixture-agent",
+      2 * HOUR + 33 * MINUTE
+    )
     await serveSchedule(page, {
-      schedules: [
-        scheduleOf("echo-s0", "echo", 9 * HOUR + 10 * MINUTE),
-        scheduleOf("fixture-agent-s0", "fixture-agent", 2 * HOUR + 33 * MINUTE),
-      ],
+      schedules: [later, soon],
       unscheduled: ["ask-agent"],
-      missed: [lateSlot],
+      missed: [ranLate(later)],
     })
     await page.goto("/schedule")
     const { screen, row } = schedulePage(page)
@@ -277,8 +344,12 @@ test.describe("Schedule", () => {
     const first = row("fixture-agent-s0")
     await expect(first).toContainText("in 2h 33m")
     await expect(first).toContainText("fixture-agent")
-    await expect(first).toContainText("Every day at 14:15 UTC")
-    await expect(first).toContainText("15 14 * * *")
+    // The time of the next run is the time in the words of the cron.
+    const clock = soon.nextRun?.at.slice(11, 16) ?? ""
+    await expect(first).toContainText(new RegExp(`in 2h 33m\\s*${clock}`))
+    expect(soon.words).toBe(`At ${clock} (Etc/UTC)`)
+    await expect(first).toContainText(soon.words)
+    await expect(first).toContainText(soon.cron)
     for (const name of ["Pause", "Skip next", "Run now"]) {
       await expect(first.getByRole("button", { name })).toBeVisible()
     }
@@ -333,74 +404,98 @@ test.describe("Schedule", () => {
   test("Missed slots show what ran late and what did not run", async ({
     page,
   }) => {
+    const first = scheduleOf("echo-s0", "echo", HOUR)
+    const second = scheduleOf("fixture-agent-s0", "fixture-agent", 2 * HOUR)
     await serveSchedule(page, {
-      schedules: [],
+      schedules: [first, second],
       unscheduled: [],
-      missed: [
-        lateSlot,
-        {
-          kind: "not_run",
-          agentId: "fixture-agent",
-          slotCount: 1,
-          firstSlot: "2026-11-26T07:00[Etc/UTC]",
-          lastSlot: "2026-11-26T07:00[Etc/UTC]",
-          downFrom: "2026-11-26T06:05:00.000Z",
-          downTo: "2026-11-26T07:25:00.000Z",
-        },
-      ],
+      missed: [ranLate(first), notRun(second)],
     })
     await page.goto("/schedule")
     const { screen } = schedulePage(page)
     await expect(screen.getByText("Missed slots, last 7 days")).toBeVisible()
     const late = screen.locator("[data-missed=ran_late]")
     await expect(late).toContainText("echo")
+    // The row says once that the run came at the restart, and how late.
     await expect(late).toContainText("Ran at restart")
+    expect((await late.innerText()).match(/ran at restart/gi)).toHaveLength(1)
+    await expect(late).toContainText("The run started 26 min late.")
     await expect(late.getByRole("link", { name: /Run #27/ })).toHaveAttribute(
       "href",
       /\/runs\/00000000-0000-4000-8000-000000000027$/
     )
     const lost = screen.locator("[data-missed=not_run]")
     await expect(lost).toContainText("fixture-agent")
+    await expect(lost).toContainText("No run")
     await expect(lost).toContainText("The service was down from")
+    await expect(lost.getByRole("link")).toHaveCount(0)
+  })
+
+  test("a list with no row says so", async ({ page }) => {
+    await serveSchedule(page, { schedules: [], unscheduled: [], missed: [] })
+    await page.goto("/schedule")
+    const { screen } = schedulePage(page)
+    await expect(screen.locator("[data-section=up-next]")).toHaveText(
+      "No agent has a schedule."
+    )
+    await expect(screen.locator("[data-section=missed]")).toHaveText(
+      "No slot was missed."
+    )
   })
 
   test("the skeleton holds the rows, and nothing moves", async ({ page }) => {
-    let release: () => void = () => {}
-    const held = new Promise<void>((resolve) => (release = resolve))
-    await serveSchedule(page, {
-      schedules: [scheduleOf("echo-s0", "echo", HOUR)],
-      unscheduled: [],
-      missed: [],
-    })
+    // The skeleton takes its rows from the triggers of the agents.
+    const schedules = [
+      scheduleOf("echo-s0", "echo", HOUR),
+      scheduleOf("fixture-agent-s0", "fixture-agent", 2 * HOUR),
+    ]
+    const unscheduled = await serveScheduledAgents(page, baseURL, schedules)
+    expect(unscheduled.length).toBeGreaterThan(0)
+    await serveSchedule(page, { schedules, unscheduled, missed: [] })
+    let held = Promise.resolve()
     await page.route(/\/api\/schedule$/, async (route) => {
       await held
       await route.fallback()
     })
-    await page.goto("/schedule")
-    const { screen } = schedulePage(page)
-    await expect(screen).toHaveAttribute("aria-busy", "true")
-    await expect(screen).not.toContainText(/loading/i)
-    await expect(
-      screen.getByRole("heading", { name: "Schedule" })
-    ).toBeVisible()
-    const rows = screen.locator("[data-slot=schedule-row]")
-    expect(await rows.count()).toBeGreaterThan(1)
-    const top = () =>
-      rows.first().evaluate((el) => el.getBoundingClientRect().y)
-    const before = await top()
-    release()
-    await expect(screen).not.toHaveAttribute("aria-busy", "true")
-    await expect(screen.locator("[data-schedule]")).toHaveCount(1)
-    expect(await top()).toBe(before)
+    for (const width of [1280, 390]) {
+      let release: () => void = () => {}
+      held = new Promise<void>((resolve) => (release = resolve))
+      await page.setViewportSize({ width, height: 844 })
+      await page.goto("/schedule")
+      const { screen } = schedulePage(page)
+      await expect(screen).toHaveAttribute("aria-busy", "true")
+      await expect(screen).not.toContainText(/loading/i)
+      await expect(
+        screen.getByRole("heading", { name: "Schedule" })
+      ).toBeVisible()
+      // Each row of the skeleton has the place and the size of its row.
+      const rows = screen.locator("[data-slot=schedule-row]")
+      await expect(rows).toHaveCount(schedules.length + unscheduled.length + 1)
+      const boxes = () =>
+        screen
+          .locator("[data-slot=schedule-row], [data-section=missed]")
+          .evaluateAll((nodes) =>
+            nodes.map((node) => {
+              const box = node.getBoundingClientRect()
+              return [box.x, box.y, box.width, box.height]
+            })
+          )
+      const before = await boxes()
+      release()
+      await expect(screen).not.toHaveAttribute("aria-busy", "true")
+      await expect(screen.locator("[data-schedule]")).toHaveCount(2)
+      expect(await boxes()).toEqual(before)
+    }
   })
 
   test("a phone screen has no horizontal scroll, in light and dark", async ({
     page,
   }) => {
+    const schedule = scheduleOf("echo-s0", "echo", HOUR)
     await serveSchedule(page, {
-      schedules: [scheduleOf("echo-s0", "echo", HOUR)],
+      schedules: [schedule],
       unscheduled: ["ask-agent"],
-      missed: [lateSlot],
+      missed: [ranLate(schedule)],
     })
     await page.setViewportSize({ width: 390, height: 844 })
     for (const scheme of ["light", "dark"] as const) {
@@ -411,10 +506,21 @@ test.describe("Schedule", () => {
         .locator("html")
         .evaluate((root) => root.scrollWidth - root.clientWidth)
       expect(overflow).toBeLessThanOrEqual(0)
-      // The buttons are still there, by their names.
-      await expect(
-        page.locator("[data-schedule]").getByRole("button", { name: "Pause" })
-      ).toBeVisible()
+      // The buttons are still there, by their names. A narrow list shows
+      // only their icons, so each one has a tooltip.
+      const pause = page
+        .locator("[data-schedule]")
+        .getByRole("button", { name: "Pause" })
+      await expect(pause).toBeVisible()
+      await expect(pause).toHaveText("", { useInnerText: true })
+      await pause.hover()
+      await expect(page.getByText("Pause this schedule")).toBeVisible()
+      await page
+        .locator("[data-schedule]")
+        .getByRole("button", { name: "Skip next" })
+        .hover()
+      await expect(page.getByText(/^Skip the run of \d\d:\d\d$/)).toBeVisible()
+      await page.mouse.move(0, 0)
     }
   })
 })
@@ -422,55 +528,6 @@ test.describe("Schedule", () => {
 /* ------------------------------------------------------------------
    Machine
 ------------------------------------------------------------------ */
-
-const GIB = 1024 ** 3
-const MIB = 1024 ** 2
-
-/** 24 hours of samples, one in 5 minutes, ending now. */
-function samples(): ApiMachineSample[] {
-  const end = Date.now()
-  return Array.from({ length: 288 }, (_, i) => {
-    const wave = Math.sin(i / 12)
-    return {
-      at: new Date(end - (287 - i) * 5 * MINUTE).toISOString(),
-      load1: 1.4 + wave,
-      freeMemoryBytes: (5 + wave) * GIB,
-      diskFreeBytes: (60 - i / 20) * GIB,
-      dbBytes: (150 + i / 8) * MIB,
-      liveRuns: i % 3,
-      queuedRuns: i % 5 === 0 ? 3 : 0,
-    }
-  })
-}
-
-function machineBody(over: Partial<MachineResponse> = {}): MachineResponse {
-  return {
-    at: new Date().toISOString(),
-    cpu: { cpus: 12, load1: 1.42, load5: 1.3, load15: 1.1 },
-    memory: {
-      totalBytes: 16 * GIB,
-      freeBytes: 5.1 * GIB,
-      serviceBytes: 410 * MIB,
-    },
-    disk: { totalBytes: 512 * GIB, freeBytes: 46 * GIB },
-    postgres: {
-      up: true,
-      version: "17.2",
-      sizeBytes: 184 * MIB,
-      connections: 6,
-      maxConnections: 100,
-    },
-    runs: { live: 2, limit: 4 },
-    queue: { queued: 3, oldestWaitSeconds: 12 },
-    uptime: {
-      startedAt: new Date(Date.now() - 4.3 * 3600_000).toISOString(),
-      seconds: 4 * 3600 + 17 * 60,
-    },
-    version: "0.9.3",
-    samples: samples(),
-    ...over,
-  }
-}
 
 async function serveMachine(page: Page, body: MachineResponse) {
   await page.route(/\/api\/machine$/, (route) => route.fulfill({ json: body }))
@@ -499,13 +556,46 @@ test.describe("Machine", () => {
     await expect(live).toContainText("2 of 4")
     await expect(live).toContainText("run now")
 
-    for (const card of [cpu, memory, live]) {
-      const d = await card
-        .locator("[data-sparkline] path")
-        .first()
-        .getAttribute("d")
-      expect(d).toMatch(/^M[\d.]+ [\d.]+L/)
+    // A measured value is a line over its area.
+    for (const card of [cpu, memory]) {
+      const paths = card.locator("[data-sparkline=line] path")
+      await expect(paths).toHaveCount(2)
+      await expect(paths.first()).toHaveAttribute("d", /^M[\d.]+ 40\.0L.*Z$/)
+      await expect(paths.last()).toHaveAttribute("d", /^M[\d.]+ [\d.]+L/)
     }
+  })
+
+  test("the live runs and the queue are bars, with a hole at a stop", async ({
+    page,
+  }) => {
+    await serveMachine(page, machineBody())
+    await page.goto("/machine")
+    const screen = page.locator("[data-screen=machine]")
+    // One bar for 30 minutes in the hero card, one for an hour in the small
+    // card. The stop of 80 minutes leaves parts with no sample and no bar.
+    for (const [card, parts] of [
+      ["runs", 48],
+      ["queue", 24],
+    ] as const) {
+      const chart = screen.locator(`[data-card=${card}] [data-sparkline=bars]`)
+      const bars = await chart.locator("line").count()
+      // The stop is longer than two parts of the hero card, so one is empty.
+      expect(bars).toBeLessThan(card === "runs" ? parts : parts + 1)
+      expect(bars).toBeGreaterThan(parts * 0.9)
+      // Most of the day no run is live: those parts have a low mark.
+      expect(await chart.locator("[data-bar=none]").count()).toBeGreaterThan(
+        await chart.locator("[data-bar=run]").count()
+      )
+    }
+    // The highest bar of the live runs is the limit: 4 runs of 4.
+    const tops = await screen
+      .locator("[data-card=runs] [data-bar=run]")
+      .evaluateAll((lines) => lines.map((line) => line.getAttribute("y2")))
+    expect(Math.min(...tops.map(Number))).toBe(4)
+    // The uptime line drops at the stop and comes back.
+    await expect(
+      screen.locator("[data-card=uptime] [data-sparkline] path")
+    ).toHaveAttribute("d", /^M[\d.]+ 8L[\d.]+ 8(L[\d.]+ 32){2}(L[\d.]+ 8){2}$/)
   })
 
   test("small cards for the disk, Postgres, the queue and the uptime", async ({
@@ -532,11 +622,13 @@ test.describe("Machine", () => {
     await expect(up).toContainText("4h 17m")
     await expect(up).toContainText("Restarted")
     await expect(up).toContainText("v0.9.3")
-    for (const card of [disk, db, queue, up]) {
-      await expect(
-        card.locator("[data-sparkline] path").first()
-      ).toHaveAttribute("d", /^M/)
+    // A trend is a line with no area.
+    for (const card of [disk, db, up]) {
+      const paths = card.locator("[data-sparkline=line] path")
+      await expect(paths).toHaveCount(1)
+      await expect(paths).toHaveAttribute("d", /^M/)
     }
+    await expect(queue.locator("[data-sparkline=bars] line")).not.toHaveCount(0)
   })
 
   test("a healthy disk has no badge, and a stopped Postgres says so", async ({
@@ -564,7 +656,11 @@ test.describe("Machine", () => {
     await page.goto("/machine")
     const screen = page.locator("[data-screen=machine]")
     await expect(screen.locator("[data-card=disk]")).not.toContainText("Low")
-    await expect(screen.locator("[data-card=postgres]")).toContainText("Down")
+    // The card says once that Postgres is down.
+    const postgres = screen.locator("[data-card=postgres]")
+    await expect(postgres).toContainText("Down")
+    expect((await postgres.innerText()).match(/down/gi)).toHaveLength(1)
+    await expect(postgres).toContainText("No data")
     await expect(screen.locator("[data-card=queue]")).toContainText("0")
     await expect(screen.locator("[data-card=queue]")).toContainText("jobs wait")
     await expect(screen.locator("[data-card=uptime]")).not.toContainText(
@@ -584,30 +680,39 @@ test.describe("Machine", () => {
   })
 
   test("the skeleton holds the cards, and nothing moves", async ({ page }) => {
-    let release: () => void = () => {}
-    const held = new Promise<void>((resolve) => (release = resolve))
     await serveMachine(page, machineBody())
+    let held = Promise.resolve()
     await page.route(/\/api\/machine$/, async (route) => {
       await held
       await route.fallback()
     })
-    await page.goto("/machine")
-    const screen = page.locator("[data-screen=machine]")
-    await expect(screen).toHaveAttribute("aria-busy", "true")
-    await expect(screen).not.toContainText(/loading/i)
-    await expect(screen.getByRole("heading", { name: "Machine" })).toBeVisible()
-    const cards = screen.locator("[data-slot=machine-card]")
-    expect(await cards.count()).toBe(7)
-    const box = () =>
-      cards.last().evaluate((el) => {
-        const r = el.getBoundingClientRect()
-        return { y: r.y, h: r.height }
-      })
-    const before = await box()
-    release()
-    await expect(screen.locator("[data-card=cpu]")).toBeVisible()
-    await expect(screen).not.toHaveAttribute("aria-busy", "true")
-    expect(await box()).toEqual(before)
+    for (const width of [1280, 390]) {
+      let release: () => void = () => {}
+      held = new Promise<void>((resolve) => (release = resolve))
+      await page.setViewportSize({ width, height: 844 })
+      await page.goto("/machine")
+      const screen = page.locator("[data-screen=machine]")
+      await expect(screen).toHaveAttribute("aria-busy", "true")
+      await expect(screen).not.toContainText(/loading/i)
+      await expect(
+        screen.getByRole("heading", { name: "Machine", exact: true })
+      ).toBeVisible()
+      // Each card of the skeleton has the place and the size of its card.
+      const cards = screen.locator("[data-slot=machine-card]")
+      await expect(cards).toHaveCount(7)
+      const boxes = () =>
+        cards.evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const box = node.getBoundingClientRect()
+            return [box.x, box.y, box.width, box.height]
+          })
+        )
+      const before = await boxes()
+      release()
+      await expect(screen.locator("[data-card=cpu]")).toBeVisible()
+      await expect(screen).not.toHaveAttribute("aria-busy", "true")
+      expect(await boxes()).toEqual(before)
+    }
   })
 
   test("a phone screen has no horizontal scroll, in light and dark", async ({
@@ -623,6 +728,23 @@ test.describe("Machine", () => {
         .locator("html")
         .evaluate((root) => root.scrollWidth - root.clientWidth)
       expect(overflow).toBeLessThanOrEqual(0)
+      // A narrow card has its chart under the value, inside the card.
+      for (const card of await page
+        .locator("[data-card=disk], [data-card=uptime]")
+        .all()) {
+        const [box, chart, value] = await Promise.all([
+          card.boundingBox(),
+          card.locator("[data-sparkline]").boundingBox(),
+          card.locator("[data-sparkline]").evaluate((svg) => {
+            const text = svg.parentElement?.previousElementSibling
+            return text?.getBoundingClientRect().bottom ?? 0
+          }),
+        ])
+        if (!box || !chart) throw new Error("The card has no chart.")
+        expect(chart.y).toBeGreaterThanOrEqual(value)
+        expect(chart.x).toBeGreaterThanOrEqual(box.x)
+        expect(chart.x + chart.width).toBeLessThanOrEqual(box.x + box.width)
+      }
     }
   })
 })

@@ -499,7 +499,7 @@ The owner picked these in a review of mocks. The final mock page is outside the 
   - `GET /api/schedule` gives the next slot of each schedule, with the cron in words, and the missed slots. Pause, resume, skip the next slot and run now act on one schedule.
   Verify: `bun test platform/machine platform/http`.
 
-- [ ] **T48: Runs, Schedule and Machine screens**
+- [x] **T48: Runs, Schedule and Machine screens**
   Spec: 7. Model: `claude-sonnet-5-5`. Depends: T38, T40, T47.
   Files: `web/src/routes/runs.tsx`, `web/src/routes/schedule.tsx`, `web/src/routes/machine.tsx`, `e2e/screens.spec.ts`.
   Acceptance:

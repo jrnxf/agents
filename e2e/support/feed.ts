@@ -227,7 +227,15 @@ export function twoAgents(
       trigger: { kind: kinds[run.number % 3]!, detail: null },
     })),
   ]
-  return { runs, missed: [...a.missed, ...b.missed] }
+  // The missed slot of the second agent has its own id too.
+  const missed = [
+    ...a.missed,
+    ...b.missed.map((entry) => ({
+      ...entry,
+      id: entry.id.replace("8000", "8001"),
+    })),
+  ]
+  return { runs, missed }
 }
 
 /** The answer of GET /api/runs for one page of a history of many agents. */

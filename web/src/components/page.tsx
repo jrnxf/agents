@@ -6,6 +6,11 @@ import { MenuIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/api/client"
 import { Button } from "@/components/ui/button"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 
 /**
  * Below 768 px the sidebar is a sheet. The shell gives this the function
@@ -20,16 +25,25 @@ export function SidebarButton({ className }: { className?: string }) {
   const open = React.useContext(SidebarSheetContext)
   if (open === null) return null
   return (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      aria-label="Open the menu"
-      data-slot="sidebar-button"
-      onClick={open}
-      className={cn("-ml-1.5 shrink-0 md:hidden", className)}
-    >
-      <MenuIcon />
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Open the menu"
+            data-slot="sidebar-button"
+            onClick={open}
+            className={cn("-ml-1.5 shrink-0 md:hidden", className)}
+          />
+        }
+      >
+        <MenuIcon />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start">
+        Open the menu
+      </TooltipContent>
+    </Tooltip>
   )
 }
 

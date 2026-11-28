@@ -2,14 +2,19 @@
 // the values that limit how many agents can run (CPU, memory, live runs).
 // Four small cards hold the rest. Each card has a 24 h sparkline.
 import * as React from "react"
-import type { MachineResponse } from "@platform/http/api-types"
+import type {
+  ApiMachineSample,
+  MachineResponse,
+} from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
 import {
   agoWords,
   diskState,
   formatBytes,
+  sparkBars,
   sparkline,
+  uptimeLine,
   uptimeWords,
 } from "@/api/machine-view"
 import { useSuspenseMachine } from "@/api/queries"
@@ -20,33 +25,71 @@ import { useNow } from "@/hooks/use-now"
 const WINDOW_MS = 24 * 3_600_000
 /** One sample comes each 5 minutes. A longer gap is a stop of the service. */
 const GAP_MS = 7.5 * 60_000
+/** The bars of a count: one for 30 minutes in a hero card, one for an hour. */
+const HERO_BARS = 48
+const SMALL_BARS = 24
+/** The points of a line: one for 15 minutes in a hero card, one for 30. */
+const HERO_POINTS = 96
+const SMALL_POINTS = 48
 
-export const heroGrid =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,12.5rem),1fr))] gap-3"
+// Three hero cards in a row, or one under the other. Four small cards in a
+// row, or two by two. A row never ends with one card alone.
+export const machinePane = "@container/machine min-h-0 flex-1 px-6 pt-5 pb-8"
+export const heroGrid = "grid grid-cols-1 gap-3 @[40rem]/machine:grid-cols-3"
 export const smallGrid =
-  "mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.375rem),1fr))] gap-3"
+  "mt-3 grid grid-cols-2 gap-3 @[40rem]/machine:grid-cols-4"
 
-/** The line of a series in a 100 by 40 box, with a pale area under it. */
-function Spark({
-  path,
-  area = false,
-  className,
+// The parts of the two cards. The skeleton of the screen uses them too, so
+// its cards have the size of the real ones.
+export const machineCard = {
+  hero: "flex flex-col rounded-xl border bg-card p-4",
+  small: "@container/card rounded-xl border bg-card px-3.5 py-3",
+  head: "flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5",
+  title: "text-[0.8125rem] leading-5 font-medium whitespace-nowrap",
+  meta: "text-xs leading-5 whitespace-nowrap text-muted-foreground num",
+  heroValue: "mt-3 flex flex-wrap items-baseline gap-x-2",
+  heroChart: "mt-3 h-11",
+  heroNote:
+    "mt-2.5 border-t pt-2.5 text-xs leading-5 text-pretty text-muted-foreground num",
+  smallValue: "mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1",
+  // A narrow card has the chart on its own line, as wide as the card.
+  smallChart:
+    "h-5 shrink-0 basis-full @[12.5rem]/card:ml-auto @[12.5rem]/card:w-18 @[12.5rem]/card:basis-auto",
+}
+
+/** The sentences under the hero charts. The skeleton has their length. */
+export const heroNote = {
+  cpu: (peak: string, load5: string, load15: string) =>
+    `The peak of 24 h is ${peak}. The load over 5 min is ${load5}, over 15 min ${load15}.`,
+  memory: (low: string, service: string) =>
+    `The lowest of 24 h is ${low}. The service uses ${service}.`,
+  runs: (peak: string) =>
+    `The peak of 24 h is ${peak}. A run above the limit waits in the queue.`,
+}
+
+const sparkBox = "block size-full text-foreground/70"
+
+/** The line of a measured value in a 100 by 40 box, with a pale area under it. */
+function LineSpark({
+  line,
+  area,
 }: {
-  path: { line: string; area: string }
-  area?: boolean
-  className?: string
+  line: string
+  /** The area under the line, for an amount that counts from zero. */
+  area?: string
 }) {
   return (
     <svg
-      data-sparkline
+      data-sparkline="line"
       aria-hidden
       viewBox="0 0 100 40"
       preserveAspectRatio="none"
-      className={cn("block text-foreground/70", className)}
+      // A point at the edge of the box keeps its whole stroke.
+      className={cn(sparkBox, "overflow-visible")}
     >
-      {area && <path d={path.area} fill="currentColor" fillOpacity={0.08} />}
+      {area && <path d={area} fill="currentColor" fillOpacity={0.08} />}
       <path
-        d={path.line}
+        d={line}
         fill="none"
         stroke="currentColor"
         strokeWidth={1.5}
@@ -58,7 +101,51 @@ function Spark({
   )
 }
 
-export const cardBase = "rounded-xl border bg-card"
+/**
+ * A count as thin bars with gaps. Each bar is the peak of its part of the
+ * day. A part with no run has a low mark, and a part with no sample has
+ * none. The bars keep their width when the card grows.
+ */
+function BarSpark({
+  bars,
+  width,
+}: {
+  bars: (number | null)[]
+  /** The width of a bar, in px. */
+  width: number
+}) {
+  const step = 100 / bars.length
+  return (
+    <svg
+      data-sparkline="bars"
+      aria-hidden
+      viewBox="0 0 100 40"
+      preserveAspectRatio="none"
+      className={sparkBox}
+      stroke="currentColor"
+      strokeWidth={width}
+      strokeLinecap="round"
+    >
+      {bars.map((share, index) => {
+        if (share === null) return null
+        const x = (index + 0.5) * step
+        return (
+          <line
+            key={index}
+            data-bar={share > 0 ? "run" : "none"}
+            x1={x}
+            x2={x}
+            y1={40}
+            // The top stays 4 under the edge, for the round end of the bar.
+            y2={share > 0 ? 40 - Math.max(share * 36, 4) : 39}
+            strokeOpacity={share > 0 ? 1 : 0.3}
+            vectorEffect="non-scaling-stroke"
+          />
+        )
+      })}
+    </svg>
+  )
+}
 
 function HeroCard({
   name,
@@ -82,25 +169,25 @@ function HeroCard({
       data-card={name}
       data-slot="machine-card"
       aria-label={title}
-      className={cn(cardBase, "flex flex-col p-4")}
+      className={machineCard.hero}
     >
-      <div className="flex h-5 items-baseline justify-between gap-2">
-        <span className="text-[0.8125rem] font-medium">{title}</span>
-        <span className="text-xs text-muted-foreground num">{meta}</span>
+      <div className={machineCard.head}>
+        <h4 className={machineCard.title}>{title}</h4>
+        <span className={machineCard.meta}>{meta}</span>
       </div>
-      <div className="mt-3 flex items-baseline gap-2">
+      <div className={machineCard.heroValue}>
         <span
           data-value={name}
-          className="text-4xl leading-10 font-medium tracking-tight num"
+          className="text-4xl leading-10 font-medium tracking-tight whitespace-nowrap num"
         >
           {value}
         </span>
-        <span className="text-[0.8125rem] text-muted-foreground">{unit}</span>
+        <span className="text-[0.8125rem] whitespace-nowrap text-muted-foreground">
+          {unit}
+        </span>
       </div>
-      <div className="mt-3 h-10">{chart}</div>
-      <p className="mt-3 min-h-[3.3125rem] border-t pt-3 text-xs leading-5 text-muted-foreground">
-        {note}
-      </p>
+      <div className={machineCard.heroChart}>{chart}</div>
+      <p className={machineCard.heroNote}>{note}</p>
     </section>
   )
 }
@@ -125,22 +212,22 @@ function SmallCard({
       data-card={name}
       data-slot="machine-card"
       aria-label={title}
-      className={cn(cardBase, "flex flex-col gap-1.5 px-4 py-3")}
+      className={machineCard.small}
     >
-      <div className="flex min-h-5 items-center justify-between gap-2">
-        <span className="text-[0.8125rem] font-medium">{title}</span>
-        <span className="text-xs text-muted-foreground num">{meta}</span>
+      <div className={machineCard.head}>
+        <h4 className={machineCard.title}>{title}</h4>
+        {meta && <span className={machineCard.meta}>{meta}</span>}
       </div>
-      <div className="flex items-end justify-between gap-3">
-        <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
-          <span className="text-lg leading-6 font-medium num">{value}</span>
-          {unit && (
-            <span className="text-[0.8125rem] text-muted-foreground">
-              {unit}
-            </span>
-          )}
-        </div>
-        <div className="h-6 w-[4.5rem] shrink-0">{chart}</div>
+      <div className={machineCard.smallValue}>
+        <span className="text-lg leading-6 font-medium whitespace-nowrap num">
+          {value}
+        </span>
+        {unit && (
+          <span className="text-xs whitespace-nowrap text-muted-foreground num">
+            {unit}
+          </span>
+        )}
+        <div className={machineCard.smallChart}>{chart}</div>
       </div>
     </section>
   )
@@ -174,22 +261,40 @@ export function MachineScreen() {
         title="Machine"
         sub={`updated ${agoWords(now - dataUpdatedAt)}`}
       />
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
+      <div className={cn(machinePane, "overflow-y-auto")}>
         <Cards data={data} />
       </div>
     </div>
   )
 }
 
+type Pick = (sample: ApiMachineSample) => number | null
+
 function Cards({ data }: { data: MachineResponse }) {
-  const endMs = Date.parse(data.at)
-  const spark = (
-    pick: Parameters<typeof sparkline>[1],
-    options: { zero?: boolean; gapMs?: number } = {}
-  ) => sparkline(data.samples, pick, { endMs, windowMs: WINDOW_MS, ...options })
-  const peak = (pick: (s: (typeof data.samples)[number]) => number) =>
+  const span = { endMs: Date.parse(data.at), windowMs: WINDOW_MS }
+  // An amount counts from zero and has an area. A trend has only its line.
+  const amount = (pick: Pick, keep: "max" | "min", top = 0) => (
+    <LineSpark
+      {...sparkline(data.samples, pick, {
+        ...span,
+        buckets: HERO_POINTS,
+        keep,
+        zero: true,
+        top,
+      })}
+    />
+  )
+  const trend = (pick: Pick, keep: "max" | "min") => (
+    <LineSpark
+      line={
+        sparkline(data.samples, pick, { ...span, buckets: SMALL_POINTS, keep })
+          .line
+      }
+    />
+  )
+  const peak = (pick: (s: ApiMachineSample) => number) =>
     Math.max(...data.samples.map(pick))
-  const low = (pick: (s: (typeof data.samples)[number]) => number) =>
+  const low = (pick: (s: ApiMachineSample) => number) =>
     Math.min(...data.samples.map(pick))
   const has = data.samples.length > 0
   const disk = data.disk ? diskState(data.disk) : null
@@ -203,16 +308,15 @@ function Cards({ data }: { data: MachineResponse }) {
           meta={`${data.cpu.cpus} ${data.cpu.cpus === 1 ? "CPU" : "CPUs"}`}
           value={data.cpu.load1.toFixed(2)}
           unit="load, 1 min"
-          chart={
-            <Spark
-              area
-              className="size-full"
-              path={spark((s) => s.load1, { zero: true })}
-            />
-          }
+          // A load under 1 keeps one CPU free, so the line stays low.
+          chart={amount((s) => s.load1, "max", 1)}
           note={
             has
-              ? `The peak of 24 h is ${peak((s) => s.load1).toFixed(2)}. The load over 5 min is ${data.cpu.load5.toFixed(2)}, over 15 min ${data.cpu.load15.toFixed(2)}.`
+              ? heroNote.cpu(
+                  peak((s) => s.load1).toFixed(2),
+                  data.cpu.load5.toFixed(2),
+                  data.cpu.load15.toFixed(2)
+                )
               : "No sample yet."
           }
         />
@@ -222,16 +326,14 @@ function Cards({ data }: { data: MachineResponse }) {
           meta={`${formatBytes(data.memory.totalBytes)} in all`}
           value={formatBytes(data.memory.freeBytes)}
           unit="free"
-          chart={
-            <Spark
-              area
-              className="size-full"
-              path={spark((s) => s.freeMemoryBytes)}
-            />
-          }
+          // The line keeps the lows: the note names the lowest value.
+          chart={amount((s) => s.freeMemoryBytes, "min")}
           note={
             has
-              ? `The lowest of 24 h is ${formatBytes(low((s) => s.freeMemoryBytes))}. The service uses ${formatBytes(data.memory.serviceBytes)}.`
+              ? heroNote.memory(
+                  formatBytes(low((s) => s.freeMemoryBytes)),
+                  formatBytes(data.memory.serviceBytes)
+                )
               : "No sample yet."
           }
         />
@@ -242,15 +344,19 @@ function Cards({ data }: { data: MachineResponse }) {
           value={`${data.runs.live} of ${data.runs.limit}`}
           unit="run now"
           chart={
-            <Spark
-              area
-              className="size-full"
-              path={spark((s) => s.liveRuns, { zero: true })}
+            // The top of the chart is the limit.
+            <BarSpark
+              width={3}
+              bars={sparkBars(data.samples, (s) => s.liveRuns, {
+                ...span,
+                buckets: HERO_BARS,
+                top: data.runs.limit,
+              })}
             />
           }
           note={
             has
-              ? `The peak of 24 h is ${peak((s) => s.liveRuns)}. A run above the limit waits in the queue.`
+              ? heroNote.runs(String(peak((s) => s.liveRuns)))
               : "No sample yet."
           }
         />
@@ -263,9 +369,7 @@ function Cards({ data }: { data: MachineResponse }) {
           meta={disk?.low ? <Flag tone="attn">Low</Flag> : undefined}
           value={data.disk ? formatBytes(data.disk.freeBytes) : "No data"}
           unit={disk ? `free, ${disk.percent}%` : undefined}
-          chart={
-            <Spark className="size-full" path={spark((s) => s.diskFreeBytes)} />
-          }
+          chart={trend((s) => s.diskFreeBytes, "min")}
         />
         <SmallCard
           name="postgres"
@@ -278,9 +382,9 @@ function Cards({ data }: { data: MachineResponse }) {
             )
           }
           value={
-            data.postgres.up ? formatBytes(data.postgres.sizeBytes) : "Down"
+            data.postgres.up ? formatBytes(data.postgres.sizeBytes) : "No data"
           }
-          chart={<Spark className="size-full" path={spark((s) => s.dbBytes)} />}
+          chart={trend((s) => s.dbBytes, "max")}
         />
         <SmallCard
           name="queue"
@@ -293,9 +397,12 @@ function Cards({ data }: { data: MachineResponse }) {
           value={data.queue.queued}
           unit={data.queue.queued === 1 ? "job waits" : "jobs wait"}
           chart={
-            <Spark
-              className="size-full"
-              path={spark((s) => s.queuedRuns, { zero: true })}
+            <BarSpark
+              width={2}
+              bars={sparkBars(data.samples, (s) => s.queuedRuns, {
+                ...span,
+                buckets: SMALL_BARS,
+              })}
             />
           }
         />
@@ -306,11 +413,12 @@ function Cards({ data }: { data: MachineResponse }) {
           value={uptimeWords(data.uptime.seconds)}
           unit={data.version ? `v${data.version}` : undefined}
           chart={
-            // The service writes a sample only while it runs, so a gap in the
-            // samples is a stop of the service.
-            <Spark
-              className="size-full"
-              path={spark(() => 1, { gapMs: GAP_MS })}
+            <LineSpark
+              line={uptimeLine(data.samples, {
+                ...span,
+                gapMs: GAP_MS,
+                startedAtMs: Date.parse(data.uptime.startedAt),
+              })}
             />
           }
         />

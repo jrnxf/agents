@@ -72,6 +72,14 @@ export type MissedRow = {
 const slotWall = (key: string, nowMs: number) =>
   startedLabel(key.slice(0, 10), key.slice(11, 16), localDay(new Date(nowMs)))
 
+/** How late a run started: "26 min", "1 h 05 min". At least one minute. */
+function lateWords(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  return minutes < 60
+    ? `${minutes} min`
+    : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`
+}
+
 /** The missed slots of the last 7 days, newest first as the service sends. */
 export function missedRows(
   missed: ApiMissedSlot[],
@@ -85,7 +93,7 @@ export function missedRows(
         agentId: entry.agentId,
         slot: slotWall(entry.slot, nowMs),
         title: `Ran at restart, ${localTime(new Date(entry.startedAt))}`,
-        note: "",
+        note: `The run started ${lateWords(Date.parse(entry.startedAt) - Date.parse(entry.slotAt))} late.`,
         runId: entry.runId,
         runNumber: entry.runNumber,
       }

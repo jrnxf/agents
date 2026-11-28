@@ -35,25 +35,33 @@ function CutMenu({
   label,
   options,
   onValue,
+  mono = false,
 }: {
   name: string
   value: string
   label: string
   options: readonly { value: string; label: string }[]
-  onValue: (value: string) => void
+  /** With no handler the menu only shows, as in a skeleton. */
+  onValue?: (value: string) => void
+  /** The options are ids, so they show in the mono font. */
+  mono?: boolean
 }) {
+  const id = mono && "font-mono"
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         data-cut={name.toLowerCase()}
+        disabled={onValue === undefined}
         className={cn(
-          "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-muted/60",
+          "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none data-popup-open:bg-muted/60 data-popup-open:text-foreground",
           value !== "" && "border-foreground/40 bg-selected text-foreground"
         )}
       >
         {name}
-        <span className="font-medium text-foreground">{label}</span>
-        <ChevronDownIcon aria-hidden className="size-3.5" />
+        <span className={cn("font-medium text-foreground", value !== "" && id)}>
+          {label}
+        </span>
+        <ChevronDownIcon aria-hidden className="-mr-0.5 size-3" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-auto min-w-40">
         <DropdownMenuRadioGroup value={value} onValueChange={onValue}>
@@ -65,6 +73,7 @@ function CutMenu({
               key={option.value}
               value={option.value}
               closeOnClick
+              className={cn(id)}
             >
               {option.label}
             </DropdownMenuRadioItem>
@@ -75,15 +84,55 @@ function CutMenu({
   )
 }
 
+/**
+ * The two menus that cut the feed. With no handler they only show, with no
+ * cut, as the skeleton of the screen needs them.
+ */
+export function RunsCuts({
+  cut = { agent: "", trigger: "" },
+  agents = [],
+  onCut,
+}: {
+  cut?: AllFeedCut
+  agents?: string[]
+  onCut?: (cut: AllFeedCut) => void
+}) {
+  return (
+    <>
+      <CutMenu
+        name="Agent"
+        mono
+        value={cut.agent}
+        label={cut.agent || "all"}
+        options={agents.map((id) => ({ value: id, label: id }))}
+        onValue={onCut && ((agent) => onCut({ ...cut, agent }))}
+      />
+      <CutMenu
+        name="Trigger"
+        value={cut.trigger}
+        label={triggers.find((t) => t.value === cut.trigger)?.label ?? "all"}
+        options={triggers}
+        onValue={onCut && ((trigger) => onCut({ ...cut, trigger }))}
+      />
+    </>
+  )
+}
+
 export function RunsScreen() {
   const { data: agents } = useSuspenseAgents()
   const [cut, setCut] = React.useState<AllFeedCut>({ agent: "", trigger: "" })
   // A change of the cut keeps the old feed, dimmed, until the new one is in.
   const shown = React.useDeferredValue(cut)
   const useFeed = (filter: ApiFeedFilter) => useSuspenseAllFeed(filter, shown)
-  const agentOptions = agents
-    .filter((agent) => agent.kind !== "placeholder")
-    .map((agent) => ({ value: agent.id, label: agent.id }))
+  // The message of a feed with no run at all, under the cut that it shows.
+  const empty =
+    shown.agent === "" && shown.trigger === ""
+      ? "No run yet."
+      : shown.trigger === ""
+        ? "This agent has no run yet."
+        : shown.agent === ""
+          ? "No run has this trigger."
+          : "This agent has no run with this trigger."
   return (
     <div data-screen="runs" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Runs" sub="All agents" />
@@ -92,26 +141,15 @@ export function RunsScreen() {
           useFeed={useFeed}
           agentColumn
           pending={cut !== shown}
-          empty="No run matches."
+          empty={empty}
           controls={
-            <>
-              <CutMenu
-                name="Agent"
-                value={cut.agent}
-                label={cut.agent || "all"}
-                options={agentOptions}
-                onValue={(agent) => setCut({ ...cut, agent })}
-              />
-              <CutMenu
-                name="Trigger"
-                value={cut.trigger}
-                label={
-                  triggers.find((t) => t.value === cut.trigger)?.label ?? "all"
-                }
-                options={triggers}
-                onValue={(trigger) => setCut({ ...cut, trigger })}
-              />
-            </>
+            <RunsCuts
+              cut={cut}
+              agents={agents
+                .filter((agent) => agent.kind !== "placeholder")
+                .map((agent) => agent.id)}
+              onCut={setCut}
+            />
           }
         />
       </div>
