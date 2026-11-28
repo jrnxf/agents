@@ -330,7 +330,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   Verify: `bun test platform/runs/recovery.test.ts && bun run test:live -- kill-resume`.
 
 ### Checkpoint C: kill and resume
-- [ ] `bun run check` passes. `bun run test:live` passes. `/code-review` on the module diff, findings fixed.
+- [x] `bun run check` passes. `bun run test:live` passes. `/code-review` on the module diff, findings fixed.
 
 ## budget
 
