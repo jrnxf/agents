@@ -49,6 +49,7 @@ export async function startFakeService(
   const postgres = await startPostgres()
   let db: ReturnType<typeof createDb> | undefined
   let server: ReturnType<typeof startServer> | undefined
+  let executor: ReturnType<typeof createExecutor> | undefined
   try {
     const config = loadConfig({
       DATABASE_URL: postgres.url,
@@ -60,7 +61,7 @@ export async function startFakeService(
       join(import.meta.dir, "../tests/fixtures/agents")
     )
     db = createDb(config.databaseUrl)
-    const executor = createExecutor({
+    executor = createExecutor({
       db,
       registry,
       runner: createFakeRunner({
@@ -76,14 +77,18 @@ export async function startFakeService(
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
   } catch (error) {
+    await executor?.close()
     await db?.close()
     await postgres.stop()
     throw error
   }
-  const running = { server, db, postgres }
+  const running = { server, db, executor, postgres }
   return {
     url: running.server.url,
     async stop() {
+      // The live runs end first: they write to the pool. A new run gets 503
+      // once the executor is closed. The pool closes after the server.
+      await running.executor.close()
       await running.server.stop()
       await running.db.close()
       await running.postgres.stop()

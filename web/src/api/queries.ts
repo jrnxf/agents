@@ -43,6 +43,9 @@ export const keys = {
   feed: (id: string) => ["agents", "runs", id, "feed"] as const,
   recent: (id: string) => ["agents", "runs", id, "recent"] as const,
   run: (id: string) => ["runs", id] as const,
+  // The prefixes of all stored run data, for a refresh after a gap.
+  allAgentRuns: ["agents", "runs"] as const,
+  allRuns: ["runs"] as const,
 }
 
 export function useAgents() {

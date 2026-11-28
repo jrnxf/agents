@@ -461,6 +461,18 @@ export async function addStepMetrics(
   return rows.length > 0
 }
 
+/**
+ * The queued, running and waiting runs, oldest first. The predicate is the one
+ * of `runs_live_idx`, so the index serves the query.
+ */
+export async function listLiveRuns(db: Db): Promise<RunRecord[]> {
+  const rows = await db.query<RunRow>(
+    `SELECT * FROM runs WHERE state IN ('queued', 'running', 'waiting')
+     ORDER BY created_at, number, id`
+  )
+  return rows.map(toRun)
+}
+
 /** The runs in one state, oldest first: the order of a queue. */
 export async function listRunsInState(
   db: Db,

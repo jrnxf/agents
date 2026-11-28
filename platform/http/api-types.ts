@@ -8,7 +8,9 @@ export type ApiErrorCode =
   | "not_found"
   | "conflict"
   | "method_not_allowed"
+  | "payload_too_large"
   | "unsupported_media_type"
+  | "unavailable"
   | "internal"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }

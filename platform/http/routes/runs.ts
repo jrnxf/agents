@@ -74,8 +74,39 @@ function toApiStep(step: StepRecord): ApiStep {
   }
 }
 
+// The input is 10 000 characters at most. At 4 bytes for a character, and with
+// JSON escapes, that is about 60 KB, so 64 KiB leaves room and no more.
+export const maxBodyBytes = 64 * 1024
+
+function tooLarge(): HttpError {
+  return new HttpError(
+    413,
+    "payload_too_large",
+    `The body is larger than ${maxBodyBytes} bytes.`
+  )
+}
+
+// Refuses early on the declared length, and counts the bytes of a body that
+// has no length, so a large body is never held in memory.
 async function readBody(request: Request): Promise<unknown> {
-  const text = await request.text()
+  const declared = request.headers.get("content-length")
+  if (declared !== null && Number(declared) > maxBodyBytes) throw tooLarge()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  if (request.body !== null) {
+    const reader = request.body.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > maxBodyBytes) {
+        await reader.cancel()
+        throw tooLarge()
+      }
+      chunks.push(value)
+    }
+  }
+  const text = new TextDecoder().decode(Buffer.concat(chunks))
   if (text.trim() === "") return {}
   try {
     return JSON.parse(text)
@@ -187,8 +218,16 @@ export function runRoutes(deps: {
       // The registry check above makes this a race at most.
       if (error instanceof RunRejectedError) {
         throw new HttpError(
-          error.reason === "unknown_agent" ? 404 : 409,
-          error.reason === "unknown_agent" ? "not_found" : "conflict",
+          error.reason === "unknown_agent"
+            ? 404
+            : error.reason === "closed"
+              ? 503
+              : 409,
+          error.reason === "unknown_agent"
+            ? "not_found"
+            : error.reason === "closed"
+              ? "unavailable"
+              : "conflict",
           error.message
         )
       }

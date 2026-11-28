@@ -11,7 +11,6 @@ import { fromSdkName, type Agent } from "../define"
 import {
   addStepMetrics,
   createRun,
-  getRun,
   listRunsInState,
   moveRun,
   setRunSession,
@@ -30,17 +29,27 @@ import {
   type PlatformEvent,
   type StoredEvent,
 } from "../runtime/events"
-import type { RunFailure, RunOutcome, Runner } from "../runtime/runner"
+import type {
+  RunFailure,
+  RunHandle,
+  RunOutcome,
+  Runner,
+} from "../runtime/runner"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
-  readonly reason: "unknown_agent" | "placeholder"
+  readonly reason: "unknown_agent" | "placeholder" | "closed"
 
-  constructor(reason: "unknown_agent" | "placeholder", agentId: string) {
+  constructor(
+    reason: "unknown_agent" | "placeholder" | "closed",
+    agentId: string
+  ) {
     super(
       reason === "unknown_agent"
         ? `No agent with id "${agentId}".`
-        : `The agent "${agentId}" is a placeholder and cannot run yet.`
+        : reason === "placeholder"
+          ? `The agent "${agentId}" is a placeholder and cannot run yet.`
+          : "The service is shutting down and takes no new runs."
     )
     this.name = "RunRejectedError"
     this.reason = reason
@@ -245,20 +254,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
   async function consume(
     run: RunRecord,
-    events: AsyncIterable<PlatformEvent>,
+    handle: RunHandle,
     stream: StreamState
   ): Promise<string | null> {
     try {
-      for await (const event of events) {
+      for await (const event of handle.events) {
         if (isStored(event)) {
           try {
             await record(run, event, stream)
           } catch (error) {
-            // The run goes on. The event is lost for the log, not for
-            // the clients that are connected now.
-            log(
-              `The run ${run.id} could not store its event ${event.seq}: ${describeError(error)}`
-            )
+            // A listener must never see an event that the log lacks: a live
+            // client would move its lastSeq past the hole. So the run stops
+            // here and ends as failed.
+            const reason = `The run could not store its event ${event.seq}: ${describeError(error)}`
+            log(`The run ${run.id}: ${reason}`)
+            await handle.interrupt().catch(() => undefined)
+            return reason
           }
         }
         notifyEvent(run, event)
@@ -360,13 +371,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // result is null.
   async function claim(runId: string): Promise<Claimed | null> {
     try {
-      const queued = await getRun(db, runId)
-      if (queued === null) {
-        log(`The run ${runId} does not exist, so it does not start.`)
-        return null
-      }
       let run: RunRecord
       try {
+        // moveRun locks the row and throws when the run is gone.
         run = await moveRun(db, runId, "running")
       } catch (error) {
         // Someone moved the run first, for example a cancel of a queued run.
@@ -395,16 +402,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const runId = run.id
     try {
       const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
-      let handleEvents: AsyncIterable<PlatformEvent>
-      let outcomePromise: Promise<RunOutcome>
+      let handle: RunHandle
       try {
-        const handle = runner.start({
+        handle = runner.start({
           agent: entry,
           run: { id: run.id },
           context: { now: clock(), input: run.input },
         })
-        handleEvents = handle.events
-        outcomePromise = handle.outcome
       } catch (error) {
         await fail(
           run,
@@ -413,10 +417,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         return
       }
-      const streamError = await consume(run, handleEvents, stream)
+      const streamError = await consume(run, handle, stream)
       let outcome: RunOutcome
       try {
-        outcome = await outcomePromise
+        outcome = await handle.outcome
       } catch (error) {
         await fail(
           run,
@@ -451,6 +455,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
   return {
     async submit(input) {
+      if (closed) throw new RunRejectedError("closed", input.agentId)
       const entry = registry.get(input.agentId)
       if (entry === undefined) {
         throw new RunRejectedError("unknown_agent", input.agentId)
@@ -460,6 +465,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       const title = safeTitle(entry, input.input ?? null)
       return serial(async () => {
+        // close() may have run while this call waited its turn.
+        if (closed) throw new RunRejectedError("closed", input.agentId)
         const run = await createRun(db, {
           agentId: entry.id,
           trigger: input.trigger,

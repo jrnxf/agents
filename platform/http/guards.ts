@@ -14,6 +14,11 @@ export type GuardPolicy = {
 // service works at http://127.0.0.1:<port> with no proxy. The port must match,
 // so another local service cannot borrow the check. The Host check blocks DNS
 // rebinding. The Origin check blocks a page on another origin.
+// A browser sends an IPv6 literal in brackets: `[fd00::5]:3000`.
+function bracketed(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
+}
+
 export function guardPolicy(config: Config, boundPort: number): GuardPolicy {
   const publicUrl = new URL(config.publicOrigin)
   const local = new Set<string>()
@@ -21,7 +26,7 @@ export function guardPolicy(config: Config, boundPort: number): GuardPolicy {
     "localhost",
     "127.0.0.1",
     "[::1]",
-    config.listenHost.toLowerCase(),
+    bracketed(config.listenHost.toLowerCase()),
   ])) {
     // A wildcard bind address is not a name a browser sends.
     if (name === "0.0.0.0" || name === "::" || name === "[::]") continue

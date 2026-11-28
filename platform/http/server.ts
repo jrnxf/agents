@@ -228,6 +228,9 @@ export function startServer(options: ServerOptions): HttpServer {
   const server = Bun.serve<undefined>({
     port: options.port ?? config.listenPort,
     hostname: options.hostname ?? config.listenHost,
+    // A hard cap for every route, before a handler reads the body. The run
+    // routes set 64 KiB inside; a later route (a webhook) may need more.
+    maxRequestBodySize: 1024 * 1024,
     async fetch(request, bunServer) {
       try {
         return withSecurityHeaders(await handle(request, bunServer))

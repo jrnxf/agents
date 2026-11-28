@@ -22,6 +22,13 @@ function RunPageBody({ runId }: { runId: string }) {
     if (ended) void client.invalidateQueries({ queryKey: keys.run(runId) })
   }, [ended, client, runId])
 
+  if (connection === "not_found") {
+    return (
+      <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
+        This run was not found.
+      </p>
+    )
+  }
   if (run.data === undefined) {
     return (
       <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">

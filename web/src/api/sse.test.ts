@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import type {
+  ApiLiveFrame,
   ApiLiveRun,
   ApiRunDelta,
   ApiRunEnd,
@@ -12,9 +13,12 @@ import {
   initialRunView,
   parseLiveFrame,
   parseRunFrame,
+  reconnectAction,
   reduceLiveRuns,
   reduceRunView,
+  runProbeUrl,
   runStreamUrl,
+  snapshotWatch,
   type RunStreamFrame,
   type RunView,
 } from "./sse"
@@ -734,5 +738,36 @@ describe("parseLiveFrame", () => {
 
   test("a frame with bad JSON gives null", () => {
     expect(parseLiveFrame("run", "{")).toBeNull()
+  })
+})
+
+describe("snapshotWatch", () => {
+  test("is true for each snapshot after the first, and for no other frame", () => {
+    const isResync = snapshotWatch()
+    const snapshot: ApiLiveFrame = { type: "snapshot", runs: [] }
+    expect(isResync(snapshot)).toBe(false)
+    expect(isResync({ type: "run", run: liveRun() })).toBe(false)
+    expect(isResync(snapshot)).toBe(true)
+    expect(isResync({ type: "step", runId: "r1", step: 2 })).toBe(false)
+    expect(isResync(snapshot)).toBe(true)
+  })
+})
+
+describe("reconnectAction", () => {
+  test("stops on a permanent client error and retries the rest", () => {
+    for (const status of [400, 403, 404, 410]) {
+      expect(reconnectAction(status)).toBe("stop")
+    }
+    for (const status of [200, 408, 429, 500, 502, 503]) {
+      expect(reconnectAction(status)).toBe("retry")
+    }
+    // The probe did not reach the service.
+    expect(reconnectAction(null)).toBe("retry")
+  })
+})
+
+describe("runProbeUrl", () => {
+  test("is the run detail, with the id encoded", () => {
+    expect(runProbeUrl("a/b")).toBe("/api/runs/a%2Fb")
   })
 })

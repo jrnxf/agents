@@ -1,7 +1,7 @@
 import type { Db } from "../../db/pool"
 import {
   getRun,
-  listRunsInState,
+  listLiveRuns,
   readEventsAfter,
   type RunRecord,
 } from "../../db/runs"
@@ -127,6 +127,9 @@ function streamRun(
     else buffered.push(notice)
   })
   stream.onClose(stop)
+  // The state is read below, after the subscribe: a run that ends between
+  // the route's 404 check and the subscribe still ends this stream, because
+  // finalAtStart sees it. A row passed in from the route would miss that.
   // Read now, in the same turn as the subscribe: no notice can come between.
   const open: OpenBlock | null = liveBuffer.block(runId)
 
@@ -190,14 +193,7 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
   )
 
   return (async () => {
-    const groups = await Promise.all(
-      (["queued", "running", "waiting"] as const).map((state) =>
-        listRunsInState(db, state)
-      )
-    )
-    const runs = groups
-      .flat()
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+    const runs = await listLiveRuns(db)
     send({
       type: "snapshot",
       runs: runs.map((run) => toApiLiveRun(run, liveBuffer)),

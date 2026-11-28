@@ -227,6 +227,67 @@ describe("POST /api/runs", () => {
   })
 })
 
+describe("the body limit", () => {
+  test("answers 413 for a body over the limit, with and without a length", async () => {
+    const big = JSON.stringify({ agentId: "echo", input: "x".repeat(70_000) })
+    const withLength = await post("/api/runs", undefined, big)
+    expect(withLength.status).toBe(413)
+    // A stream has no Content-Length, so the reader must count the bytes.
+    const stream = await fetch(`${base}/api/runs`, {
+      method: "POST",
+      headers: {
+        origin: `http://127.0.0.1:${server.port}`,
+        "content-type": "application/json",
+      },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(big))
+          controller.close()
+        },
+      }),
+      duplex: "half",
+    } as RequestInit)
+    expect(stream.status).toBe(413)
+  })
+
+  test("the server refuses a very large body before the route reads it", async () => {
+    const huge = "x".repeat(2 * 1024 * 1024)
+    const response = await post("/api/runs", undefined, huge).catch(() => null)
+    // Bun may close the connection or answer 413.
+    expect(response === null || response.status === 413).toBe(true)
+  })
+})
+
+describe("a service that shuts down", () => {
+  test("answers 503 for a new run", async () => {
+    const closing = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      runner: createFakeRunner({ recordings: { start: "text" } }),
+    })
+    const other = startServer({
+      config,
+      deps: { registry, db, executor: closing },
+      staticDir: "/nonexistent",
+      port: 0,
+    })
+    await closing.close()
+    const response = await fetch(`http://127.0.0.1:${other.port}/api/runs`, {
+      method: "POST",
+      headers: {
+        origin: `http://127.0.0.1:${other.port}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ agentId: "echo", input: "x" }),
+    })
+    await other.stop()
+    expect(response.status).toBe(503)
+    expect((await errorOf(response)).code).toBe("unavailable")
+  })
+})
+
 describe("GET /api/runs/:id", () => {
   test("answers 404 for an unknown run and for a bad id", async () => {
     const missing = await fetch(

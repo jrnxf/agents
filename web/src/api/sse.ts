@@ -466,10 +466,50 @@ const runEventNames = [
 
 const liveEventNames = ["snapshot", "run", "step"] as const
 
-export type Connection = "connecting" | "open" | "closed"
+/** `not_found`: the service answered a 4xx that a new try will not change. */
+export type Connection = "connecting" | "open" | "closed" | "not_found"
 
 const firstRetryMs = 1_000
 const maxRetryMs = 15_000
+
+/**
+ * True for each snapshot after the first of one stream: the stream was down,
+ * and a run may have ended in the gap that no `run` frame reports.
+ */
+export function snapshotWatch(): (frame: ApiLiveFrame) => boolean {
+  let seen = false
+  return (frame) => {
+    if (frame.type !== "snapshot") return false
+    const again = seen
+    seen = true
+    return again
+  }
+}
+
+/** The URL that the manual reconnect asks first, to read the status. */
+export function runProbeUrl(runId: string): string {
+  return `/api/runs/${encodeURIComponent(runId)}`
+}
+
+/**
+ * EventSource hides the status of a failed connection. The probe reads it.
+ * A 4xx (a missing run, a bad id) will not change on a new try. 408 and 429
+ * do, and so does a 5xx or a probe that got no answer.
+ */
+export function reconnectAction(status: number | null): "retry" | "stop" {
+  if (status === null) return "retry"
+  if (status === 408 || status === 429) return "retry"
+  return status >= 400 && status < 500 ? "stop" : "retry"
+}
+
+async function probeStatus(url: string): Promise<number | null> {
+  try {
+    const response = await fetch(url, { cache: "no-store" })
+    return response.status
+  } catch {
+    return null
+  }
+}
 
 // EventSource reconnects on its own after a dropped connection, and sends
 // Last-Event-ID. It gives up after a bad status (CLOSED). Then this opens a
@@ -477,6 +517,8 @@ const maxRetryMs = 15_000
 function openStream(options: {
   url: () => string
   names: readonly string[]
+  /** A URL to ask for the status before a manual reconnect. */
+  probe?: () => string
   onFrame: (name: string, event: MessageEvent<string>) => "continue" | "stop"
   onConnection: (connection: Connection) => void
 }): () => void {
@@ -511,10 +553,21 @@ function openStream(options: {
     current.onerror = () => {
       if (stopped) return
       options.onConnection("connecting")
-      if (current.readyState === EventSource.CLOSED) {
+      if (current.readyState !== EventSource.CLOSED) return
+      const schedule = () => {
         timer = setTimeout(connect, delay)
         delay = Math.min(delay * 2, maxRetryMs)
       }
+      if (options.probe === undefined) return schedule()
+      void probeStatus(options.probe()).then((status) => {
+        if (stopped) return
+        if (reconnectAction(status) === "stop") {
+          stopped = true
+          options.onConnection("not_found")
+        } else {
+          schedule()
+        }
+      })
     }
   }
 
@@ -551,6 +604,7 @@ export function useRunStream(runId: string): {
       openStream({
         url: () => runStreamUrl(runId, lastSeq.current),
         names: runEventNames,
+        probe: () => runProbeUrl(runId),
         onFrame: (name, event) => {
           const frame = parseRunFrame(name, event.data)
           if (frame === null) return "continue"
@@ -568,35 +622,42 @@ export function useRunStream(runId: string): {
 
 /**
  * The live runs: queued, running and waiting. `onRunChange` runs for each
- * `run` frame, so the caller can refresh its stored lists.
+ * `run` frame, so the caller can refresh its stored lists. `onResync` runs
+ * for each snapshot after the first: runs that ended while the stream was down
+ * sent no `run` frame.
  */
-export function useLiveRuns(onRunChange?: (run: ApiLiveRun) => void): {
+export function useLiveRuns(
+  onRunChange?: (run: ApiLiveRun) => void,
+  onResync?: () => void
+): {
   runs: ApiLiveRun[]
   connection: Connection
 } {
   const [runs, dispatch] = React.useReducer(reduceLiveRuns, initialLiveRuns)
   const [connection, setConnection] = React.useState<Connection>("connecting")
   const callback = React.useRef(onRunChange)
+  const resyncCallback = React.useRef(onResync)
   React.useEffect(() => {
     callback.current = onRunChange
+    resyncCallback.current = onResync
   })
 
-  React.useEffect(
-    () =>
-      openStream({
-        url: () => "/api/events",
-        names: liveEventNames,
-        onFrame: (name, event) => {
-          const frame = parseLiveFrame(name, event.data)
-          if (frame === null) return "continue"
-          dispatch(frame)
-          if (frame.type === "run") callback.current?.(frame.run)
-          return "continue"
-        },
-        onConnection: setConnection,
-      }),
-    []
-  )
+  React.useEffect(() => {
+    const isResync = snapshotWatch()
+    return openStream({
+      url: () => "/api/events",
+      names: liveEventNames,
+      onFrame: (name, event) => {
+        const frame = parseLiveFrame(name, event.data)
+        if (frame === null) return "continue"
+        dispatch(frame)
+        if (frame.type === "run") callback.current?.(frame.run)
+        if (isResync(frame)) resyncCallback.current?.()
+        return "continue"
+      },
+      onConnection: setConnection,
+    })
+  }, [])
 
   return { runs, connection }
 }

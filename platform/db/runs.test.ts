@@ -13,6 +13,7 @@ import {
   getRun,
   getRunWithSteps,
   listRuns,
+  listLiveRuns,
   listRunsInState,
   moveRun,
   readEventsAfter,
@@ -554,6 +555,27 @@ describe("addStepMetrics", () => {
   test("returns false for a step that does not exist", async () => {
     const run = await createRun(db, newRun(freshAgent()))
     expect(await addStepMetrics(db, run.id, 9, { costUsd: 1 })).toBe(false)
+  })
+})
+
+describe("listLiveRuns", () => {
+  test("returns the queued, running and waiting runs in one list, oldest first", async () => {
+    const agent = freshAgent()
+    const queued = await createRun(db, newRun(agent))
+    const running = await createRun(db, newRun(agent))
+    const waiting = await createRun(db, newRun(agent))
+    const done = await createRun(db, newRun(agent))
+    await moveRun(db, running.id, "running")
+    await moveRun(db, waiting.id, "running")
+    await moveRun(db, waiting.id, "waiting")
+    await moveRun(db, done.id, "running")
+    await moveRun(db, done.id, "succeeded")
+    const live = (await listLiveRuns(db)).filter((run) => run.agentId === agent)
+    expect(live.map((run) => run.id)).toEqual([
+      queued.id,
+      running.id,
+      waiting.id,
+    ])
   })
 })
 

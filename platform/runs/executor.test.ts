@@ -313,6 +313,44 @@ describe("a finished run", () => {
   })
 })
 
+describe("a store failure", () => {
+  test("sends no event that is not stored, and fails the run", async () => {
+    // The third insert into the log fails, as when the database drops.
+    let inserts = 0
+    const flaky: Db = {
+      ...db,
+      query: (text, values) => {
+        if (text.includes("INSERT INTO run_events") && (inserts += 1) === 3) {
+          return Promise.reject(new Error("disk full"))
+        }
+        return db.query(text, values)
+      },
+    }
+    const executor = createExecutor({
+      db: flaky,
+      runner: fakeRunner(),
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+    })
+    const heard: number[] = []
+    const run = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    executor.subscribe(run.id, (event) => {
+      if (isStored(event)) heard.push(event.seq)
+    })
+    await executor.idle()
+
+    const stored = (await readEventsAfter(db, run.id, 0)).map((e) => e.seq)
+    expect(heard).toEqual(stored)
+    const after = await getRun(db, run.id)
+    expect(after?.state).toBe("failed")
+    expect(after?.failureMessage).toContain("disk full")
+  })
+})
+
 describe("a run that does not succeed", () => {
   test("fails with the failed step when the result is an error", async () => {
     const runner = createFakeRunner({
@@ -462,6 +500,15 @@ describe("submit", () => {
     const soon = executor.submit({ agentId: "later", trigger: manualTrigger })
     await expect(soon).rejects.toBeInstanceOf(RunRejectedError)
     await expect(soon).rejects.toMatchObject({ reason: "placeholder" })
+  })
+
+  test("rejects a run after close, and idle does not hang", async () => {
+    const executor = makeExecutor(fakeRunner())
+    await executor.close()
+    await expect(
+      executor.submit({ agentId: "plain", trigger: manualTrigger })
+    ).rejects.toMatchObject({ name: "RunRejectedError", reason: "closed" })
+    await executor.idle()
   })
 
   test("returns the queued record with the number of the agent", async () => {
