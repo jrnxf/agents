@@ -1,0 +1,754 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+
+import { defineAgent, manual, schedule, type Agent } from "@/platform/define"
+import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createRun, listRuns, type RunRecord } from "../db/runs"
+import { listMissedSlots, readHeartbeat, writeHeartbeat } from "../db/triggers"
+import type { Registry } from "../registry"
+import { startTriggers } from "./queue"
+import {
+  crontabFor,
+  handleSlot,
+  recordMissedSlots,
+  type SubmitSlot,
+} from "./schedule"
+import { utcCandidateLine } from "./slots"
+
+const MINUTE = 60_000
+
+function makeAgent(options: {
+  id: string
+  cron: string
+  timeZone?: string
+  catchUp?: string
+}): Agent {
+  return defineAgent({
+    id: options.id,
+    description: "A schedule agent for the trigger tests.",
+    model: "haiku",
+    pool: "api",
+    triggers: [
+      manual(),
+      schedule({
+        cron: options.cron,
+        timeZone: options.timeZone ?? "UTC",
+        catchUp: options.catchUp ?? "10m",
+      }),
+    ],
+    tools: [],
+    budget: { usdPerMonth: 1, atBudget: "queue" },
+    limits: { maxTurns: 2 },
+    title: () => "Scheduled",
+    prompt: () => "Do the work.",
+  })
+}
+
+function makeRegistry(agents: Agent[]): Registry {
+  return {
+    list: () => agents,
+    agents: () => agents,
+    get: (id) => agents.find((agent) => agent.id === id),
+    getAgent: (id) => agents.find((agent) => agent.id === id),
+  }
+}
+
+let postgres: TestPostgres
+const open: Db[] = []
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+})
+
+afterAll(async () => {
+  await Promise.all(open.map((db) => db.close().catch(() => undefined)))
+  await postgres.stop()
+})
+
+async function freshDatabase(): Promise<{ url: string; db: Db }> {
+  const url = await postgres.createDatabase()
+  await migrate(url)
+  const db = createDb(url)
+  open.push(db)
+  return { url, db }
+}
+
+// The submit of the tests stores a queued run and nothing else.
+function storingSubmit(db: Db): SubmitSlot {
+  return (input) =>
+    createRun(db, {
+      agentId: input.agentId,
+      trigger: input.trigger,
+      title: "Scheduled",
+      pool: "api",
+    })
+}
+
+async function waitFor<T>(
+  what: string,
+  read: () => Promise<T | null | undefined | false>,
+  timeoutMs: number
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await read()
+    if (value) return value
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+async function runsOf(db: Db, agentId: string): Promise<RunRecord[]> {
+  return (await listRuns(db, agentId)).runs
+}
+
+function minuteOf(instant: number): number {
+  return Math.floor(instant / MINUTE) * MINUTE
+}
+
+// An hourly UTC schedule that fires at one minute of the hour. The catch-up
+// window must be shorter than the period, so "every minute" is not valid.
+function hourlyAt(minute: number, id: string, catchUp: string): Agent {
+  return makeAgent({ id, cron: `${minute} * * * *`, catchUp })
+}
+
+// A daily UTC schedule whose slot was `minutesAgo` minutes before now.
+function dailyAt(minutesAgo: number, id: string, catchUp: string): Agent {
+  const slot = new Date(minuteOf(Date.now()) - minutesAgo * MINUTE)
+  return makeAgent({
+    id,
+    cron: `${slot.getUTCMinutes()} ${slot.getUTCHours()} * * *`,
+    catchUp,
+  })
+}
+
+describe("crontabFor", () => {
+  test("one line for each schedule, with the UTC candidates and the fill", () => {
+    const berlin = makeAgent({
+      id: "berlin-agent",
+      cron: "0 7 * * 1",
+      timeZone: "Europe/Berlin",
+      catchUp: "2h",
+    })
+    const kolkata = makeAgent({
+      id: "kolkata-agent",
+      cron: "0 9 * * *",
+      timeZone: "Asia/Kolkata",
+      catchUp: "30m",
+    })
+    const lines = crontabFor(makeRegistry([berlin, kolkata]))
+      .split("\n")
+      .filter((line) => line !== "")
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toStartWith(
+      `${utcCandidateLine("0 7 * * 1", "Europe/Berlin")} `
+    )
+    expect(lines[0]).toContain("fill=120m")
+    expect(lines[0]).toContain('"agentId":"berlin-agent"')
+    expect(lines[1]).toStartWith(
+      `${utcCandidateLine("0 9 * * *", "Asia/Kolkata")} `
+    )
+    expect(lines[1]).toContain("fill=30m")
+  })
+
+  test("an agent without a schedule adds no line", () => {
+    const agent = defineAgent({
+      id: "manual-only",
+      description: "No schedule.",
+      model: "haiku",
+      pool: "api",
+      triggers: [manual()],
+      tools: [],
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "x",
+      prompt: () => "x",
+    })
+    expect(crontabFor(makeRegistry([agent])).trim()).toBe("")
+  })
+})
+
+describe("handleSlot", () => {
+  test("a matching slot starts one run with the slot in its detail", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({
+      id: "daily",
+      cron: "0 7 * * *",
+      timeZone: "Europe/Berlin",
+    })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+
+    const outcome = await handleSlot(deps, {
+      agentId: "daily",
+      index: 1,
+      _cron: { ts: "2026-06-10T05:00:00.000Z", backfilled: false },
+    })
+    expect(outcome).toBe("started")
+    const [run] = await runsOf(db, "daily")
+    expect(run?.trigger.kind).toBe("schedule")
+    expect(run?.trigger.detail).toEqual({
+      slot: "2026-06-10T07:00[Europe/Berlin]",
+      slotAt: "2026-06-10T05:00:00.000Z",
+      late: false,
+    })
+  })
+
+  test("a minute that is no slot starts nothing", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({
+      id: "daily",
+      cron: "0 7 * * *",
+      timeZone: "Europe/Berlin",
+    })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+    // 06:00 UTC is 08:00 in Berlin in June.
+    const outcome = await handleSlot(deps, {
+      agentId: "daily",
+      index: 1,
+      _cron: { ts: "2026-06-10T06:00:00.000Z", backfilled: false },
+    })
+    expect(outcome).toBe("no-match")
+    expect(await runsOf(db, "daily")).toHaveLength(0)
+  })
+
+  test("a backfilled slot is marked late", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({ id: "daily", cron: "0 7 * * *", timeZone: "UTC" })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+    await handleSlot(deps, {
+      agentId: "daily",
+      index: 1,
+      _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled: true },
+    })
+    const [run] = await runsOf(db, "daily")
+    expect(run?.trigger.detail).toMatchObject({ late: true })
+  })
+
+  test("a backfill and a live fire of one slot start one run", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({ id: "daily", cron: "0 7 * * *", timeZone: "UTC" })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+    const payload = (backfilled: boolean) => ({
+      agentId: "daily",
+      index: 1,
+      _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled },
+    })
+    const outcomes = await Promise.all([
+      handleSlot(deps, payload(true)),
+      handleSlot(deps, payload(false)),
+    ])
+    expect(outcomes.toSorted()).toEqual(["duplicate", "started"])
+    expect(await runsOf(db, "daily")).toHaveLength(1)
+  })
+
+  test("the repeated local time of the autumn change starts one run", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({
+      id: "autumn",
+      cron: "30 2 * * *",
+      timeZone: "Europe/Berlin",
+    })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+    // 02:30 happens twice on 2026-10-25: at 00:30Z (CEST) and at 01:30Z (CET).
+    const first = await handleSlot(deps, {
+      agentId: "autumn",
+      index: 1,
+      _cron: { ts: "2026-10-25T00:30:00.000Z", backfilled: false },
+    })
+    const second = await handleSlot(deps, {
+      agentId: "autumn",
+      index: 1,
+      _cron: { ts: "2026-10-25T01:30:00.000Z", backfilled: false },
+    })
+    expect([first, second]).toEqual(["started", "duplicate"])
+    expect(await runsOf(db, "autumn")).toHaveLength(1)
+  })
+
+  test("the second pass starts the slot when the first pass was missed", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({
+      id: "autumn",
+      cron: "30 2 * * *",
+      timeZone: "Europe/Berlin",
+    })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+    const outcome = await handleSlot(deps, {
+      agentId: "autumn",
+      index: 1,
+      _cron: { ts: "2026-10-25T01:30:00.000Z", backfilled: false },
+    })
+    expect(outcome).toBe("started")
+  })
+
+  test("a skipped spring slot starts once and is marked late", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({
+      id: "spring",
+      cron: "30 2 * * *",
+      timeZone: "Europe/Berlin",
+    })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+    // 02:30 does not exist on 2026-03-29. The slot runs at 01:00Z (03:00).
+    const outcome = await handleSlot(deps, {
+      agentId: "spring",
+      index: 1,
+      _cron: { ts: "2026-03-29T01:00:00.000Z", backfilled: false },
+    })
+    expect(outcome).toBe("started")
+    const [run] = await runsOf(db, "spring")
+    expect(run?.trigger.detail).toMatchObject({
+      slot: "2026-03-29T02:30[Europe/Berlin]",
+      late: true,
+    })
+  })
+
+  test("a failed submit gives the slot back, so the retry starts the run", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({ id: "daily", cron: "0 7 * * *", timeZone: "UTC" })
+    const registry = makeRegistry([agent])
+    const payload = {
+      agentId: "daily",
+      index: 1,
+      _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled: false },
+    }
+    await expect(
+      handleSlot(
+        {
+          db,
+          registry,
+          submit: () => Promise.reject(new Error("The executor is closed.")),
+        },
+        payload
+      )
+    ).rejects.toThrow("The executor is closed.")
+    expect(await runsOf(db, "daily")).toHaveLength(0)
+    const outcome = await handleSlot(
+      { db, registry, submit: storingSubmit(db) },
+      payload
+    )
+    expect(outcome).toBe("started")
+  })
+
+  test("an agent that is gone or has no such schedule starts nothing", async () => {
+    const { db } = await freshDatabase()
+    const agent = makeAgent({ id: "daily", cron: "0 7 * * *", timeZone: "UTC" })
+    const deps = {
+      db,
+      registry: makeRegistry([agent]),
+      submit: storingSubmit(db),
+    }
+    const at = { ts: "2026-06-10T07:00:00.000Z", backfilled: false }
+    expect(
+      await handleSlot(deps, { agentId: "gone", index: 1, _cron: at })
+    ).toBe("unknown")
+    expect(
+      await handleSlot(deps, { agentId: "daily", index: 0, _cron: at })
+    ).toBe("unknown")
+  })
+})
+
+describe("recordMissedSlots", () => {
+  const agent = makeAgent({
+    id: "morning",
+    cron: "0 7 * * *",
+    timeZone: "Europe/Berlin",
+    catchUp: "1h",
+  })
+
+  test("stores one entry with the range for the slots past the window", async () => {
+    const { db } = await freshDatabase()
+    const lastBeat = new Date("2026-06-10T10:00:00Z")
+    const now = new Date("2026-06-13T05:30:00Z")
+    const entries = await recordMissedSlots(
+      { db, registry: makeRegistry([agent]) },
+      { lastBeat, now }
+    )
+    // The slot of 06-13 (05:00Z) is inside the window of 1 h: the queue runs it.
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      agentId: "morning",
+      from: lastBeat,
+      to: now,
+      slotCount: 2,
+      firstSlot: "2026-06-11T07:00[Europe/Berlin]",
+      lastSlot: "2026-06-12T07:00[Europe/Berlin]",
+    })
+    const stored = await listMissedSlots(db, "morning")
+    expect(stored).toHaveLength(1)
+    expect(stored[0]?.slotCount).toBe(2)
+  })
+
+  test("a slot that has a run is not missed", async () => {
+    const { db } = await freshDatabase()
+    const registry = makeRegistry([agent])
+    await handleSlot(
+      { db, registry, submit: storingSubmit(db) },
+      {
+        agentId: "morning",
+        index: 1,
+        _cron: { ts: "2026-06-11T05:00:00.000Z", backfilled: false },
+      }
+    )
+    const entries = await recordMissedSlots(
+      { db, registry },
+      {
+        lastBeat: new Date("2026-06-10T10:00:00Z"),
+        now: new Date("2026-06-13T05:30:00Z"),
+      }
+    )
+    expect(entries[0]).toMatchObject({
+      slotCount: 1,
+      firstSlot: "2026-06-12T07:00[Europe/Berlin]",
+    })
+  })
+
+  test("a stop that skipped no slot, or only slots inside the window, stores nothing", async () => {
+    const { db } = await freshDatabase()
+    const registry = makeRegistry([agent])
+    const none = await recordMissedSlots(
+      { db, registry },
+      {
+        lastBeat: new Date("2026-06-10T10:00:00Z"),
+        now: new Date("2026-06-10T10:05:00Z"),
+      }
+    )
+    const inside = await recordMissedSlots(
+      { db, registry },
+      {
+        lastBeat: new Date("2026-06-13T04:50:00Z"),
+        now: new Date("2026-06-13T05:30:00Z"),
+      }
+    )
+    expect([none, inside]).toEqual([[], []])
+    expect(await listMissedSlots(db, "morning")).toEqual([])
+  })
+
+  test("a slot of the heartbeat minute is not missed", async () => {
+    const { db } = await freshDatabase()
+    const entries = await recordMissedSlots(
+      { db, registry: makeRegistry([agent]) },
+      {
+        lastBeat: new Date("2026-06-11T05:00:00Z"),
+        now: new Date("2026-06-11T09:00:00Z"),
+      }
+    )
+    expect(entries).toEqual([])
+  })
+
+  test("two schedules of one agent give one entry", async () => {
+    const { db } = await freshDatabase()
+    const twice = defineAgent({
+      id: "twice",
+      description: "Two schedules.",
+      model: "haiku",
+      pool: "api",
+      triggers: [
+        schedule({ cron: "0 7 * * *", timeZone: "UTC", catchUp: "1h" }),
+        schedule({ cron: "0 9 * * *", timeZone: "UTC", catchUp: "1h" }),
+      ],
+      tools: [],
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "x",
+      prompt: () => "x",
+    })
+    const entries = await recordMissedSlots(
+      { db, registry: makeRegistry([twice]) },
+      {
+        lastBeat: new Date("2026-06-10T06:00:00Z"),
+        now: new Date("2026-06-10T12:00:00Z"),
+      }
+    )
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      slotCount: 2,
+      firstSlot: "2026-06-10T07:00[UTC]",
+      lastSlot: "2026-06-10T09:00[UTC]",
+    })
+  })
+})
+
+describe("startTriggers on a real queue", () => {
+  test("a cron fire starts a run, and stop leaves no connection or timer", async () => {
+    const { url, db } = await freshDatabase()
+    // The next minute that starts 5 seconds or more from now: the queue
+    // fires it, and the start of the queue is done by then.
+    const target = minuteOf(Date.now() + 5_000) + MINUTE
+    const registry = makeRegistry([
+      hourlyAt(new Date(target).getUTCMinutes(), "every-minute", "5m"),
+    ])
+    const timersBefore = process
+      .getActiveResourcesInfo()
+      .filter((name) => name === "Timeout").length
+    const triggers = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit: storingSubmit(db) },
+      heartbeatMs: 1_000,
+    })
+    const startedAt = Date.now()
+    const run = await waitFor(
+      "the cron run",
+      async () => (await runsOf(db, "every-minute"))[0],
+      75_000
+    )
+    expect(run.createdAt.getTime()).toBeGreaterThanOrEqual(target)
+    expect(run.createdAt.getTime() - startedAt).toBeLessThan(70_000)
+    expect(run.trigger.kind).toBe("schedule")
+    expect(run.trigger.detail).toMatchObject({ late: false })
+
+    await triggers.stop()
+    const connections = await db.query<{ count: string }>(
+      "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'agents-queue%'"
+    )
+    expect(Number(connections[0]?.count)).toBe(0)
+    const timersAfter = process
+      .getActiveResourcesInfo()
+      .filter((name) => name === "Timeout").length
+    expect(timersAfter).toBeLessThanOrEqual(timersBefore)
+    // A second stop is safe.
+    await triggers.stop()
+  }, 95_000)
+
+  test("a stop inside the window runs the slot at the start, marked late", async () => {
+    const { url, db } = await freshDatabase()
+    const registry = makeRegistry([dailyAt(3, "inside", "10m")])
+    const submit = storingSubmit(db)
+
+    // The first start makes the queue know the schedule.
+    const first = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    await first.stop()
+    // The service was down since 4 minutes ago. The slot is 3 minutes ago.
+    const down = new Date(Date.now() - 4 * MINUTE)
+    await db.query(
+      `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+      [down]
+    )
+    await writeHeartbeat(db, down)
+
+    const startedAt = Date.now()
+    const second = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    try {
+      const run = await waitFor(
+        "the late run",
+        async () => (await runsOf(db, "inside"))[0],
+        20_000
+      )
+      expect(run.createdAt.getTime() - startedAt).toBeLessThanOrEqual(60_000)
+      expect(run.trigger.detail).toMatchObject({ late: true })
+      expect(second.missed).toEqual([])
+      expect(await runsOf(db, "inside")).toHaveLength(1)
+    } finally {
+      await second.stop()
+    }
+  })
+
+  test("a stop past the window starts no run and stores a missed entry", async () => {
+    const { url, db } = await freshDatabase()
+    const registry = makeRegistry([dailyAt(30, "past", "10m")])
+    const submit = storingSubmit(db)
+
+    const first = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    await first.stop()
+    const down = new Date(Date.now() - 60 * MINUTE)
+    await db.query(
+      `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+      [down]
+    )
+    await writeHeartbeat(db, down)
+
+    const second = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    try {
+      expect(second.missed).toHaveLength(1)
+      const [entry] = await listMissedSlots(db, "past")
+      expect(entry).toMatchObject({ agentId: "past", slotCount: 1 })
+      expect(entry?.from.getTime()).toBe(down.getTime())
+      expect(entry?.to.getTime()).toBeGreaterThan(Date.now() - 20_000)
+      // Give the queue time to start a run, which it must not do.
+      await new Promise((resolve) => setTimeout(resolve, 1_500))
+      expect(await runsOf(db, "past")).toHaveLength(0)
+    } finally {
+      await second.stop()
+    }
+
+    // The next start finds a fresh heartbeat and stores no second entry.
+    const third = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    await third.stop()
+    expect(await listMissedSlots(db, "past")).toHaveLength(1)
+  })
+
+  test("the start releases the lock of a dead worker, so its job runs", async () => {
+    const { url, db } = await freshDatabase()
+    const slot = new Date(minuteOf(Date.now()))
+    const registry = makeRegistry([
+      hourlyAt(slot.getUTCMinutes(), "locked", "5m"),
+    ])
+    const submit = storingSubmit(db)
+    const first = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    const deadWorker = first.workerId
+    await first.stop()
+
+    // A job that a killed worker held: locked, and the lock lasts 4 hours.
+    const ts = slot.toISOString()
+    await db.query(
+      `SELECT graphile_worker.add_job('schedule', $1::json, null, now(), 5)`,
+      [
+        JSON.stringify({
+          agentId: "locked",
+          index: 1,
+          _cron: { ts, backfilled: false },
+        }),
+      ]
+    )
+    await db.query(
+      `UPDATE graphile_worker._private_jobs
+       SET locked_by = $1, locked_at = now()
+       WHERE task_id = (SELECT id FROM graphile_worker._private_tasks WHERE identifier = 'schedule')`,
+      [deadWorker]
+    )
+    // The record of the dead worker is still there, as after a kill -9.
+    await db.query(
+      `INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+      [deadWorker]
+    )
+
+    const second = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    try {
+      const run = await waitFor(
+        "the run of the unlocked job",
+        async () => (await runsOf(db, "locked"))[0],
+        20_000
+      )
+      expect(run.trigger.kind).toBe("schedule")
+      const workers = await db.query<{ worker_id: string }>(
+        "SELECT worker_id FROM queue_workers"
+      )
+      expect(workers.map((row) => row.worker_id)).toEqual([second.workerId])
+    } finally {
+      await second.stop()
+    }
+  })
+
+  test("a second service on the same database is refused", async () => {
+    const { url, db } = await freshDatabase()
+    const registry = makeRegistry([])
+    const submit = storingSubmit(db)
+    const first = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    try {
+      await expect(
+        startTriggers({ databaseUrl: url, db, registry, executor: { submit } })
+      ).rejects.toThrow(/another service/i)
+    } finally {
+      await first.stop()
+    }
+    // The lock is free again after the stop.
+    const again = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry,
+      executor: { submit },
+    })
+    await again.stop()
+  })
+
+  test("the heartbeat is written at start, on a timer and at stop", async () => {
+    const { url, db } = await freshDatabase()
+    const submit = storingSubmit(db)
+    const triggers = await startTriggers({
+      databaseUrl: url,
+      db,
+      registry: makeRegistry([]),
+      executor: { submit },
+      heartbeatMs: 50,
+    })
+    const first = await readHeartbeat(db)
+    expect(first).not.toBeNull()
+    await waitFor(
+      "a later heartbeat",
+      async () => {
+        const beat = await readHeartbeat(db)
+        return beat !== null && first !== null && beat > first
+      },
+      3_000
+    )
+    await triggers.stop()
+    const final = (await readHeartbeat(db))?.getTime() ?? 0
+    expect(Date.now() - final).toBeLessThan(5_000)
+    // No timer runs after the stop.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect((await readHeartbeat(db))?.getTime()).toBe(final)
+  })
+})

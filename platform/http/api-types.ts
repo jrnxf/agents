@@ -135,8 +135,32 @@ export type StartRunRequest = { agentId: string; input?: string }
 export type StartAgentRunRequest = { input?: string }
 export type RunResponse = { run: ApiRun }
 export type RunDetailResponse = { run: ApiRun; steps: ApiStep[] }
+// Slots that the service did not run because it was down past the catch-up
+// window (spec 5.9). One entry for each stop that skipped slots of the agent.
+// The feed shows an entry with its reason: the service was down from `from` to
+// `to`, and `slotCount` slots fell outside the window.
+export type ApiMissedSlots = {
+  id: string
+  agentId: string
+  // ISO 8601, in UTC. The last heartbeat before the stop.
+  from: string
+  // ISO 8601, in UTC. The start of the service that found the slots.
+  to: string
+  slotCount: number
+  // Local slot keys of the first and the last missed slot, such as
+  // "2026-06-11T07:00[Europe/Berlin]".
+  firstSlot: string
+  lastSlot: string
+}
+
 // `nextCursor` is the `before` value of the next page, null on the last page.
-export type RunListResponse = { runs: ApiRun[]; nextCursor: number | null }
+// `missed` holds the missed entries of the agent, newest first. Only the first
+// page (no `before`) carries them. The later pages have an empty list.
+export type RunListResponse = {
+  runs: ApiRun[]
+  nextCursor: number | null
+  missed: ApiMissedSlots[]
+}
 
 // The two SSE streams (spec 5.4). Each frame has an `event:` name and a JSON
 // `data:` line. Only the stored events of a run have an `id:`, and it is

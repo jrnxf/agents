@@ -3,6 +3,7 @@ import { z } from "zod"
 import type { Agent, ManualTrigger } from "@/platform/define"
 import type { Registry } from "@/platform/registry"
 
+import { listMissedSlots, type MissedSlots } from "../../db/triggers"
 import {
   getRunWithSteps,
   listRuns,
@@ -12,6 +13,7 @@ import {
 import type { Db } from "../../db/pool"
 import { RunRejectedError, type Executor } from "../../runs/executor"
 import type {
+  ApiMissedSlots,
   ApiRun,
   ApiStep,
   RunDetailResponse,
@@ -58,6 +60,18 @@ function toApiRun(run: RunRecord): ApiRun {
     createdAt: run.createdAt.toISOString(),
     startedAt: run.startedAt?.toISOString() ?? null,
     endedAt: run.endedAt?.toISOString() ?? null,
+  }
+}
+
+function toApiMissed(entry: MissedSlots): ApiMissedSlots {
+  return {
+    id: entry.id,
+    agentId: entry.agentId,
+    from: entry.from.toISOString(),
+    to: entry.to.toISOString(),
+    slotCount: entry.slotCount,
+    firstSlot: entry.firstSlot,
+    lastSlot: entry.lastSlot,
   }
 }
 
@@ -292,6 +306,10 @@ export function runRoutes(deps: {
         const body: RunListResponse = {
           runs: page.runs.map(toApiRun),
           nextCursor: page.nextCursor,
+          missed:
+            before === undefined
+              ? (await listMissedSlots(deps.db, id)).map(toApiMissed)
+              : [],
         }
         return json(body)
       },

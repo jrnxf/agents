@@ -1,0 +1,209 @@
+// The queue (graphile-worker) inside the service (spec 5.5, 5.9). It runs
+// in this process through the library API, with one worker. It starts the
+// cron lines of the schedules, backfills the slots of a short stop, and runs
+// the task of each slot.
+//
+// Start order matters:
+// 1. Take the single-process lock. A held lock means that a live service
+//    runs on this database, and the start fails.
+// 2. Release the jobs of dead workers. With the lock held, every worker id in
+//    `queue_workers` belongs to a process that is gone (spec 5.5: only one
+//    service process exists). The queue keeps such a job locked for 4 hours.
+// 3. Read the last heartbeat, then write a new one.
+// 4. Start the queue. Its cron backfills the slots inside the window and
+//    reports the time it started. The slots between the heartbeat and that
+//    time that the window does not cover become the missed entries.
+import { EventEmitter } from "node:events"
+import { randomBytes } from "node:crypto"
+
+import {
+  Logger,
+  makeWorkerUtils,
+  parseCrontab,
+  run,
+  type Runner,
+  type WorkerEvents,
+} from "graphile-worker"
+import { Pool } from "pg"
+
+import type { Db } from "../db/pool"
+import {
+  forgetWorkers,
+  listWorkerIds,
+  readHeartbeat,
+  recordWorker,
+  tryServiceLock,
+  writeHeartbeat,
+  type MissedSlots,
+} from "../db/triggers"
+import type { Registry } from "../registry"
+import type { Executor } from "../runs/executor"
+import {
+  crontabFor,
+  handleSlot,
+  recordMissedSlots,
+  SCHEDULE_TASK,
+} from "./schedule"
+
+const DEFAULT_HEARTBEAT_MS = 15_000
+const DEFAULT_POLL_MS = 2_000
+// The queue reports that cron started after the backfill. A start that takes
+// longer than this has a problem that the caller must see.
+const CRON_START_TIMEOUT_MS = 30_000
+
+// The names show in pg_stat_activity.
+const QUEUE_APP = "agents-queue"
+const LOCK_APP = "agents-queue-lock"
+
+export type TriggerOptions = {
+  databaseUrl: string
+  db: Db
+  registry: Registry
+  executor: Pick<Executor, "submit">
+  /** Milliseconds between two heartbeats. The default is 15 000. */
+  heartbeatMs?: number
+  /** Milliseconds between two polls of the queue. The default is 2 000. */
+  pollIntervalMs?: number
+  log?: (message: string) => void
+}
+
+export type Triggers = {
+  /** The id of the queue worker of this process. */
+  readonly workerId: string
+  /** The missed entries that this start stored. */
+  readonly missed: readonly MissedSlots[]
+  /** Stops the queue and the heartbeat and closes the connections. */
+  stop(): Promise<void>
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export async function startTriggers(
+  options: TriggerOptions
+): Promise<Triggers> {
+  const { db, registry, executor } = options
+  const log = options.log ?? ((message: string) => console.warn(message))
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+
+  const lock = await tryServiceLock(options.databaseUrl, LOCK_APP)
+  if (!lock) {
+    throw new Error(
+      "Another service instance holds the queue lock on this database."
+    )
+  }
+  // Five connections are enough: one worker, the cron loop and the listener.
+  const pool = new Pool({
+    connectionString: options.databaseUrl,
+    application_name: QUEUE_APP,
+    max: 5,
+  })
+  pool.on("error", (error) => log(`Queue pool error: ${error.message}`))
+  // The queue checks for this listener. Without it a client error crashes.
+  pool.on("connect", (client) =>
+    client.on("error", (error) => log(`Queue client error: ${error.message}`))
+  )
+  let runner: Runner | undefined
+  let timer: ReturnType<typeof setInterval> | undefined
+  // The writes of the heartbeat go one after the other, so that the write of
+  // the stop is the last one.
+  let beating: Promise<void> = Promise.resolve()
+  let workerId: string | undefined
+  let stopped: Promise<void> | undefined
+
+  const stop = (): Promise<void> => {
+    stopped ??= (async () => {
+      if (timer) clearInterval(timer)
+      try {
+        await beating
+        await runner?.stop()
+      } finally {
+        await pool.end()
+        // The last heartbeat is the moment of the stop, so a short stop
+        // shows no gap to the next start.
+        await writeHeartbeat(db, new Date()).catch(() => undefined)
+        if (workerId) await forgetWorkers(db, [workerId]).catch(() => undefined)
+        await lock.release()
+      }
+    })()
+    return stopped
+  }
+
+  try {
+    // The library makes its schema on first use. The unlock needs it.
+    const utils = await makeWorkerUtils({ pgPool: pool })
+    try {
+      const dead = await listWorkerIds(db)
+      if (dead.length > 0) {
+        await utils.forceUnlockWorkers(dead)
+        await forgetWorkers(db, dead)
+      }
+    } finally {
+      await utils.release()
+    }
+
+    workerId = `agents-${randomBytes(6).toString("hex")}`
+    await recordWorker(db, workerId)
+    const lastBeat = await readHeartbeat(db)
+    await writeHeartbeat(db, new Date())
+
+    const events = new EventEmitter() as WorkerEvents
+    const cronStarted = new Promise<Date>((resolve) => {
+      events.once("cron:started", ({ start }) => resolve(start))
+    })
+
+    // The library reads `workerId` of the options when `concurrency` is 1,
+    // but its `RunnerOptions` type does not list it. A variable avoids the
+    // check of extra properties on a fresh object. One worker is enough: a
+    // task only starts a run and returns.
+    const workerOptions = { concurrency: 1, workerId }
+    runner = await run({
+      ...workerOptions,
+      pgPool: pool,
+      noHandleSignals: true,
+      pollInterval: options.pollIntervalMs ?? DEFAULT_POLL_MS,
+      events,
+      logger: new Logger(() => (level, message) => {
+        if (level === "warning" || level === "error") log(message)
+      }),
+      parsedCronItems: parseCrontab(crontabFor(registry)),
+      taskList: {
+        [SCHEDULE_TASK]: async (payload) => {
+          await handleSlot(
+            { db, registry, submit: (input) => executor.submit(input) },
+            payload
+          )
+        },
+      },
+    })
+
+    let startTimer: ReturnType<typeof setTimeout> | undefined
+    const start = await Promise.race([
+      cronStarted,
+      new Promise<never>((_, reject) => {
+        startTimer = setTimeout(
+          () => reject(new Error("The queue cron did not start in time.")),
+          CRON_START_TIMEOUT_MS
+        )
+      }),
+    ]).finally(() => clearTimeout(startTimer))
+
+    const missed = lastBeat
+      ? await recordMissedSlots({ db, registry }, { lastBeat, now: start })
+      : []
+
+    timer = setInterval(() => {
+      beating = beating.then(() =>
+        writeHeartbeat(db, new Date()).catch((error: unknown) =>
+          log(`The heartbeat failed: ${describeError(error)}`)
+        )
+      )
+    }, heartbeatMs)
+
+    return { workerId, missed, stop }
+  } catch (error) {
+    await stop().catch(() => undefined)
+    throw error
+  }
+}

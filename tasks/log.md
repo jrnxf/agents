@@ -29,3 +29,4 @@ One line for each finished task (runbook section 7).
 | T18 | `claude-fable-5-2` | high | 29 | yes | none |
 | T19 | `claude-sonnet-5-5` | default | 10 | no | claude-sonnet-5-5 |
 | T20 | `claude-sonnet-5-5` | default | 4 | yes | none |
+| T21 | `claude-sonnet-5-5` | default | 18 | no | claude-sonnet-5-5 |

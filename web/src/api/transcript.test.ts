@@ -200,6 +200,60 @@ describe("buildTranscript", () => {
     })
   })
 
+  test("a scheduled run shows its slot", () => {
+    const slotAt = new Date(2026, 10, 27, 7, 0).toISOString()
+    const items = build(
+      apiRun({
+        trigger: {
+          kind: "schedule",
+          detail: { slot: "x", slotAt, late: false },
+        },
+        pool: "plan",
+      }),
+      view()
+    )
+    expect(items[0]).toMatchObject({
+      text: "Started by schedule · slot Fri 07:00 · Haiku on plan limits",
+    })
+  })
+
+  test("a late scheduled run says when it started", () => {
+    const slotAt = new Date(2026, 10, 27, 7, 0).toISOString()
+    const startedAt = new Date(2026, 10, 27, 7, 4).toISOString()
+    const items = build(
+      apiRun({
+        startedAt,
+        trigger: {
+          kind: "schedule",
+          detail: { slot: "x", slotAt, late: true },
+        },
+        pool: "plan",
+      }),
+      view()
+    )
+    expect(items[0]).toMatchObject({
+      text: "Started by schedule · slot Fri 07:00 · started late at 07:04 · Haiku on plan limits",
+    })
+  })
+
+  test("a schedule detail of the wrong shape is ignored", () => {
+    for (const detail of [
+      "text",
+      42,
+      [1],
+      { slotAt: 5, late: true },
+      { slotAt: "not a date", late: true },
+    ]) {
+      const items = build(
+        apiRun({ trigger: { kind: "schedule", detail }, pool: "plan" }),
+        view()
+      )
+      expect(items[0]).toMatchObject({
+        text: "Started by schedule · Fri 14:00 · Haiku on plan limits",
+      })
+    }
+  })
+
   test("a run with no text input has no task message", () => {
     const items = build(apiRun({ input: { ref: "main" } }), view())
     expect(kinds(items)).toEqual(["marker"])

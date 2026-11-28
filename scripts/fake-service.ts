@@ -11,6 +11,7 @@ import { startServer } from "@/platform/http/server"
 import { loadRegistry } from "@/platform/registry"
 import { createExecutor } from "@/platform/runs/executor"
 import { createFakeRunner } from "@/platform/runtime/fake-runner"
+import { startTriggers, type Triggers } from "@/platform/triggers/queue"
 
 import { startPostgres } from "../tests/support/postgres"
 
@@ -50,6 +51,7 @@ export async function startFakeService(
   let db: ReturnType<typeof createDb> | undefined
   let server: ReturnType<typeof startServer> | undefined
   let executor: ReturnType<typeof createExecutor> | undefined
+  let triggers: Triggers | undefined
   try {
     const config = loadConfig({
       DATABASE_URL: postgres.url,
@@ -76,16 +78,26 @@ export async function startFakeService(
       deps: { registry, db, executor },
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
+    triggers = await startTriggers({
+      databaseUrl: config.databaseUrl,
+      db,
+      registry,
+      executor,
+    })
   } catch (error) {
+    await triggers?.stop()
+    await server?.stop()
     await executor?.close()
     await db?.close()
     await postgres.stop()
     throw error
   }
-  const running = { server, db, executor, postgres }
+  const running = { server, db, executor, postgres, triggers }
   return {
     url: running.server.url,
     async stop() {
+      // The queue stops first, so no slot starts a run during the stop.
+      await running.triggers.stop()
       // The live runs end first: they write to the pool. A new run gets 503
       // once the executor is closed. The pool closes after the server.
       await running.executor.close()

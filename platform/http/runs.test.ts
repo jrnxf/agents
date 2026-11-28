@@ -329,10 +329,40 @@ describe("GET /api/agents/:id/runs", () => {
     expect(page.runs.length + rest.runs.length).toBe(7)
   })
 
+  test("lists the missed slots of the agent on the first page only", async () => {
+    await db.query(
+      `INSERT INTO missed_slots
+         (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
+       VALUES ('echo', '2026-06-10T10:00:00Z', '2026-06-13T05:30:00Z', 2,
+               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`
+    )
+    const first = (await (
+      await fetch(`${base}/api/agents/echo/runs`)
+    ).json()) as RunListResponse
+    expect(first.missed).toHaveLength(1)
+    expect(first.missed[0]).toMatchObject({
+      agentId: "echo",
+      from: "2026-06-10T10:00:00.000Z",
+      to: "2026-06-13T05:30:00.000Z",
+      slotCount: 2,
+      firstSlot: "2026-06-11T07:00[Europe/Berlin]",
+      lastSlot: "2026-06-12T07:00[Europe/Berlin]",
+    })
+    const later = (await (
+      await fetch(`${base}/api/agents/echo/runs?before=1`)
+    ).json()) as RunListResponse
+    expect(later.missed).toEqual([])
+    await db.query("DELETE FROM missed_slots")
+  })
+
   test("answers an empty list for a placeholder and 404 for an unknown agent", async () => {
     const empty = await fetch(`${base}/api/agents/later/runs`)
     expect(empty.status).toBe(200)
-    expect(await empty.json()).toEqual({ runs: [], nextCursor: null })
+    expect(await empty.json()).toEqual({
+      runs: [],
+      nextCursor: null,
+      missed: [],
+    })
     const missing = await fetch(`${base}/api/agents/nope/runs`)
     expect(missing.status).toBe(404)
   })

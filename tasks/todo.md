@@ -222,7 +222,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - The catch-up window must be shorter than the period, or the definition fails.
   Verify: `bun test platform/triggers/slots.test.ts`.
 
-- [ ] **T21: Cron in the queue, catch-up and missed slots**
+- [x] **T21: Cron in the queue, catch-up and missed slots**
   Spec: 5.5, 5.9. Criteria: 3, 4. Assumption: A4. Risk: R6. Model: `claude-sonnet-5-5`. Depends: T14, T20.
   Files: `platform/triggers/queue.ts`, `platform/triggers/schedule.ts`, `platform/db/migrations/0004_triggers.sql`, `platform/triggers/schedule.test.ts`.
   Acceptance:

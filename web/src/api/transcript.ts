@@ -181,11 +181,40 @@ const POOL_WORDS: Record<ApiRun["pool"], string> = {
   plan: "plan limits",
 }
 
+/**
+ * The slot of a scheduled run. `detail` is JSON from the service, so each
+ * field is checked: a wrong shape gives null and the marker shows the start.
+ */
+function scheduleSlot(run: ApiRun): { slotAt: string; late: boolean } | null {
+  const detail = run.trigger.detail
+  if (run.trigger.kind !== "schedule") return null
+  if (detail === null || typeof detail !== "object" || Array.isArray(detail)) {
+    return null
+  }
+  const { slotAt, late } = detail
+  if (typeof slotAt !== "string" || Number.isNaN(Date.parse(slotAt))) {
+    return null
+  }
+  return { slotAt, late: late === true }
+}
+
 function startMarker(run: ApiRun, model: string | null, now: number): string {
   if (run.startedAt === null) {
     return `Queued · ${timeLabel(run.createdAt, now)}`
   }
-  const parts = [TRIGGER_WORDS[run.trigger.kind], timeLabel(run.startedAt, now)]
+  const parts = [TRIGGER_WORDS[run.trigger.kind]]
+  const slot = scheduleSlot(run)
+  if (slot === null) {
+    parts.push(timeLabel(run.startedAt, now))
+  } else {
+    parts.push(`slot ${timeLabel(slot.slotAt, now)}`)
+    if (slot.late) {
+      const started = new Date(run.startedAt)
+      parts.push(
+        `started late at ${pad(started.getHours())}:${pad(started.getMinutes())}`
+      )
+    }
+  }
   const pool = POOL_WORDS[run.pool]
   parts.push(model === null ? `On ${pool}` : `${modelName(model)} on ${pool}`)
   return parts.join(" · ")
