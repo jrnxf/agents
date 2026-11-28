@@ -24,7 +24,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { addPushSubscription, listPushSubscriptions } from "../db/push"
 import { combineChannels, type NotificationChannel } from "./channel"
-import { createWebPushChannel, maxPayloadBytes } from "./web-push"
+import { buildPayload, createWebPushChannel, maxPayloadBytes } from "./web-push"
 
 // A local HTTPS push service. web-push sends only to https endpoints, so the
 // mock needs a certificate. The test makes a throwaway one in a temp dir and
@@ -195,6 +195,63 @@ describe("the Web Push channel", () => {
   test("sends nothing and does not fail with no subscription", async () => {
     await channel().send({ title: "t", body: "b", url: "/" })
     expect(seen).toHaveLength(0)
+  })
+})
+
+describe("buildPayload", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+
+  test.each([
+    ["newlines", "\n"],
+    ["quotes", '"'],
+    ["backslashes", "\\"],
+    ["control characters", "\u0001"],
+    ["emoji", "😀"],
+  ])("a long body of %s fits, and the URL stays whole", (_name, unit) => {
+    const url = "/approve/run-1"
+    const payload = buildPayload({
+      title: "Approval needed: digest",
+      body: unit.repeat(20_000),
+      url,
+    })
+    expect(bytes(payload)).toBeLessThanOrEqual(maxPayloadBytes)
+    const parsed = JSON.parse(payload) as { title: string; url: string }
+    expect(parsed.url).toBe(url)
+    expect(parsed.title).toBe("Approval needed: digest")
+  })
+
+  test("the title gives way after the body, and the URL stays whole", () => {
+    const payload = buildPayload({
+      title: "\n".repeat(20_000),
+      body: "b".repeat(20_000),
+      url: "/runs/1",
+    })
+    expect(bytes(payload)).toBeLessThanOrEqual(maxPayloadBytes)
+    const parsed = JSON.parse(payload) as { body: string; url: string }
+    expect(parsed.body).toBe("")
+    expect(parsed.url).toBe("/runs/1")
+  })
+
+  test("a short text stays whole", () => {
+    const notification = { title: "t", body: "b\n\"q\"", url: "/" }
+    expect(JSON.parse(buildPayload(notification))).toEqual(notification)
+  })
+
+  test("a URL that cannot fit throws", () => {
+    expect(() =>
+      buildPayload({ title: "t", body: "b", url: `/${"u".repeat(5000)}` })
+    ).toThrow("URL")
+  })
+
+  test("a 200 KB question is cut in well under a second", () => {
+    const started = performance.now()
+    const payload = buildPayload({
+      title: "Approval needed: digest",
+      body: "wörd 😀 \n".repeat(25_000),
+      url: "/approve/run-1",
+    })
+    expect(performance.now() - started).toBeLessThan(250)
+    expect(bytes(payload)).toBeLessThanOrEqual(maxPayloadBytes)
   })
 })
 
