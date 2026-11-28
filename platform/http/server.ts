@@ -1,0 +1,227 @@
+import { stat } from "node:fs/promises"
+import { resolve, sep } from "node:path"
+
+import type { Config } from "@/platform/config"
+import type { Registry } from "@/platform/registry"
+
+import { checkRequest, guardPolicy } from "./guards"
+import { agentRoutes } from "./routes/agents"
+import {
+  errorResponse,
+  HttpError,
+  Router,
+  type Route,
+  type RouteContext,
+} from "./router"
+
+// What the routes need. Later tasks add the run store and the executor here.
+export type ServerDeps = {
+  registry: Registry
+}
+
+export type ServerOptions = {
+  config: Config
+  deps: ServerDeps
+  // The built UI. Default `web/dist`, relative to the working directory.
+  staticDir?: string
+  // 0 picks a free port, for tests. Default `config.listenPort`.
+  port?: number
+  hostname?: string
+  // Extra routes, added after the default ones. Tests use it for fakes.
+  routes?: readonly Route[]
+}
+
+export type HttpServer = {
+  readonly port: number
+  readonly url: string
+  readonly router: Router
+  stop(): Promise<void>
+}
+
+// One line for each route module. A later task adds its factory here and
+// edits nothing else.
+export function defaultRoutes(deps: ServerDeps): Route[] {
+  return [...agentRoutes(deps)]
+}
+
+// Fits a Vite build of a React app: its scripts and styles are files of this
+// origin. `style-src 'unsafe-inline'` is for the style attributes that Base
+// UI and the positioning code set at run time. Scripts stay strict.
+// `worker-src` and `manifest-src` are for the push service worker and the
+// web app manifest. HSTS is left out on purpose: the private network may serve
+// plain http, and a pinned wrong choice would lock the browser out.
+const securityHeaders: Record<string, string> = {
+  "Content-Security-Policy": [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "worker-src 'self'",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+function withSecurityHeaders(response: Response): Response {
+  // A response from Bun.file can have immutable headers, so build a new one.
+  const headers = new Headers(response.headers)
+  for (const [name, value] of Object.entries(securityHeaders)) {
+    headers.set(name, value)
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
+}
+
+// Paths that belong to the service and never to the UI.
+function isServicePath(pathname: string): boolean {
+  return (
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname === "/hooks" ||
+    pathname.startsWith("/hooks/")
+  )
+}
+
+const hasExtension = /\.[^/.]+$/
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function serveStatic(
+  root: string,
+  pathname: string
+): Promise<Response | null> {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
+  if (decoded.includes("\0")) return null
+  const target = resolve(root, `.${decoded}`)
+  if (target !== root && !target.startsWith(root + sep)) return null
+
+  // A path with an extension names a file. A miss is a 404: serving
+  // index.html for a missing script would hide the error as a parse error.
+  const isFileRequest = hasExtension.test(decoded)
+  const path = isFileRequest ? target : resolve(root, "index.html")
+  if (!(await isFile(path))) return null
+
+  const immutable = isFileRequest && decoded.startsWith("/assets/")
+  return new Response(Bun.file(path), {
+    headers: {
+      // Vite puts a content hash in each file name under /assets/.
+      "Cache-Control": immutable
+        ? "public, max-age=31536000, immutable"
+        : "no-cache",
+    },
+  })
+}
+
+const notFound = () => new HttpError(404, "not_found", "Not found.")
+
+export function startServer(options: ServerOptions): HttpServer {
+  const { config, deps } = options
+  const staticRoot = resolve(options.staticDir ?? "web/dist")
+  const router = new Router([...defaultRoutes(deps), ...(options.routes ?? [])])
+  // The policy needs the bound port, which is known after `serve` returns.
+  // `fetch` runs later, so it reads `policy` when a request arrives.
+  let policy = guardPolicy(config, options.port ?? config.listenPort)
+
+  async function handle(
+    request: Request,
+    server: Bun.Server<undefined>
+  ): Promise<Response> {
+    const url = new URL(request.url)
+    const match = router.match(request.method, url.pathname)
+    const route = match.kind === "found" ? match.route : null
+
+    const rejected = checkRequest(request, policy, route)
+    if (rejected) return errorResponse(rejected)
+
+    if (match.kind === "found") {
+      const context: RouteContext = {
+        request,
+        url,
+        params: match.params,
+        server,
+      }
+      const response = await match.route.handler(context)
+      // A route may set its own value, for example for an SSE stream.
+      if (response.headers.has("Cache-Control")) return response
+      const headers = new Headers(response.headers)
+      headers.set("Cache-Control", "no-store")
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      })
+    }
+    if (match.kind === "method") {
+      return errorResponse(
+        new HttpError(
+          405,
+          "method_not_allowed",
+          `Use ${match.allowed.join(" or ")} here.`,
+          { Allow: match.allowed.join(", ") }
+        )
+      )
+    }
+
+    const isRead = request.method === "GET" || request.method === "HEAD"
+    if (!isRead || isServicePath(url.pathname)) {
+      return errorResponse(notFound())
+    }
+    return (
+      (await serveStatic(staticRoot, url.pathname)) ?? errorResponse(notFound())
+    )
+  }
+
+  const server = Bun.serve<undefined>({
+    port: options.port ?? config.listenPort,
+    hostname: options.hostname ?? config.listenHost,
+    async fetch(request, bunServer) {
+      try {
+        return withSecurityHeaders(await handle(request, bunServer))
+      } catch (error) {
+        if (error instanceof HttpError) {
+          return withSecurityHeaders(errorResponse(error))
+        }
+        // The text stays in the log. The client gets a fixed message.
+        console.error("Unhandled error in a route:", error)
+        return withSecurityHeaders(
+          errorResponse(new HttpError(500, "internal", "Internal error."))
+        )
+      }
+    },
+  })
+
+  const port = server.port
+  if (port === undefined) throw new Error("The server has no port.")
+  policy = guardPolicy(config, port)
+
+  return {
+    port,
+    url: `http://${options.hostname ?? config.listenHost}:${port}`,
+    router,
+    stop: () => server.stop(true),
+  }
+}

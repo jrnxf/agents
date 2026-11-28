@@ -136,7 +136,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
 
 ## runs, and the first slice of web
 
-- [ ] **T12: HTTP server, guards and the agent routes**
+- [x] **T12: HTTP server, guards and the agent routes**
   Spec: 5.13, 5.14. Assumptions: A6, A7. Model: `claude-sonnet-5-5`. Depends: T06.
   Files: `platform/http/server.ts`, `platform/http/guards.ts`, `platform/http/routes/agents.ts`, `platform/http/api-types.ts`, `platform/http/server.test.ts`.
   Acceptance:
