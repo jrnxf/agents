@@ -181,6 +181,50 @@ describe("reduceRunView stored events", () => {
     expect(view.openStep).toBeNull()
   })
 
+  test("a tool has the name of the agent definition, not the SDK name", () => {
+    // The stored events carry the SDK name. The UI shows `server.tool`.
+    const view = play([
+      stored({
+        seq: 1,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "mcp__demo__read_note",
+        toolUseId: "toolu_1",
+      }),
+      stored({
+        seq: 2,
+        type: "tool.input",
+        step: 2,
+        toolName: "mcp__demo__send_mail",
+        toolUseId: "toolu_2",
+        input: { to: "owner@example.com" },
+      }),
+      stored({
+        seq: 3,
+        type: "approval.request",
+        step: 2,
+        toolName: "mcp__demo__send_mail",
+        toolUseId: "toolu_2",
+        input: { to: "owner@example.com" },
+      }),
+      stored({
+        seq: 4,
+        type: "step.start",
+        step: 3,
+        kind: "tool",
+        toolName: "StructuredOutput",
+        toolUseId: "toolu_3",
+      }),
+    ])
+    expect(view.steps.map((s) => s.toolName)).toEqual([
+      "demo.read_note",
+      "demo.send_mail",
+      "StructuredOutput",
+    ])
+    expect(view.steps[1]?.approval?.toolName).toBe("demo.send_mail")
+  })
+
   test("a tool result with no step finds its step by tool use id", () => {
     const view = play([
       stored({
@@ -274,7 +318,31 @@ describe("reduceRunView stored events", () => {
     const view = play([
       stored({ seq: 1, type: "steer", id: "s1", text: "Skip the blogs." }),
     ])
-    expect(view.steers).toEqual([{ id: "s1", text: "Skip the blogs." }])
+    expect(view.steers).toEqual([
+      { id: "s1", text: "Skip the blogs.", afterStep: null },
+    ])
+  })
+
+  test("a steer message knows the step it follows", () => {
+    const view = play([
+      stored(runStart),
+      stored(textStart),
+      stored({
+        seq: 3,
+        type: "step.end",
+        step: 1,
+        kind: "text",
+        status: "done",
+        durationMs: 120,
+      }),
+      stored({ seq: 4, type: "steer", id: "s1", text: "Skip the blogs." }),
+      stored({ seq: 5, type: "step.start", step: 2, kind: "text" }),
+      stored({ seq: 6, type: "steer", id: "s2", text: "Use the docs." }),
+    ])
+    expect(view.steers.map((s) => [s.id, s.afterStep])).toEqual([
+      ["s1", 1],
+      ["s2", 2],
+    ])
   })
 
   test("events the view does not show still move the sequence", () => {
@@ -290,6 +358,99 @@ describe("reduceRunView stored events", () => {
     ])
     expect(view.lastSeq).toBe(4)
     expect(view.steps).toEqual([])
+  })
+})
+
+describe("reduceRunView step clock", () => {
+  // The events hold no time. The hook stamps each frame with the browser
+  // clock, and the view counts the live duration of a step from that.
+  const at = (frame: RunStreamFrame, ms: number): RunStreamFrame => ({
+    ...frame,
+    at: ms,
+  })
+  const toolStart: StoredEvent = {
+    seq: 2,
+    type: "step.start",
+    step: 1,
+    kind: "tool",
+    toolName: "demo.send_mail",
+    toolUseId: "toolu_1",
+  }
+
+  test("a step starts at the time of its step.start frame", () => {
+    const view = play([
+      at(stored(runStart), 1_000),
+      at(stored(textStart), 1_500),
+      at(delta(1, "Hello"), 1_900),
+    ])
+    expect(view.steps[0]?.startedAt).toBe(1_500)
+  })
+
+  test("a frame with no time gives a step with no start time", () => {
+    const view = play([stored(runStart), stored(textStart)])
+    expect(view.steps[0]?.startedAt).toBeNull()
+  })
+
+  test("a step made by tool.input starts at that frame", () => {
+    const view = play([
+      at(
+        stored({
+          seq: 1,
+          type: "tool.input",
+          step: 1,
+          toolName: "demo.read_note",
+          toolUseId: "toolu_1",
+          input: { name: "alpha" },
+        }),
+        2_000
+      ),
+    ])
+    expect(view.steps[0]?.startedAt).toBe(2_000)
+  })
+
+  test("a resumed run starts the clock of its open step again", () => {
+    // The wait for the owner is not part of the step duration (step.end
+    // counts from the resume), so the live clock does the same.
+    const waiting = play([
+      at(stored(runStart), 1_000),
+      at(stored(toolStart), 1_500),
+      at(
+        stored({
+          seq: 3,
+          type: "approval.request",
+          step: 1,
+          toolName: "demo.send_mail",
+          toolUseId: "toolu_1",
+          input: { to: "owner@example.com" },
+        }),
+        1_600
+      ),
+    ])
+    const resumed = play(
+      [at(stored({ ...runStart, seq: 4, resumed: true }), 90_000)],
+      waiting
+    )
+    expect(resumed.steps[0]?.startedAt).toBe(90_000)
+  })
+
+  test("a resumed run leaves the clock of an ended step", () => {
+    const view = play([
+      at(stored(runStart), 1_000),
+      at(stored(textStart), 1_500),
+      at(
+        stored({
+          seq: 3,
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 120,
+        }),
+        1_620
+      ),
+      at(stored({ ...runStart, seq: 4, resumed: true }), 90_000),
+    ])
+    expect(view.steps[0]?.startedAt).toBe(1_500)
   })
 })
 

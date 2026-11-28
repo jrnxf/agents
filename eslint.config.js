@@ -29,18 +29,5 @@ export default tseslint.config(
     extends: [reactHooks.configs.flat.recommended, reactRefresh.configs.vite],
     languageOptions: { globals: globals.browser },
     rules: { "react-refresh/only-export-components": "off" },
-  },
-  {
-    // The prototype plays a scripted run with refs and effects that the React
-    // compiler rules reject. A later task replaces this playback with the
-    // event stream, so these two files keep the prototype code as it is.
-    files: [
-      "web/src/components/run/steps.tsx",
-      "web/src/components/run/transcript.tsx",
-    ],
-    rules: {
-      "react-hooks/refs": "off",
-      "react-hooks/set-state-in-effect": "off",
-    },
   }
 )

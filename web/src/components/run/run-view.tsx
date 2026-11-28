@@ -1,17 +1,28 @@
 import * as React from "react"
+import { Link } from "@tanstack/react-router"
 import {
   ArrowDownToLineIcon,
   ArrowUpIcon,
   CircleXIcon,
-  CornerDownLeftIcon,
   RotateCcwIcon,
   ShieldQuestionIcon,
   SquareIcon,
-  XIcon,
 } from "lucide-react"
+import type { ApiRun, ApiRunState } from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
-import type { Agent, Run, RunStatus, Step } from "@/lib/data"
+import type { Connection, RunView as RunStream, StreamStep } from "@/api/sse"
+import {
+  buildTranscript,
+  contextTokens,
+  foldTarget,
+  formatAmount,
+  formatCount,
+  liveTotals,
+  runStateOf,
+  toolArgument,
+} from "@/api/transcript"
+import { runStatusOf } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import {
   HoverCard,
@@ -28,48 +39,34 @@ import { Kbd } from "@/components/ui/kbd"
 import {
   MessageScrollerProvider,
   useMessageScroller,
+  useMessageScrollerScrollable,
 } from "@/components/ui/message-scroller"
-import { Progress } from "@/components/ui/progress"
-import { Meter, StatusBadge } from "./status"
-import type { Tone } from "./steps"
-import { Transcript, usePlayback } from "./transcript"
+import { useNow } from "@/hooks/use-now"
+import { StatusBadge } from "./status"
+import { Transcript } from "./transcript"
 
 export type RunViewProps = {
-  run: Run
-  agent: Agent
-  base: Step[]
-  script?: Step[]
-  playKey?: string | number
-  /** The run is live: show a "Thinking" line when the script ends. */
-  live?: boolean
-  controls: "inline-pinned" | "dock"
-  queued?: string | null
-  onSteer?: (text: string) => void
-  onUnqueue?: () => void
-  onTakeQueued?: () => void
-  onApprove?: () => void
-  onDeny?: () => void
-  onRetry?: (from: "start" | "step") => void
-  onCancel?: () => void
-  onScriptEnd?: () => void
-  onOpenAgent?: () => void
-  /** Seconds since the page loaded. Drives the elapsed clock of a live run. */
-  tick?: number
-  stats?: {
-    tokens: string
-    context: number
-    contextLabel: string
-    planPct?: number
-    resets?: string
-  }
-  tone?: Tone
+  run: ApiRun
+  /** The state of the run, built from its event stream. */
+  view: RunStream
+  /** The model of the agent, for a run with no `run.start` event yet. */
+  agentModel: string | null
+  connection: Connection
   className?: string
 }
 
-function clock(seconds: number) {
-  const m = Math.floor(seconds / 60)
-  const s = seconds % 60
-  return `${m}:${String(s).padStart(2, "0")}`
+const pad = (n: number) => String(n).padStart(2, "0")
+
+/** "22:34", for the clock of a live run. */
+function clock(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  return `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`
+}
+
+/** "4m 12s", as the run feed writes it. */
+function minutes(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  return `${Math.floor(seconds / 60)}m ${pad(seconds % 60)}s`
 }
 
 function Stat({ value, label }: { value: React.ReactNode; label: string }) {
@@ -80,8 +77,17 @@ function Stat({ value, label }: { value: React.ReactNode; label: string }) {
   )
 }
 
-/** AI Elements: Context, on Hover Card and Progress. */
-function ContextChip({ percent, label }: { percent: number; label: string }) {
+/** "1,664" below ten thousand, "44.9k" from there on. */
+function compactCount(n: number) {
+  return n < 10_000 ? formatCount(n) : `${(n / 1000).toFixed(1)}k`
+}
+
+/**
+ * AI Elements: Context, on Hover Card. The events hold the size of the
+ * context and not the window of the model, so the chip shows tokens and no
+ * share of the window.
+ */
+function ContextChip({ tokens }: { tokens: number }) {
   return (
     <HoverCard>
       <HoverCardTrigger
@@ -89,112 +95,117 @@ function ContextChip({ percent, label }: { percent: number; label: string }) {
         closeDelay={100}
         render={<Button variant="outline" size="xs" className="num" />}
       >
-        {percent}% context
+        {compactCount(tokens)} context
       </HoverCardTrigger>
-      <HoverCardContent align="end" className="flex w-64 flex-col gap-3">
+      <HoverCardContent align="end" className="flex w-64 flex-col gap-1.5">
         <div className="flex items-center justify-between gap-3 text-sm">
           <span className="font-medium">Context</span>
-          <span className="text-muted-foreground num">{label}</span>
+          <span className="text-muted-foreground num">
+            {formatCount(tokens)} tokens
+          </span>
         </div>
-        <Progress value={percent} aria-label="Context used" />
+        <p className="text-xs leading-5 text-muted-foreground">
+          What the newest model call read: the system prompt, the task and every
+          earlier step.
+        </p>
       </HoverCardContent>
     </HoverCard>
   )
 }
 
-export function RunHeader({
+function Elapsed({
   run,
-  agent,
-  tick = 0,
-  stats,
-  onCancel,
-  onOpenAgent,
-  tone,
-}: Pick<
-  RunViewProps,
-  "run" | "agent" | "tick" | "stats" | "onCancel" | "onOpenAgent" | "tone"
->) {
-  const live = run.status === "running"
-  const elapsed =
-    run.elapsed !== undefined && live
-      ? clock(Math.max(0, run.elapsed + tick))
-      : run.dur.replace(" active", "")
+  state,
+  steps,
+  now,
+}: {
+  run: ApiRun
+  state: ApiRunState
+  steps: StreamStep[]
+  now: number
+}) {
+  if (run.startedAt === null) return null
+  const started = Date.parse(run.startedAt)
+  if (state === "running") {
+    return <Stat value={clock(now - started)} label="elapsed" />
+  }
+  if (state === "waiting") {
+    // A waiting run has no process, so the time it worked is its steps.
+    const active = steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0)
+    return active > 0 ? <Stat value={minutes(active)} label="active" /> : null
+  }
+  const ended = run.endedAt === null ? now : Date.parse(run.endedAt)
+  return <Stat value={minutes(ended - started)} label="total" />
+}
+
+function RunHeader({
+  run,
+  state,
+  view,
+  now,
+}: {
+  run: ApiRun
+  state: ApiRunState
+  view: RunStream
+  now: number
+}) {
+  const totals = liveTotals(run, view)
+  const context = contextTokens(view.steps)
+  const cost = formatAmount(totals.costUsd)
+  const costKnown =
+    totals.costUsd > 0 || !(state === "running" || state === "queued")
   return (
     <header data-slot="run-header" className="shrink-0 border-b px-5 pt-3 pb-3">
       <div className="@container/rh mx-auto w-full max-w-3xl">
         <div className="flex min-h-7 items-center gap-2">
           <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground">
-            <button
-              type="button"
-              onClick={onOpenAgent}
+            <Link
+              to="/agents/$agentId"
+              params={{ agentId: run.agentId }}
               className="truncate rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              {agent.id}
-            </button>
+              {run.agentId}
+            </Link>
             <span className="text-muted-foreground/50">/</span>
             <span className="whitespace-nowrap text-foreground">
-              run #{run.n}
+              run #{run.number}
             </span>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            {stats && (
-              <ContextChip percent={stats.context} label={stats.contextLabel} />
+            {context !== null && <ContextChip tokens={context} />}
+            {(state === "running" || state === "waiting") && (
+              // T24: wire
+              <Button
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground"
+                disabled
+              >
+                <SquareIcon className="fill-current" />
+                Cancel run
+              </Button>
             )}
-            {(run.status === "running" || run.status === "waiting") &&
-              onCancel && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="text-muted-foreground"
-                  onClick={onCancel}
-                >
-                  <SquareIcon className="fill-current" />
-                  Cancel run
-                </Button>
-              )}
           </div>
         </div>
-        <h3
-          className={cn(
-            "mt-1 text-[0.9375rem] leading-6 font-medium tracking-[-0.005em] text-foreground",
-            tone === "serif" && "font-serif text-xl leading-7 font-normal",
-            tone === "mono" && "font-mono text-[0.8125rem] leading-5"
-          )}
-        >
+        <h3 className="mt-1 text-[0.9375rem] leading-6 font-medium tracking-[-0.005em] text-foreground">
           {run.title}
         </h3>
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs leading-5">
-          <StatusBadge status={run.status} />
-          <Stat
-            value={elapsed}
-            label={
-              live ? "elapsed" : run.status === "waiting" ? "active" : "total"
-            }
-          />
-          {(stats?.tokens || run.tokens) && (
-            <Stat value={stats?.tokens ?? run.tokens} label="tokens" />
+          <StatusBadge status={runStatusOf(state)}>
+            {state === "queued" ? "Queued" : undefined}
+          </StatusBadge>
+          <Elapsed run={run} state={state} steps={view.steps} now={now} />
+          {totals.tokens > 0 && (
+            <Stat value={formatCount(totals.tokens)} label="tokens" />
           )}
-          {agent.pool === "api" ? (
-            <Stat value={run.cost} label="API credits" />
+          {/* The cost comes with the result of a query, so a live run has
+              none before its first result. */}
+          {!costKnown ? null : run.pool === "api" ? (
+            <Stat value={cost} label="API credits" />
           ) : (
-            <span className="inline-flex items-center gap-2 whitespace-nowrap text-muted-foreground">
-              <span>
-                <span className="font-medium text-foreground num">
-                  {run.cost}
-                </span>{" "}
-                of plan window
-              </span>
-              <Meter
-                value={stats?.planPct ?? parseInt(run.cost)}
-                cap={40}
-                className="w-16"
-              />
-              {stats?.resets && (
-                <span className="hidden @2xl/rh:inline">
-                  resets {stats.resets}
-                </span>
-              )}
-            </span>
+            // T32: show the share of the plan window, with its meter and its
+            // reset time. Until then this is the estimate at API prices.
+            <Stat value={cost} label="at API prices" />
           )}
         </div>
       </div>
@@ -204,81 +215,21 @@ export function RunHeader({
 
 /* ------------------------------------------------------------------
    The steer composer. AI Elements: Prompt Input, on Input Group.
-   The submit button is Stop while the run streams and the field is empty.
+   The submit button is Stop while the run is live and the field is empty.
 ------------------------------------------------------------------ */
 
-export function Composer({
-  status,
-  queued,
-  nextStep,
-  onSteer,
-  onUnqueue,
-  onStop,
-  className,
-}: {
-  status: RunStatus
-  queued?: string | null
-  nextStep?: number
-  onSteer?: (text: string) => void
-  onUnqueue?: () => void
-  onStop?: () => void
-  className?: string
-}) {
-  const [text, setText] = React.useState("")
-  const formRef = React.useRef<HTMLFormElement>(null)
-  const running = status === "running"
-  const waiting = status === "waiting"
-  const stop = running && text.trim() === ""
+function Composer({ state }: { state: "running" | "waiting" }) {
+  const waiting = state === "waiting"
   return (
-    <form
-      ref={formRef}
-      className={className}
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (stop) return onStop?.()
-        if (!text.trim()) return
-        onSteer?.(text.trim())
-        setText("")
-      }}
-    >
+    <form onSubmit={(event) => event.preventDefault()}>
       <InputGroup className="rounded-xl bg-card shadow-xs">
-        {queued && (
-          <InputGroupAddon
-            align="block-start"
-            className="justify-start border-b px-3 py-2"
-          >
-            {/* Custom: a queued steer message. AI Elements "Queue" is the agent's todo list. */}
-            <span
-              data-slot="queued-steer"
-              className="flex min-w-0 flex-1 items-center gap-2 text-xs font-normal text-muted-foreground"
-            >
-              <CornerDownLeftIcon className="size-3.5 shrink-0" />
-              <span className="shrink-0">
-                {waiting
-                  ? "Note for your answer"
-                  : `Queued for step ${nextStep ?? "next"}`}
-              </span>
-              <span className="truncate text-foreground">"{queued}"</span>
-            </span>
-            <InputGroupButton
-              size="icon-xs"
-              aria-label="Remove the queued message"
-              onClick={onUnqueue}
-            >
-              <XIcon />
-            </InputGroupButton>
-          </InputGroupAddon>
-        )}
+        {/* T28: the queued steer line goes here, above the field */}
+        {/* T25: wire */}
         <InputGroupTextarea
           rows={1}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault()
-              if (text.trim()) formRef.current?.requestSubmit()
-            }
-          }}
+          name="steer"
+          disabled
+          aria-label={waiting ? "Note for your answer" : "Steer the run"}
           placeholder={
             waiting
               ? "Add a note. The agent reads it with your answer."
@@ -293,19 +244,20 @@ export function Composer({
             <Kbd>Shift</Kbd>
             <Kbd>Enter</Kbd> new line
           </span>
+          {/* T24: wire (the stop of a live run). T25: wire (send) */}
           <InputGroupButton
             type="submit"
             size="icon-sm"
-            variant={stop ? "outline" : "default"}
-            className="ml-auto size-7 rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-40"
-            aria-disabled={!stop && text.trim() === ""}
-            aria-label={stop ? "Cancel the run" : "Send"}
-            title={stop ? "Cancel the run" : "Send"}
+            variant={waiting ? "default" : "outline"}
+            className="ml-auto size-7 rounded-full"
+            disabled
+            aria-label={waiting ? "Send" : "Cancel the run"}
+            title={waiting ? "Send" : "Cancel the run"}
           >
-            {stop ? (
-              <SquareIcon className="size-3 fill-current" />
-            ) : (
+            {waiting ? (
               <ArrowUpIcon />
+            ) : (
+              <SquareIcon className="size-3 fill-current" />
             )}
           </InputGroupButton>
         </InputGroupAddon>
@@ -314,25 +266,19 @@ export function Composer({
   )
 }
 
-/** The compact bar that takes over when the approval card leaves the frame. */
+/** Custom: the compact bar that takes over when the buttons of a waiting approval or a failed step leave the frame. */
 function PinnedBar({
   kind,
   title,
   detail,
-  stepN,
+  stepNumber,
   onJump,
-  onApprove,
-  onDeny,
-  onRetry,
 }: {
   kind: "approval" | "failed"
   title: string
   detail: string
-  stepN?: number
+  stepNumber: number | null
   onJump: () => void
-  onApprove?: () => void
-  onDeny?: () => void
-  onRetry?: (from: "start" | "step") => void
 }) {
   return (
     <div
@@ -364,122 +310,111 @@ function PinnedBar({
         onClick={onJump}
       >
         <ArrowDownToLineIcon />
-        <span className="hidden @md/composer:inline">Jump to step {stepN}</span>
+        <span className="hidden @md/composer:inline">
+          {stepNumber === null
+            ? "Jump to the end"
+            : `Jump to step ${stepNumber}`}
+        </span>
       </Button>
       {kind === "approval" ? (
         <>
-          <Button variant="outline" size="sm" onClick={onDeny}>
+          {/* T28: wire, on the approval routes of T26 */}
+          <Button variant="outline" size="sm" disabled>
             Deny
           </Button>
-          <Button size="sm" onClick={onApprove}>
+          {/* T28: wire, on the approval routes of T26 */}
+          <Button size="sm" disabled>
             Approve
           </Button>
         </>
       ) : (
-        <Button size="sm" onClick={() => onRetry?.("step")}>
+        // T28: wire, on the retry routes of T27
+        <Button size="sm" disabled>
           <RotateCcwIcon />
-          Retry from step {stepN}
+          {stepNumber === null
+            ? "Retry from the start"
+            : `Retry from step ${stepNumber}`}
         </Button>
       )}
     </div>
   )
 }
 
-function Dock(props: RunViewProps & { pending?: Step; nextStep?: number }) {
-  const { run, pending, queued } = props
-  const row = "flex flex-wrap items-center gap-2.5"
-  if (run.status === "waiting" && pending?.approval) {
-    return (
-      <div className="flex flex-col gap-2.5">
-        <div className={row}>
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-attn-soft text-attn [&_svg]:size-4">
-            <ShieldQuestionIcon />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[0.8125rem] leading-5 font-medium">
-              {pending.approval.question}
-            </div>
-            <div className="truncate text-xs leading-4 text-muted-foreground">
-              {pending.approval.effect}
-            </div>
-          </div>
-          <Button variant="outline" size="sm" onClick={props.onDeny}>
-            Deny
-          </Button>
-          <Button size="sm" onClick={props.onApprove}>
-            Approve
-          </Button>
-        </div>
-        <Composer
-          status="waiting"
-          queued={queued}
-          onSteer={props.onSteer}
-          onUnqueue={props.onUnqueue}
-        />
-      </div>
-    )
-  }
-  if (run.status === "failed" && pending) {
-    return (
-      <div className={row}>
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive [&_svg]:size-4">
-          <CircleXIcon />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[0.8125rem] leading-5 font-medium">
-            The run failed at step {pending.n}
-          </div>
-          <div className="truncate text-xs leading-4 text-muted-foreground">
-            Steps 1 to {pending.n! - 1} are kept. A retry from step {pending.n}{" "}
-            reuses them.
-          </div>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => props.onRetry?.("start")}
-        >
-          Retry from the start
-        </Button>
-        <Button size="sm" onClick={() => props.onRetry?.("step")}>
-          <RotateCcwIcon />
-          Retry from step {pending.n}
-        </Button>
-      </div>
-    )
-  }
-  if (run.status === "running") {
-    return (
-      <Composer
-        status="running"
-        queued={queued}
-        nextStep={props.nextStep}
-        onSteer={props.onSteer}
-        onUnqueue={props.onUnqueue}
-        onStop={props.onCancel}
-      />
-    )
-  }
-  return null
+/** What the pinned bar says, and the transcript item that it jumps to. */
+type Pending = {
+  kind: "approval" | "failed"
+  itemId: string
+  stepNumber: number | null
+  title: string
+  detail: string
 }
 
-function RunViewInner(props: RunViewProps) {
-  const { run, agent, base, script = [], controls } = props
-  const { items, done, current } = usePlayback({
-    script,
-    playKey: props.playKey ?? run.id,
-    queued: run.status === "running" ? props.queued : null,
-    onTakeQueued: props.onTakeQueued,
-    onEnd: props.onScriptEnd,
-  })
+function RunViewInner({
+  run,
+  view,
+  agentModel,
+  connection,
+  className,
+}: RunViewProps) {
+  const now = useNow()
+  const [unfolded, setUnfolded] = React.useState(false)
   const { scrollToMessage } = useMessageScroller()
+  const state = runStateOf(run, view)
 
-  const all = [...base, ...items.map((x) => x.step)]
-  const pending = [...all]
-    .reverse()
-    .find((s) => s.state === "approval" || s.state === "error")
-  const lastN = [...all].reverse().find((s) => s.n !== undefined)?.n ?? 0
-  const nextStep = current?.n !== undefined ? current.n + 1 : lastN + 1
+  // The fold moves only while the view is at the newest step. For an owner
+  // who scrolled up to read, the steps in view stay where they are.
+  const atEnd = !useMessageScrollerScrollable().end
+  const target = unfolded ? 0 : foldTarget(run, view)
+  const [folded, setFolded] = React.useState(target)
+  if (folded !== target && (atEnd || target < folded)) setFolded(target)
+
+  const items = buildTranscript({
+    run,
+    view,
+    model: view.model ?? agentModel,
+    folded,
+    now,
+  })
+
+  let pending: Pending | null = null
+  if (state === "waiting") {
+    const asks = view.steps.findLast(
+      (s) => s.approval !== null && s.status === "running"
+    )
+    if (asks !== undefined) {
+      pending = {
+        kind: "approval",
+        itemId: `step-${asks.step}`,
+        stepNumber: asks.step,
+        title: "Allow this call?",
+        detail: [asks.toolName, toolArgument(asks.approval?.input ?? null)]
+          .filter(Boolean)
+          .join(" "),
+      }
+    }
+  } else if (state === "failed") {
+    const failed = items.findLast(
+      (item) => item.type === "failure" || (item.type === "step" && item.failed)
+    )
+    if (failed?.type === "step") {
+      const n = failed.step.step
+      pending = {
+        kind: "failed",
+        itemId: failed.id,
+        stepNumber: n,
+        title: `The run failed at step ${n}`,
+        detail: n > 1 ? `Steps 1 to ${n - 1} are kept.` : "No step is kept.",
+      }
+    } else if (failed?.type === "failure") {
+      pending = {
+        kind: "failed",
+        itemId: failed.id,
+        stepNumber: null,
+        title: "The run failed",
+        detail: failed.message,
+      }
+    }
+  }
 
   // The pinned bar: watch the inline buttons. Show the bar when they leave the frame.
   const [anchor, setAnchor] = React.useState<HTMLElement | null>(null)
@@ -500,98 +435,55 @@ function RunViewInner(props: RunViewProps) {
     return () => io.disconnect()
   }, [anchor])
 
-  const actionable =
-    pending &&
-    ((run.status === "waiting" && pending.state === "approval") ||
-      (run.status === "failed" && pending.state === "error"))
-  const showBar =
-    controls === "inline-pinned" && actionable && anchor && !inView
-  const showComposer =
-    controls === "inline-pinned" &&
-    (run.status === "running" || run.status === "waiting")
-  const showDock =
-    controls === "dock" && (run.status === "running" || actionable)
+  const live = state === "running" || state === "waiting"
+  const showBar = pending !== null && anchor !== null && !inView
+  // The line that says the agent works, between two steps of a live run.
+  const thinking =
+    state === "running" && view.openStep === null && !view.ended
+      ? (view.steps.at(-1)?.step ?? 0) + 1
+      : null
 
   return (
     <div
       data-slot="run-view"
-      data-controls={controls}
-      data-run-status={run.status}
+      data-run-state={state}
+      data-connection={connection}
       className={cn(
         "flex h-full min-h-0 min-w-0 flex-col bg-background",
-        props.className
+        className
       )}
     >
-      <RunHeader
-        run={run}
-        agent={agent}
-        tick={props.tick}
-        stats={props.stats}
-        onCancel={props.onCancel}
-        onOpenAgent={props.onOpenAgent}
-        tone={props.tone}
-      />
+      <RunHeader run={run} state={state} view={view} now={now} />
       <Transcript
-        base={base}
-        played={items}
-        thinking={
-          props.live && run.status === "running" && done ? lastN + 1 : false
-        }
-        handlers={{
-          controls: controls === "dock" ? "dock" : "inline",
-          onApprove: props.onApprove,
-          onDeny: props.onDeny,
-          onRetry: props.onRetry,
-          anchorRef: setAnchor,
-          tone: props.tone,
-        }}
+        items={items}
+        waiting={state === "waiting"}
+        failureMessage={state === "failed" ? run.failureMessage : null}
+        thinking={thinking}
+        anchorRef={setAnchor}
+        onUnfold={() => setUnfolded(true)}
         className="min-h-0 flex-1"
       />
-      {(showBar || showComposer || showDock) && (
+      {(showBar || live) && (
         <div
-          data-slot={controls === "dock" ? "dock" : "composer-area"}
-          className={cn(
-            "@container/composer shrink-0 px-5 pb-4",
-            controls === "dock" ? "border-t bg-subtle pt-3" : "pt-1"
-          )}
+          data-slot="composer-area"
+          className="@container/composer shrink-0 px-5 pt-1 pb-4"
         >
           <div className="mx-auto w-full max-w-3xl">
             {showBar && pending && (
               <PinnedBar
-                kind={pending.state === "approval" ? "approval" : "failed"}
-                title={
-                  pending.approval?.question ??
-                  `The run failed at step ${pending.n}`
-                }
-                detail={
-                  pending.approval?.effect ??
-                  `Steps 1 to ${pending.n! - 1} are kept.`
-                }
-                stepN={pending.n}
+                kind={pending.kind}
+                title={pending.title}
+                detail={pending.detail}
+                stepNumber={pending.stepNumber}
                 onJump={() =>
-                  scrollToMessage(pending.id, {
+                  scrollToMessage(pending.itemId, {
                     align: "end",
                     behavior: "smooth",
                   })
                 }
-                onApprove={props.onApprove}
-                onDeny={props.onDeny}
-                onRetry={props.onRetry}
               />
             )}
-            {showComposer && (
-              <Composer
-                status={run.status}
-                queued={props.queued}
-                nextStep={nextStep}
-                onSteer={props.onSteer}
-                onUnqueue={props.onUnqueue}
-                onStop={props.onCancel}
-              />
-            )}
-            {showDock && (
-              <Dock {...props} pending={pending} nextStep={nextStep} />
-            )}
+            {live && <Composer state={state} />}
           </div>
         </div>
       )}
@@ -599,6 +491,7 @@ function RunViewInner(props: RunViewProps) {
   )
 }
 
+/** The run screen: the header, the transcript and the steer composer. */
 export function RunView(props: RunViewProps) {
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">

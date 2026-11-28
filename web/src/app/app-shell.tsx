@@ -8,7 +8,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { useAgents } from "@/api/queries"
+import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, toViewAgent } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import { Meter, StatusIcon } from "@/components/run/status"
@@ -61,7 +61,11 @@ function UsageFoot({ active }: { active: boolean }) {
 
 function Sidebar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const activeAgent = /^\/agents\/([^/]+)/.exec(pathname)?.[1]
+  // On a run page the agent of that run is the active one. The run page
+  // reads the same query, so this adds no request.
+  const openRun = useRun(/^\/runs\/([^/]+)/.exec(pathname)?.[1])
+  const activeAgent =
+    /^\/agents\/([^/]+)/.exec(pathname)?.[1] ?? openRun.data?.run.agentId
   const { openFor } = useStartDialog()
   const live = useLive()
   const agentsQuery = useAgents()

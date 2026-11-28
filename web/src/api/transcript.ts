@@ -1,0 +1,375 @@
+// The transcript of the run view as plain data (spec 7): which steps show,
+// which fold into one group line, where the markers and the messages of the
+// owner sit, and how the numbers read. No React and no DOM, so `bun test`
+// covers it.
+import type {
+  ApiJson,
+  ApiRun,
+  ApiRunState,
+  ApiTokens,
+} from "@platform/http/api-types"
+
+import type { ApiJsonObject, RunView, StreamStep } from "./sse"
+import { formatCost } from "./view"
+
+const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
+
+/**
+ * The state that the run view shows. The stream is newer than the run row
+ * while the run is live. A run row at its end wins, because the replay of a
+ * finished run passes through `running` before its `end` frame.
+ */
+export function runStateOf(run: ApiRun, view: RunView): ApiRunState {
+  return ENDED.includes(run.state) ? run.state : (view.state ?? run.state)
+}
+
+/* ------------------------------------------------------------------
+   Folding
+------------------------------------------------------------------ */
+
+/** The newest steps that always show. */
+export const FOLD_KEEP = 4
+/**
+ * Steps fold this many at a time. The fold line then moves one time for each
+ * chunk and not for each new step, so the view of a live run stays calm.
+ */
+export const FOLD_CHUNK = 4
+
+/**
+ * How many of the first steps fold into the group line. A step that runs
+ * never folds, and `keepFrom` names a step number that must stay in view.
+ */
+export function foldedCount(
+  steps: StreamStep[],
+  keepFrom: number | null = null
+): number {
+  const byLength =
+    Math.floor(Math.max(0, steps.length - FOLD_KEEP) / FOLD_CHUNK) * FOLD_CHUNK
+  const firstKept = steps.findIndex(
+    (s) => s.status === "running" || s.step === keepFrom
+  )
+  return firstKept === -1 ? byLength : Math.min(byLength, firstKept)
+}
+
+/** How many steps of this run fold when nothing holds the fold back. */
+export function foldTarget(run: ApiRun, view: RunView): number {
+  const failedStep = runStateOf(run, view) === "failed" ? run.failedStep : null
+  return foldedCount(view.steps, failedStep)
+}
+
+export type GroupLine =
+  | { kind: "tool"; toolName: string; count: number; durationMs: number }
+  | { kind: "thinking" | "text"; count: number; durationMs: number }
+  | { kind: "steer"; count: number }
+
+/** The folded steps as one line: their range, their totals, their work. */
+export type StepGroup = {
+  first: number
+  last: number
+  durationMs: number
+  /** Null until the first cost event of these steps. */
+  costUsd: number | null
+  tokens: number
+  lines: GroupLine[]
+}
+
+function tokenSum(tokens: ApiTokens | null): number {
+  if (tokens === null) return 0
+  return (
+    tokens.inputTokens +
+    tokens.outputTokens +
+    tokens.cacheReadTokens +
+    tokens.cacheCreationTokens
+  )
+}
+
+export function summarizeGroup(
+  steps: StreamStep[],
+  steerCount: number
+): StepGroup {
+  const lines: GroupLine[] = []
+  let durationMs = 0
+  let costUsd: number | null = null
+  let tokens = 0
+  for (const step of steps) {
+    const ms = step.durationMs ?? 0
+    durationMs += ms
+    tokens += tokenSum(step.tokens)
+    if (step.costUsd !== null) costUsd = (costUsd ?? 0) + step.costUsd
+    const toolName = step.kind === "tool" ? (step.toolName ?? "tool") : null
+    const line = lines.find((l) =>
+      l.kind === "tool" ? l.toolName === toolName : l.kind === step.kind
+    )
+    if (line !== undefined && line.kind !== "steer") {
+      line.count += 1
+      line.durationMs += ms
+    } else if (toolName !== null) {
+      lines.push({ kind: "tool", toolName, count: 1, durationMs: ms })
+    } else if (step.kind !== "tool") {
+      lines.push({ kind: step.kind, count: 1, durationMs: ms })
+    }
+  }
+  if (steerCount > 0) lines.push({ kind: "steer", count: steerCount })
+  return {
+    first: steps[0]?.step ?? 0,
+    last: steps.at(-1)?.step ?? 0,
+    durationMs,
+    costUsd,
+    tokens,
+    lines,
+  }
+}
+
+/* ------------------------------------------------------------------
+   Items
+------------------------------------------------------------------ */
+
+export type TranscriptItem =
+  | { type: "marker"; id: string; text: string }
+  /** The task of the run, or a message that the owner steered in. */
+  | { type: "user"; id: string; text: string }
+  | { type: "group"; id: string; group: StepGroup }
+  | { type: "step"; id: string; step: StreamStep; failed: boolean }
+  /** The run failed and no step holds the failure. */
+  | { type: "failure"; id: string; message: string }
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+]
+const WEEK_MS = 7 * 86_400_000
+
+const pad = (n: number) => String(n).padStart(2, "0")
+
+/** "Fri 14:17" in the last week, "12 Nov 16:20" before it. Local time. */
+export function timeLabel(iso: string, now: number): string {
+  const date = new Date(iso)
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return now - date.getTime() < WEEK_MS
+    ? `${WEEKDAYS[date.getDay()]} ${time}`
+    : `${date.getDate()} ${MONTHS[date.getMonth()]} ${time}`
+}
+
+/** "Haiku" for "claude-haiku-5-5". An id with no known family stays as it is. */
+export function modelName(model: string): string {
+  const family = /(?:^|-)(opus|sonnet|haiku|fable)(?:-|$)/.exec(model)?.[1]
+  return family === undefined
+    ? model
+    : family.charAt(0).toUpperCase() + family.slice(1)
+}
+
+const TRIGGER_WORDS: Record<ApiRun["trigger"]["kind"], string> = {
+  manual: "Started by hand",
+  schedule: "Started by schedule",
+  webhook: "Started by webhook",
+  retry: "Started as a retry",
+}
+
+const POOL_WORDS: Record<ApiRun["pool"], string> = {
+  api: "API credits",
+  plan: "plan limits",
+}
+
+function startMarker(run: ApiRun, model: string | null, now: number): string {
+  if (run.startedAt === null) {
+    return `Queued · ${timeLabel(run.createdAt, now)}`
+  }
+  const parts = [TRIGGER_WORDS[run.trigger.kind], timeLabel(run.startedAt, now)]
+  const pool = POOL_WORDS[run.pool]
+  parts.push(model === null ? `On ${pool}` : `${modelName(model)} on ${pool}`)
+  return parts.join(" · ")
+}
+
+/** "4m 12s", as the run feed writes it. */
+function runDuration(run: ApiRun): string | null {
+  if (run.startedAt === null || run.endedAt === null) return null
+  const secs = Math.max(
+    0,
+    Math.round((Date.parse(run.endedAt) - Date.parse(run.startedAt)) / 1000)
+  )
+  return `${Math.floor(secs / 60)}m ${pad(secs % 60)}s`
+}
+
+// The line after the last step of a run that ended. A failed run has none:
+// its failed step, or the failure item, says what happened.
+function endMarker(run: ApiRun, costUsd: number, now: number): string | null {
+  if (run.endedAt === null) return null
+  if (run.state === "succeeded") {
+    return ["Run finished", runDuration(run), formatAmount(costUsd)]
+      .filter((part) => part !== null)
+      .join(" · ")
+  }
+  if (run.state === "cancelled") {
+    return `You cancelled the run · ${timeLabel(run.endedAt, now)}`
+  }
+  return null
+}
+
+export type TranscriptInput = {
+  run: ApiRun
+  view: RunView
+  /** The model of the run: from its stream, or from its agent. */
+  model: string | null
+  /**
+   * How many of the first steps are in the group line: `foldTarget`, or less
+   * when the view holds the fold back. 0 shows every step.
+   */
+  folded: number
+  /** Milliseconds, for the day names of the markers. */
+  now: number
+}
+
+export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
+  const { run, view, now } = input
+  const state = runStateOf(run, view)
+  const failedStep = state === "failed" ? run.failedStep : null
+  const items: TranscriptItem[] = [
+    { type: "marker", id: "start", text: startMarker(run, input.model, now) },
+  ]
+  if (typeof run.input === "string" && run.input.trim() !== "") {
+    items.push({ type: "user", id: "task", text: run.input })
+  }
+
+  const folded = Math.min(Math.max(0, input.folded), view.steps.length)
+  const lastFolded = folded > 0 ? (view.steps[folded - 1]?.step ?? null) : null
+  const inFold = (afterStep: number | null) =>
+    lastFolded !== null && afterStep !== null && afterStep <= lastFolded
+  const steersAfter = (stepNumber: number | null) =>
+    view.steers
+      .filter((s) => s.afterStep === stepNumber)
+      .map((s): TranscriptItem => ({
+        type: "user",
+        id: `steer-${s.id}`,
+        text: s.text,
+      }))
+
+  items.push(...steersAfter(null))
+  if (folded > 0) {
+    const steerCount = view.steers.filter((s) => inFold(s.afterStep)).length
+    const group = summarizeGroup(view.steps.slice(0, folded), steerCount)
+    items.push({ type: "group", id: "group", group })
+  }
+  let sawFailed = false
+  for (const step of view.steps.slice(folded)) {
+    const failed = step.step === failedStep
+    sawFailed ||= failed
+    items.push({ type: "step", id: `step-${step.step}`, step, failed })
+    items.push(...steersAfter(step.step))
+  }
+
+  if (state === "failed" && !sawFailed && run.failureMessage !== null) {
+    items.push({ type: "failure", id: "failure", message: run.failureMessage })
+  }
+  const end = endMarker(run, liveTotals(run, view).costUsd, now)
+  if (end !== null) items.push({ type: "marker", id: "end", text: end })
+  return items
+}
+
+/* ------------------------------------------------------------------
+   Numbers
+------------------------------------------------------------------ */
+
+/** "0.2s" below a minute, "2m 12s" from a minute on. */
+export function formatStepDuration(ms: number): string {
+  const tenths = Math.round(ms / 100)
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`
+  const secs = Math.round(ms / 1000)
+  return `${Math.floor(secs / 60)}m ${pad(secs % 60)}s`
+}
+
+/**
+ * A cost in dollars. A step of a small model costs less than a tenth of a
+ * cent, and that must not read as zero.
+ */
+export function formatAmount(usd: number): string {
+  return usd > 0 && usd < 0.0005 ? "<$0.001" : formatCost(usd)
+}
+
+/** The cost of one step. Empty while no cost event named the step. */
+export function formatStepCost(usd: number | null): string {
+  if (usd === null) return ""
+  return usd === 0 ? "no cost" : formatAmount(usd)
+}
+
+export function formatCount(n: number): string {
+  return n.toLocaleString("en-US")
+}
+
+/**
+ * The token line of a step. `input` is all the model read: new, cached and
+ * written to the cache. Only the first block of a model call holds it, so a
+ * later block has `input` 0 and shows its output alone.
+ */
+export function stepTokenLabel(
+  tokens: ApiTokens | null
+): { input: number; text: string } | null {
+  if (tokens === null) return null
+  const input =
+    tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens
+  const out = `${formatCount(tokens.outputTokens)} out`
+  return {
+    input,
+    text: input > 0 ? `${formatCount(input)} in · ${out}` : out,
+  }
+}
+
+/** The size of the context: what the newest model call read. */
+export function contextTokens(steps: StreamStep[]): number | null {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const input = stepTokenLabel(steps[i]?.tokens ?? null)?.input ?? 0
+    if (input > 0) return input
+  }
+  return null
+}
+
+/**
+ * The tokens and the cost for the header. The stream leads while the run is
+ * live. The run row leads after a result, because the result also counts the
+ * side calls of the SDK, which have no step.
+ */
+export function liveTotals(
+  run: ApiRun,
+  view: RunView
+): { tokens: number; costUsd: number } {
+  const stepTokens = view.steps.reduce((sum, s) => sum + tokenSum(s.tokens), 0)
+  return {
+    tokens: Math.max(tokenSum(run.tokens), stepTokens),
+    costUsd: Math.max(run.costUsd, view.totalCostUsd),
+  }
+}
+
+function isPlain(value: ApiJson | undefined): value is string | number {
+  return typeof value === "string" || typeof value === "number"
+}
+
+/** What a tool line shows after the tool name: the first plain input value. */
+export function toolArgument(input: ApiJsonObject | null): string {
+  if (input === null) return ""
+  const value = Object.values(input).find(isPlain)
+  return value === undefined ? "" : String(value)
+}
+
+const RESULT_LINE_MAX = 48
+
+/** The first line of a tool result with text, cut to fit the tool line. */
+export function toolResultLine(output: string | null): string {
+  const line =
+    output
+      ?.split("\n")
+      .map((l) => l.trim())
+      .find((l) => l !== "") ?? ""
+  return line.length > RESULT_LINE_MAX
+    ? `${line.slice(0, RESULT_LINE_MAX - 1)}…`
+    : line
+}

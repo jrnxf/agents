@@ -17,6 +17,9 @@ import type {
   ApiTokens,
   StoredEvent,
 } from "@platform/http/api-types"
+// This file has no import of its own, so the browser bundle gets no server
+// code with it.
+import { fromSdkName } from "@platform/define/names"
 
 /* ------------------------------------------------------------------
    The run stream: state
@@ -39,6 +42,12 @@ export type StreamStep = {
   /** The text of the tool result. Null until the tool returns. */
   output: string | null
   isError: boolean
+  /**
+   * The browser clock when the step started, for the duration of a step that
+   * runs now. Null when the frame had no time. The events hold no time, so
+   * after a reload this is the time of the reload.
+   */
+  startedAt: number | null
   durationMs: number | null
   tokens: ApiTokens | null
   /** An estimate (spec risk R8). */
@@ -61,6 +70,14 @@ export type RunResult = {
   usage: ApiTokens
 }
 
+/** A message that the owner sent into the live run. */
+export type RunSteer = {
+  id: string
+  text: string
+  /** The newest step when the message came. Null before the first step. */
+  afterStep: number | null
+}
+
 /** Everything the run view needs, built from the frames of one stream. */
 export type RunView = {
   /** The highest stored seq applied. A reconnect resumes after it. */
@@ -76,7 +93,7 @@ export type RunView = {
   /** The running total of the session. An estimate. */
   totalCostUsd: number
   /** The messages that the owner steered in, in order. */
-  steers: { id: string; text: string }[]
+  steers: RunSteer[]
   /** True after the `end` frame. The stream is closed and stays closed. */
   ended: boolean
 }
@@ -109,6 +126,8 @@ export type RunStreamFrame = {
   event: string
   id?: number
   data: RunStreamData
+  /** The browser clock when the frame came, in milliseconds. */
+  at?: number
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -158,7 +177,8 @@ function newStep(
   step: number,
   kind: StreamStep["kind"],
   toolName: string | null,
-  toolUseId: string | null
+  toolUseId: string | null,
+  startedAt: number | null
 ): StreamStep {
   return {
     step,
@@ -170,10 +190,22 @@ function newStep(
     input: null,
     output: null,
     isError: false,
+    startedAt,
     durationMs: null,
     tokens: null,
     costUsd: null,
     approval: null,
+  }
+}
+
+// The stored events carry the SDK name of a tool (`mcp__server__tool`). The UI
+// shows the name of the agent definition (spec 12). A name that is not an SDK
+// name, as of a tool of the SDK itself, stays as it is.
+function definitionToolName(sdkName: string): string {
+  try {
+    return fromSdkName(sdkName)
+  } catch {
+    return sdkName
   }
 }
 
@@ -204,17 +236,32 @@ function patchStep(
   return { ...view, steps }
 }
 
-function applyStored(view: RunView, event: StoredEvent): RunView {
+function applyStored(
+  view: RunView,
+  event: StoredEvent,
+  at: number | null
+): RunView {
   switch (event.type) {
-    case "run.start":
-      return { ...view, state: "running", model: event.model }
+    case "run.start": {
+      // step.end counts a step that waited for the owner from the resume, so
+      // the clock of a step that is still open starts again here.
+      const steps = event.resumed
+        ? view.steps.map((s) =>
+            s.status === "running" ? { ...s, startedAt: at } : s
+          )
+        : view.steps
+      return { ...view, steps, state: "running", model: event.model }
+    }
     case "step.start": {
       if (indexOfStep(view.steps, event.step) !== -1) return view
       const step = newStep(
         event.step,
         event.kind,
-        event.toolName ?? null,
-        event.toolUseId ?? null
+        event.toolName === undefined
+          ? null
+          : definitionToolName(event.toolName),
+        event.toolUseId ?? null,
+        at
       )
       return {
         ...view,
@@ -237,16 +284,17 @@ function applyStored(view: RunView, event: StoredEvent): RunView {
     }
     case "tool.input": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
+      const toolName = definitionToolName(event.toolName)
       if (index === -1) {
         const step = {
-          ...newStep(event.step, "tool", event.toolName, event.toolUseId),
+          ...newStep(event.step, "tool", toolName, event.toolUseId, at),
           input: event.input,
         }
         return { ...view, steps: [...view.steps, step] }
       }
       return patchStep(view, index, {
         input: event.input,
-        toolName: event.toolName,
+        toolName,
         toolUseId: event.toolUseId,
       })
     }
@@ -260,7 +308,7 @@ function applyStored(view: RunView, event: StoredEvent): RunView {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const patched = patchStep(view, index, {
         approval: {
-          toolName: event.toolName,
+          toolName: definitionToolName(event.toolName),
           toolUseId: event.toolUseId,
           input: event.input,
         },
@@ -300,11 +348,13 @@ function applyStored(view: RunView, event: StoredEvent): RunView {
         totalCostUsd: event.totalCostUsd,
         state: event.status === "deferred" ? "waiting" : view.state,
       }
-    case "steer":
+    case "steer": {
+      const afterStep = view.steps.at(-1)?.step ?? null
       return {
         ...view,
-        steers: [...view.steers, { id: event.id, text: event.text }],
+        steers: [...view.steers, { id: event.id, text: event.text, afterStep }],
       }
+    }
     case "rate_limit.sample":
     case "mirror_error":
       // Not part of the transcript. Only the seq moves.
@@ -341,7 +391,7 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
   }
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
-  return { ...applyStored(view, data), lastSeq: data.seq }
+  return { ...applyStored(view, data, frame.at ?? null), lastSeq: data.seq }
 }
 
 /* ------------------------------------------------------------------
@@ -504,7 +554,7 @@ export function useRunStream(runId: string): {
         onFrame: (name, event) => {
           const frame = parseRunFrame(name, event.data)
           if (frame === null) return "continue"
-          dispatch(frame)
+          dispatch({ ...frame, at: Date.now() })
           // No reconnect after `end`: the run is over.
           return frame.data.type === "end" ? "stop" : "continue"
         },

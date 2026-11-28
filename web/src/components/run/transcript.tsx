@@ -1,7 +1,5 @@
-import * as React from "react"
-
 import { cn } from "@/lib/utils"
-import type { Step } from "@/lib/data"
+import type { TranscriptItem } from "@/api/transcript"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -10,165 +8,110 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import {
-  StepView,
+  GroupRow,
+  MarkerRow,
+  RetryCard,
+  StepRow,
   ThinkingLine,
-  tokenize,
-  type LiveState,
-  type StepHandlers,
+  UserRow,
+  type AnchorRef,
 } from "./steps"
 
-type Pos = { i: number; k: number; t: number }
-
-/**
- * Demo playback. Text arrives token by token. A tool call runs, then ends.
- * A queued steer message joins the transcript when the current step ends.
- */
-export function usePlayback({
-  script,
-  playKey,
-  queued,
-  onTakeQueued,
-  onEnd,
+function ItemView({
+  item,
+  waiting,
+  failureMessage,
+  anchorRef,
+  onUnfold,
 }: {
-  script: Step[]
-  playKey: string | number
-  queued?: string | null
-  onTakeQueued?: () => void
-  onEnd?: () => void
+  item: TranscriptItem
+  waiting: boolean
+  failureMessage: string | null
+  anchorRef: AnchorRef
+  onUnfold: () => void
 }) {
-  const [pos, setPos] = React.useState<Pos>({ i: 0, k: 0, t: 0 })
-  const [steers, setSteers] = React.useState<{ after: number; text: string }[]>(
-    []
-  )
-  const queuedRef = React.useRef(queued)
-  queuedRef.current = queued
-  const endRef = React.useRef(onEnd)
-  endRef.current = onEnd
-  const takeRef = React.useRef(onTakeQueued)
-  takeRef.current = onTakeQueued
-  const ended = React.useRef(false)
-
-  React.useEffect(() => {
-    setPos({ i: 0, k: 0, t: 0 })
-    setSteers([])
-    ended.current = false
-  }, [playKey])
-
-  React.useEffect(() => {
-    const step = script[pos.i]
-    if (!step) {
-      if (!ended.current && script.length > 0) {
-        ended.current = true
-        endRef.current?.()
-      }
-      return
-    }
-    const next = () => {
-      const q = queuedRef.current
-      if (q) {
-        setSteers((s) => [...s, { after: pos.i, text: q }])
-        takeRef.current?.()
-      }
-      setPos({ i: pos.i + 1, k: 0, t: 0 })
-    }
-    let delay: number
-    let fn: () => void
-    if (step.kind === "text" || step.kind === "reasoning") {
-      const tokens = tokenize(step.text ?? "")
-      if (pos.k < tokens.length) {
-        // Skip whitespace tokens so each tick shows a new word.
-        let k = pos.k + 1
-        while (k < tokens.length && /^\s+$/.test(tokens[k - 1] ?? "")) k++
-        delay = 34 + ((pos.k * 37) % 5) * 14
-        fn = () => setPos({ i: pos.i, k, t: pos.t + delay })
-      } else {
-        delay = 700
-        fn = next
-      }
-    } else if (step.kind === "tool" && step.playMs) {
-      if (pos.k === 0) {
-        delay = 100
-        const total = step.playMs
-        fn = () =>
-          setPos({ i: pos.i, k: pos.t + 100 >= total ? 1 : 0, t: pos.t + 100 })
-      } else {
-        delay = 450
-        fn = next
-      }
-    } else {
-      delay = 300
-      fn = next
-    }
-    const timer = setTimeout(fn, delay)
-    return () => clearTimeout(timer)
-  }, [pos, script])
-
-  const done = pos.i >= script.length
-  const items: { step: Step; live?: LiveState }[] = []
-  script.slice(0, pos.i).forEach((s, idx) => {
-    items.push({ step: s })
-    steers
-      .filter((x) => x.after === idx)
-      .forEach((x, j) =>
-        items.push({
-          step: { id: `steer-${idx}-${j}`, kind: "user", text: x.text },
-        })
+  switch (item.type) {
+    case "marker":
+      return <MarkerRow text={item.text} />
+    case "user":
+      return <UserRow text={item.text} />
+    case "group":
+      return <GroupRow group={item.group} onUnfold={onUnfold} />
+    case "failure":
+      // The card sits in the content column of the step grid.
+      return (
+        <div className="pl-9">
+          <RetryCard
+            stepNumber={null}
+            message={item.message}
+            anchorRef={anchorRef}
+          />
+        </div>
       )
-  })
-  const cur = script[pos.i]
-  if (cur) {
-    const seconds = pos.t / 1000
-    if (cur.kind === "text" || cur.kind === "reasoning")
-      items.push({ step: cur, live: { tokens: pos.k, seconds } })
-    else if (cur.kind === "tool" && cur.playMs && pos.k === 0)
-      items.push({ step: cur, live: { running: true, seconds } })
-    else items.push({ step: cur })
+    case "step": {
+      const { step } = item
+      const asks =
+        waiting && step.approval !== null && step.status === "running"
+      return (
+        <StepRow
+          step={step}
+          waiting={asks}
+          failure={item.failed ? { message: failureMessage } : null}
+          // Only the step with the buttons reports to the pinned bar.
+          anchorRef={asks || item.failed ? anchorRef : undefined}
+        />
+      )
+    }
   }
-  return { items, done, current: cur }
 }
 
+/**
+ * AI Elements: Chat, on Message Scroller. The scroller follows the newest
+ * step while the view is at the end, and stops when the owner scrolls up.
+ */
 export function Transcript({
-  base,
-  played,
+  items,
+  waiting,
+  failureMessage,
   thinking,
-  handlers,
+  anchorRef,
+  onUnfold,
   className,
-  contentClassName,
 }: {
-  base: Step[]
-  played?: { step: Step; live?: LiveState }[]
-  /** Step number of the next step, shown with a shimmer line. */
-  thinking?: number | false
-  handlers: StepHandlers
+  items: TranscriptItem[]
+  /** The run waits for the owner. */
+  waiting: boolean
+  /** Why the run failed. Null for a run that did not fail. */
+  failureMessage: string | null
+  /** The number of the next step, shown with a shimmer line. */
+  thinking: number | null
+  anchorRef: AnchorRef
+  onUnfold: () => void
   className?: string
-  contentClassName?: string
 }) {
-  const all = [
-    ...base.map((step) => ({ step, live: undefined as LiveState | undefined })),
-    ...(played ?? []),
-  ]
   return (
     <MessageScroller className={cn("@container/tr", className)}>
       <MessageScrollerViewport aria-label="Run transcript" className="px-5">
-        <MessageScrollerContent
-          className={cn(
-            "mx-auto w-full max-w-3xl gap-4 py-5",
-            contentClassName
-          )}
-        >
-          {all.map(({ step, live }) => (
+        <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-4 py-5">
+          {items.map((item) => (
             <MessageScrollerItem
-              key={step.id}
-              messageId={step.id}
+              key={item.id}
+              messageId={item.id}
               className={cn(
                 "[content-visibility:visible]",
-                (step.kind === "marker" || step.kind === "user") && "py-1"
+                (item.type === "marker" || item.type === "user") && "py-1"
               )}
             >
-              <StepView step={step} live={live} h={handlers} />
+              <ItemView
+                item={item}
+                waiting={waiting}
+                failureMessage={failureMessage}
+                anchorRef={anchorRef}
+                onUnfold={onUnfold}
+              />
             </MessageScrollerItem>
           ))}
-          {thinking !== false && thinking !== undefined && (
+          {thinking !== null && (
             <MessageScrollerItem
               messageId="thinking"
               className="[content-visibility:visible]"

@@ -1,31 +1,39 @@
 import * as React from "react"
 import {
-  ArrowUpRightIcon,
   BrainIcon,
+  CheckIcon,
   ChevronRightIcon,
   CircleCheckIcon,
-  CircleDotIcon,
-  CircleIcon,
   CircleXIcon,
   CopyIcon,
-  CheckIcon,
+  CornerDownLeftIcon,
   DatabaseIcon,
-  FileTextIcon,
   GitPullRequestArrowIcon,
   GlobeIcon,
   LoaderCircleIcon,
   MailIcon,
   PenLineIcon,
   RotateCcwIcon,
-  RouteIcon,
   SearchIcon,
   ShieldQuestionIcon,
+  UnfoldVerticalIcon,
   WorkflowIcon,
   WrenchIcon,
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { Source, Step } from "@/lib/data"
+import type { ApiJson } from "@platform/http/api-types"
+import type { StreamStep } from "@/api/sse"
+import {
+  formatCount,
+  formatStepCost,
+  formatStepDuration,
+  stepTokenLabel,
+  toolArgument,
+  toolResultLine,
+  type GroupLine,
+  type StepGroup,
+} from "@/api/transcript"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import {
@@ -36,11 +44,6 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
 } from "@/components/ui/code-block"
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from "@/components/ui/hover-card"
 import {
   Item,
   ItemActions,
@@ -62,25 +65,8 @@ import {
   TraceTitle,
 } from "@/components/ui/trace"
 
-export type Tone = "sans" | "mono" | "serif"
-
-export type StepHandlers = {
-  /** "inline": buttons sit at the step. "dock": the step shows facts only. */
-  controls: "inline" | "dock"
-  onApprove?: () => void
-  onDeny?: () => void
-  onRetry?: (from: "start" | "step") => void
-  /** Receives the element whose visibility decides the pinned bar. */
-  anchorRef?: (el: HTMLElement | null) => void
-  tone?: Tone
-}
-
-/** How a live step is drawn while the demo plays it. */
-export type LiveState = { tokens?: number; running?: boolean; seconds?: number }
-
-export function tokenize(text: string) {
-  return text.split(/(\{\d+\}|\s+)/).filter((t) => t !== "")
-}
+/** Receives the element whose visibility decides the pinned bar. */
+export type AnchorRef = (el: HTMLElement | null) => void
 
 function toolIcon(tool: string) {
   if (tool.includes("search")) return <SearchIcon />
@@ -94,197 +80,189 @@ function toolIcon(tool: string) {
 }
 
 /* ------------------------------------------------------------------
+   The clock of a step that runs now. The stream sends no time while a
+   step is open, so the browser counts from the start of the step.
+------------------------------------------------------------------ */
+
+function useElapsedMs(startedAt: number | null): number | null {
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => {
+    if (startedAt === null) return
+    const timer = setInterval(() => setNow(Date.now()), 100)
+    return () => clearInterval(timer)
+  }, [startedAt])
+  return startedAt === null ? null : Math.max(0, now - startedAt)
+}
+
+function LiveDuration({ startedAt }: { startedAt: number | null }) {
+  const elapsed = useElapsedMs(startedAt)
+  return elapsed === null ? null : formatStepDuration(elapsed)
+}
+
+/* ------------------------------------------------------------------
    Step shell: number gutter, content, and a meta column that shows
    duration and cost without a click. Custom: AI Elements has no part
    for per-step time and cost.
 ------------------------------------------------------------------ */
 
-function StepMeta({
-  step,
-  live,
-  onToggle,
-  open,
-}: {
-  step: Step
-  live?: LiveState
-  open: boolean
+type Meta = {
+  /** The step runs now: the clock counts and the cost is not known. */
+  live?: { startedAt: number | null; word: string }
+  /** The step waits for the owner. */
+  waiting?: boolean
+  duration: string
+  cost: string
+  tokens: string
+  /** Set when the token line opens the token counts. */
   onToggle?: () => void
-}) {
-  const streaming = live && (live.tokens !== undefined || live.running)
-  const dur = streaming ? `${(live.seconds ?? 0).toFixed(1)}s` : step.dur
+  open?: boolean
+}
+
+function StepMeta({ meta }: { meta: Meta }) {
+  const { live } = meta
   return (
     <div
       data-slot="step-meta"
       className="flex flex-col items-end gap-0.5 text-xs leading-5 text-muted-foreground num"
     >
-      {step.state === "approval" ? (
-        <div className="whitespace-nowrap text-attn">{step.dur}</div>
+      {meta.waiting ? (
+        <div className="whitespace-nowrap text-attn">waiting</div>
       ) : (
         <div className="flex items-baseline justify-end whitespace-nowrap">
-          <span className={cn("w-16 text-right", streaming && "text-live")}>
-            {dur}
+          <span className={cn("w-16 text-right", live && "text-live")}>
+            {live ? <LiveDuration startedAt={live.startedAt} /> : meta.duration}
           </span>
-          <span className="w-16 text-right">{streaming ? "" : step.cost}</span>
+          <span className="w-16 text-right">{live ? "" : meta.cost}</span>
         </div>
       )}
-      {step.tokens && !streaming && !step.tokens.includes(" in · ") && (
+      {meta.tokens && !live && !meta.onToggle && (
         <span className="text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground/80">
-          {step.tokens}
+          {meta.tokens}
         </span>
       )}
-      {step.tokens && !streaming && step.tokens.includes(" in · ") && (
+      {meta.tokens && !live && meta.onToggle && (
         <button
           type="button"
-          onClick={onToggle}
-          aria-expanded={open}
+          onClick={meta.onToggle}
+          aria-expanded={meta.open}
           className="-mr-1 inline-flex items-center gap-0.5 rounded-sm pl-1 text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground/80 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          {step.tokens}
+          {meta.tokens}
           <ChevronRightIcon
-            className={cn("size-3 transition-transform", open && "rotate-90")}
+            className={cn(
+              "size-3 transition-transform",
+              meta.open && "rotate-90"
+            )}
           />
         </button>
       )}
-      {streaming && (
+      {live && (
         <span className="shimmer text-[0.6875rem] leading-4 text-live">
-          streaming
+          {live.word}
         </span>
       )}
+    </div>
+  )
+}
+
+/** The same facts in one line, for a transcript too narrow for the column. */
+function InlineMeta({ meta }: { meta: Meta }) {
+  const { live } = meta
+  const bits = live
+    ? [live.word]
+    : meta.waiting
+      ? ["waiting"]
+      : [meta.duration, meta.cost, meta.tokens].filter(Boolean)
+  if (bits.length === 0) return null
+  return (
+    <div
+      className={cn(
+        "mt-1 text-xs leading-5 text-muted-foreground num @xl/tr:hidden",
+        live && "text-live",
+        meta.waiting && "text-attn"
+      )}
+    >
+      {live && live.startedAt !== null && (
+        <>
+          <LiveDuration startedAt={live.startedAt} />
+          {" · "}
+        </>
+      )}
+      {bits.join(" · ")}
     </div>
   )
 }
 
 function StepShell({
-  step,
-  live,
+  n,
+  meta,
   children,
+  below,
 }: {
-  step: Step
-  live?: LiveState
+  n?: number
+  meta: Meta
   children: React.ReactNode
+  /** Shows under the content, in the content column. */
+  below?: React.ReactNode
 }) {
-  const [open, setOpen] = React.useState(false)
-  const streaming = live && (live.tokens !== undefined || live.running)
-  const inlineBits = [
-    streaming ? `${(live?.seconds ?? 0).toFixed(1)}s` : step.dur,
-    streaming ? "streaming" : step.state === "approval" ? undefined : step.cost,
-    streaming ? undefined : step.tokens,
-  ].filter(Boolean)
-  const [tin, tout] = (step.tokens ?? "").split(" · ")
   return (
     <div
       data-slot="step"
-      data-step={step.n}
+      data-step={n}
       className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3 @xl/tr:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem]"
     >
       <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground/70 num select-none">
-        {step.n}
+        {n}
       </span>
       <div className="min-w-0">
         {children}
-        {open && step.tokens?.includes(" in · ") && (
-          <dl className="mt-2.5 grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border bg-subtle px-3 py-2.5 text-xs leading-5 text-muted-foreground">
-            <dt>Input</dt>
-            <dd>
-              <span className="text-foreground num">
-                {tin?.replace(" in", "")} tokens.
-              </span>{" "}
-              The system prompt, the task and every earlier step.
-            </dd>
-            <dt>Output</dt>
-            <dd>
-              <span className="text-foreground num">
-                {tout?.replace(" out", "")} tokens.
-              </span>{" "}
-              The text of this step.
-            </dd>
-          </dl>
-        )}
-        {inlineBits.length > 0 && (
-          <div
-            className={cn(
-              "mt-1 text-xs leading-5 text-muted-foreground num @xl/tr:hidden",
-              streaming && "text-live"
-            )}
-          >
-            {inlineBits.join(" · ")}
-          </div>
-        )}
+        {below}
+        <InlineMeta meta={meta} />
       </div>
       <div className="hidden @xl/tr:block">
-        <StepMeta
-          step={step}
-          live={live}
-          open={open}
-          onToggle={() => setOpen((v) => !v)}
-        />
+        <StepMeta meta={meta} />
       </div>
     </div>
   )
 }
 
-/* ------------------------------------------------------------------
-   Inline citation (AI Elements: Inline Citation, on Hover Card)
------------------------------------------------------------------- */
-
-function Citation({ source }: { source: Source }) {
+/** What a model call read and wrote. Opens from the token line of the step. */
+function TokenCounts({ step }: { step: StreamStep }) {
+  const { tokens } = step
+  if (tokens === null) return null
+  const input =
+    tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens
   return (
-    <HoverCard>
-      <HoverCardTrigger
-        delay={10}
-        closeDelay={100}
-        render={
-          <Button
-            variant="secondary"
-            size="xs"
-            className="mx-0.5 h-[1.125rem] rounded-full px-1.5 align-[0.08em] font-sans text-[0.6875rem] font-normal text-muted-foreground"
-          />
-        }
-      >
-        {source.host}
-      </HoverCardTrigger>
-      <HoverCardContent className="flex w-64 flex-col gap-1">
-        <div className="font-medium">{source.title}</div>
-        <a
-          href={source.url}
-          target="_blank"
-          rel="noreferrer"
-          className="truncate text-xs text-muted-foreground underline underline-offset-3 hover:text-foreground"
-        >
-          {source.url.replace("https://", "")}
-          <span className="sr-only"> (opens in a new tab)</span>
-        </a>
-      </HoverCardContent>
-    </HoverCard>
+    <dl className="mt-2.5 grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border bg-subtle px-3 py-2.5 text-xs leading-5 text-muted-foreground">
+      <dt>Input</dt>
+      <dd>
+        <span className="text-foreground num">
+          {formatCount(input)} tokens.
+        </span>{" "}
+        The system prompt, the task and every earlier step.
+        {tokens.cacheReadTokens > 0 && (
+          <>
+            {" "}
+            <span className="num">
+              {formatCount(tokens.cacheReadTokens)}
+            </span>{" "}
+            came from the cache.
+          </>
+        )}
+      </dd>
+      <dt>Output</dt>
+      <dd>
+        <span className="text-foreground num">
+          {formatCount(tokens.outputTokens)} tokens.
+        </span>{" "}
+        {step.kind === "tool"
+          ? "The call of this step."
+          : step.kind === "thinking"
+            ? "The thinking of this step."
+            : "The text of this step."}
+      </dd>
+    </dl>
   )
-}
-
-function Prose({
-  text,
-  cites,
-  shown,
-}: {
-  text: string
-  cites?: Source[]
-  shown?: number
-}) {
-  const tokens = tokenize(text)
-  const visible = shown === undefined ? tokens : tokens.slice(0, shown)
-  const out: React.ReactNode[] = []
-  let buf = ""
-  visible.forEach((t, i) => {
-    const m = /^\{(\d+)\}$/.exec(t)
-    if (m) {
-      if (buf) out.push(buf)
-      buf = ""
-      const source = cites?.find((c) => c.n === Number(m[1]))
-      if (source) out.push(<Citation key={i} source={source} />)
-    } else {
-      buf += t
-    }
-  })
-  if (buf) out.push(buf)
-  return <>{out}</>
 }
 
 function CopyAction({ text }: { text: string }) {
@@ -301,9 +279,7 @@ function CopyAction({ text }: { text: string }) {
       aria-label={copied ? "Copied" : "Copy text"}
       className="text-muted-foreground"
       onClick={() => {
-        navigator.clipboard
-          ?.writeText(text.replace(/\{\d+\}/g, ""))
-          .catch(() => {})
+        navigator.clipboard?.writeText(text).catch(() => {})
         setCopied(true)
       }}
     >
@@ -344,237 +320,238 @@ function IoBlock({
   )
 }
 
-function ToolTitle({ step, verb }: { step: Step; verb?: string }) {
+function inputText(step: StreamStep): string | null {
+  return step.input === null ? null : JSON.stringify(step.input, null, 2)
+}
+
+function ToolTitle({ step, verb }: { step: StreamStep; verb?: string }) {
   return (
     <TraceTitle>
       {verb && <span>{verb} </span>}
       <span className="font-mono text-[0.8125rem] font-medium text-foreground in-data-[status=error]:text-destructive">
-        {step.tool}
+        {step.toolName}
       </span>{" "}
-      <span className="font-mono text-[0.8125rem]">{step.arg}</span>
+      <span className="font-mono text-[0.8125rem]">
+        {toolArgument(step.input)}
+      </span>
     </TraceTitle>
   )
 }
 
-function ApprovalCard({ step, h }: { step: Step; h: StepHandlers }) {
-  const a = step.approval!
-  const [body, setBody] = React.useState(false)
-  const lines = a.body.split("\n")
+function fieldLabel(key: string): string {
+  const words = key.replaceAll("_", " ")
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+function fieldValue(value: ApiJson): string {
+  return typeof value === "string" ? value : JSON.stringify(value)
+}
+
+/** AI Elements: Confirmation. An Item outside Trace. */
+function ApprovalCard({
+  step,
+  anchorRef,
+}: {
+  step: StreamStep
+  anchorRef?: AnchorRef
+}) {
+  const fields = Object.entries(step.approval?.input ?? {})
   return (
     <div
       data-slot="approval-card"
       data-approval-card
       className="overflow-hidden rounded-xl border bg-card shadow-xs"
     >
-      {/* AI Elements: Confirmation. An Item outside Trace. */}
       <Item size="sm" className="rounded-none border-0 px-3.5 pt-3 pb-2.5">
         <ItemMedia variant="icon" className="bg-attn-soft text-attn">
           <ShieldQuestionIcon />
         </ItemMedia>
         <ItemContent>
-          <ItemTitle>{a.question}</ItemTitle>
+          {/* T26: show the question, the effect and the reason of the stored approval */}
+          <ItemTitle>Allow this call?</ItemTitle>
           <ItemDescription className="line-clamp-none">
             <span className="font-mono text-[0.8125rem] text-foreground">
-              {step.tool}
+              {step.approval?.toolName ?? step.toolName}
             </span>{" "}
-            · {a.effect}
+            · The agent asks before it runs this tool.
           </ItemDescription>
         </ItemContent>
       </Item>
-      <dl className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 border-t px-3.5 py-3 text-[0.8125rem] leading-5">
-        {a.fields.map((f) => (
-          <React.Fragment key={f.label}>
-            <dt className="text-muted-foreground">{f.label}</dt>
-            <dd
-              className={cn(
-                "text-foreground",
-                f.mono && "font-mono text-xs leading-5"
-              )}
-            >
-              {f.value}
-            </dd>
-          </React.Fragment>
-        ))}
-        <dt className="text-muted-foreground">Body</dt>
-        <dd className="min-w-0">
-          <pre className="font-sans whitespace-pre-wrap text-foreground">
-            {(body ? lines : lines.slice(0, 2)).join("\n")}
-          </pre>
-          <button
-            type="button"
-            onClick={() => setBody((v) => !v)}
-            className="mt-1 rounded-sm text-xs text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            {body ? "Show less" : `Show ${lines.length - 2} more lines`}
-          </button>
-        </dd>
-        <dt className="text-muted-foreground">Why</dt>
-        <dd className="text-muted-foreground">"{a.why}"</dd>
-      </dl>
-      {h.controls === "inline" ? (
-        <div
-          ref={h.anchorRef}
-          data-slot="approval-actions"
-          className="flex flex-wrap items-center justify-end gap-2 border-t bg-subtle px-3.5 py-2.5"
-        >
-          <span className="mr-auto text-xs text-muted-foreground">
-            The run waits until you answer.
-          </span>
-          <Button size="sm" variant="outline" onClick={h.onDeny}>
-            Deny
-          </Button>
-          <Button size="sm" onClick={h.onApprove}>
-            Approve
-          </Button>
-        </div>
-      ) : (
-        <div className="border-t bg-subtle px-3.5 py-2 text-xs text-muted-foreground">
-          Answer in the dock below.
-        </div>
+      {fields.length > 0 && (
+        <dl className="grid grid-cols-[minmax(3.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 border-t px-3.5 py-3 text-[0.8125rem] leading-5">
+          {fields.map(([key, value]) => (
+            <React.Fragment key={key}>
+              <dt className="text-muted-foreground">{fieldLabel(key)}</dt>
+              <dd className="min-w-0 wrap-break-word whitespace-pre-wrap text-foreground">
+                {fieldValue(value)}
+              </dd>
+            </React.Fragment>
+          ))}
+        </dl>
       )}
+      <div
+        ref={anchorRef}
+        data-slot="approval-actions"
+        className="flex flex-wrap items-center justify-end gap-2 border-t bg-subtle px-3.5 py-2.5"
+      >
+        <span className="mr-auto text-xs text-muted-foreground">
+          The run waits until you answer.
+        </span>
+        {/* T28: wire, on the approval routes of T26 */}
+        <Button size="sm" variant="outline" disabled>
+          Deny
+        </Button>
+        {/* T28: wire, on the approval routes of T26 */}
+        <Button size="sm" disabled>
+          Approve
+        </Button>
+      </div>
     </div>
   )
 }
 
+/** Custom: the retry buttons of a failed run, at its failed step. */
+export function RetryCard({
+  stepNumber,
+  message,
+  anchorRef,
+}: {
+  /** The failed step. Null when the run failed at no step. */
+  stepNumber: number | null
+  /** Why the run failed, when the step above does not show it. */
+  message?: string | null
+  anchorRef?: AnchorRef
+}) {
+  return (
+    <Item
+      variant="outline"
+      size="sm"
+      ref={anchorRef}
+      data-slot="retry-actions"
+      className="bg-card"
+    >
+      <ItemMedia variant="icon" className="bg-destructive/10 text-destructive">
+        <RotateCcwIcon />
+      </ItemMedia>
+      <ItemContent>
+        <ItemTitle>
+          {stepNumber === null
+            ? "The run failed"
+            : `The run stopped at step ${stepNumber}`}
+        </ItemTitle>
+        <ItemDescription className="line-clamp-none">
+          {message && <span className="block text-foreground">{message}</span>}
+          {stepNumber !== null && stepNumber > 1
+            ? `Steps 1 to ${stepNumber - 1} are kept. A retry from this step reuses them.`
+            : "A retry starts the run again."}
+        </ItemDescription>
+      </ItemContent>
+      <ItemActions>
+        {/* T28: wire, on the retry routes of T27 */}
+        <Button size="sm" variant="outline" disabled>
+          Retry from the start
+        </Button>
+        {stepNumber !== null && (
+          // T28: wire, on the retry routes of T27
+          <Button size="sm" disabled>
+            Retry from step {stepNumber}
+          </Button>
+        )}
+      </ItemActions>
+    </Item>
+  )
+}
+
+const STOPPED_VERB: Partial<Record<StreamStep["status"], string>> = {
+  // The SDK keeps one deferred call of a turn. The model calls the others
+  // again after the resume.
+  dropped: "Dropped",
+  stopped: "Stopped",
+}
+
+function showsError(step: StreamStep): boolean {
+  return step.kind === "tool" && (step.status === "error" || step.isError)
+}
+
 function ToolStep({
   step,
-  live,
-  h,
+  waiting,
+  anchorRef,
 }: {
-  step: Step
-  live?: LiveState
-  h: StepHandlers
+  step: StreamStep
+  waiting: boolean
+  anchorRef?: AnchorRef
 }) {
-  if (live?.running) {
+  const tool = step.toolName ?? "tool"
+  const input = inputText(step)
+  if (waiting) return <ApprovalCard step={step} anchorRef={anchorRef} />
+  if (step.status === "running") {
     return (
       <Trace>
         <TraceLine status="running">
-          <TraceIcon>{toolIcon(step.tool!)}</TraceIcon>
+          <TraceIcon>{toolIcon(tool)}</TraceIcon>
           <ToolTitle step={step} verb="Running" />
         </TraceLine>
       </Trace>
     )
   }
-  if (step.state === "approval") {
-    return <ApprovalCard step={step} h={h} />
-  }
-  if (step.state === "error") {
-    const err = step.error!
-    return (
-      <div className="flex flex-col gap-2.5">
-        {/* AI Elements: Tool with status error, and Stack Trace. */}
-        <Trace>
-          <TraceCollapsible defaultOpen>
-            <TraceCollapsibleTrigger>
-              <TraceLine status="error">
-                <TraceIcon>
-                  <CircleXIcon />
-                </TraceIcon>
-                <ToolTitle step={step} verb="Failed" />
-              </TraceLine>
-            </TraceCollapsibleTrigger>
-            <TraceCollapsibleContent className="flex flex-col gap-2">
-              <div className="flex flex-col gap-2 rounded-md bg-muted p-3 font-mono text-xs leading-5">
-                <p className="text-destructive">{err.message}</p>
-                <ol>
-                  {err.frames.map((f) => (
-                    <li
-                      key={f}
-                      className={
-                        f.includes("node_modules")
-                          ? undefined
-                          : "text-foreground"
-                      }
-                    >
-                      {f}
-                    </li>
-                  ))}
-                </ol>
-              </div>
-              {step.input && <IoBlock label="Input" value={step.input} />}
-            </TraceCollapsibleContent>
-          </TraceCollapsible>
-        </Trace>
-        {h.controls === "inline" && (
-          <Item
-            variant="outline"
-            size="sm"
-            ref={h.anchorRef as React.Ref<HTMLDivElement>}
-            data-slot="retry-actions"
-            className="bg-card"
-          >
-            <ItemMedia
-              variant="icon"
-              className="bg-destructive/10 text-destructive"
-            >
-              <RotateCcwIcon />
-            </ItemMedia>
-            <ItemContent>
-              <ItemTitle>The run stopped at step {step.n}</ItemTitle>
-              <ItemDescription>
-                Steps 1 to {step.n! - 1} are kept. A retry from this step reuses
-                them.
-              </ItemDescription>
-            </ItemContent>
-            <ItemActions>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => h.onRetry?.("start")}
-              >
-                Retry from the start
-              </Button>
-              <Button size="sm" onClick={() => h.onRetry?.("step")}>
-                Retry from step {step.n}
-              </Button>
-            </ItemActions>
-          </Item>
-        )}
-      </div>
-    )
-  }
-  if (step.state === "denied") {
+  if (showsError(step)) {
+    // AI Elements: Tool with status error, and Stack Trace.
     return (
       <Trace>
-        <TraceLine>
-          <TraceIcon>{toolIcon(step.tool!)}</TraceIcon>
-          <ToolTitle step={step} verb="Denied" />
-          <TraceDescription>{step.result}</TraceDescription>
-        </TraceLine>
+        <TraceCollapsible defaultOpen>
+          <TraceCollapsibleTrigger>
+            <TraceLine status="error">
+              <TraceIcon>
+                <CircleXIcon />
+              </TraceIcon>
+              <ToolTitle step={step} verb="Failed" />
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent className="flex flex-col gap-2">
+            {step.output && (
+              <div className="rounded-md bg-muted p-3 font-mono text-xs leading-5">
+                <p className="wrap-break-word whitespace-pre-wrap text-destructive">
+                  {step.output}
+                </p>
+              </div>
+            )}
+            {input && <IoBlock label="Input" value={input} />}
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
       </Trace>
     )
   }
+  const result = toolResultLine(step.output)
   return (
     <Trace>
       <TraceCollapsible>
         <TraceCollapsibleTrigger>
           <TraceLine>
-            <TraceIcon>{toolIcon(step.tool!)}</TraceIcon>
-            <ToolTitle step={step} />
-            <TraceDescription className="hidden @md/tr:inline">
-              {step.result}
-            </TraceDescription>
-            {step.reused && (
-              <TraceDescription className="rounded-full border px-1.5 text-[0.6875rem] leading-4">
-                reused
+            <TraceIcon>{toolIcon(tool)}</TraceIcon>
+            <ToolTitle step={step} verb={STOPPED_VERB[step.status]} />
+            {result && (
+              <TraceDescription className="hidden @md/tr:inline">
+                {result}
               </TraceDescription>
             )}
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="flex flex-col gap-2">
-          {step.input && <IoBlock label="Input" value={step.input} />}
-          {step.output && <IoBlock label="Output" value={step.output} />}
+          {input && <IoBlock label="Input" value={input} />}
+          {step.output !== null && (
+            <IoBlock label="Output" value={step.output} />
+          )}
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
   )
 }
 
-function ReasoningStep({ step, live }: { step: Step; live?: LiveState }) {
-  const running = live?.tokens !== undefined
+/** AI Elements: Reasoning. Open while the model thinks, then one line. */
+function ThinkingStep({ step }: { step: StreamStep }) {
+  const running = step.status === "running"
   const [open, setOpen] = React.useState<boolean>()
-  const text = step.text ?? ""
-  const shown = running ? tokenize(text).slice(0, live!.tokens).join("") : text
   return (
     <Trace>
       <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
@@ -591,12 +568,12 @@ function ReasoningStep({ step, live }: { step: Step; live?: LiveState }) {
               <span className="font-medium text-foreground">
                 {running ? "Thinking" : "Thought"}
               </span>
-              {!running && <span className="ml-2">{text}</span>}
+              {!running && <span className="ml-2">{step.text}</span>}
             </TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="whitespace-pre-wrap">
-          {shown}
+          {step.text}
           {running && <span className="caret" />}
         </TraceCollapsibleContent>
       </TraceCollapsible>
@@ -604,42 +581,19 @@ function ReasoningStep({ step, live }: { step: Step; live?: LiveState }) {
   )
 }
 
-function TextStep({
-  step,
-  live,
-  tone,
-}: {
-  step: Step
-  live?: LiveState
-  tone?: Tone
-}) {
-  const streaming = live?.tokens !== undefined
+/** AI Elements: Message with plain text. The text grows while it streams. */
+function TextStep({ step }: { step: StreamStep }) {
+  const streaming = step.status === "running"
   return (
     <Message>
       <MessageContent className="gap-1.5">
-        <p
-          className={cn(
-            "text-foreground",
-            tone === "serif"
-              ? "font-serif text-[1.0625rem] leading-7"
-              : tone === "mono"
-                ? "font-mono text-xs leading-5"
-                : "text-sm leading-6"
-          )}
-        >
-          <Prose
-            text={step.text ?? ""}
-            cites={step.cites}
-            shown={streaming ? live!.tokens : undefined}
-          />
+        <p className="text-sm leading-6 wrap-break-word whitespace-pre-wrap text-foreground">
+          {step.text}
           {streaming && <span className="caret" />}
         </p>
-        {!streaming && step.cites && step.cites.length > 0 && (
-          <SourcesLine sources={step.cites} />
-        )}
-        {!streaming && (
+        {!streaming && step.text !== "" && (
           <MessageFooter className="absolute -bottom-6 -left-1.5 z-10 h-6 rounded-md bg-background px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100">
-            <CopyAction text={step.text ?? ""} />
+            <CopyAction text={step.text} />
           </MessageFooter>
         )}
       </MessageContent>
@@ -647,175 +601,195 @@ function TextStep({
   )
 }
 
-/** AI Elements: Sources. */
-function SourcesLine({ sources }: { sources: Source[] }) {
+const LIVE_WORD: Record<StreamStep["kind"], string> = {
+  text: "streaming",
+  thinking: "streaming",
+  tool: "running",
+}
+
+/** One step of the run: a model text, a thinking block or a tool call. */
+export const StepRow = React.memo(function StepRow({
+  step,
+  waiting,
+  failure,
+  anchorRef,
+}: {
+  step: StreamStep
+  /** The step holds a call that waits for the answer of the owner. */
+  waiting: boolean
+  /** Set when the run failed at this step, with the reason of the run row. */
+  failure: { message: string | null } | null
+  anchorRef?: AnchorRef
+}) {
+  const [open, setOpen] = React.useState(false)
+  const tokens = stepTokenLabel(step.tokens)
+  const live = step.status === "running" && !waiting
+  const meta: Meta = {
+    live: live
+      ? { startedAt: step.startedAt, word: LIVE_WORD[step.kind] }
+      : undefined,
+    waiting,
+    duration:
+      step.durationMs === null ? "" : formatStepDuration(step.durationMs),
+    cost: formatStepCost(step.costUsd),
+    tokens: tokens?.text ?? "",
+    // Only the first block of a model call holds what the call read.
+    onToggle:
+      tokens !== null && tokens.input > 0
+        ? () => setOpen((v) => !v)
+        : undefined,
+    open,
+  }
   return (
-    <Trace>
-      <TraceCollapsible>
-        <TraceCollapsibleTrigger>
-          <TraceLine>
-            <TraceIcon>
-              <GlobeIcon />
-            </TraceIcon>
-            <TraceTitle>
-              Used {sources.length}{" "}
-              {sources.length === 1 ? "source" : "sources"}
-            </TraceTitle>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
-          <Trace>
-            {sources.map((s) => (
-              <a key={s.url} href={s.url} target="_blank" rel="noreferrer">
+    <StepShell
+      n={step.step}
+      meta={meta}
+      below={
+        <>
+          {open && !live && <TokenCounts step={step} />}
+          {failure && (
+            <div className="mt-2.5">
+              <RetryCard
+                stepNumber={step.step}
+                // A failed tool call shows its own error above the card.
+                message={showsError(step) ? null : failure.message}
+                anchorRef={anchorRef}
+              />
+            </div>
+          )}
+        </>
+      }
+    >
+      {step.kind === "text" && <TextStep step={step} />}
+      {step.kind === "thinking" && <ThinkingStep step={step} />}
+      {step.kind === "tool" && (
+        <ToolStep step={step} waiting={waiting} anchorRef={anchorRef} />
+      )}
+    </StepShell>
+  )
+})
+
+const plural = (count: number, one: string, many: string) =>
+  count === 1 ? one : many
+
+function GroupLineRow({ line }: { line: GroupLine }) {
+  if (line.kind === "tool") {
+    return (
+      <TraceLine>
+        <TraceIcon>{toolIcon(line.toolName)}</TraceIcon>
+        <TraceTitle>
+          Called{" "}
+          <span className="font-mono text-[0.8125rem]">{line.toolName}</span>{" "}
+          {line.count} {plural(line.count, "time", "times")}
+        </TraceTitle>
+        <TraceDescription>
+          {formatStepDuration(line.durationMs)}
+        </TraceDescription>
+      </TraceLine>
+    )
+  }
+  if (line.kind === "steer") {
+    return (
+      <TraceLine>
+        <TraceIcon>
+          <CornerDownLeftIcon />
+        </TraceIcon>
+        <TraceTitle>
+          You sent {line.count} {plural(line.count, "message", "messages")}
+        </TraceTitle>
+      </TraceLine>
+    )
+  }
+  return (
+    <TraceLine>
+      <TraceIcon>
+        {line.kind === "thinking" ? <BrainIcon /> : <PenLineIcon />}
+      </TraceIcon>
+      <TraceTitle>
+        {line.kind === "thinking"
+          ? `Thought ${line.count} ${plural(line.count, "time", "times")}`
+          : `Wrote ${line.count} ${plural(line.count, "model turn", "model turns")}`}
+      </TraceTitle>
+      <TraceDescription>{formatStepDuration(line.durationMs)}</TraceDescription>
+    </TraceLine>
+  )
+}
+
+/**
+ * AI Elements: Chain of Thought. The earlier steps of a long run as one
+ * line. It opens into a summary, and from there into the steps themselves.
+ */
+export function GroupRow({
+  group,
+  onUnfold,
+}: {
+  group: StepGroup
+  onUnfold: () => void
+}) {
+  const meta: Meta = {
+    duration: formatStepDuration(group.durationMs),
+    cost: formatStepCost(group.costUsd),
+    tokens: group.tokens > 0 ? `${formatCount(group.tokens)} tokens` : "",
+  }
+  return (
+    <StepShell meta={meta}>
+      <Trace>
+        <TraceCollapsible>
+          <TraceCollapsibleTrigger>
+            <TraceLine>
+              <TraceIcon>
+                <CircleCheckIcon />
+              </TraceIcon>
+              <TraceTitle>
+                <span className="font-medium text-foreground">
+                  Steps {group.first} to {group.last}
+                </span>
+              </TraceTitle>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent keepMounted>
+            <Trace>
+              {group.lines.map((line) => (
+                <GroupLineRow
+                  key={line.kind === "tool" ? line.toolName : line.kind}
+                  line={line}
+                />
+              ))}
+              <button type="button" onClick={onUnfold}>
                 <TraceLine>
                   <TraceIcon>
-                    <GlobeIcon />
+                    <UnfoldVerticalIcon />
                   </TraceIcon>
-                  <TraceTitle>
-                    {s.title}
-                    <span className="sr-only"> (opens in a new tab)</span>
-                  </TraceTitle>
-                  <TraceIcon>
-                    <ArrowUpRightIcon />
-                  </TraceIcon>
+                  <TraceTitle>Show each step</TraceTitle>
                 </TraceLine>
-              </a>
-            ))}
-          </Trace>
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-    </Trace>
-  )
-}
-
-/** AI Elements: Plan. */
-function PlanStep({ step }: { step: Step }) {
-  const plan = step.plan!
-  return (
-    <Trace>
-      <TraceCollapsible defaultOpen>
-        <TraceCollapsibleTrigger>
-          <TraceLine>
-            <TraceIcon>
-              <RouteIcon />
-            </TraceIcon>
-            <TraceTitle>
-              <span className="font-medium text-foreground">{plan.title}</span>
-            </TraceTitle>
-            <TraceDescription>
-              {plan.done} of {plan.items.length} done
-            </TraceDescription>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent keepMounted>
-          <Trace>
-            {plan.items.map((it) => (
-              <TraceLine
-                key={it.label}
-                status={
-                  it.state === "pending"
-                    ? "pending"
-                    : it.state === "running"
-                      ? "running"
-                      : undefined
-                }
-              >
-                <TraceIcon
-                  className={it.state === "running" ? "text-live" : undefined}
-                >
-                  {it.state === "done" ? (
-                    <CircleCheckIcon />
-                  ) : it.state === "running" ? (
-                    <CircleDotIcon />
-                  ) : (
-                    <CircleIcon />
-                  )}
-                </TraceIcon>
-                <TraceTitle>{it.label}</TraceTitle>
-              </TraceLine>
-            ))}
-          </Trace>
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-    </Trace>
-  )
-}
-
-/** AI Elements: Chain of Thought. A summary that opens into the steps. */
-function GroupStep({ step }: { step: Step }) {
-  const g = step.group!
-  const icon = {
-    search: <SearchIcon />,
-    fetch: <FileTextIcon />,
-    memory: <DatabaseIcon />,
-    text: <PenLineIcon />,
-  }
-  return (
-    <Trace>
-      <TraceCollapsible>
-        <TraceCollapsibleTrigger>
-          <TraceLine>
-            <TraceIcon>
-              <CircleCheckIcon />
-            </TraceIcon>
-            <TraceTitle>
-              <span className="font-medium text-foreground">{g.label}</span>
-            </TraceTitle>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent keepMounted>
-          <Trace>
-            {g.items.map((it) => (
-              <TraceLine key={it.label}>
-                <TraceIcon>{icon[it.icon]}</TraceIcon>
-                <TraceTitle>{it.label}</TraceTitle>
-                <TraceDescription>{it.dur}</TraceDescription>
-              </TraceLine>
-            ))}
-          </Trace>
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-    </Trace>
-  )
-}
-
-export function StepView({
-  step,
-  live,
-  h,
-}: {
-  step: Step
-  live?: LiveState
-  h: StepHandlers
-}) {
-  if (step.kind === "marker") {
-    return (
-      <Marker variant="separator" className="text-xs">
-        <MarkerContent>{step.text}</MarkerContent>
-      </Marker>
-    )
-  }
-  if (step.kind === "user") {
-    return (
-      <Message align="end">
-        <MessageContent>
-          <Bubble align="end" variant="muted">
-            <BubbleContent>{step.text}</BubbleContent>
-          </Bubble>
-        </MessageContent>
-      </Message>
-    )
-  }
-  return (
-    <StepShell step={step} live={live}>
-      {step.kind === "text" && (
-        <TextStep step={step} live={live} tone={h.tone} />
-      )}
-      {step.kind === "reasoning" && <ReasoningStep step={step} live={live} />}
-      {step.kind === "tool" && <ToolStep step={step} live={live} h={h} />}
-      {step.kind === "plan" && <PlanStep step={step} />}
-      {step.kind === "group" && <GroupStep step={step} />}
+              </button>
+            </Trace>
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+      </Trace>
     </StepShell>
+  )
+}
+
+/** AI Elements: Marker. A line that says where the run started or ended. */
+export function MarkerRow({ text }: { text: string }) {
+  return (
+    <Marker variant="separator" className="text-xs">
+      <MarkerContent>{text}</MarkerContent>
+    </Marker>
+  )
+}
+
+/** The task of the run, or a message that the owner steered in. */
+export function UserRow({ text }: { text: string }) {
+  return (
+    <Message align="end">
+      <MessageContent>
+        <Bubble align="end" variant="muted">
+          <BubbleContent>{text}</BubbleContent>
+        </Bubble>
+      </MessageContent>
+    </Message>
   )
 }
 

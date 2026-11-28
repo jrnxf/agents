@@ -1,0 +1,539 @@
+import { describe, expect, test } from "bun:test"
+
+import type { ApiRun, ApiTokens } from "@platform/http/api-types"
+
+import { initialRunView, type RunView, type StreamStep } from "./sse"
+import {
+  FOLD_CHUNK,
+  FOLD_KEEP,
+  buildTranscript,
+  contextTokens,
+  foldTarget,
+  foldedCount,
+  formatAmount,
+  formatStepCost,
+  formatStepDuration,
+  liveTotals,
+  modelName,
+  runStateOf,
+  stepTokenLabel,
+  summarizeGroup,
+  toolArgument,
+  toolResultLine,
+  type TranscriptItem,
+} from "./transcript"
+
+const zeroTokens: ApiTokens = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  thinkingTokens: 0,
+}
+
+function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
+  return {
+    step: n,
+    kind: "text",
+    status: "done",
+    toolName: null,
+    toolUseId: null,
+    text: "",
+    input: null,
+    output: null,
+    isError: false,
+    startedAt: null,
+    durationMs: 1_000,
+    tokens: null,
+    costUsd: null,
+    approval: null,
+    ...over,
+  }
+}
+
+function tool(n: number, name: string, over: Partial<StreamStep> = {}) {
+  return step(n, {
+    kind: "tool",
+    toolName: name,
+    toolUseId: `toolu_${n}`,
+    ...over,
+  })
+}
+
+function steps(count: number): StreamStep[] {
+  return Array.from({ length: count }, (_, i) => step(i + 1))
+}
+
+function apiRun(over: Partial<ApiRun> = {}): ApiRun {
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    agentId: "echo",
+    number: 4,
+    state: "running",
+    trigger: { kind: "manual", detail: null },
+    retryOf: null,
+    input: "alpha",
+    title: "Echo alpha",
+    pool: "api",
+    resultSentence: null,
+    foldLabel: null,
+    failedStep: null,
+    failureMessage: null,
+    costUsd: 0,
+    tokens: zeroTokens,
+    createdAt: new Date(2026, 10, 27, 14, 0, 0).toISOString(),
+    startedAt: new Date(2026, 10, 27, 14, 0, 1).toISOString(),
+    endedAt: null,
+    ...over,
+  }
+}
+
+function view(over: Partial<RunView> = {}): RunView {
+  return { ...initialRunView(), state: "running", ...over }
+}
+
+// Friday 27 November 2026, 15:00 local time.
+const now = new Date(2026, 10, 27, 15, 0, 0).getTime()
+
+function build(
+  run: ApiRun,
+  runView: RunView,
+  unfolded = false
+): TranscriptItem[] {
+  return buildTranscript({
+    run,
+    view: runView,
+    model: "claude-haiku-5-5",
+    folded: unfolded ? 0 : foldTarget(run, runView),
+    now,
+  })
+}
+
+function kinds(items: TranscriptItem[]): string[] {
+  return items.map((item) =>
+    item.type === "step" ? `step ${item.step.step}` : item.type
+  )
+}
+
+describe("foldedCount", () => {
+  test("a short run folds nothing", () => {
+    expect(foldedCount(steps(0))).toBe(0)
+    expect(foldedCount(steps(FOLD_KEEP + FOLD_CHUNK - 1))).toBe(0)
+  })
+
+  test("a long run folds whole chunks and keeps the newest steps", () => {
+    expect(foldedCount(steps(FOLD_KEEP + FOLD_CHUNK))).toBe(FOLD_CHUNK)
+    // The fold line does not move for each new step, only for each chunk.
+    expect(foldedCount(steps(FOLD_KEEP + 2 * FOLD_CHUNK - 1))).toBe(FOLD_CHUNK)
+    expect(foldedCount(steps(FOLD_KEEP + 2 * FOLD_CHUNK))).toBe(2 * FOLD_CHUNK)
+  })
+
+  test("a step that runs never folds", () => {
+    const all = steps(FOLD_KEEP + 2 * FOLD_CHUNK)
+    all[2] = step(3, { status: "running", durationMs: null })
+    expect(foldedCount(all)).toBe(2)
+  })
+})
+
+describe("summarizeGroup", () => {
+  test("the totals and one line for each kind of work", () => {
+    const group = summarizeGroup(
+      [
+        step(2, {
+          kind: "thinking",
+          durationMs: 500,
+          costUsd: 0.001,
+          tokens: { ...zeroTokens, inputTokens: 100, outputTokens: 20 },
+        }),
+        tool(3, "demo.read_note", { durationMs: 200, costUsd: 0.002 }),
+        tool(4, "demo.read_note", { durationMs: 300 }),
+        tool(5, "demo.save_note", { durationMs: 100 }),
+        step(6, {
+          durationMs: 2_000,
+          tokens: {
+            ...zeroTokens,
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheReadTokens: 1_000,
+            cacheCreationTokens: 50,
+          },
+        }),
+      ],
+      1
+    )
+    expect(group.first).toBe(2)
+    expect(group.last).toBe(6)
+    expect(group.durationMs).toBe(3_100)
+    expect(group.costUsd).toBeCloseTo(0.003)
+    expect(group.tokens).toBe(1_185)
+    expect(group.lines).toEqual([
+      { kind: "thinking", count: 1, durationMs: 500 },
+      { kind: "tool", toolName: "demo.read_note", count: 2, durationMs: 500 },
+      { kind: "tool", toolName: "demo.save_note", count: 1, durationMs: 100 },
+      { kind: "text", count: 1, durationMs: 2_000 },
+      { kind: "steer", count: 1 },
+    ])
+  })
+
+  test("a group with no cost yet has a null cost", () => {
+    expect(summarizeGroup([step(1), step(2)], 0).costUsd).toBeNull()
+  })
+})
+
+describe("buildTranscript", () => {
+  test("the start marker and the task come before the steps", () => {
+    const items = build(apiRun(), view({ steps: steps(2) }))
+    expect(kinds(items)).toEqual(["marker", "user", "step 1", "step 2"])
+    expect(items[0]).toMatchObject({
+      text: "Started by hand · Fri 14:00 · Haiku on API credits",
+    })
+    expect(items[1]).toMatchObject({ text: "alpha" })
+  })
+
+  test("the start marker names the trigger and the pool", () => {
+    const items = build(
+      apiRun({ trigger: { kind: "schedule", detail: null }, pool: "plan" }),
+      view()
+    )
+    expect(items[0]).toMatchObject({
+      text: "Started by schedule · Fri 14:00 · Haiku on plan limits",
+    })
+  })
+
+  test("a run with no text input has no task message", () => {
+    const items = build(apiRun({ input: { ref: "main" } }), view())
+    expect(kinds(items)).toEqual(["marker"])
+  })
+
+  test("a queued run says that it waits for a slot", () => {
+    const items = build(apiRun({ state: "queued", startedAt: null }), {
+      ...initialRunView(),
+    })
+    expect(kinds(items)).toEqual(["marker", "user"])
+    expect(items[0]).toMatchObject({ text: "Queued · Fri 14:00" })
+  })
+
+  test("the earlier steps of a long run are one group", () => {
+    const all = steps(FOLD_KEEP + FOLD_CHUNK + 1)
+    const items = build(apiRun(), view({ steps: all }))
+    expect(kinds(items)).toEqual([
+      "marker",
+      "user",
+      "group",
+      ...all.slice(FOLD_CHUNK).map((s) => `step ${s.step}`),
+    ])
+    const group = items[2]
+    expect(group?.type === "group" && group.group.last).toBe(FOLD_CHUNK)
+  })
+
+  test("a fold that the view holds back keeps the later steps in view", () => {
+    // The owner scrolled up at 8 steps. The run is at 12, and the fold stays.
+    const all = steps(FOLD_KEEP + 2 * FOLD_CHUNK)
+    const items = buildTranscript({
+      run: apiRun(),
+      view: view({ steps: all }),
+      model: null,
+      folded: FOLD_CHUNK,
+      now,
+    })
+    expect(kinds(items).slice(2, 4)).toEqual([
+      "group",
+      `step ${FOLD_CHUNK + 1}`,
+    ])
+  })
+
+  test("an unfolded run shows every step", () => {
+    const all = steps(FOLD_KEEP + FOLD_CHUNK + 1)
+    const items = build(apiRun(), view({ steps: all }), true)
+    expect(kinds(items).filter((k) => k === "group")).toEqual([])
+    expect(items.filter((i) => i.type === "step")).toHaveLength(all.length)
+  })
+
+  test("a steer message sits after the step it followed", () => {
+    const items = build(
+      apiRun(),
+      view({
+        steps: steps(3),
+        steers: [
+          { id: "a", text: "Before all.", afterStep: null },
+          { id: "b", text: "Skip the blogs.", afterStep: 2 },
+        ],
+      })
+    )
+    expect(kinds(items)).toEqual([
+      "marker",
+      "user",
+      "user",
+      "step 1",
+      "step 2",
+      "user",
+      "step 3",
+    ])
+    expect(items[5]).toMatchObject({ text: "Skip the blogs." })
+  })
+
+  test("a steer message inside the fold is counted in the group", () => {
+    const all = steps(FOLD_KEEP + FOLD_CHUNK)
+    const items = build(
+      apiRun(),
+      view({
+        steps: all,
+        steers: [{ id: "a", text: "Skip the blogs.", afterStep: 1 }],
+      })
+    )
+    expect(kinds(items).filter((k) => k === "user")).toHaveLength(1)
+    const group = items.find((i) => i.type === "group")
+    expect(group?.type === "group" && group.group.lines.at(-1)).toEqual({
+      kind: "steer",
+      count: 1,
+    })
+  })
+
+  test("a run that passed ends with its time and cost", () => {
+    const items = build(
+      apiRun({
+        state: "succeeded",
+        costUsd: 0.18,
+        endedAt: new Date(2026, 10, 27, 14, 4, 13).toISOString(),
+      }),
+      view({ steps: steps(1), state: "succeeded", ended: true })
+    )
+    expect(items.at(-1)).toMatchObject({
+      type: "marker",
+      text: "Run finished · 4m 12s · $0.18",
+    })
+  })
+
+  test("a cancelled run ends with a marker", () => {
+    const items = build(
+      apiRun({
+        state: "cancelled",
+        endedAt: new Date(2026, 10, 27, 14, 17, 0).toISOString(),
+      }),
+      view({ steps: steps(1), state: "cancelled", ended: true })
+    )
+    expect(items.at(-1)).toMatchObject({
+      type: "marker",
+      text: "You cancelled the run · Fri 14:17",
+    })
+  })
+
+  test("a failed run marks its failed step", () => {
+    const items = build(
+      apiRun({
+        state: "failed",
+        failedStep: 2,
+        failureMessage: "The tool demo.read_note failed.",
+        endedAt: new Date(2026, 10, 27, 14, 1, 0).toISOString(),
+      }),
+      view({ steps: steps(2), state: "failed", ended: true })
+    )
+    expect(kinds(items)).toEqual(["marker", "user", "step 1", "step 2"])
+    expect(items[3]).toMatchObject({ failed: true })
+    expect(items[2]).toMatchObject({ failed: false })
+  })
+
+  test("a run that passed with a tiny cost does not end at zero", () => {
+    const items = build(
+      apiRun({
+        state: "succeeded",
+        costUsd: 0.0003,
+        endedAt: new Date(2026, 10, 27, 14, 0, 3).toISOString(),
+      }),
+      view({ steps: steps(1), state: "succeeded", ended: true })
+    )
+    expect(items.at(-1)).toMatchObject({
+      text: "Run finished · 0m 02s · <$0.001",
+    })
+  })
+
+  test("a run that failed at no step ends with the failure", () => {
+    const items = build(
+      apiRun({
+        state: "failed",
+        failedStep: null,
+        failureMessage: "The run reached its turn limit.",
+        endedAt: new Date(2026, 10, 27, 14, 1, 0).toISOString(),
+      }),
+      view({ steps: steps(1), state: "failed", ended: true })
+    )
+    expect(items.at(-1)).toEqual({
+      type: "failure",
+      id: "failure",
+      message: "The run reached its turn limit.",
+    })
+  })
+
+  test("the failed step of a long run stays out of the fold", () => {
+    const all = steps(FOLD_KEEP + FOLD_CHUNK)
+    const items = build(
+      apiRun({ state: "failed", failedStep: 2, endedAt: null }),
+      view({ steps: all, state: "failed", ended: true })
+    )
+    expect(kinds(items)).toContain("step 2")
+  })
+
+  test("each item has its own id", () => {
+    const items = build(
+      apiRun({
+        state: "succeeded",
+        endedAt: new Date(2026, 10, 27, 14, 4, 13).toISOString(),
+      }),
+      view({
+        steps: steps(FOLD_KEEP + FOLD_CHUNK),
+        steers: [{ id: "a", text: "Go on.", afterStep: 6 }],
+        state: "succeeded",
+        ended: true,
+      })
+    )
+    const ids = items.map((item) => item.id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+describe("formats", () => {
+  test("a step duration has one decimal below a minute", () => {
+    expect(formatStepDuration(0)).toBe("0.0s")
+    expect(formatStepDuration(240)).toBe("0.2s")
+    expect(formatStepDuration(31_020)).toBe("31.0s")
+    expect(formatStepDuration(59_960)).toBe("1m 00s")
+    expect(formatStepDuration(132_400)).toBe("2m 12s")
+    expect(formatStepDuration(1_289_000)).toBe("21m 29s")
+  })
+
+  test("a step cost keeps small amounts readable", () => {
+    expect(formatStepCost(null)).toBe("")
+    expect(formatStepCost(0)).toBe("no cost")
+    expect(formatStepCost(0.00021)).toBe("<$0.001")
+    expect(formatStepCost(0.0034)).toBe("$0.003")
+    expect(formatStepCost(0.11)).toBe("$0.11")
+  })
+
+  test("an amount below a tenth of a cent does not read as zero", () => {
+    expect(formatAmount(0)).toBe("$0.00")
+    expect(formatAmount(0.0003)).toBe("<$0.001")
+    expect(formatAmount(0.004)).toBe("$0.004")
+    expect(formatAmount(0.18)).toBe("$0.18")
+  })
+
+  test("the token line of a model call has input and output", () => {
+    expect(
+      stepTokenLabel({
+        ...zeroTokens,
+        inputTokens: 2,
+        cacheReadTokens: 30_000,
+        cacheCreationTokens: 6_898,
+        outputTokens: 1_960,
+      })
+    ).toEqual({ input: 36_900, text: "36,900 in · 1,960 out" })
+  })
+
+  test("the token line of a later block of the call has output only", () => {
+    expect(stepTokenLabel({ ...zeroTokens, outputTokens: 56 })).toEqual({
+      input: 0,
+      text: "56 out",
+    })
+    expect(stepTokenLabel(null)).toBeNull()
+  })
+
+  test("the model name is the family word, or the id", () => {
+    expect(modelName("claude-haiku-5-5")).toBe("Haiku")
+    expect(modelName("claude-opus-5-5")).toBe("Opus")
+    expect(modelName("haiku")).toBe("Haiku")
+    expect(modelName("some-model")).toBe("some-model")
+  })
+
+  test("the tool argument is the first plain value of the input", () => {
+    expect(toolArgument({ name: "groceries", limit: 3 })).toBe("groceries")
+    expect(toolArgument({ limit: 3 })).toBe("3")
+    expect(toolArgument({ list: ["a"], name: "b" })).toBe("b")
+    expect(toolArgument({ list: ["a"] })).toBe("")
+    expect(toolArgument(null)).toBe("")
+  })
+
+  test("the tool result line is the first line, cut short", () => {
+    expect(toolResultLine("Note groceries: eggs.\nMore.")).toBe(
+      "Note groceries: eggs."
+    )
+    expect(toolResultLine("  \n\nSecond line")).toBe("Second line")
+    expect(toolResultLine("x".repeat(80))).toBe(`${"x".repeat(47)}…`)
+    expect(toolResultLine(null)).toBe("")
+  })
+})
+
+describe("runStateOf", () => {
+  test("the stream leads while the run row is not at its end", () => {
+    expect(runStateOf(apiRun({ state: "queued" }), view({ state: null }))).toBe(
+      "queued"
+    )
+    expect(
+      runStateOf(apiRun({ state: "running" }), view({ state: "waiting" }))
+    ).toBe("waiting")
+    expect(
+      runStateOf(apiRun({ state: "running" }), view({ state: "succeeded" }))
+    ).toBe("succeeded")
+  })
+
+  test("a run row at its end wins over the replay of the stream", () => {
+    // The replay of a finished run passes through `running` on its way.
+    expect(
+      runStateOf(apiRun({ state: "succeeded" }), view({ state: "running" }))
+    ).toBe("succeeded")
+  })
+})
+
+describe("header numbers", () => {
+  test("the context is the input of the newest model call", () => {
+    expect(contextTokens([])).toBeNull()
+    expect(
+      contextTokens([
+        step(1, {
+          tokens: { ...zeroTokens, inputTokens: 2, cacheCreationTokens: 1_561 },
+        }),
+        tool(2, "demo.read_note", {
+          tokens: { ...zeroTokens, outputTokens: 20 },
+        }),
+        step(3, {
+          tokens: {
+            ...zeroTokens,
+            inputTokens: 2,
+            cacheReadTokens: 1_561,
+            cacheCreationTokens: 101,
+          },
+        }),
+        step(4, { tokens: { ...zeroTokens, outputTokens: 9 } }),
+      ])
+    ).toBe(1_664)
+  })
+
+  test("a live run counts the tokens of its steps", () => {
+    const totals = liveTotals(
+      apiRun(),
+      view({
+        steps: [
+          step(1, {
+            tokens: { ...zeroTokens, inputTokens: 100, outputTokens: 20 },
+          }),
+          step(2, { tokens: { ...zeroTokens, outputTokens: 5 } }),
+        ],
+        totalCostUsd: 0.004,
+      })
+    )
+    expect(totals).toEqual({ tokens: 125, costUsd: 0.004 })
+  })
+
+  test("a stored total that is larger wins", () => {
+    // The result counts the side calls of the SDK, which have no step.
+    const totals = liveTotals(
+      apiRun({
+        costUsd: 0.02,
+        tokens: { ...zeroTokens, inputTokens: 900, outputTokens: 100 },
+      }),
+      view({
+        steps: [step(1, { tokens: { ...zeroTokens, inputTokens: 100 } })],
+        totalCostUsd: 0.004,
+      })
+    )
+    expect(totals).toEqual({ tokens: 1_000, costUsd: 0.02 })
+  })
+})

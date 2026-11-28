@@ -90,14 +90,16 @@ export function useRecentRuns(agentIds: string[]) {
   })
 }
 
-export function useRun(runId: string) {
+/** One run with its steps. With no id, as on a page that shows no run, it rests. */
+export function useRun(runId: string | undefined) {
   return useQuery({
-    queryKey: keys.run(runId),
+    queryKey: keys.run(runId ?? ""),
     queryFn: ({ signal }) =>
       api.get<RunDetailResponse>(
-        `/api/runs/${encodeURIComponent(runId)}`,
+        `/api/runs/${encodeURIComponent(runId ?? "")}`,
         signal
       ),
+    enabled: runId !== undefined,
   })
 }
 

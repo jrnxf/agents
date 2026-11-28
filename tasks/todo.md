@@ -190,7 +190,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - The SSE client resumes with `Last-Event-ID` and applies each event one time.
   Verify: `bun test web/src/api`.
 
-- [ ] **T18: Run view on live data**
+- [x] **T18: Run view on live data**
   Spec: 7 (Run view). Criteria: 14, 15. Model: `claude-fable-5-2`, high. Depends: T17.
   Files: `web/src/components/run/run-view.tsx`, `web/src/components/run/transcript.tsx`, `web/src/components/run/steps.tsx`, `web/src/routes/run.tsx`.
   Acceptance:
