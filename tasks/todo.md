@@ -450,7 +450,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   - It is a `read` tool and returns errors to the model as its definition says.
   Verify: `bun test agents/tools/rss.test.ts`.
 
-- [ ] **T43: `mail.send`**
+- [x] **T43: `mail.send`**
   Spec: 5.6, 8. Plan: P8. Assumptions: A2. Risk: U2. Model: `claude-sonnet-5-5`. Depends: T30.
   Files: `agents/tools/mail.ts`, `agents/tools/mail.test.ts`, `tests/support/smtp.ts`.
   Acceptance:
