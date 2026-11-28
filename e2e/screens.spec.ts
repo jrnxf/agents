@@ -345,9 +345,12 @@ test.describe("Schedule", () => {
     const first = row("fixture-agent-s0")
     await expect(first).toContainText("in 2h 33m")
     await expect(first).toContainText("fixture-agent")
-    // The time of the next run is the time in the words of the cron.
+    // The time of the next run is the time in the words of the cron. A slot
+    // of the next day has its weekday before the time.
     const clock = soon.nextRun?.at.slice(11, 16) ?? ""
-    await expect(first).toContainText(new RegExp(`in 2h 33m\\s*${clock}`))
+    await expect(first).toContainText(
+      new RegExp(`in 2h 33m\\s*(\\w{3} )?${clock}`)
+    )
     expect(soon.words).toBe(`At ${clock} (Etc/UTC)`)
     await expect(first).toContainText(soon.words)
     await expect(first).toContainText(soon.cron)
