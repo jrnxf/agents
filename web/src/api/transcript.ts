@@ -4,6 +4,7 @@
 // covers it.
 import type {
   ApiJson,
+  ApiRetryDetail,
   ApiRun,
   ApiRunState,
   ApiTokens,
@@ -125,7 +126,8 @@ export function summarizeGroup(
 ------------------------------------------------------------------ */
 
 export type TranscriptItem =
-  | { type: "marker"; id: string; text: string }
+  /** `link` names the run that the marker points to: the failed run of a retry. */
+  | { type: "marker"; id: string; text: string; link?: RunLink }
   /**
    * The task of the run, or a message that the owner steered in. `note`
    * says why the model did not get the message.
@@ -135,6 +137,8 @@ export type TranscriptItem =
   | { type: "step"; id: string; step: StreamStep; failed: boolean }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
+
+export type RunLink = { runId: string; number: number }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 const MONTHS = [
@@ -201,10 +205,64 @@ function scheduleSlot(run: ApiRun): { slotAt: string; late: boolean } | null {
   return { slotAt, late: late === true }
 }
 
+const isCount = (value: ApiJson | undefined): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1
+
+/**
+ * The detail of a retry (spec 5.8). As for a slot, each field is checked: a
+ * wrong shape gives null, and the marker says "Started as a retry".
+ */
+export function retryDetailOf(run: ApiRun): ApiRetryDetail | null {
+  const detail = run.trigger.detail
+  if (run.trigger.kind !== "retry") return null
+  if (detail === null || typeof detail !== "object" || Array.isArray(detail)) {
+    return null
+  }
+  const { from, retryOfNumber, step, reusedSteps } = detail
+  if (from !== "step" && from !== "start") return null
+  if (!isCount(retryOfNumber)) return null
+  if (from === "step" ? !isCount(step) : step !== null) return null
+  if (!Array.isArray(reusedSteps) || !reusedSteps.every(isCount)) return null
+  return {
+    from,
+    retryOfNumber,
+    step: isCount(step) ? step : null,
+    reusedSteps: reusedSteps.filter(isCount),
+  }
+}
+
+// "steps 1 to 3 reused", "step 1 reused", or null when no step was reused.
+function reusedWords(steps: number[]): string | null {
+  const first = steps[0]
+  const last = steps.at(-1)
+  if (first === undefined || last === undefined) return null
+  return first === last
+    ? `step ${first} reused`
+    : `steps ${first} to ${last} reused`
+}
+
+function retryMarker(
+  detail: ApiRetryDetail,
+  startedAt: string,
+  now: number
+): string {
+  const from =
+    detail.step === null ? "the start" : `step ${String(detail.step)}`
+  return [
+    `Retry of run #${detail.retryOfNumber} from ${from}`,
+    reusedWords(detail.reusedSteps),
+    timeLabel(startedAt, now),
+  ]
+    .filter((part) => part !== null)
+    .join(" · ")
+}
+
 function startMarker(run: ApiRun, model: string | null, now: number): string {
   if (run.startedAt === null) {
     return `Queued · ${timeLabel(run.createdAt, now)}`
   }
+  const retry = retryDetailOf(run)
+  if (retry !== null) return retryMarker(retry, run.startedAt, now)
   const parts = [TRIGGER_WORDS[run.trigger.kind]]
   const slot = scheduleSlot(run)
   if (slot === null) {
@@ -272,8 +330,16 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   const { run, view, now } = input
   const state = runStateOf(run, view)
   const failedStep = state === "failed" ? run.failedStep : null
+  const retry = retryDetailOf(run)
   const items: TranscriptItem[] = [
-    { type: "marker", id: "start", text: startMarker(run, input.model, now) },
+    {
+      type: "marker",
+      id: "start",
+      text: startMarker(run, input.model, now),
+      ...(retry !== null && run.retryOf !== null
+        ? { link: { runId: run.retryOf, number: retry.retryOfNumber } }
+        : {}),
+    },
   ]
   if (typeof run.input === "string" && run.input.trim() !== "") {
     items.push({ type: "user", id: "task", text: run.input })

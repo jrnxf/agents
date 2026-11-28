@@ -6,6 +6,7 @@ import type { Registry } from "@/platform/registry"
 import { listMissedSlots, type MissedSlots } from "../../db/triggers"
 import {
   getRunWithSteps,
+  listRetries,
   listRuns,
   type RunRecord,
   type StepRecord,
@@ -275,6 +276,7 @@ export function runRoutes(deps: {
         const body: RunDetailResponse = {
           run: toApiRun(found.run),
           steps: found.steps.map(toApiStep),
+          retries: await listRetries(deps.db, id),
         }
         return json(body)
       },

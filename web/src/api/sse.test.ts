@@ -123,6 +123,49 @@ describe("reduceRunView stored events", () => {
     expect(view.openStep).toBe(2)
   })
 
+  test("the copied steps of a retry are reused, and the new attempt is not", () => {
+    // A retry from step 3: the copied steps come first, before the run.start
+    // of the fork.
+    const view = play([
+      stored({ ...textStart, seq: 1, reused: true }),
+      stored({
+        seq: 2,
+        type: "step.end",
+        step: 1,
+        kind: "text",
+        status: "done",
+        durationMs: 120,
+        text: "I will read the note.",
+      }),
+      stored({
+        seq: 3,
+        type: "step.start",
+        step: 2,
+        kind: "tool",
+        toolName: "mcp__demo__read_note",
+        toolUseId: "toolu_1",
+        reused: true,
+      }),
+      stored({ ...runStart, seq: 4, resumed: true }),
+      stored({
+        seq: 5,
+        type: "step.start",
+        step: 3,
+        kind: "tool",
+        toolName: "mcp__demo__read_note",
+        toolUseId: "toolu_2",
+      }),
+    ])
+    expect(view.steps.map((s) => [s.step, s.reused])).toEqual([
+      [1, true],
+      [2, true],
+      [3, false],
+    ])
+    expect(view.steps[0]?.text).toBe("I will read the note.")
+    expect(view.state).toBe("running")
+    expect(view.openStep).toBe(3)
+  })
+
   test("a tool step collects its input, output, tokens and cost", () => {
     const view = play([
       stored({

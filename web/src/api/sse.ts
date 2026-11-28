@@ -55,6 +55,11 @@ export type StreamStep = {
   costUsd: number | null
   /** Set when the call waited for the owner. */
   approval: StepApproval | null
+  /**
+   * True for a step that a retry from the failed step copied from the
+   * failed run (spec 5.8). The model did not do it again.
+   */
+  reused: boolean
 }
 
 /** The approval of a tool call, as the card shows it. */
@@ -213,7 +218,8 @@ function newStep(
   kind: StreamStep["kind"],
   toolName: string | null,
   toolUseId: string | null,
-  startedAt: number | null
+  startedAt: number | null,
+  reused = false
 ): StreamStep {
   return {
     step,
@@ -230,6 +236,7 @@ function newStep(
     tokens: null,
     costUsd: null,
     approval: null,
+    reused,
   }
 }
 
@@ -307,7 +314,8 @@ function applyStored(
           ? null
           : definitionToolName(event.toolName),
         event.toolUseId ?? null,
-        at
+        at,
+        event.reused === true
       )
       return {
         ...view,

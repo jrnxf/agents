@@ -15,6 +15,7 @@ import {
   formatStepDuration,
   liveTotals,
   modelName,
+  retryDetailOf,
   runStateOf,
   stepTokenLabel,
   summarizeGroup,
@@ -47,6 +48,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     tokens: null,
     costUsd: null,
     approval: null,
+    reused: false,
     ...over,
   }
 }
@@ -478,6 +480,108 @@ describe("buildTranscript", () => {
       view({ steps: all, state: "failed", ended: true })
     )
     expect(kinds(items)).toContain("step 2")
+  })
+
+  test("a retry from the step names the failed run and the reused steps", () => {
+    const failedId = "22222222-2222-4222-8222-222222222222"
+    const run = apiRun({
+      trigger: {
+        kind: "retry",
+        detail: {
+          from: "step",
+          retryOfNumber: 211,
+          step: 3,
+          reusedSteps: [1, 2],
+        },
+      },
+      retryOf: failedId,
+    })
+    const items = build(
+      run,
+      view({
+        steps: [step(1, { reused: true }), step(2, { reused: true }), step(3)],
+      })
+    )
+    expect(items[0]).toEqual({
+      type: "marker",
+      id: "start",
+      text: "Retry of run #211 from step 3 · steps 1 to 2 reused · Fri 14:00",
+      link: { runId: failedId, number: 211 },
+    })
+    const reused = items.flatMap((item) =>
+      item.type === "step" ? [[item.step.step, item.step.reused]] : []
+    )
+    expect(reused).toEqual([
+      [1, true],
+      [2, true],
+      [3, false],
+    ])
+  })
+
+  test("a retry from the start, and a retry from step 2", () => {
+    const retry = (detail: ApiRun["trigger"]["detail"]) =>
+      build(
+        apiRun({
+          trigger: { kind: "retry", detail },
+          retryOf: "22222222-2222-4222-8222-222222222222",
+        }),
+        view()
+      )[0]
+    expect(
+      retry({ from: "start", retryOfNumber: 7, step: null, reusedSteps: [] })
+    ).toMatchObject({ text: "Retry of run #7 from the start · Fri 14:00" })
+    expect(
+      retry({ from: "step", retryOfNumber: 7, step: 2, reusedSteps: [1] })
+    ).toMatchObject({
+      text: "Retry of run #7 from step 2 · step 1 reused · Fri 14:00",
+    })
+    expect(
+      retry({ from: "step", retryOfNumber: 7, step: 1, reusedSteps: [] })
+    ).toMatchObject({ text: "Retry of run #7 from step 1 · Fri 14:00" })
+  })
+
+  test("a retry detail of the wrong shape gives the plain retry marker", () => {
+    for (const detail of [
+      null,
+      "step",
+      { from: "middle", retryOfNumber: 7, step: 2, reusedSteps: [1] },
+      { from: "step", retryOfNumber: 7, step: null, reusedSteps: [] },
+      { from: "start", retryOfNumber: 7, step: 2, reusedSteps: [] },
+      { from: "step", retryOfNumber: 0, step: 2, reusedSteps: [1] },
+      { from: "step", retryOfNumber: 7, step: 2, reusedSteps: ["1"] },
+    ]) {
+      const run = apiRun({ trigger: { kind: "retry", detail } })
+      expect(retryDetailOf(run)).toBeNull()
+      expect(build(run, view())[0]).toEqual({
+        type: "marker",
+        id: "start",
+        text: "Started as a retry · Fri 14:00 · Haiku on API credits",
+      })
+    }
+  })
+
+  test("a queued retry waits for a slot and still links the failed run", () => {
+    const items = build(
+      apiRun({
+        state: "queued",
+        startedAt: null,
+        trigger: {
+          kind: "retry",
+          detail: {
+            from: "start",
+            retryOfNumber: 7,
+            step: null,
+            reusedSteps: [],
+          },
+        },
+        retryOf: "22222222-2222-4222-8222-222222222222",
+      }),
+      view({ state: null })
+    )
+    expect(items[0]).toMatchObject({
+      text: "Queued · Fri 14:00",
+      link: { runId: "22222222-2222-4222-8222-222222222222", number: 7 },
+    })
   })
 
   test("each item has its own id", () => {

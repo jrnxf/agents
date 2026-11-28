@@ -2,21 +2,24 @@ import { z } from "zod"
 
 import { ApprovalError, createApprovals } from "../../controls/approvals"
 import { createCanceller, CancelError } from "../../controls/cancel"
+import { createRetrier, RetryError } from "../../controls/retry"
 import { createSteerer, SteerError } from "../../controls/steer"
 import type { ApprovalRecord } from "../../db/approvals"
 import type { Db } from "../../db/pool"
-import type { Executor } from "../../runs/executor"
+import { RunRejectedError, type Executor } from "../../runs/executor"
 import type {
   AnswerApprovalResponse,
   ApiApproval,
   CancelRunResponse,
   RemoveSteerResponse,
+  RetryRunResponse,
   SteerRunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { parseBody, readBody, toApiRun, uuidPattern } from "./runs"
 
 const steerBody = z.strictObject({ text: z.string() })
+const retryBody = z.strictObject({ from: z.enum(["step", "start"]) })
 const answerBody = z.strictObject({
   decision: z.enum(["approve", "deny"]),
   note: z.string().optional(),
@@ -66,14 +69,15 @@ function steerHttpError(error: SteerError): HttpError {
   }
 }
 
-// The controls of a live run (spec 5.7, 5.8, 5.14). Retry adds its route
-// here.
+// The controls of a run (spec 5.7, 5.8, 5.14): approve, cancel, steer and
+// retry.
 // The Origin and Content-Type checks of every POST and DELETE are in
 // guards.ts.
 export function controlRoutes(deps: { db: Db; executor: Executor }): Route[] {
   const canceller = createCanceller(deps)
   const steerer = createSteerer(deps)
   const approvals = createApprovals(deps)
+  const retrier = createRetrier(deps)
   return [
     {
       method: "POST",
@@ -115,6 +119,29 @@ export function controlRoutes(deps: { db: Db; executor: Executor }): Route[] {
             throw error.reason === "not_found"
               ? new HttpError(404, "not_found", error.message)
               : new HttpError(409, "conflict", error.message)
+          }
+          throw error
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/runs/:id/retry",
+      handler: async ({ params, request }) => {
+        const id = runId(params)
+        const { from } = parseBody(retryBody, await readBody(request))
+        try {
+          const run = await retrier.retry(id, from)
+          const body: RetryRunResponse = { run: toApiRun(run) }
+          return json(body, { status: 201 })
+        } catch (error) {
+          if (error instanceof RetryError) {
+            throw error.reason === "not_found"
+              ? new HttpError(404, "not_found", error.message)
+              : new HttpError(409, "conflict", error.message)
+          }
+          if (error instanceof RunRejectedError) {
+            throw new HttpError(503, "unavailable", error.message)
           }
           throw error
         }

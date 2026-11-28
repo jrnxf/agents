@@ -2,7 +2,7 @@
 // machine is in platform/runs/lifecycle.ts. The functions here call it, so no
 // caller moves a run in a way that spec 5.3 forbids.
 
-import type { PoolClient } from "pg"
+import type { PoolClient, QueryResultRow } from "pg"
 import type { z } from "zod"
 
 import type { AgentResult } from "../define"
@@ -41,7 +41,27 @@ export type NewRun = {
   pool: RunPool
   /** The failed run that a retry follows (spec 5.8). */
   retryOf?: string
+  /** A retry from the failed step: what the new run starts with. */
+  fork?: RunFork
 }
+
+/**
+ * The start of a run that forks the session of a failed run (spec 5.8). The
+ * run is stored with these, so a fork that waits in the queue still forks
+ * after a restart.
+ */
+export type RunFork = {
+  /** The failed session. The fork gets a new id when it starts. */
+  sessionId: string
+  /** The MapperState the fork goes on from. */
+  mapperState: Json
+  /** The copied events of the reused steps, with seq 1 to n. */
+  events: StoredEvent[]
+  /** The rows of the reused steps. */
+  steps: StepWrite[]
+}
+
+export type RetryLink = { id: string; number: number; state: RunState }
 
 export type RunRecord = {
   id: string
@@ -230,7 +250,19 @@ export async function inTransaction<T>(
   }
 }
 
-/** Creates a queued run with the next number of its agent. */
+/** Runs one statement on a client of a transaction and returns the rows. */
+type Query = Db["query"]
+
+function queryOf(client: PoolClient): Query {
+  return async <Row extends QueryResultRow>(text: string, values?: unknown[]) =>
+    (await client.query<Row>(text, values)).rows
+}
+
+/**
+ * Creates a queued run with the next number of its agent. A run with a fork
+ * gets its session, its mapper state, the copied events and the step rows
+ * in the same transaction, so no reader sees a fork without its steps.
+ */
 export async function createRun(db: Db, run: NewRun): Promise<RunRecord> {
   return inTransaction(db, async (client) => {
     // The upsert takes a row lock until the commit, so two creates for one
@@ -247,8 +279,8 @@ export async function createRun(db: Db, run: NewRun): Promise<RunRecord> {
     const { rows } = await client.query<RunRow>(
       `INSERT INTO runs
          (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
-          title, pool)
-       VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8)
+          title, pool, session_id, mapper_state)
+       VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json)
        RETURNING *`,
       [
         run.agentId,
@@ -259,11 +291,34 @@ export async function createRun(db: Db, run: NewRun): Promise<RunRecord> {
         jsonText(run.input),
         run.title,
         run.pool,
+        run.fork?.sessionId ?? null,
+        jsonText(run.fork?.mapperState),
       ]
     )
     const row = rows[0]
     if (!row) throw new Error("The insert of the run returned no row.")
+    if (run.fork !== undefined) {
+      const query = queryOf(client)
+      await appendEventsWith(query, row.id, run.fork.events)
+      for (const step of run.fork.steps) {
+        await upsertStepWith(query, row.id, step)
+      }
+    }
     return toRun(row)
+  })
+}
+
+/** The retries of a run, oldest first: the other end of `retryOf`. */
+export async function listRetries(db: Db, runId: string): Promise<RetryLink[]> {
+  const rows = await db.query<{ id: string; number: number; state: string }>(
+    "SELECT id, number, state FROM runs WHERE retry_of = $1 ORDER BY number",
+    [runId]
+  )
+  return rows.map((row) => {
+    if (!isRunState(row.state)) {
+      throw new Error(`The run ${row.id} has an unknown state "${row.state}".`)
+    }
+    return { id: row.id, number: row.number, state: row.state }
   })
 }
 
@@ -420,8 +475,16 @@ export async function upsertStep(
   runId: string,
   step: StepWrite
 ): Promise<void> {
+  await upsertStepWith(db.query, runId, step)
+}
+
+async function upsertStepWith(
+  query: Query,
+  runId: string,
+  step: StepWrite
+): Promise<void> {
   const tokens = step.tokens
-  await db.query(
+  await query(
     `INSERT INTO run_steps
        (run_id, step, kind, status, tool_name, tool_use_id, duration_ms,
         input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
@@ -526,6 +589,14 @@ export async function appendEvents(
   runId: string,
   events: readonly StoredEvent[]
 ): Promise<number> {
+  return appendEventsWith(db.query, runId, events)
+}
+
+async function appendEventsWith(
+  query: Query,
+  runId: string,
+  events: readonly StoredEvent[]
+): Promise<number> {
   if (events.length === 0) return 0
   const sorted = [...events].sort((a, b) => a.seq - b.seq)
   for (const [index, event] of sorted.entries()) {
@@ -538,7 +609,7 @@ export async function appendEvents(
   }
   // json keeps a NUL escape and a lone surrogate. JSON.stringify writes a
   // lone surrogate as an escape, so the text has no raw invalid character.
-  const rows = await db.query<{ seq: number }>(
+  const rows = await query<{ seq: number }>(
     `INSERT INTO run_events (run_id, seq, type, event)
      SELECT $1, t.seq, t.type, t.event::json
      FROM unnest($2::int[], $3::text[], $4::text[]) AS t(seq, type, event)

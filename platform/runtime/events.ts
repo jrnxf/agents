@@ -52,6 +52,10 @@ export type RunStartEvent = {
   resumed: boolean
 }
 
+/**
+ * `reused` marks a step that a retry from the failed step copied from the
+ * failed run (spec 5.8). The mapper never sets it.
+ */
 export type StepStartEvent =
   | {
       type: "step.start"
@@ -59,6 +63,7 @@ export type StepStartEvent =
       kind: "text" | "thinking"
       toolName?: undefined
       toolUseId?: undefined
+      reused?: true
     }
   | {
       type: "step.start"
@@ -66,6 +71,7 @@ export type StepStartEvent =
       kind: "tool"
       toolName: string
       toolUseId: string
+      reused?: true
     }
 
 export type StepEndEvent = {

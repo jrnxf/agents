@@ -46,6 +46,7 @@ import {
   storeRunResult,
   upsertStep,
   appendEvents,
+  type RunFork,
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
@@ -57,6 +58,7 @@ import {
   type NoteEvent,
   type PlatformEvent,
   type StoredEvent,
+  type TokenCounts,
 } from "../runtime/events"
 import type {
   ResumeRunInput,
@@ -108,6 +110,41 @@ export type SubmitInput = {
   input?: Json
   /** The failed run that a retry follows (T27). */
   retryOf?: string
+  /** A retry from the failed step: the run forks the failed session. */
+  fork?: RunFork
+}
+
+/**
+ * The first message of a fork (spec 5.8). The fork has the whole failed
+ * session as context, so the message only says that this is a retry.
+ */
+export const retryPrompt =
+  "The run stopped because of a failure. This is a retry: do the step that failed again, then finish the task."
+
+type Usage = { costUsd: number; tokens: TokenCounts }
+
+const tokenFields = [
+  "inputTokens",
+  "outputTokens",
+  "cacheReadTokens",
+  "cacheCreationTokens",
+  "thinkingTokens",
+] as const
+
+/**
+ * The usage of a fork alone. The SDK goes on from the totals that the failed
+ * session saved, when it saved a result (risk U3, tests/live/retry.live.ts),
+ * so those come off. A total below the base is a new count, and it stays.
+ */
+export function usageAfter(total: Usage, base: Usage | null): Usage {
+  if (base === null) return total
+  const goesOn =
+    total.costUsd >= base.costUsd &&
+    tokenFields.every((field) => total.tokens[field] >= base.tokens[field])
+  if (!goesOn) return total
+  const tokens = { ...total.tokens }
+  for (const field of tokenFields) tokens[field] -= base.tokens[field]
+  return { costUsd: total.costUsd - base.costUsd, tokens }
 }
 
 export type RecoverReport = {
@@ -413,7 +450,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     agent: Agent,
     outcome: RunOutcome,
     stream: StreamState,
-    streamError: string | null
+    streamError: string | null,
+    usageBase: Usage | null
   ): Promise<void> {
     if (outcome.sessionId !== null || outcome.status === "deferred") {
       await setRunSession(db, run.id, {
@@ -422,10 +460,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       })
     }
     if (outcome.result !== null) {
-      await setRunUsage(db, run.id, {
-        costUsd: outcome.result.totalCostUsd,
-        tokens: outcome.result.usage,
-      })
+      await setRunUsage(
+        db,
+        run.id,
+        usageAfter(
+          {
+            costUsd: outcome.result.totalCostUsd,
+            tokens: outcome.result.usage,
+          },
+          usageBase
+        )
+      )
     }
     // A steer that the model never read has an open steer event. After a
     // defer it becomes a note for the answer of the owner, with the same
@@ -512,8 +557,43 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return cancelled
   }
 
-  type Resume = Pick<ResumeRunInput, "sessionId" | "mapperState" | "prompt">
-  type Claimed = { run: RunRecord; entry: Agent; resume: Resume | null }
+  type Resume = Pick<
+    ResumeRunInput,
+    "sessionId" | "mapperState" | "prompt" | "forkSession"
+  >
+  type Claimed = {
+    run: RunRecord
+    entry: Agent
+    resume: Resume | null
+    /** What comes off the totals of a fork, from its failed run. */
+    usageBase: Usage | null
+  }
+
+  // A run that has a session before its first start is a retry from the
+  // failed step (spec 5.8): createRun stored the failed session and the
+  // mapper state to go on from.
+  function forkOf(run: RunRecord): Resume | string {
+    if (run.sessionId === null) return "The run has no session to fork."
+    const mapperState = savedMapperState(run.mapperState)
+    if (mapperState === null) return "The run has no valid saved stream state."
+    return {
+      sessionId: run.sessionId,
+      mapperState,
+      prompt: retryPrompt,
+      forkSession: true,
+    }
+  }
+
+  // A fork, and each resume of a fork after an approval, reports totals
+  // that go on from the failed session. A retry from the start has a new
+  // session, so it has no base.
+  async function usageBaseOf(run: RunRecord): Promise<Usage | null> {
+    if (run.retryOf === null || !isStepRetry(run)) return null
+    const failed = await getRun(db, run.retryOf)
+    return failed === null
+      ? null
+      : { costUsd: failed.costUsd, tokens: failed.tokens }
+  }
 
   // What a resume needs, from the database only: the session, the saved
   // mapper state, and the notes of the owner for the model.
@@ -567,13 +647,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         return null
       }
-      if (!isResume) return { run, entry, resume: null }
-      const resume = await resumeOf(run)
+      const usageBase = await usageBaseOf(run)
+      if (!isResume && run.sessionId === null) {
+        return { run, entry, resume: null, usageBase }
+      }
+      const resume = isResume ? await resumeOf(run) : forkOf(run)
       if (typeof resume === "string") {
         await fail(run, `The run could not resume: ${resume}`, null)
         return null
       }
-      return { run, entry, resume }
+      return { run, entry, resume, usageBase }
     } catch (error) {
       log(`The run ${runId} could not be claimed: ${describeError(error)}`)
       return null
@@ -581,7 +664,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // Never throws: a failure of a run is a failed run.
-  async function execute({ run, entry, resume }: Claimed): Promise<void> {
+  async function execute({
+    run,
+    entry,
+    resume,
+    usageBase,
+  }: Claimed): Promise<void> {
     const runId = run.id
     try {
       const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
@@ -620,7 +708,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         return
       }
-      await finish(run, entry, outcome, stream, streamError)
+      await finish(run, entry, outcome, stream, streamError, usageBase)
     } catch (error) {
       log(`The run ${runId} hit an error: ${describeError(error)}`)
       try {
@@ -687,9 +775,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           title,
           pool: entry.pool,
           retryOf: input.retryOf,
+          fork: input.fork,
         })
         queue.push(run.id)
         notifyState(run)
+        // The copied steps of a fork are in the log before the run starts.
+        for (const event of input.fork?.events ?? []) notifyEvent(run, event)
         pump()
         return run
       })
@@ -797,4 +888,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       await Promise.allSettled([...active.values()])
     },
   }
+}
+
+/** A retry from the failed step, by the detail that the retry stored. */
+function isStepRetry(run: RunRecord): boolean {
+  const detail = run.trigger.detail
+  return (
+    run.trigger.kind === "retry" &&
+    detail !== null &&
+    typeof detail === "object" &&
+    !Array.isArray(detail) &&
+    detail.from === "step"
+  )
 }

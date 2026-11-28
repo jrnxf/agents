@@ -280,7 +280,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - Several `ask` calls in one turn follow spec 5.7: one approval for each call, one resume after the last answer, a match on name and input, each answer used one time, "not used" at the end for an answer with no repeat call. A test with recorded SDK fixtures covers two and three calls, and one tool never runs two times.
   Verify: `bun test platform/controls/approvals.test.ts && bun run test:live -- approval`.
 
-- [ ] **T27: Retry**
+- [x] **T27: Retry**
   Spec: 5.8. Criterion: 13. Assumption: A12. Risk: U3. Model: `claude-opus-5-5`, high (`forkSession` is not tested). Depends: T24.
   Files: `platform/controls/retry.ts`, `tests/fixtures/agents/failing-tool.ts`, `platform/controls/retry.test.ts`, `tests/live/retry.live.ts`.
   Acceptance:

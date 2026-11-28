@@ -7,9 +7,10 @@
 // loads no part of the Agent SDK and starts no process. A recording must fit
 // the agent: the tools of its system:init pass the same check as a real run.
 //
-// What it does not do: it runs no tool handler, and a decision of the
-// decider does not change the recording. The caller picks recordings that
-// match, for example defer-allow or defer-deny for the answer of the owner.
+// What it does not do: it runs no tool handler unless `runTools` asks for
+// that, and a decision of the decider does not change the recording. The
+// caller picks recordings that match, for example defer-allow or defer-deny
+// for the answer of the owner.
 
 import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -72,7 +73,18 @@ export type FakeRunnerDeps = {
   deltaDelayMs?: number
   /** Milliseconds, for the step durations. The default is Date.now. */
   now?: () => number
+  /**
+   * Runs the handler of each allowed agent tool call, at the tool_use of
+   * the recording. A handler that throws fails the run as in the SDK runner,
+   * unless the tool returns its errors: then the recorded result plays. Off
+   * by default, as some handlers wait or write. The retry tests (T27) use it
+   * for a tool that fails on demand.
+   */
+  runTools?: boolean
 }
+
+// The text of wrap-tools for a call that failed the run.
+const failedToolText = "The tool call failed, and the run stops."
 
 export const defaultFixtureDir = join(
   import.meta.dir,
@@ -130,6 +142,43 @@ function interruptResult(
   }
 }
 
+type UserMessage = Extract<SdkMessage, { type: "user" }>
+
+function isResultOf(message: SdkMessage, toolUseId: string): boolean {
+  if (message.type !== "user") return false
+  const { content } = message.message
+  return (
+    Array.isArray(content) &&
+    content.some(
+      (part) => part.type === "tool_result" && part.tool_use_id === toolUseId
+    )
+  )
+}
+
+// The recorded result of a call, turned into the error result that the
+// wrapper of a failed call gives.
+function failedResult(message: SdkMessage): SdkMessage {
+  if (message.type !== "user") return message
+  const param = message.message
+  if (param.role !== "user" || !Array.isArray(param.content)) return message
+  const failed: UserMessage = {
+    ...message,
+    message: {
+      ...param,
+      content: param.content.map((part) =>
+        part.type === "tool_result"
+          ? {
+              ...part,
+              is_error: true,
+              content: [{ type: "text", text: failedToolText }],
+            }
+          : part
+      ),
+    },
+  }
+  return failed
+}
+
 function isModelCallStart(message: SdkMessage): boolean {
   return (
     message.type === "stream_event" && message.event.type === "message_start"
@@ -154,6 +203,9 @@ function play(
   let live = true
   let interrupted = false
   let sessionId: string | null = resume?.sessionId ?? null
+  // The SDK gives a fork a new session id. The recordings all have the one
+  // scrubbed id, so the runner makes the new one.
+  const forkId = resume?.forkSession ? randomUUID() : null
   let failure: RunFailure | null = null
   let lastResult: ResultEvent | null = null
   const deferred: ToolCall[] = []
@@ -195,14 +247,19 @@ function play(
   // A resume also asks again about the deferred call that the CLI replays
   // before its init, with the same tool use id, as the SDK does.
   let initSeen = false
-  const decideOne = async (name: string, id: string, input: unknown) => {
+  const decideOne = async (
+    name: string,
+    id: string,
+    input: unknown
+  ): Promise<ToolCall | null> => {
     const toolName = agentToolName(agent, name)
-    if (toolName === null) return
+    if (toolName === null) return null
     const call = { toolName, toolUseId: id, input: toJsonObject(input) }
     const verdict = await decide(call)
     if (verdict.decision === "defer") deferred.push(call)
+    return verdict.decision === "allow" ? call : null
   }
-  const decideCalls = async (message: SdkMessage) => {
+  const decideCalls = async (message: SdkMessage): Promise<ToolCall[]> => {
     if (message.type === "result") {
       const reason = message.terminal_reason ?? message.stop_reason
       const replayed =
@@ -215,12 +272,41 @@ function play(
       ) {
         await decideOne(replayed.name, replayed.id, replayed.input)
       }
-      return
+      return []
     }
-    if (message.type !== "assistant") return
+    if (message.type !== "assistant") return []
+    const allowed: ToolCall[] = []
     for (const content of message.message.content) {
       if (content.type !== "tool_use") continue
-      await decideOne(content.name, content.id, content.input)
+      const call = await decideOne(content.name, content.id, content.input)
+      if (call !== null) allowed.push(call)
+    }
+    return allowed
+  }
+
+  // Runs one allowed call. Returns the failure when the handler threw and
+  // the tool does not return its errors.
+  const runCall = async (call: ToolCall): Promise<RunFailure | null> => {
+    const tool = agent.tools.find((t) => t.name === call.toolName)
+    if (tool === undefined) return null
+    try {
+      // The handler takes `never` in AnyTool. The schema of the tool makes
+      // the input fit, as in wrap-tools.
+      await tool.handler(tool.input.parse(call.input) as never, {
+        run: input.run,
+        agent: { id: agent.id },
+        toolCall: { id: call.toolUseId },
+      })
+      return null
+    } catch (error) {
+      if (tool.returnErrors) return null
+      const text = error instanceof Error ? error.message : String(error)
+      return {
+        kind: "tool",
+        toolName: call.toolName,
+        toolUseId: call.toolUseId,
+        message: text.split("\n")[0] || "The tool failed with no message.",
+      }
     }
   }
 
@@ -261,7 +347,7 @@ function play(
         push(mapper.map(message))
         if (message.type === "system" && message.subtype === "init") {
           initSeen = true
-          sessionId = message.session_id
+          sessionId = forkId ?? message.session_id
           const check = checkInitTools(agent, message.tools)
           if (!check.ok) {
             failure = {
@@ -273,7 +359,18 @@ function play(
             return null
           }
         }
-        await decideCalls(message)
+        const allowed = await decideCalls(message)
+        if (deps.runTools !== true) continue
+        for (const call of allowed) {
+          const toolFailure = await runCall(call)
+          if (toolFailure === null) continue
+          // The SDK runner aborts the query here. The model gets the text of
+          // wrap-tools as the result of the call, not the error.
+          failure = toolFailure
+          const recorded = messages.find((m) => isResultOf(m, call.toolUseId))
+          if (recorded !== undefined) push(mapper.map(failedResult(recorded)))
+          return null
+        }
       }
       if (interrupted && template !== null) {
         push(

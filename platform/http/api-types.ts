@@ -145,7 +145,28 @@ export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
 // reads it. A 409 after the read, or after the run gave its last answer.
 export type RemoveSteerResponse = { id: string; state: "removed" }
-export type RunDetailResponse = { run: ApiRun; steps: ApiStep[] }
+// POST /api/runs/:id/retry (spec 5.8). Only a failed run. "step" forks the
+// failed session and reuses the steps before the failed step. "start" is a
+// new session with the same input. The new run is in the answer, queued.
+export type RetryRunRequest = { from: "step" | "start" }
+export type RetryRunResponse = { run: ApiRun }
+// The trigger detail of a run with the trigger `retry`.
+export type ApiRetryDetail = {
+  from: "step" | "start"
+  retryOfNumber: number
+  // The failed step that the new attempt starts at. Null from the start.
+  step: number | null
+  // The step numbers that the new run copied from the failed run.
+  reusedSteps: number[]
+}
+// A retry of a run: the other end of `retryOf`.
+export type ApiRetryLink = { id: string; number: number; state: ApiRunState }
+// `retries` lists the retries of this run, oldest first.
+export type RunDetailResponse = {
+  run: ApiRun
+  steps: ApiStep[]
+  retries: ApiRetryLink[]
+}
 
 // An approval of an `ask` call (spec 5.7). The transcript gets the same
 // data from the `approval` and `approval.update` events.

@@ -13,6 +13,8 @@ import type {
   AnswerApprovalResponse,
   CancelRunResponse,
   AgentResponse,
+  RetryRunRequest,
+  RetryRunResponse,
   RunDetailResponse,
   RunListResponse,
   RunResponse,
@@ -185,6 +187,26 @@ export function useAnswerApproval(runId: string) {
         // A 409 (an answer came first, or the run ended) still changes them.
         void client.invalidateQueries({ queryKey: keys.allAgentRuns })
       }
+    },
+  })
+}
+
+/**
+ * Retries a failed run, from the failed step or from the start. The answer
+ * is the new run, queued. The failed run loads again for the link to its
+ * retry, and the feeds load again for the new run.
+ */
+export function useRetryRun(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: RetryRunRequest) =>
+      api.post<RetryRunResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/retry`,
+        request
+      ),
+    onSuccess: ({ run }) => {
+      void client.invalidateQueries({ queryKey: keys.run(runId) })
+      void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
     },
   })
 }
