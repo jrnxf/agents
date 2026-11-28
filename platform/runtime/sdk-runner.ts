@@ -314,8 +314,18 @@ function launch(
         sourceEnv: deps.sourceEnv,
         sessionStore: deps.sessionStore,
         abortController,
-        // wrap-tools aborts the child after this call.
-        onToolFailure: (toolFailure) => fail({ kind: "tool", ...toolFailure }),
+        onToolFailure: (toolFailure) => {
+          // The input stays open until stop() sends the interrupt.
+          failure ??= { kind: "tool", ...toolFailure }
+          settleInit(false)
+          // The step of the failed call still ends at its result. Nothing
+          // after it is mapped: the CLI model goes on until the interrupt
+          // lands, and a retry fork must not see those steps. Usage and
+          // cost pass, because the outcome carries the result of the run.
+          mapper.seal()
+          // No interrupted mark: the tool failure stays the reason.
+          if (!interrupting) interrupting = stop(false)
+        },
         hooks: policyHooks(agent, { gate, decide }),
       }),
       ...(resume
@@ -448,8 +458,8 @@ function launch(
   // The timer starts before the request, so a child that never answers the
   // interrupt still dies: the abort ends the input, and the SDK sends
   // SIGTERM 2 s later.
-  async function stop(): Promise<void> {
-    interrupted = true
+  async function stop(markInterrupted = true): Promise<void> {
+    if (markInterrupted) interrupted = true
     settleInit(false)
     const graceOver = new Promise<void>((resolve) => {
       if (ended) return resolve()

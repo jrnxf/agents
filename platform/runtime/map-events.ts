@@ -48,6 +48,12 @@ export type EventMapper = {
    */
   record(body: SteerEvent | SteerReadEvent | SteerRemoveEvent): StoredEvent
   state(): MapperState
+  /**
+   * Stops new steps. An open step still ends, and a tool result, the usage
+   * of the open call and the cost still map. Any later model call maps to
+   * nothing, so a run that stops on a failure holds no step after it.
+   */
+  seal(): void
 }
 
 export type WeightedTokens = {
@@ -112,6 +118,7 @@ export function createEventMapper(options: {
   let nextStep = saved.nextStep
   let costBaseline = saved.costBaselineUsd
   let started = false
+  let sealed = false
   let call: Call | null = null
   let block: Step | null = null
   let pending: { step: number; weight: number }[] = []
@@ -164,9 +171,15 @@ export function createEventMapper(options: {
   function onStream(event: StreamEvent): void {
     switch (event.type) {
       case "message_start":
+        // A call after the seal has no steps, so its usage maps to nothing.
+        if (sealed) {
+          call = null
+          return
+        }
         call = { start: event.message.usage, steps: [] }
         return
       case "content_block_start": {
+        if (sealed) return
         const content = event.content_block
         if (content.type === "text" || content.type === "thinking") {
           block = openStep(content.type)
@@ -223,13 +236,15 @@ export function createEventMapper(options: {
       if (content.type === "text" || content.type === "thinking") {
         const text = content.type === "text" ? content.text : content.thinking
         const open = block?.kind === content.type ? block : null
+        if (sealed && !open) continue
         const step = open ?? openStep(content.type)
         step.text = text
         step.size = Math.max(1, text.length)
         if (!open) endStep(step, "done")
       } else if (content.type === "tool_use") {
-        const step =
-          tools.get(content.id) ?? openStep("tool", content.name, content.id)
+        const known = tools.get(content.id)
+        if (sealed && !known) continue
+        const step = known ?? openStep("tool", content.name, content.id)
         const input = toJsonObject(content.input)
         step.size = Math.max(1, JSON.stringify(input).length)
         emit({
@@ -501,6 +516,10 @@ export function createEventMapper(options: {
     return { ...body, seq: nextSeq++ }
   }
 
+  function seal(): void {
+    sealed = true
+  }
+
   function state(): MapperState {
     return {
       nextSeq,
@@ -514,7 +533,7 @@ export function createEventMapper(options: {
     }
   }
 
-  return { map, record, state }
+  return { map, record, state, seal }
 }
 
 function runUsage(result: SDKResultMessage): TokenCounts {

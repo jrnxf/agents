@@ -160,7 +160,6 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     mcpServers: wrapTools({
       agent,
       run: input.run,
-      abortController: input.abortController,
       onToolFailure: input.onToolFailure,
     }),
     hooks: input.hooks ?? policyHooks(agent),

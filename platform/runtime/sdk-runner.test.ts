@@ -515,6 +515,68 @@ describe("SdkRunner", () => {
     })
   })
 
+  test("after a tool failure the runner interrupts the turn and maps no later step", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "tool-call.jsonl", to: 7 },
+      { ...readGroceries, input: { name: "broken" } },
+      // The CLI ends the failed step with an error result, and its model
+      // goes on for a while before the child stops.
+      {
+        type: "emit",
+        message: {
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_fixture_01",
+                is_error: true,
+                content: [{ type: "text", text: "interrupted" }],
+              },
+            ],
+          },
+          parent_tool_use_id: null,
+          session_id: fixtureSession,
+        },
+      },
+      { type: "fixture", file: "tool-call.jsonl", from: 12, to: 23 },
+      { type: "wait_interrupt", result: interruptResult() },
+    ])
+    // A grace far above the test proves that the interrupt stopped the
+    // child, and not the abort.
+    const { events, outcome } = await drain(
+      runner(claude, { interruptGraceMs: 60_000 }).start({
+        agent: demoAgent,
+        run: { id: "run-0023" },
+        context,
+      })
+    )
+    // The failure stays the reason, and the run is not marked interrupted.
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure.kind).toBe("tool")
+    const steps = events.flatMap((event) =>
+      "step" in event && typeof event.step === "number" ? [event.step] : []
+    )
+    expect(Math.max(...steps)).toBe(1)
+    expect(events.filter((event) => event.type === "step.start")).toHaveLength(
+      1
+    )
+    expect(
+      events.find((event) => event.type === "step.end" && event.step === 1)
+    ).toMatchObject({ status: "error" })
+    expect(events.find((event) => event.type === "tool.result")).toMatchObject({
+      step: 1,
+      isError: true,
+    })
+    expect(outcome.mapperState.nextStep).toBe(2)
+    expect(
+      claude.log().filter((entry) => entry.kind === "control")
+    ).toContainEqual({ kind: "control", subtype: "interrupt" })
+  })
+
   test("a run that cannot start fails with the reason, and the events end", async () => {
     const claude = fake([{ type: "wait_user" }])
     const handle = runner(claude, { credentials: {} }).start({

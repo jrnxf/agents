@@ -29,10 +29,9 @@ export type ToolFailure = {
 export type WrapToolsInput = {
   agent: Agent
   run: { id: string }
-  // The wrapper aborts the query when a call fails the run, so the model
-  // gets no further turn.
-  abortController: AbortController
-  // The runner records the failure and ends the run as failed (spec 5.3).
+  // The runner records the failure, stops the turn and ends the run as
+  // failed (spec 5.3). The wrapper does not abort: an abort ends the input
+  // of the child, and the runner then cannot interrupt the turn.
   onToolFailure: (failure: ToolFailure) => void
 }
 
@@ -81,7 +80,7 @@ function toolPart(name: ToolName): string {
 }
 
 function wrapTool(input: WrapToolsInput, tool: AnyTool) {
-  const { agent, run, abortController, onToolFailure } = input
+  const { agent, run, onToolFailure } = input
   const schema = effectiveInputSchema(agent, tool)
   // `tool()` takes a raw shape. An object schema is also what the MCP
   // tools/list result needs.
@@ -100,7 +99,6 @@ function wrapTool(input: WrapToolsInput, tool: AnyTool) {
 
   function failRun(toolUseId: string | null, message: string): CallToolResult {
     onToolFailure({ toolName: tool.name, toolUseId, message })
-    abortController.abort()
     return text(failedText, true)
   }
 

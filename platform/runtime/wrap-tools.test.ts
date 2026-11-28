@@ -92,11 +92,9 @@ afterEach(async () => {
 
 function setup() {
   const failures: ToolFailure[] = []
-  const abortController = new AbortController()
   const servers = wrapTools({
     agent,
     run,
-    abortController,
     onToolFailure: (failure) => failures.push(failure),
   })
   async function connect(server: string): Promise<Client> {
@@ -130,7 +128,7 @@ function setup() {
       text: content.map((part) => part.text).join(""),
     }
   }
-  return { servers, connect, call, failures, abortController }
+  return { servers, connect, call, failures }
 }
 
 describe("wrapTools", () => {
@@ -227,7 +225,7 @@ describe("wrapTools", () => {
   })
 
   test("without returnErrors, a handler error fails the run and the model gets no detail", async () => {
-    const { call, failures, abortController } = setup()
+    const { call, failures } = setup()
     const result = await call("mail.fail", {}, "toolu_fail")
     expect(failures).toEqual([
       {
@@ -236,27 +234,24 @@ describe("wrapTools", () => {
         message: "SMTP refused the mail",
       },
     ])
-    expect(abortController.signal.aborted).toBe(true)
     expect(result.isError).toBe(true)
     expect(result.text).not.toContain("SMTP")
   })
 
   test("with returnErrors, the model gets a short message with no stack", async () => {
-    const { call, failures, abortController } = setup()
+    const { call, failures } = setup()
     const result = await call("kv.get", { key: "seen" })
     expect(result).toEqual({ isError: true, text: 'no key "seen"' })
     expect(failures).toEqual([])
-    expect(abortController.signal.aborted).toBe(false)
   })
 
   test("a call without a tool_use_id fails the run before the handler runs", async () => {
-    const { call, failures, abortController } = setup()
+    const { call, failures } = setup()
     const result = await call("mail.send", { subject: "a", reason: "b" }, null)
     expect(calls).toEqual([])
     expect(result.isError).toBe(true)
     expect(failures).toHaveLength(1)
     expect(failures[0]?.toolName).toBe("mail.send")
     expect(failures[0]?.message).toContain("tool_use_id")
-    expect(abortController.signal.aborted).toBe(true)
   })
 })

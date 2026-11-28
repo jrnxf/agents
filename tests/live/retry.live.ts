@@ -4,7 +4,7 @@
 // fails at that step. Then a resume with `forkSession: true` goes on from
 // the failed session.
 //
-// What the live runs showed (two runs, Haiku, SDK 0.3.332, 2026-11-28):
+// What the live runs showed (three runs, Haiku, SDK 0.3.332, 2026-11-28):
 // - The fork has a new session id each time. The stored entries of the
 //   failed session are byte for byte the same before and after the fork.
 // - The fork stream starts with no replay of the old steps. The mapper goes
@@ -17,12 +17,15 @@
 // - The cost of a fork was 0.00011 to 0.00020 USD. A failed run has
 //   no result, so it reports no cost.
 // - Only the sessions that are not forks wrote local session files.
-// - A defect from before T27: after a tool failure the SDK ends the CLI only
-//   about 2 s later. In that time the model goes on, and the gate denies its
-//   next call. The failed session holds these extra steps, and the fork
-//   sees them. The fork still redid the step. The model never sees the
-//   error text of the tool (A12): the result of the failed call is the
-//   interrupt text of the CLI.
+// - A defect from before T27, now fixed: the SDK ended the CLI only about
+//   2 s after a tool failure, and the model went on in that time. The
+//   failed run held steps 3 to 6, and the fork saw them. The runner now
+//   seals the mapper and interrupts the turn at the failure, with no abort
+//   (the abort is the fallback after the grace). The run stays failed with
+//   the tool failure as its reason. A live run had steps 1 and 2 on the
+//   failed run, and its session ends with the interrupt entry of the CLI.
+//   The model never sees the error text of the tool (A12): the result of
+//   the failed call is the interrupt text of the CLI.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
@@ -216,6 +219,19 @@ test("a fork of a failed session has the context and goes on", async () => {
   console.log("mapper state", JSON.stringify(failed.mapperState))
   if (failed.status !== "failed") throw new Error(`status ${failed.status}`)
   expect(failed.failure.kind).toBe("tool")
+  // No step after the failed one: the run stops the turn at the failure.
+  const failedStep = firstEvents.find(
+    (event) => event.type === "tool.result" && event.isError
+  )
+  if (failedStep?.type !== "tool.result" || failedStep.step === null) {
+    throw new Error("no failed tool step")
+  }
+  const stepNumbers = firstEvents.flatMap((event) =>
+    event.type === "step.start" ? [event.step] : []
+  )
+  console.log(`steps ${stepNumbers.join(",")}, failed step ${failedStep.step}`)
+  expect(Math.max(...stepNumbers)).toBe(failedStep.step)
+  expect(failed.mapperState.nextStep).toBe(failedStep.step + 1)
   const failedSession = failed.sessionId ?? ""
   expect(failedSession).not.toBe("")
 
