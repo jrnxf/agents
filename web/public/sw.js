@@ -1,0 +1,69 @@
+/* global self, URL */
+// The service worker of the web app (spec 5.12). It does two things: it
+// shows a notification for every push, and it opens the URL of the payload
+// on a tap. Safari removes the permission of an app that gets a push and
+// shows nothing, so the push handler always calls showNotification, also for
+// an empty or a broken payload.
+
+self.addEventListener("install", () => {
+  void self.skipWaiting()
+})
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim())
+})
+
+function readPayload(event) {
+  try {
+    const data = event.data ? event.data.json() : null
+    if (data && typeof data === "object") return data
+  } catch {
+    // A payload that is not JSON still gets a notification.
+  }
+  return {}
+}
+
+self.addEventListener("push", (event) => {
+  const payload = readPayload(event)
+  const title =
+    typeof payload.title === "string" && payload.title !== ""
+      ? payload.title
+      : "Agents"
+  const body = typeof payload.body === "string" ? payload.body : ""
+  const url = typeof payload.url === "string" ? payload.url : "/"
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: "/favicon.svg",
+      data: { url },
+    })
+  )
+})
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close()
+  const requested = event.notification.data && event.notification.data.url
+  // Only a page of this app opens. A foreign URL goes to the start page.
+  let target = new URL("/", self.location.origin)
+  try {
+    const resolved = new URL(requested || "/", self.location.origin)
+    if (resolved.origin === self.location.origin) target = resolved
+  } catch {
+    // Keep the start page.
+  }
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      })
+      for (const client of windows) {
+        if ("navigate" in client && "focus" in client) {
+          await client.navigate(target.href)
+          return client.focus()
+        }
+      }
+      return self.clients.openWindow(target.href)
+    })()
+  )
+})

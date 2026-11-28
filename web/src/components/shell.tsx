@@ -9,6 +9,7 @@ import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
 import { CommandMenu } from "@/components/command-menu"
 import { menuChord, screens } from "@/components/nav"
+import { NotificationsButton } from "@/components/notifications-button"
 import { SectionLabel, SidebarSheetContext } from "@/components/page"
 import { StatusIcon } from "@/components/run/status"
 import { StartDialog } from "@/components/start-dialog"
@@ -186,6 +187,9 @@ function Sidebar({
           )
         })}
       </nav>
+      <div className="shrink-0 border-t p-2">
+        <NotificationsButton />
+      </div>
     </div>
   )
 }

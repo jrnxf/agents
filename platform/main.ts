@@ -17,6 +17,8 @@ import { migrate } from "./db/migrate"
 import { createDb, type Db } from "./db/pool"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
+import { startNotifier, type Notifier } from "./notify/notifier"
+import { createWebPushChannel } from "./notify/web-push"
 import { loadRegistry } from "./registry"
 import {
   createExecutor,
@@ -75,6 +77,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let triggers: Triggers | undefined
   let server: HttpServer | undefined
   let sampler: MachineSampler | undefined
+  let notifier: Notifier | undefined
   try {
     executor = createExecutor({
       db,
@@ -117,6 +120,15 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
     }
+    // The notifications of spec 5.12. With no VAPID keys push is off and
+    // nothing listens.
+    if (config.push !== undefined) {
+      notifier = startNotifier({
+        source: executor,
+        channel: createWebPushChannel({ db, vapid: config.push, log }),
+        log,
+      })
+    }
     const version = await readVersion()
     sampler = startMachineSampler({
       db,
@@ -136,9 +148,11 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       triggers,
       server,
       sampler,
+      notifier,
       recovered: report.recovered,
     })
   } catch (error) {
+    notifier?.stop()
     await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
@@ -169,9 +183,10 @@ export function serviceOf(parts: {
   triggers: Triggers
   server: HttpServer
   sampler?: Pick<MachineSampler, "stop">
+  notifier?: Pick<Notifier, "stop">
   recovered: string[]
 }): Service {
-  const { db, executor, triggers, server, sampler } = parts
+  const { db, executor, triggers, server, sampler, notifier } = parts
   let stopped: Promise<string[]> | undefined
   return {
     url: server.url,
@@ -193,6 +208,7 @@ export function serviceOf(parts: {
         // The queue stops first, so no slot starts a run during the stop.
         await attempt(() => triggers.stop())
         await attempt(async () => sampler?.stop())
+        await attempt(async () => notifier?.stop())
         // A new run gets 503 from here. The live runs write to the pool, so
         // the pool closes after them.
         const held = await attempt(() => executor.suspend())
