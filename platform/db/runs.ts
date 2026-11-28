@@ -1,0 +1,512 @@
+// The queries of runs, steps and the event log (spec 5.3, 5.4). The state
+// machine is in platform/runs/lifecycle.ts. The functions here call it, so no
+// caller moves a run in a way that spec 5.3 forbids.
+
+import type { PoolClient } from "pg"
+import type { z } from "zod"
+
+import type { AgentResult } from "../define"
+import {
+  deriveResult,
+  isRunState,
+  isTerminalState,
+  transition,
+  type DerivedResult,
+  type MoveDetail,
+  type RunState,
+} from "../runs/lifecycle"
+import type {
+  Json,
+  StepKind,
+  StepStatus,
+  StoredEvent,
+  TokenCounts,
+} from "../runtime/events"
+import type { Db } from "./pool"
+
+export type TriggerKind = "schedule" | "webhook" | "manual" | "retry"
+export type RunTrigger = { kind: TriggerKind; detail?: Json }
+export type RunPool = "plan" | "api"
+
+export type NewRun = {
+  agentId: string
+  trigger: RunTrigger
+  input?: Json
+  title: string
+  pool: RunPool
+  /** The failed run that a retry follows (spec 5.8). */
+  retryOf?: string
+}
+
+export type RunRecord = {
+  id: string
+  agentId: string
+  number: number
+  state: RunState
+  trigger: { kind: TriggerKind; detail: Json | null }
+  retryOf: string | null
+  input: Json | null
+  title: string
+  pool: RunPool
+  resultSentence: string | null
+  foldLabel: string | null
+  failedStep: number | null
+  failureMessage: string | null
+  sessionId: string | null
+  /** The saved MapperState of the runner. This module does not read it. */
+  mapperState: Json | null
+  costUsd: number
+  tokens: TokenCounts
+  createdAt: Date
+  startedAt: Date | null
+  endedAt: Date | null
+}
+
+export type StepWrite = {
+  step: number
+  kind: StepKind
+  status: StepStatus | "running"
+  toolName?: string
+  toolUseId?: string
+  durationMs?: number
+  tokens?: TokenCounts
+  costUsd?: number
+}
+
+export type StepRecord = {
+  step: number
+  kind: StepKind
+  status: StepStatus | "running"
+  toolName: string | null
+  toolUseId: string | null
+  durationMs: number | null
+  tokens: TokenCounts | null
+  costUsd: number | null
+}
+
+export class RunNotFoundError extends Error {
+  constructor(runId: string) {
+    super(`The run ${runId} does not exist.`)
+    this.name = "RunNotFoundError"
+  }
+}
+
+type RunRow = {
+  id: string
+  agent_id: string
+  number: number
+  state: string
+  trigger_kind: TriggerKind
+  trigger_detail: Json | null
+  retry_of: string | null
+  input: Json | null
+  title: string
+  pool: RunPool
+  result_sentence: string | null
+  fold_label: string | null
+  failed_step: number | null
+  failure_message: string | null
+  session_id: string | null
+  mapper_state: Json | null
+  cost_usd: string
+  input_tokens: string
+  output_tokens: string
+  cache_read_tokens: string
+  cache_creation_tokens: string
+  thinking_tokens: string
+  created_at: Date
+  started_at: Date | null
+  ended_at: Date | null
+}
+
+function toRun(row: RunRow): RunRecord {
+  if (!isRunState(row.state)) {
+    throw new Error(`The run ${row.id} has an unknown state "${row.state}".`)
+  }
+  return {
+    id: row.id,
+    agentId: row.agent_id,
+    number: row.number,
+    state: row.state,
+    trigger: { kind: row.trigger_kind, detail: row.trigger_detail },
+    retryOf: row.retry_of,
+    input: row.input,
+    title: row.title,
+    pool: row.pool,
+    resultSentence: row.result_sentence,
+    foldLabel: row.fold_label,
+    failedStep: row.failed_step,
+    failureMessage: row.failure_message,
+    sessionId: row.session_id,
+    mapperState: row.mapper_state,
+    costUsd: Number(row.cost_usd),
+    tokens: {
+      inputTokens: Number(row.input_tokens),
+      outputTokens: Number(row.output_tokens),
+      cacheReadTokens: Number(row.cache_read_tokens),
+      cacheCreationTokens: Number(row.cache_creation_tokens),
+      thinkingTokens: Number(row.thinking_tokens),
+    },
+    createdAt: row.created_at,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+  }
+}
+
+type StepRow = {
+  step: number
+  kind: StepKind
+  status: StepStatus | "running"
+  tool_name: string | null
+  tool_use_id: string | null
+  duration_ms: number | null
+  input_tokens: string | null
+  output_tokens: string | null
+  cache_read_tokens: string | null
+  cache_creation_tokens: string | null
+  thinking_tokens: string | null
+  cost_usd: string | null
+}
+
+function toStep(row: StepRow): StepRecord {
+  const hasTokens = row.input_tokens !== null
+  return {
+    step: row.step,
+    kind: row.kind,
+    status: row.status,
+    toolName: row.tool_name,
+    toolUseId: row.tool_use_id,
+    durationMs: row.duration_ms,
+    tokens: hasTokens
+      ? {
+          inputTokens: Number(row.input_tokens),
+          outputTokens: Number(row.output_tokens),
+          cacheReadTokens: Number(row.cache_read_tokens),
+          cacheCreationTokens: Number(row.cache_creation_tokens),
+          thinkingTokens: Number(row.thinking_tokens),
+        }
+      : null,
+    costUsd: row.cost_usd === null ? null : Number(row.cost_usd),
+  }
+}
+
+// A Json value goes in as text with a ::json cast. The driver would turn a
+// string value into a JSON string on its own, which is not what is meant.
+function jsonText(value: Json | undefined | null): string | null {
+  return value === undefined || value === null ? null : JSON.stringify(value)
+}
+
+async function inTransaction<T>(
+  db: Db,
+  work: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  const client = await db.pool.connect()
+  try {
+    await client.query("BEGIN")
+    const result = await work(client)
+    await client.query("COMMIT")
+    return result
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined)
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+/** Creates a queued run with the next number of its agent. */
+export async function createRun(db: Db, run: NewRun): Promise<RunRecord> {
+  return inTransaction(db, async (client) => {
+    // The upsert takes a row lock until the commit, so two creates for one
+    // agent run one after the other. A rollback gives the number back.
+    const counter = await client.query<{ last_number: number }>(
+      `INSERT INTO agent_run_counters (agent_id, last_number)
+       VALUES ($1, 1)
+       ON CONFLICT (agent_id)
+       DO UPDATE SET last_number = agent_run_counters.last_number + 1
+       RETURNING last_number`,
+      [run.agentId]
+    )
+    const number = counter.rows[0]?.last_number
+    const { rows } = await client.query<RunRow>(
+      `INSERT INTO runs
+         (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
+          title, pool)
+       VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8)
+       RETURNING *`,
+      [
+        run.agentId,
+        number,
+        run.trigger.kind,
+        jsonText(run.trigger.detail),
+        run.retryOf ?? null,
+        jsonText(run.input),
+        run.title,
+        run.pool,
+      ]
+    )
+    const row = rows[0]
+    if (!row) throw new Error("The insert of the run returned no row.")
+    return toRun(row)
+  })
+}
+
+export async function getRun(db: Db, runId: string): Promise<RunRecord | null> {
+  const rows = await db.query<RunRow>("SELECT * FROM runs WHERE id = $1", [
+    runId,
+  ])
+  const row = rows[0]
+  return row ? toRun(row) : null
+}
+
+export async function getRunWithSteps(
+  db: Db,
+  runId: string
+): Promise<{ run: RunRecord; steps: StepRecord[] } | null> {
+  const run = await getRun(db, runId)
+  if (!run) return null
+  const rows = await db.query<StepRow>(
+    "SELECT * FROM run_steps WHERE run_id = $1 ORDER BY step",
+    [runId]
+  )
+  return { run, steps: rows.map(toStep) }
+}
+
+/**
+ * Moves a run through the state machine. The row lock makes two writers wait
+ * for each other: the second one sees the new state, and throws
+ * InvalidRunMoveError if the move from it is not allowed.
+ */
+export async function moveRun(
+  db: Db,
+  runId: string,
+  to: RunState,
+  detail: MoveDetail = {}
+): Promise<RunRecord> {
+  return inTransaction(db, async (client) => {
+    const current = await client.query<RunRow>(
+      "SELECT * FROM runs WHERE id = $1 FOR UPDATE",
+      [runId]
+    )
+    const row = current.rows[0]
+    if (!row) throw new RunNotFoundError(runId)
+    const from = toRun(row).state
+    const next = transition(from, to, detail)
+    const { rows } = await client.query<RunRow>(
+      `UPDATE runs SET
+         state = $2,
+         started_at = CASE WHEN $2 = 'running'
+           THEN COALESCE(started_at, now()) ELSE started_at END,
+         ended_at = CASE WHEN $3 THEN now() ELSE ended_at END,
+         failed_step = $4,
+         failure_message = $5,
+         -- A failed run shows its failure when no result sentence came first.
+         result_sentence = COALESCE(result_sentence, $5)
+       WHERE id = $1
+       RETURNING *`,
+      [
+        runId,
+        next.state,
+        isTerminalState(next.state),
+        next.failure?.step ?? null,
+        next.failure?.message ?? null,
+      ]
+    )
+    const updated = rows[0]
+    if (!updated) throw new RunNotFoundError(runId)
+    return toRun(updated)
+  })
+}
+
+/**
+ * Stores the result sentence and the fold label when the result arrives
+ * (spec 5.3). A later call replaces an earlier one, as a resumed run ends with
+ * a new result.
+ */
+export async function storeRunResult(
+  db: Db,
+  runId: string,
+  result: {
+    structuredOutput: unknown
+    text: string | null
+    schema?: z.ZodType<AgentResult>
+  }
+): Promise<DerivedResult> {
+  const derived = deriveResult(result)
+  const rows = await db.query(
+    `UPDATE runs SET result_sentence = $2, fold_label = $3
+     WHERE id = $1 RETURNING id`,
+    [runId, derived.sentence, derived.foldLabel]
+  )
+  if (rows.length === 0) throw new RunNotFoundError(runId)
+  return derived
+}
+
+/** Saves what a resume needs (spec 5.5): the session and the mapper state. */
+export async function setRunSession(
+  db: Db,
+  runId: string,
+  session: { sessionId: string | null; mapperState: Json }
+): Promise<void> {
+  const rows = await db.query(
+    `UPDATE runs SET session_id = $2, mapper_state = $3::json
+     WHERE id = $1 RETURNING id`,
+    [runId, session.sessionId, JSON.stringify(session.mapperState)]
+  )
+  if (rows.length === 0) throw new RunNotFoundError(runId)
+}
+
+/** Sets the totals of a run. The SDK reports running totals, so it replaces. */
+export async function setRunUsage(
+  db: Db,
+  runId: string,
+  usage: { costUsd: number; tokens: TokenCounts }
+): Promise<void> {
+  const rows = await db.query(
+    `UPDATE runs SET cost_usd = $2, input_tokens = $3, output_tokens = $4,
+       cache_read_tokens = $5, cache_creation_tokens = $6, thinking_tokens = $7
+     WHERE id = $1 RETURNING id`,
+    [
+      runId,
+      usage.costUsd,
+      usage.tokens.inputTokens,
+      usage.tokens.outputTokens,
+      usage.tokens.cacheReadTokens,
+      usage.tokens.cacheCreationTokens,
+      usage.tokens.thinkingTokens,
+    ]
+  )
+  if (rows.length === 0) throw new RunNotFoundError(runId)
+}
+
+/**
+ * Writes a step, or updates it. A field that is not given keeps its value,
+ * so the start of a step and its end can write one row in two calls.
+ */
+export async function upsertStep(
+  db: Db,
+  runId: string,
+  step: StepWrite
+): Promise<void> {
+  const tokens = step.tokens
+  await db.query(
+    `INSERT INTO run_steps
+       (run_id, step, kind, status, tool_name, tool_use_id, duration_ms,
+        input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+        thinking_tokens, cost_usd)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     ON CONFLICT (run_id, step) DO UPDATE SET
+       kind = EXCLUDED.kind,
+       status = EXCLUDED.status,
+       tool_name = COALESCE(EXCLUDED.tool_name, run_steps.tool_name),
+       tool_use_id = COALESCE(EXCLUDED.tool_use_id, run_steps.tool_use_id),
+       duration_ms = COALESCE(EXCLUDED.duration_ms, run_steps.duration_ms),
+       input_tokens = COALESCE(EXCLUDED.input_tokens, run_steps.input_tokens),
+       output_tokens = COALESCE(EXCLUDED.output_tokens, run_steps.output_tokens),
+       cache_read_tokens = COALESCE(EXCLUDED.cache_read_tokens, run_steps.cache_read_tokens),
+       cache_creation_tokens = COALESCE(EXCLUDED.cache_creation_tokens, run_steps.cache_creation_tokens),
+       thinking_tokens = COALESCE(EXCLUDED.thinking_tokens, run_steps.thinking_tokens),
+       cost_usd = COALESCE(EXCLUDED.cost_usd, run_steps.cost_usd)`,
+    [
+      runId,
+      step.step,
+      step.kind,
+      step.status,
+      step.toolName ?? null,
+      step.toolUseId ?? null,
+      step.durationMs ?? null,
+      tokens?.inputTokens ?? null,
+      tokens?.outputTokens ?? null,
+      tokens?.cacheReadTokens ?? null,
+      tokens?.cacheCreationTokens ?? null,
+      tokens?.thinkingTokens ?? null,
+      step.costUsd ?? null,
+    ]
+  )
+}
+
+/**
+ * Appends stored events in seq order. An event whose (run, seq) is in the log
+ * is skipped, so a replay adds nothing. Returns the number of new rows.
+ */
+export async function appendEvents(
+  db: Db,
+  runId: string,
+  events: readonly StoredEvent[]
+): Promise<number> {
+  if (events.length === 0) return 0
+  const sorted = [...events].sort((a, b) => a.seq - b.seq)
+  for (const [index, event] of sorted.entries()) {
+    if (!Number.isInteger(event.seq) || event.seq < 1) {
+      throw new Error(`An event needs a seq of 1 or more. Got ${event.seq}.`)
+    }
+    if (index > 0 && sorted[index - 1]?.seq === event.seq) {
+      throw new Error(`Two events in one batch have the seq ${event.seq}.`)
+    }
+  }
+  // json keeps a NUL escape and a lone surrogate. JSON.stringify writes a
+  // lone surrogate as an escape, so the text has no raw invalid character.
+  const rows = await db.query<{ seq: number }>(
+    `INSERT INTO run_events (run_id, seq, type, event)
+     SELECT $1, t.seq, t.type, t.event::json
+     FROM unnest($2::int[], $3::text[], $4::text[]) AS t(seq, type, event)
+     ORDER BY t.seq
+     ON CONFLICT (run_id, seq) DO NOTHING
+     RETURNING seq`,
+    [
+      runId,
+      sorted.map((event) => event.seq),
+      sorted.map((event) => event.type),
+      sorted.map((event) => JSON.stringify(event)),
+    ]
+  )
+  return rows.length
+}
+
+/** The events with a seq above `afterSeq`, in order. The replay of SSE (T15). */
+export async function readEventsAfter(
+  db: Db,
+  runId: string,
+  afterSeq: number,
+  options: { limit?: number } = {}
+): Promise<StoredEvent[]> {
+  const rows = await db.query<{ event: StoredEvent }>(
+    `SELECT event FROM run_events
+     WHERE run_id = $1 AND seq > $2
+     ORDER BY seq
+     LIMIT $3`,
+    [runId, afterSeq, options.limit ?? null]
+  )
+  return rows.map((row) => row.event)
+}
+
+const defaultPageSize = 50
+const maxPageSize = 200
+
+/**
+ * The runs of one agent, newest first. `before` is the cursor: the number of
+ * the last run of the page before. `nextCursor` is null on the last page.
+ */
+export async function listRuns(
+  db: Db,
+  agentId: string,
+  options: { limit?: number; before?: number } = {}
+): Promise<{ runs: RunRecord[]; nextCursor: number | null }> {
+  const limit = options.limit ?? defaultPageSize
+  if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
+    throw new Error(`The limit must be from 1 to ${maxPageSize}. Got ${limit}.`)
+  }
+  const rows = await db.query<RunRow>(
+    `SELECT * FROM runs
+     WHERE agent_id = $1 AND ($2::int IS NULL OR number < $2)
+     ORDER BY number DESC
+     LIMIT $3`,
+    [agentId, options.before ?? null, limit + 1]
+  )
+  const page = rows.slice(0, limit).map(toRun)
+  const last = page[page.length - 1]
+  return {
+    runs: page,
+    nextCursor: rows.length > limit && last ? last.number : null,
+  }
+}

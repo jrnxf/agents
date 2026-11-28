@@ -145,7 +145,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - `GET /api/agents` and `GET /api/agents/:id` return the definition fields of spec 5.14.
   Verify: `bun test platform/http`.
 
-- [ ] **T13: Run records and the run lifecycle**
+- [x] **T13: Run records and the run lifecycle**
   Spec: 5.3. Assumption: A12. Model: `claude-sonnet-5-5`. Depends: T03, T08.
   Files: `platform/db/migrations/0003_runs.sql`, `platform/db/runs.ts`, `platform/runs/lifecycle.ts`, `platform/runs/lifecycle.test.ts`, `platform/db/runs.test.ts`.
   Acceptance:
