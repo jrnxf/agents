@@ -61,9 +61,12 @@ self.addEventListener("notificationclick", (event) => {
         if ("navigate" in client && "focus" in client) {
           // navigate() rejects for a window that this worker does not
           // control. Then the next window, or a new one, opens the page.
+          // It gives null when the window went to the page but this worker
+          // does not control the page. That is a success too, and only an
+          // exception counts as a failure.
           try {
             const moved = await client.navigate(target.href)
-            if (moved) return moved.focus()
+            return (moved || client).focus()
           } catch {
             // Try the next window.
           }
