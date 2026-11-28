@@ -7,7 +7,6 @@ import {
   FileCode2Icon,
   HandIcon,
   KeyRoundIcon,
-  PlayIcon,
   PlugIcon,
   PlusIcon,
   ShieldCheckIcon,
@@ -18,24 +17,10 @@ import {
 import { cn } from "@/lib/utils"
 import { stripOf, type Agent, type Run } from "@/lib/data"
 import { ApiRequestError } from "@/api/client"
-import {
-  useAgent,
-  useAgentRuns,
-  useAgents,
-  useRecentRuns,
-  useStartRun,
-} from "@/api/queries"
+import { useAgent, useAgentRuns, useAgents, useRecentRuns } from "@/api/queries"
 import { averageCost, runStatusOf, toViewAgent, toViewRun } from "@/api/view"
 import { useNow } from "@/hooks/use-now"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import {
   Empty,
   EmptyContent,
@@ -44,10 +29,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
-import { Kbd } from "@/components/ui/kbd"
-import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Textarea } from "@/components/ui/textarea"
 import {
   Meter,
   RunStrip,
@@ -727,6 +709,9 @@ export function AgentScreen({ agentId }: { agentId: string }) {
     () => (entry.data ? toViewAgent(entry.data) : undefined),
     [entry.data]
   )
+  const canStart =
+    entry.data?.kind === "agent" &&
+    entry.data.triggers.some((trigger) => trigger.kind === "manual")
   const pages = feed.data?.pages
   const runs = React.useMemo(
     () => (pages ?? []).flatMap((page) => page.runs).map((r) => toViewRun(r)),
@@ -756,7 +741,7 @@ export function AgentScreen({ agentId }: { agentId: string }) {
       sub={agent.blurb}
     >
       <AgentHeaderBits agent={agent} />
-      {agent.setup && <StartButton agent={agent.id} />}
+      {agent.setup && canStart && <StartButton agent={agent.id} />}
     </PageHeader>
   )
   if (!agent.setup) {
@@ -991,184 +976,6 @@ export function UsageScreen({ bare }: { bare?: boolean }) {
         </p>
       </div>
     </div>
-  )
-}
-
-/* ------------------------------------------------------------------
-   Start a run by hand
------------------------------------------------------------------- */
-
-export function StartDialog() {
-  const navigate = useNavigate()
-  const { state, close } = useStartDialog()
-  const agentsQuery = useAgents()
-  const apiAgents = agentsQuery.data
-  const agents = React.useMemo(
-    () => (apiAgents ?? []).map(toViewAgent),
-    [apiAgents]
-  )
-  const start = useStartRun()
-  const firstSetUp = agents.find((a) => a.setup)?.id ?? ""
-  const [agentId, setAgentId] = React.useState(state.agent ?? firstSetUp)
-  const [input, setInput] = React.useState("")
-  // Reset the form when the dialog opens, or its agent changes while open.
-  const openFor = state.open ? (state.agent ?? firstSetUp) : null
-  const [seenOpenFor, setSeenOpenFor] = React.useState(openFor)
-  if (seenOpenFor !== openFor) {
-    setSeenOpenFor(openFor)
-    if (openFor !== null) {
-      setAgentId(openFor)
-      setInput("")
-      start.reset()
-    }
-  }
-  const agent =
-    agents.find((a) => a.id === agentId) ?? agents.find((a) => a.setup)
-  const inputRef = React.useRef<HTMLTextAreaElement>(null)
-  if (!agent) return null
-  const ok = !agent.input.required || input.trim() !== ""
-  const submit = () => {
-    if (!ok || start.isPending) return
-    const text = input.trim()
-    start.mutate(
-      { agentId: agent.id, ...(text ? { input: text } : {}) },
-      {
-        onSuccess: ({ run }) => {
-          close()
-          void navigate({ to: "/runs/$runId", params: { runId: run.id } })
-        },
-      }
-    )
-  }
-  return (
-    <Dialog
-      open={state.open}
-      onOpenChange={(open) => !open && close()}
-      modal="trap-focus"
-    >
-      <DialogContent
-        initialFocus={inputRef}
-        className="gap-0 p-0 sm:max-w-md"
-        data-slot="start-dialog"
-      >
-        <DialogHeader className="px-5 pt-5 pb-4">
-          <DialogTitle>Start a run</DialogTitle>
-          <DialogDescription>
-            Pick an agent and give it its input. The run starts at once.
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="contents"
-          onSubmit={(e) => {
-            e.preventDefault()
-            submit()
-          }}
-        >
-          <div className="flex flex-col gap-4 px-5 pb-5">
-            <div role="radiogroup" aria-label="Agent" className="grid gap-1.5">
-              {agents.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={a.id === agent.id}
-                  disabled={!a.setup}
-                  onClick={() => setAgentId(a.id)}
-                  className={cn(
-                    "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-[0.8125rem] leading-5 transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50",
-                    a.id === agent.id
-                      ? "border-foreground/40 bg-selected"
-                      : "hover:bg-muted/60"
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-                      a.id === agent.id
-                        ? "border-primary bg-primary"
-                        : "border-foreground/30"
-                    )}
-                  >
-                    {a.id === agent.id && (
-                      <span className="size-1.5 rounded-full bg-primary-foreground" />
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <Mono>{a.id}</Mono>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {a.setup ? a.blurb : "Not set up yet"}
-                    </span>
-                  </span>
-                  {a.setup && (
-                    <span className="text-right text-xs text-muted-foreground num">
-                      {a.pool === "plan" ? "Plan limits" : "API credits"}
-                      <span className="block">{a.model}</span>
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="start-input" className="text-[0.8125rem]">
-                {agent.input.label}
-                {!agent.input.required && (
-                  <span className="font-normal text-muted-foreground">
-                    optional
-                  </span>
-                )}
-              </Label>
-              <Textarea
-                id="start-input"
-                ref={inputRef}
-                rows={3}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault()
-                    submit()
-                  }
-                }}
-                placeholder={agent.input.placeholder}
-                className="min-h-20 resize-none text-sm"
-              />
-              {agent.input.example && (
-                <button
-                  type="button"
-                  onClick={() => setInput(agent.input.example)}
-                  className="justify-self-start rounded-sm text-left text-xs text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  Use an example
-                </button>
-              )}
-            </div>
-            <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5 text-muted-foreground num">
-              {/* T23: replace with the API. The usage numbers are not known. */}
-              {agent.pool === "plan"
-                ? `Pays with plan limits. Budget: ${agent.budget}.`
-                : `Pays with API credits. Budget: ${agent.budget}.`}
-            </div>
-            {start.error && (
-              <p role="alert" className="text-xs leading-5 text-destructive">
-                {start.error.message}
-              </p>
-            )}
-          </div>
-          <DialogFooter className="mx-0 mb-0 flex-row items-center justify-end gap-2 rounded-b-xl border-t bg-subtle px-5 py-3">
-            <Button type="button" variant="ghost" size="sm" onClick={close}>
-              Cancel
-            </Button>
-            <Button type="submit" size="sm" disabled={!ok || start.isPending}>
-              <PlayIcon />
-              Start run
-              <Kbd className="ml-1 bg-primary-foreground/15 text-primary-foreground">
-                ⌘↵
-              </Kbd>
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   )
 }
 

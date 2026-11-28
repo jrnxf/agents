@@ -170,16 +170,13 @@ describe("POST /api/runs", () => {
     })
   })
 
-  test("POST /api/agents/:id/runs does the same", async () => {
+  test("has no second start route under the agent (spec 5.14)", async () => {
     const response = await post("/api/agents/echo/runs", { input: "tea" })
-    expect(response.status).toBe(201)
-    const { run } = (await response.json()) as RunResponse
-    expect(run).toMatchObject({ agentId: "echo", title: "Echo tea" })
-    await executor.idle()
+    expect(response.status).toBe(405)
   })
 
   test("starts an agent with a manual trigger and no input", async () => {
-    const response = await post("/api/agents/no-input/runs")
+    const response = await post("/api/runs", { agentId: "no-input" })
     expect(response.status).toBe(201)
     const { run } = (await response.json()) as RunResponse
     expect(run.input).toBeNull()
@@ -190,8 +187,6 @@ describe("POST /api/runs", () => {
     const one = await post("/api/runs", { agentId: "nope" })
     expect(one.status).toBe(404)
     expect((await errorOf(one)).code).toBe("not_found")
-    const two = await post("/api/agents/nope/runs", {})
-    expect(two.status).toBe(404)
   })
 
   test("answers 409 for a placeholder", async () => {
@@ -213,7 +208,6 @@ describe("POST /api/runs", () => {
       ["/api/runs", { agentId: "hook-only" }],
       ["/api/runs", {}],
       ["/api/runs", { agentId: 7 }],
-      ["/api/agents/echo/runs", {}],
     ]
     for (const [path, body] of cases) {
       const response = await post(path, body)
@@ -326,7 +320,7 @@ describe("GET /api/agents/:id/runs", () => {
       true
     )
     expect(rest.nextCursor).toBeNull()
-    expect(page.runs.length + rest.runs.length).toBe(7)
+    expect(page.runs.length + rest.runs.length).toBe(6)
   })
 
   test("lists the missed slots of the agent on the first page only", async () => {

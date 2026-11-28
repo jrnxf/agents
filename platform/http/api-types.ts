@@ -132,8 +132,6 @@ export type ApiStep = {
 
 // POST /api/runs. `input` is the text of the input of the manual trigger.
 export type StartRunRequest = { agentId: string; input?: string }
-// POST /api/agents/:id/runs.
-export type StartAgentRunRequest = { input?: string }
 export type RunResponse = { run: ApiRun }
 export type RunDetailResponse = { run: ApiRun; steps: ApiStep[] }
 // Slots that the service did not run because it was down past the catch-up

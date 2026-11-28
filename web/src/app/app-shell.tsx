@@ -13,7 +13,8 @@ import { runStatusOf, toViewAgent } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import { Meter, StatusIcon } from "@/components/run/status"
 import { LiveRunsProvider, useLive } from "./live-runs"
-import { SectionLabel, StartDialog } from "./screens"
+import { StartDialog } from "@/components/start-dialog"
+import { SectionLabel } from "./screens"
 import { StartDialogProvider, useStartDialog } from "./start-dialog-state"
 
 const navRow =

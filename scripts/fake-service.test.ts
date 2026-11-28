@@ -13,10 +13,10 @@ test("stop ends a live run before it closes the pool", async () => {
   console.warn = (...args: unknown[]) => void lines.push(args.join(" "))
   console.error = (...args: unknown[]) => void lines.push(args.join(" "))
   try {
-    const response = await fetch(`${service.url}/api/agents/echo/runs`, {
+    const response = await fetch(`${service.url}/api/runs`, {
       method: "POST",
       headers: { origin: service.url, "content-type": "application/json" },
-      body: JSON.stringify({ input: "x" }),
+      body: JSON.stringify({ agentId: "echo", input: "x" }),
     })
     expect(response.status).toBe(201)
     // Let the run start and write its first events.

@@ -1,0 +1,257 @@
+import * as React from "react"
+import { useNavigate } from "@tanstack/react-router"
+import { PlayIcon } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+import { ApiRequestError } from "@/api/client"
+import { useAgents, useStartRun } from "@/api/queries"
+import { toViewAgent } from "@/api/view"
+import { useStartDialog } from "@/app/start-dialog-state"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Kbd } from "@/components/ui/kbd"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+
+/** Start a run by hand (spec 7). Only agents with a manual trigger show. */
+export function StartDialog() {
+  const navigate = useNavigate()
+  const { state, close } = useStartDialog()
+  const apiAgents = useAgents().data
+  const agents = React.useMemo(
+    () =>
+      (apiAgents ?? [])
+        .filter(
+          (entry) =>
+            entry.kind === "agent" &&
+            entry.triggers.some((trigger) => trigger.kind === "manual")
+        )
+        .map(toViewAgent),
+    [apiAgents]
+  )
+  // A placeholder shows after the agents, as a disabled row.
+  const placeholders = (apiAgents ?? []).filter(
+    (entry) => entry.kind === "placeholder"
+  )
+  const start = useStartRun()
+  const first = agents[0]?.id ?? ""
+  const wanted =
+    state.agent !== null && agents.some((a) => a.id === state.agent)
+  const [agentId, setAgentId] = React.useState(state.agent ?? first)
+  const [input, setInput] = React.useState("")
+  // Reset the form when the dialog opens, or its agent changes while open.
+  const openFor = state.open ? (wanted ? state.agent : first) : null
+  const [seenOpenFor, setSeenOpenFor] = React.useState(openFor)
+  if (seenOpenFor !== openFor) {
+    setSeenOpenFor(openFor)
+    if (openFor !== null) {
+      setAgentId(openFor)
+      setInput("")
+      start.reset()
+    }
+  }
+  const agent = agents.find((a) => a.id === agentId) ?? agents[0]
+  // A manual trigger with no input declared takes no text, and the service
+  // refuses text for it.
+  const takesInput = apiAgents?.some(
+    (entry) =>
+      entry.kind === "agent" &&
+      entry.id === agent?.id &&
+      entry.triggers.some(
+        (trigger) => trigger.kind === "manual" && trigger.input !== null
+      )
+  )
+  const inputRef = React.useRef<HTMLTextAreaElement>(null)
+  if (!agent) return null
+
+  // A refusal of the input shows at the field. Other failures show below.
+  const refused =
+    start.error instanceof ApiRequestError && start.error.status === 400
+  const fieldError = refused ? start.error?.message : undefined
+  const otherError = refused ? undefined : start.error?.message
+
+  const submit = () => {
+    if (start.isPending) return
+    const text = takesInput ? input.trim() : ""
+    start.mutate(
+      { agentId: agent.id, ...(text ? { input: text } : {}) },
+      {
+        onSuccess: ({ run }) => {
+          close()
+          void navigate({ to: "/runs/$runId", params: { runId: run.id } })
+        },
+      }
+    )
+  }
+  return (
+    <Dialog
+      open={state.open}
+      onOpenChange={(open) => !open && close()}
+      modal="trap-focus"
+    >
+      <DialogContent
+        initialFocus={inputRef}
+        className="gap-0 p-0 sm:max-w-md"
+        data-slot="start-dialog"
+      >
+        <DialogHeader className="px-5 pt-5 pb-4">
+          <DialogTitle>Start a run</DialogTitle>
+          <DialogDescription>
+            Pick an agent and give it its input. The run starts at once.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="contents"
+          onSubmit={(e) => {
+            e.preventDefault()
+            submit()
+          }}
+        >
+          <div className="flex flex-col gap-4 px-5 pb-5">
+            <div role="radiogroup" aria-label="Agent" className="grid gap-1.5">
+              {agents.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={a.id === agent.id}
+                  onClick={() => {
+                    setAgentId(a.id)
+                    start.reset()
+                  }}
+                  className={cn(
+                    "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-[0.8125rem] leading-5 transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+                    a.id === agent.id
+                      ? "border-foreground/40 bg-selected"
+                      : "hover:bg-muted/60"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex size-3.5 shrink-0 items-center justify-center rounded-full border",
+                      a.id === agent.id
+                        ? "border-primary bg-primary"
+                        : "border-foreground/30"
+                    )}
+                  >
+                    {a.id === agent.id && (
+                      <span className="size-1.5 rounded-full bg-primary-foreground" />
+                    )}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="font-mono text-[0.8125rem] font-medium text-foreground">
+                      {a.id}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {a.blurb}
+                    </span>
+                  </span>
+                  <span className="text-right text-xs text-muted-foreground num">
+                    {a.pool === "plan" ? "Plan limits" : "API credits"}
+                    <span className="block">{a.model}</span>
+                  </span>
+                </button>
+              ))}
+              {placeholders.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={false}
+                  disabled
+                  className="flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-[0.8125rem] leading-5 opacity-50"
+                >
+                  <span className="flex size-3.5 shrink-0 rounded-full border border-foreground/30" />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-mono text-[0.8125rem] font-medium text-foreground">
+                      {p.id}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      Not set up yet
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            {takesInput && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="start-input" className="text-[0.8125rem]">
+                  {agent.input.label}
+                  {!agent.input.required && (
+                    <span className="font-normal text-muted-foreground">
+                      optional
+                    </span>
+                  )}
+                </Label>
+                <Textarea
+                  id="start-input"
+                  ref={inputRef}
+                  rows={3}
+                  value={input}
+                  onChange={(e) => {
+                    setInput(e.target.value)
+                    if (start.isError) start.reset()
+                  }}
+                  // Enter sends the input, and Shift+Enter adds a line.
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault()
+                      submit()
+                    }
+                  }}
+                  aria-invalid={fieldError !== undefined}
+                  aria-describedby={
+                    fieldError === undefined ? undefined : "start-input-error"
+                  }
+                  placeholder={agent.input.placeholder}
+                  className="min-h-20 resize-none text-sm"
+                />
+                {/* The live region stays in the page, so a new message is read. */}
+                <p
+                  id="start-input-error"
+                  role="alert"
+                  className="text-xs leading-5 text-destructive empty:hidden"
+                >
+                  {fieldError}
+                </p>
+              </div>
+            )}
+            <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5 text-muted-foreground num">
+              {agent.pool === "plan"
+                ? `Pays with plan limits. Budget: ${agent.budget}.`
+                : `Pays with API credits. Budget: ${agent.budget}.`}
+            </div>
+            {otherError && (
+              <p role="alert" className="text-xs leading-5 text-destructive">
+                {otherError}
+              </p>
+            )}
+          </div>
+          <DialogFooter className="mx-0 mb-0 flex-row items-center justify-end gap-2 rounded-b-xl border-t bg-subtle px-5 py-3">
+            <Button type="button" variant="ghost" size="sm" onClick={close}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" disabled={start.isPending}>
+              <PlayIcon />
+              Start run
+              <Kbd className="ml-1 bg-primary-foreground/15 text-primary-foreground">
+                ↵
+              </Kbd>
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

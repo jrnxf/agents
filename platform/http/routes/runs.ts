@@ -30,8 +30,7 @@ const maxInputLength = 10_000
 const maxRunNumber = 2_147_483_647
 
 const inputField = z.string()
-const startBody = z.strictObject({ input: inputField.optional() })
-const startBodyWithAgent = z.strictObject({
+const startBody = z.strictObject({
   agentId: z.string().min(1),
   input: inputField.optional(),
 })
@@ -258,16 +257,8 @@ export function runRoutes(deps: {
       method: "POST",
       path: "/api/runs",
       handler: async ({ request }) => {
-        const body = parseBody(startBodyWithAgent, await readBody(request))
-        return start(body.agentId, body.input)
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/agents/:id/runs",
-      handler: async ({ request, params }) => {
         const body = parseBody(startBody, await readBody(request))
-        return start(params.id ?? "", body.input)
+        return start(body.agentId, body.input)
       },
     },
     {

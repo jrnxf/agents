@@ -240,7 +240,7 @@ A task changes about five files at most. T16 is the one exception: it copies the
   - Adding the fixture agent changes no file in `platform/` or `web/` (criterion 1).
   Verify: `bun test platform/triggers/webhook.test.ts`.
 
-- [ ] **T23: Manual start**
+- [x] **T23: Manual start**
   Spec: 5.9, 7 (Start a run). Criterion: 6. Model: `claude-sonnet-5-5`. Depends: T19.
   Files: `platform/http/routes/runs.ts`, `web/src/components/start-dialog.tsx`, `e2e/manual-start.spec.ts`.
   Acceptance:
