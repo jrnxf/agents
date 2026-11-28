@@ -3,6 +3,7 @@ import {
   infiniteQueryOptions,
   queryOptions,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
   useSuspenseInfiniteQuery,
@@ -22,6 +23,7 @@ import type {
   RunDetailResponse,
   RunListResponse,
   RunResponse,
+  ScheduleResponse,
   StartRunRequest,
   SteerRunRequest,
   SteerRunResponse,
@@ -60,6 +62,7 @@ export const keys = {
   allAgentRuns: ["agents", "runs"] as const,
   allRuns: ["runs"] as const,
   usage: ["usage"] as const,
+  schedule: ["schedule"] as const,
 }
 
 // The query options are shared by the route loaders, which fetch before a
@@ -73,6 +76,11 @@ export const agentsQuery = queryOptions({
 export const usageQuery = queryOptions({
   queryKey: keys.usage,
   queryFn: ({ signal }) => api.get<UsageResponse>("/api/usage", signal),
+})
+
+export const scheduleQuery = queryOptions({
+  queryKey: keys.schedule,
+  queryFn: ({ signal }) => api.get<ScheduleResponse>("/api/schedule", signal),
 })
 
 export const agentQuery = (id: string) =>
@@ -161,6 +169,28 @@ export function useSuspenseAgentRuns(agentId: string) {
 /** The newest runs of several agents, for the strips and the home list. */
 export function useSuspenseRecentRuns(agentIds: string[]) {
   return useSuspenseQueries({ queries: agentIds.map(recentQuery) })
+}
+
+/**
+ * The newest runs of several agents in one list, with no Suspense, for the
+ * command menu. `pending` is true until every list is here.
+ */
+export function useRecentRuns(agentIds: string[]) {
+  return useQueries({
+    queries: agentIds.map(recentQuery),
+    combine: (results) => ({
+      pending: results.some((result) => result.isPending),
+      runs: results.flatMap((result) => result.data?.runs ?? []),
+    }),
+  })
+}
+
+/**
+ * The schedules with their next slots. A slot passes with the clock and not
+ * with an event, so the list loads again each minute.
+ */
+export function useSuspenseSchedule() {
+  return useSuspenseQuery({ ...scheduleQuery, refetchInterval: 60_000 })
 }
 
 /** One run with its steps. With no id, as on a page that shows no run, it rests. */

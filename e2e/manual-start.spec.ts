@@ -85,8 +85,11 @@ test("the dialog from the Agent screen has the agent picked, and Escape closes i
   page,
 }) => {
   await page.goto("/agents/echo")
+  await expect(page.locator("[data-screen=agent]")).toBeVisible()
+  // The plus button of the sidebar is the one start button. On the page of
+  // an agent it opens the dialog on that agent.
   await page
-    .getByRole("main")
+    .locator("aside")
     .getByRole("button", { name: "Start a run" })
     .click()
   const dialog = page.locator("[data-slot=start-dialog]")

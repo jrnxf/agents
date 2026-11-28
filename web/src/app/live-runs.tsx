@@ -18,11 +18,14 @@ export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
     (run) => {
       void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
       void client.invalidateQueries({ queryKey: keys.run(run.id) })
+      // A run of a schedule moves its next slot.
+      void client.invalidateQueries({ queryKey: keys.schedule })
     },
     // A snapshot after a gap: any run may have ended unseen.
     () => {
       void client.invalidateQueries({ queryKey: keys.allAgentRuns })
       void client.invalidateQueries({ queryKey: keys.allRuns })
+      void client.invalidateQueries({ queryKey: keys.schedule })
     }
   )
   return (

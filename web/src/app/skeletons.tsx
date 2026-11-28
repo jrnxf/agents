@@ -4,13 +4,12 @@
 
 import { cn } from "cn"
 
+import { nowLabel } from "@/api/home-view"
+import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Skeleton } from "@/components/ui/skeleton"
+import { agentGrid, recentGrid } from "@/routes/home"
 import { FeedSkeleton } from "./runs-area"
-import { nowLabel, PageHeader, SectionLabel } from "./screens"
-
-const homeGrid =
-  "grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_4.5rem] items-center gap-x-4"
 
 /** Two lines of text: a value and a smaller note under it. */
 function TwoLines({ top, bottom }: { top: string; bottom: string }) {
@@ -25,53 +24,100 @@ function TwoLines({ top, bottom }: { top: string; bottom: string }) {
 export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Home" sub={nowLabel(new Date())}>
-        <Skeleton className="h-7 w-26 rounded-md" />
-      </PageHeader>
+      <PageHeader title="Home" sub={nowLabel(new Date())} />
       <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
         <SectionLabel>Now</SectionLabel>
         <div className="mt-2 overflow-hidden rounded-xl border px-3.5 py-5 text-[0.8125rem]">
-          <div className="flex h-lh items-center">
+          <div className="flex h-5 items-center">
             <Skeleton className="h-3.5 w-64" />
           </div>
         </div>
 
         <SectionLabel className="mt-7">Agents</SectionLabel>
         <div className="mt-2 overflow-hidden rounded-xl border">
-          <div
-            className={cn(
-              homeGrid,
-              "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground"
-            )}
-          >
-            <span>Agent</span>
-            <span>Trigger</span>
-            <span>Next run</span>
-            <span>Recent runs</span>
-            <span className="text-right">Avg cost</span>
+          <div className="min-w-[38rem]">
+            <div
+              className={cn(
+                agentGrid,
+                "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground"
+              )}
+            >
+              <span>Agent</span>
+              <span>Trigger</span>
+              <span>Next run</span>
+              <span>Recent runs</span>
+              <span className="text-right">Avg cost</span>
+            </div>
+            <div className="divide-y">
+              {[0, 1, 2, 3].map((row) => (
+                <div key={row} className={cn(agentGrid, "px-3.5 py-2.5")}>
+                  <TwoLines top="w-28" bottom="w-40" />
+                  <Skeleton className="h-3.5 w-24" />
+                  <TwoLines top="w-20" bottom="w-14" />
+                  <TwoLines top="w-32" bottom="w-24" />
+                  <Skeleton className="ml-auto h-3.5 w-12" />
+                </div>
+              ))}
+            </div>
           </div>
-          <div className="divide-y">
-            {[0, 1, 2, 3].map((row) => (
-              <div key={row} className={cn(homeGrid, "px-3.5 py-2.5")}>
-                <TwoLines top="w-28" bottom="w-40" />
-                <Skeleton className="h-3.5 w-24" />
-                <TwoLines top="w-20" bottom="w-14" />
-                <TwoLines top="w-32" bottom="w-24" />
+        </div>
+
+        <SectionLabel className="mt-7">Upcoming and recent</SectionLabel>
+        <div className="mt-2 overflow-hidden rounded-xl border">
+          <div className="min-w-[38rem] divide-y">
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div
+                key={row}
+                className={cn(recentGrid, "h-9 px-3.5 text-[0.8125rem]")}
+              >
+                <Skeleton className="h-3.5 w-10" />
+                <Skeleton className="h-3.5 w-16" />
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-3.5 w-3/5" />
                 <Skeleton className="ml-auto h-3.5 w-12" />
+                <Skeleton className="ml-auto h-3.5 w-9" />
               </div>
             ))}
           </div>
         </div>
+      </div>
+    </div>
+  )
+}
 
-        <SectionLabel className="mt-7">Recent</SectionLabel>
+/**
+ * A screen that is a header and one list: Runs, Schedule and Machine. The
+ * header is the real one, and the list holds the place of the rows.
+ */
+export function ListScreenSkeleton({
+  screen,
+  title,
+}: {
+  screen: string
+  title: string
+}) {
+  return (
+    <div
+      data-screen={screen}
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title={title} />
+      <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
+        <div className="flex h-5 items-center">
+          <Skeleton className="h-3 w-24" />
+        </div>
         <div className="mt-2 divide-y overflow-hidden rounded-xl border">
-          {[0, 1, 2].map((row) => (
-            <div key={row} className="flex items-center gap-3 px-3.5 py-2.5">
-              <Skeleton className="h-3.5 w-12" />
-              <Skeleton className="h-3.5 w-56" />
-              <Skeleton className="ml-auto h-3.5 w-14" />
-            </div>
-          ))}
+          {["w-3/5", "w-2/5", "w-1/2", "w-2/3", "w-2/5", "w-1/2"].map(
+            (width, row) => (
+              <div key={row} className="flex h-11 items-center gap-3 px-3.5">
+                <Skeleton className="size-4 rounded-full" />
+                <Skeleton className="h-3.5 w-24" />
+                <Skeleton className={cn("h-3.5", width)} />
+                <Skeleton className="ml-auto h-3.5 w-12" />
+              </div>
+            )
+          )}
         </div>
       </div>
     </div>
@@ -85,9 +131,7 @@ export function AgentSkeleton({ agentId }: { agentId: string }) {
       <PageHeader
         title={<span className="font-mono text-sm">{agentId}</span>}
         sub={<Skeleton className="inline-block h-3.5 w-72 align-middle" />}
-      >
-        <Skeleton className="h-7 w-26 rounded-md" />
-      </PageHeader>
+      />
       <div className="shrink-0 px-6 pt-3">
         <Skeleton className="h-8.5 w-65 rounded-lg" />
       </div>
@@ -105,6 +149,7 @@ export function RunSkeleton() {
       <header className="shrink-0 border-b px-5 pt-3 pb-3">
         <div className="mx-auto w-full max-w-3xl">
           <div className="flex min-h-7 items-center gap-2">
+            <SidebarButton />
             <Skeleton className="h-3.5 w-28" />
             <Skeleton className="ml-auto h-6 w-24 rounded-md" />
           </div>

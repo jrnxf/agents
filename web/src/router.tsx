@@ -14,18 +14,22 @@ import {
   queryClient,
   recentQuery,
   runQuery,
+  scheduleQuery,
   sourceQuery,
   usageQuery,
 } from "@/api/queries"
-import { Shell } from "@/app/app-shell"
-import { AgentScreen, HomeScreen, PageHeader, ScreenError } from "@/app/screens"
+import { AgentScreen } from "@/app/screens"
 import {
   AgentSkeleton,
   HomeSkeleton,
+  ListScreenSkeleton,
   RunSkeleton,
   UsageSkeleton,
 } from "@/app/skeletons"
+import { PageHeader, ScreenError } from "@/components/page"
+import { Shell } from "@/components/shell"
 import { ApprovalPage } from "@/routes/approval"
+import { HomeScreen } from "@/routes/home"
 import { RunPage } from "@/routes/run"
 import { UsageScreen } from "@/routes/usage"
 
@@ -43,7 +47,10 @@ const homeRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/",
   loader: async () => {
-    const agents = await queryClient.ensureQueryData(agentsQuery)
+    const [agents] = await Promise.all([
+      queryClient.ensureQueryData(agentsQuery),
+      queryClient.ensureQueryData(scheduleQuery),
+    ])
     await Promise.all(
       agents.agents.map((agent) =>
         queryClient.ensureQueryData(recentQuery(agent.id))
@@ -112,7 +119,14 @@ const runRoute = createRoute({
   },
   pendingComponent: RunSkeleton,
   errorComponent: ({ error }) => (
-    <ScreenError error={error} what="this run" missing="No run has this id." />
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Run" />
+      <ScreenError
+        error={error}
+        what="this run"
+        missing="No run has this id."
+      />
+    </div>
   ),
   component: function RunRoute() {
     const { runId } = runRoute.useParams()
@@ -134,6 +148,26 @@ const usageRoute = createRoute({
   component: UsageScreen,
 })
 
+// T48 builds these three screens. Until then each one has its header and
+// the shape of its list, so the links of the sidebar lead somewhere.
+const runsRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/runs",
+  component: () => <ListScreenSkeleton screen="runs" title="Runs" />,
+})
+
+const scheduleRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/schedule",
+  component: () => <ListScreenSkeleton screen="schedule" title="Schedule" />,
+})
+
+const machineRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/machine",
+  component: () => <ListScreenSkeleton screen="machine" title="Machine" />,
+})
+
 const approveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/approve/$runId",
@@ -144,7 +178,15 @@ const approveRoute = createRoute({
 })
 
 const routeTree = rootRoute.addChildren([
-  shellRoute.addChildren([homeRoute, agentRoute, runRoute, usageRoute]),
+  shellRoute.addChildren([
+    homeRoute,
+    agentRoute,
+    runsRoute,
+    runRoute,
+    scheduleRoute,
+    machineRoute,
+    usageRoute,
+  ]),
   approveRoute,
 ])
 
@@ -159,7 +201,12 @@ export const router = createRouter({
   // The query cache decides when data is old. The router only waits for it.
   defaultPreloadStaleTime: 0,
   defaultNotFoundComponent: () => (
-    <p className="p-6 text-sm text-muted-foreground">No page at this URL.</p>
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Not found" />
+      <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
+        No page at this URL.
+      </p>
+    </div>
   ),
 })
 

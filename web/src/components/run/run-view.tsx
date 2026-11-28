@@ -19,6 +19,7 @@ import {
 } from "@/api/transcript"
 import { useCancelRun } from "@/api/queries"
 import { runStatusOf } from "@/api/view"
+import { SidebarButton } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import {
   HoverCard,
@@ -156,6 +157,7 @@ function RunHeader({
     <header data-slot="run-header" className="shrink-0 border-b px-5 pt-3 pb-3">
       <div className="@container/rh mx-auto w-full max-w-3xl">
         <div className="flex min-h-7 items-center gap-2">
+          <SidebarButton />
           <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground">
             <Link
               to="/agents/$agentId"

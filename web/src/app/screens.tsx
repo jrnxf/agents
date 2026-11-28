@@ -1,31 +1,20 @@
 import * as React from "react"
 import { useNavigate } from "@tanstack/react-router"
-import type { ApiLiveRun, ApiRun } from "@platform/http/api-types"
 import {
-  ArrowRightIcon,
   CheckIcon,
   ChevronDownIcon,
   FileCode2Icon,
   HandIcon,
   KeyRoundIcon,
   PlugIcon,
-  PlusIcon,
   ShieldCheckIcon,
   WalletIcon,
   ZapIcon,
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { stripOf, type Agent, type Run } from "@/lib/data"
-import { ApiRequestError } from "@/api/client"
-import {
-  useSuspenseAgent,
-  useSuspenseAgentRuns,
-  useSuspenseAgents,
-  useSuspenseRecentRuns,
-} from "@/api/queries"
-import { averageCost, runStatusOf, toViewAgent, toViewRun } from "@/api/view"
-import { useNow } from "@/hooks/use-now"
+import { useSuspenseAgent, useSuspenseAgentRuns } from "@/api/queries"
+import { toViewAgent, toViewRun, type Agent, type Run } from "@/api/view"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import {
@@ -38,404 +27,9 @@ import {
 } from "@/components/ui/empty"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentSource, SourceSkeleton } from "@/components/agent-source"
-import {
-  Meter,
-  RunStrip,
-  StatusIcon,
-  StatusText,
-  TriggerIcon,
-} from "@/components/run/status"
+import { Mono, PageHeader } from "@/components/page"
+import { Meter, TriggerIcon } from "@/components/run/status"
 import { RunsArea } from "./runs-area"
-import { useLive } from "./live-runs"
-import { useStartDialog } from "./start-dialog-state"
-
-/* ------------------------------------------------------------------
-   Small shared pieces
------------------------------------------------------------------- */
-
-export function SectionLabel({
-  children,
-  count,
-  className,
-}: {
-  children: React.ReactNode
-  count?: number
-  className?: string
-}) {
-  return (
-    <h4
-      className={cn(
-        "flex items-center gap-2 text-xs leading-5 font-medium text-muted-foreground",
-        className
-      )}
-    >
-      {children}
-      {count !== undefined && (
-        <span className="text-muted-foreground/70 num">{count}</span>
-      )}
-    </h4>
-  )
-}
-
-export function Mono({
-  children,
-  className,
-}: {
-  children: React.ReactNode
-  className?: string
-}) {
-  return (
-    <span
-      className={cn(
-        "font-mono text-[0.8125rem] font-medium text-foreground",
-        className
-      )}
-    >
-      {children}
-    </span>
-  )
-}
-
-export const rowFocus =
-  "outline-none transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
-
-export function PageHeader({
-  title,
-  sub,
-  children,
-}: {
-  title: React.ReactNode
-  sub?: React.ReactNode
-  children?: React.ReactNode
-}) {
-  return (
-    <header className="flex min-h-14 shrink-0 items-center gap-3 border-b px-6">
-      <div className="flex min-w-0 items-baseline gap-3">
-        <h3 className="shrink-0 text-[0.9375rem] font-medium tracking-[-0.005em]">
-          {title}
-        </h3>
-        {sub && (
-          <span className="truncate text-[0.8125rem] text-muted-foreground num">
-            {sub}
-          </span>
-        )}
-      </div>
-      <div className="ml-auto flex items-center gap-2">{children}</div>
-    </header>
-  )
-}
-
-export function StartButton({
-  agent,
-  size = "sm",
-}: {
-  agent?: string
-  size?: "sm" | "default"
-}) {
-  const { openFor } = useStartDialog()
-  return (
-    <Button size={size} onClick={() => openFor(agent)}>
-      <PlusIcon />
-      Start a run
-    </Button>
-  )
-}
-
-function elapsedOf(startedAt: string | null, nowMs: number) {
-  if (!startedAt) return 0
-  return Math.max(0, Math.round((nowMs - Date.parse(startedAt)) / 1000))
-}
-
-function liveWord(run: ApiLiveRun, nowMs: number) {
-  if (run.state === "waiting") return "Waiting"
-  if (run.state === "running") {
-    const s = elapsedOf(run.startedAt, nowMs)
-    return `Running ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
-  }
-  return undefined
-}
-
-/* ------------------------------------------------------------------
-   Home
------------------------------------------------------------------- */
-
-function NowRow({ run, agent }: { run: ApiLiveRun; agent?: Agent }) {
-  const navigate = useNavigate()
-  const now = useNow()
-  const status = runStatusOf(run.state)
-  return (
-    <button
-      type="button"
-      data-run={run.id}
-      onClick={() =>
-        void navigate({ to: "/runs/$runId", params: { runId: run.id } })
-      }
-      className={cn(
-        "grid w-full grid-cols-[1rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 px-3.5 py-3 text-left",
-        rowFocus
-      )}
-    >
-      <StatusIcon status={status} />
-      <span className="min-w-0">
-        <span className="flex items-baseline gap-2">
-          <Mono>{run.agentId}</Mono>
-          <span className="text-xs text-muted-foreground num">
-            run #{run.number}
-          </span>
-        </span>
-        <span className="mt-0.5 block truncate text-[0.8125rem] leading-5 text-muted-foreground">
-          {run.title}
-        </span>
-      </span>
-      <span className="text-right">
-        <StatusText
-          status={status}
-          className="justify-end [&>*:first-child]:hidden"
-        >
-          {liveWord(run, now)}
-        </StatusText>
-        <span className="mt-0.5 block text-xs leading-5 text-muted-foreground num">
-          {/* The live frame has no cost. T32/T33: replace with the API */}
-          {run.step !== null ? `step ${run.step}` : "starting"}
-          {agent
-            ? `, ${agent.pool === "plan" ? "plan limits" : "API credits"}`
-            : ""}
-        </span>
-      </span>
-      <span
-        className={cn(
-          "inline-flex h-7 w-[4.25rem] items-center justify-center rounded-md border text-[0.8rem] font-medium",
-          run.state === "waiting"
-            ? "border-transparent bg-primary text-primary-foreground"
-            : "bg-background"
-        )}
-      >
-        {run.state === "waiting" ? "Review" : "Open"}
-      </span>
-    </button>
-  )
-}
-
-export function RecentRow({
-  run,
-  showAgent = true,
-}: {
-  run: Run
-  showAgent?: boolean
-}) {
-  const navigate = useNavigate()
-  return (
-    <button
-      type="button"
-      data-run={run.id}
-      onClick={() =>
-        void navigate({ to: "/runs/$runId", params: { runId: run.id } })
-      }
-      className={cn(
-        "grid w-full grid-cols-[4.5rem_6.5rem_minmax(0,11rem)_minmax(0,1fr)_4.5rem_3.5rem] items-center gap-x-3 px-3.5 py-2 text-left text-[0.8125rem] leading-5",
-        rowFocus
-      )}
-    >
-      <span className="text-muted-foreground num">{run.started}</span>
-      <StatusText status={run.status} />
-      <span className="truncate">
-        {showAgent && <Mono>{run.agent}</Mono>}{" "}
-        <span className="text-xs text-muted-foreground num">#{run.n}</span>
-      </span>
-      <span className="truncate text-muted-foreground">{run.summary}</span>
-      <span className="text-right text-muted-foreground num">{run.dur}</span>
-      <span className="text-right text-muted-foreground num">{run.cost}</span>
-    </button>
-  )
-}
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-]
-
-/** The clock line of the home header, in the zone of the browser. */
-export function nowLabel(d: Date) {
-  const hh = String(d.getHours()).padStart(2, "0")
-  const mm = String(d.getMinutes()).padStart(2, "0")
-  return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}, ${hh}:${mm}`
-}
-
-/** The message of a screen whose data did not load. */
-export function ScreenError({
-  error,
-  what,
-  missing,
-}: {
-  error: unknown
-  what: string
-  /** The message for a 404. */
-  missing: string
-}) {
-  const notFound =
-    error instanceof ApiRequestError && error.code === "not_found"
-  const message = error instanceof Error ? error.message : ""
-  return (
-    <p role="alert" className="px-6 py-5 text-[0.8125rem] text-destructive">
-      {notFound ? missing : `The service did not give ${what}. ${message}`}
-    </p>
-  )
-}
-
-export function HomeScreen() {
-  const navigate = useNavigate()
-  const now = useNow()
-  const { data: apiAgents } = useSuspenseAgents()
-  const agents = React.useMemo(() => apiAgents.map(toViewAgent), [apiAgents])
-  const live = useLive()
-  const recentQueries = useSuspenseRecentRuns(agents.map((a) => a.id))
-  const runsByAgent = new Map<string, ApiRun[]>(
-    agents.map((a, i) => [a.id, recentQueries[i]?.data.runs ?? []])
-  )
-  const finished = [...runsByAgent.values()]
-    .flat()
-    .filter((r) => ["succeeded", "failed", "cancelled"].includes(r.state))
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    .slice(0, 5)
-    .map((r) => toViewRun(r))
-  const liveNow = live
-  const liveOf = (id: string) =>
-    live.find((r) => r.agentId === id && r.state === "running")
-  return (
-    <div
-      data-screen="home"
-
-      className="flex h-full min-h-0 flex-col"
-    >
-      <PageHeader title="Home" sub={nowLabel(new Date(now))}>
-        <StartButton />
-      </PageHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
-        <SectionLabel count={liveNow.length}>Now</SectionLabel>
-        <div className="mt-2 divide-y overflow-hidden rounded-xl border">
-          {liveNow.length === 0 && (
-            <div className="px-3.5 py-5 text-[0.8125rem] text-muted-foreground">
-              No run is live and no run waits for you.
-            </div>
-          )}
-          {liveNow.map((r) => (
-            <NowRow
-              key={r.id}
-              run={r}
-              agent={agents.find((a) => a.id === r.agentId)}
-            />
-          ))}
-        </div>
-
-        <SectionLabel className="mt-7" count={agents.length}>
-          Agents
-        </SectionLabel>
-        <div className="mt-2 overflow-hidden rounded-xl border">
-          <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_4.5rem] gap-x-4 border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground">
-            <span>Agent</span>
-            <span>Trigger</span>
-            <span>Next run</span>
-            <span>Recent runs</span>
-            <span className="text-right">Avg cost</span>
-          </div>
-          <div className="divide-y">
-            {agents.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                data-agent={a.id}
-                onClick={() =>
-                  void navigate({
-                    to: "/agents/$agentId",
-                    params: { agentId: a.id },
-                  })
-                }
-                className={cn(
-                  "grid w-full grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_4.5rem] items-center gap-x-4 px-3.5 py-2.5 text-left text-[0.8125rem] leading-5",
-                  rowFocus
-                )}
-              >
-                <span className={cn("min-w-0", !a.setup && "opacity-60")}>
-                  <Mono>{a.id}</Mono>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {a.setup
-                      ? `${a.model} on ${a.pool === "plan" ? "plan limits" : "API credits"}`
-                      : a.blurb}
-                  </span>
-                </span>
-                {a.setup ? (
-                  <>
-                    <span className="flex items-center gap-1.5 truncate">
-                      <TriggerIcon kind={a.trigger.kind} />
-                      {a.trigger.label}
-                    </span>
-                    <span className="min-w-0">
-                      {/* T21/T39: replace with the API. The next run is not known. */}
-                      {liveOf(a.id) ? (
-                        <StatusText status="running">Running now</StatusText>
-                      ) : (
-                        <span className="block truncate">{a.next}</span>
-                      )}
-                      <span className="block truncate text-xs text-muted-foreground num">
-                        {liveOf(a.id)
-                          ? `run #${liveOf(a.id)?.number}`
-                          : a.nextSub}
-                      </span>
-                    </span>
-                    <span className="min-w-0">
-                      <RunStrip
-                        states={stripOf(
-                          a.id,
-                          (runsByAgent.get(a.id) ?? []).map((r) => toViewRun(r))
-                        )}
-                      />
-                      <span className="block truncate text-xs text-muted-foreground num">
-                        {a.stripNote}
-                      </span>
-                    </span>
-                    <span className="text-right num">
-                      {averageCost(runsByAgent.get(a.id) ?? [])}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-muted-foreground">
-                      Not set up yet
-                    </span>
-                    <span className="text-muted-foreground">None</span>
-                    <span className="text-muted-foreground">No runs</span>
-                    <span className="text-right text-xs font-medium underline underline-offset-3">
-                      Set up
-                    </span>
-                  </>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <SectionLabel className="mt-7">Recent</SectionLabel>
-        <div className="mt-2 divide-y overflow-hidden rounded-xl border">
-          {/* T21/T39: replace with the API. No upcoming slot is known yet. */}
-          {finished.map((r) => (
-            <RecentRow key={r.id} run={r} />
-          ))}
-        </div>
-      </div>
-    </div>
-  )
-}
 
 /* ------------------------------------------------------------------
    One agent
@@ -684,9 +278,6 @@ export function AgentScreen({ agentId }: { agentId: string }) {
   const feed = useSuspenseAgentRuns(agentId)
   const [tab, setTab] = React.useState("runs")
   const agent = React.useMemo(() => toViewAgent(entry.data), [entry.data])
-  const canStart =
-    entry.data.kind === "agent" &&
-    entry.data.triggers.some((trigger) => trigger.kind === "manual")
   const pages = feed.data.pages
   const runs = React.useMemo(
     () => pages.flatMap((page) => page.runs).map((r) => toViewRun(r)),
@@ -700,9 +291,7 @@ export function AgentScreen({ agentId }: { agentId: string }) {
     <PageHeader
       title={<span className="font-mono text-sm">{agent.id}</span>}
       sub={agent.blurb}
-    >
-      {agent.setup && canStart && <StartButton agent={agent.id} />}
-    </PageHeader>
+    />
   )
   if (!agent.setup) {
     return (
@@ -798,8 +387,4 @@ export function AgentScreen({ agentId }: { agentId: string }) {
       </Tabs>
     </div>
   )
-}
-
-export function OpenArrow() {
-  return <ArrowRightIcon className="size-3.5" />
 }

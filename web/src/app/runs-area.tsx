@@ -15,7 +15,7 @@ import {
   type Agent,
   type Run,
   type RunStatus,
-} from "@/lib/data"
+} from "@/api/view"
 import { Button } from "@/components/ui/button"
 import { StatusIcon } from "@/components/run/status"
 import { Skeleton } from "@/components/ui/skeleton"

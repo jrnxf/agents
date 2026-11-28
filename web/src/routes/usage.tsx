@@ -6,7 +6,7 @@ import { useSuspenseUsage } from "@/api/queries"
 import { resetLabel, usd, wholePercent } from "@/api/usage-view"
 import { AT_BUDGET } from "@/api/view"
 import { Meter } from "@/components/run/status"
-import { Mono, PageHeader, SectionLabel, rowFocus } from "@/app/screens"
+import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
 
 const windowNames: Record<string, string> = {
   seven_day: "7-day",

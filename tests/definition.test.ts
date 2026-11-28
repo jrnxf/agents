@@ -75,19 +75,10 @@ function codeLines(text: string): string[] {
   return text.split("\n").filter((line) => !/^\s*(\/\/|\/\*|\*)/.test(line))
 }
 
-// Files of the UI that name an agent today. They hold the clickable prototype
-// data and its mock actions, which `web/src/api/` is replacing. Each entry is a
-// defect to remove, not a pattern to copy. See the report of T45.
-const knownNames = new Map<string, string>([
-  [
-    "web/src/lib/data.ts",
-    "prototype data: the agent list, runs and the file name of daily-digest",
-  ],
-  [
-    "web/src/app/store.tsx",
-    "prototype reducer: the text of a manual run for daily-digest",
-  ],
-])
+// Files that name an agent, each with its reason. The list is empty: the
+// prototype data and its reducer were the last two, and the UI reads the
+// service now. An entry here is a defect to remove, not a pattern to copy.
+const knownNames = new Map<string, string>()
 
 const folders = ["platform", "web/src"]
 

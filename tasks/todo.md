@@ -401,7 +401,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
 
 ## web, the rest
 
-- [ ] **T38: Home**
+- [x] **T38: Home**
   Spec: 7 (Shell, Home). Model: `claude-fable-5-2`, high. Depends: T34.
   Files: `web/src/routes/home.tsx`, `web/src/components/shell.tsx`, `e2e/home.spec.ts`.
   Acceptance:

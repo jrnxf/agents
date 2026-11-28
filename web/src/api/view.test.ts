@@ -6,6 +6,8 @@ import {
   averageCost,
   formatCost,
   runStatusOf,
+  startedLabel,
+  stripOf,
   toViewAgent,
   toViewRun,
 } from "./view"
@@ -290,5 +292,31 @@ describe("averageCost", () => {
   test("no finished run gives a dash", () => {
     expect(averageCost([])).toBe("-")
     expect(averageCost([apiRun({ state: "running" })])).toBe("-")
+  })
+})
+
+describe("startedLabel", () => {
+  test("the time alone on this day, a weekday in the week, a date outside it", () => {
+    expect(startedLabel("2026-11-27", "14:17", "2026-11-27")).toBe("14:17")
+    expect(startedLabel("2026-11-26", "16:05", "2026-11-27")).toBe("Thu 16:05")
+    expect(startedLabel("2026-11-21", "09:00", "2026-11-27")).toBe("Sat 09:00")
+    expect(startedLabel("2026-11-20", "09:00", "2026-11-27")).toBe(
+      "20 Nov 09:00"
+    )
+    expect(startedLabel("2026-11-28", "07:00", "2026-11-27")).toBe("Sat 07:00")
+  })
+})
+
+describe("stripOf", () => {
+  test("the newest runs of one agent, oldest first, with no queued run", () => {
+    const runs = [
+      toViewRun(apiRun({ number: 1 })),
+      toViewRun(apiRun({ number: 2, state: "failed" })),
+      toViewRun(apiRun({ number: 3, state: "cancelled" })),
+      toViewRun(apiRun({ number: 4, state: "queued", startedAt: null })),
+      toViewRun(apiRun({ number: 9, agentId: "other" })),
+    ]
+    expect(stripOf("echo", runs)).toEqual(["ok", "fail", "cancel"])
+    expect(stripOf("echo", runs, 2)).toEqual(["fail", "cancel"])
   })
 })

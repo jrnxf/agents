@@ -1,0 +1,130 @@
+// The pieces that every screen shares: the header, the label of a section,
+// the look of a row, and the message of a failed load.
+import * as React from "react"
+import { MenuIcon } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+import { ApiRequestError } from "@/api/client"
+import { Button } from "@/components/ui/button"
+
+/**
+ * Below 768 px the sidebar is a sheet. The shell gives this the function
+ * that opens it, and each screen header shows the button for it.
+ */
+export const SidebarSheetContext = React.createContext<(() => void) | null>(
+  null
+)
+
+/** The button that opens the sidebar sheet. It shows only below 768 px. */
+export function SidebarButton({ className }: { className?: string }) {
+  const open = React.useContext(SidebarSheetContext)
+  if (open === null) return null
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label="Open the menu"
+      data-slot="sidebar-button"
+      onClick={open}
+      className={cn("-ml-1.5 shrink-0 md:hidden", className)}
+    >
+      <MenuIcon />
+    </Button>
+  )
+}
+
+export function SectionLabel({
+  children,
+  count,
+  className,
+}: {
+  children: React.ReactNode
+  count?: number
+  className?: string
+}) {
+  return (
+    <h4
+      className={cn(
+        "flex items-center gap-2 text-xs leading-5 font-medium text-muted-foreground",
+        className
+      )}
+    >
+      {children}
+      {count !== undefined && (
+        <span className="text-muted-foreground/70 num">{count}</span>
+      )}
+    </h4>
+  )
+}
+
+export function Mono({
+  children,
+  className,
+}: {
+  children: React.ReactNode
+  className?: string
+}) {
+  return (
+    <span
+      className={cn(
+        "font-mono text-[0.8125rem] font-medium text-foreground",
+        className
+      )}
+    >
+      {children}
+    </span>
+  )
+}
+
+export const rowFocus =
+  "outline-none transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+
+export function PageHeader({
+  title,
+  sub,
+  children,
+}: {
+  title: React.ReactNode
+  sub?: React.ReactNode
+  children?: React.ReactNode
+}) {
+  return (
+    <header className="flex min-h-14 shrink-0 items-center gap-3 border-b px-6">
+      <SidebarButton />
+      <div className="flex min-w-0 items-baseline gap-3">
+        <h3 className="shrink-0 text-[0.9375rem] font-medium tracking-[-0.005em]">
+          {title}
+        </h3>
+        {sub && (
+          <span className="truncate text-[0.8125rem] text-muted-foreground num">
+            {sub}
+          </span>
+        )}
+      </div>
+      {children && (
+        <div className="ml-auto flex items-center gap-2">{children}</div>
+      )}
+    </header>
+  )
+}
+
+/** The message of a screen whose data did not load. */
+export function ScreenError({
+  error,
+  what,
+  missing,
+}: {
+  error: unknown
+  what: string
+  /** The message for a 404. */
+  missing: string
+}) {
+  const notFound =
+    error instanceof ApiRequestError && error.code === "not_found"
+  const message = error instanceof Error ? error.message : ""
+  return (
+    <p role="alert" className="px-6 py-5 text-[0.8125rem] text-destructive">
+      {notFound ? missing : `The service did not give ${what}. ${message}`}
+    </p>
+  )
+}

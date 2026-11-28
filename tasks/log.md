@@ -51,3 +51,4 @@ One line for each finished task (runbook section 7).
 | T46 | `sonnet` | default | 6 | yes | none |
 | T34 | `sonnet` | default | 7 | yes | none |
 | T47 | `sonnet` | default | 23 | yes | none |
+| T38 | `fable` | high | 26 | yes | none |

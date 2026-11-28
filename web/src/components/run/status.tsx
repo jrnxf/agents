@@ -9,7 +9,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { Agent, RunStatus, StripState } from "@/lib/data"
+import type { Agent, RunStatus, StripState } from "@/api/view"
 
 const label: Record<RunStatus, string> = {
   running: "Running",

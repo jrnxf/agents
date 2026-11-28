@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { keys, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
 import { useRunStream } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
+import { PageHeader } from "@/components/page"
 import { RunView } from "@/components/run/run-view"
 
 /** The run screen. It reads the run row from the API and the steps from the stream. */
@@ -26,9 +27,12 @@ function RunPageBody({ runId }: { runId: string }) {
 
   if (connection === "not_found") {
     return (
-      <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
-        This run was not found.
-      </p>
+      <div className="flex h-full min-h-0 flex-col">
+        <PageHeader title="Run" />
+        <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
+          This run was not found.
+        </p>
+      </div>
     )
   }
   // The steps come from the stream. Until its first frame, the transcript
