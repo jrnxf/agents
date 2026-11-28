@@ -4,18 +4,12 @@ import { expect, test } from "@playwright/test"
 const baseURL = process.env.E2E_BASE_URL
 test.use({ baseURL })
 
-test("the file path opens the Source tab with the file of the agent", async ({
-  page,
-}) => {
+test("the Source tab shows the file of the agent", async ({ page }) => {
   await page.goto("/agents/echo")
-  const link = page.locator("[data-slot=agent-source-link]")
-  await expect(link).toHaveText("agents/echo.ts")
-  await link.click()
+  const tab = page.getByRole("tab", { name: "Source" })
+  await tab.click()
 
-  await expect(page.getByRole("tab", { name: "Source" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  )
+  await expect(tab).toHaveAttribute("aria-selected", "true")
   const source = page.locator("[data-slot=agent-source]")
   await expect(source).toContainText("agents/echo.ts")
   // The text is the definition file, so it holds the id of the agent.

@@ -86,11 +86,10 @@ export function AgentSkeleton({ agentId }: { agentId: string }) {
         title={<span className="font-mono text-sm">{agentId}</span>}
         sub={<Skeleton className="inline-block h-3.5 w-72 align-middle" />}
       >
-        <Skeleton className="h-3.5 w-40" />
         <Skeleton className="h-7 w-26 rounded-md" />
       </PageHeader>
       <div className="shrink-0 px-6 pt-3">
-        <Skeleton className="h-8.5 w-71 rounded-lg" />
+        <Skeleton className="h-8.5 w-65 rounded-lg" />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-6 pt-4 pb-5">
         <FeedSkeleton />

@@ -677,36 +677,6 @@ export function NotSetUp({ agent }: { agent: Agent }) {
   )
 }
 
-export function AgentHeaderBits({
-  agent,
-  onOpenSource,
-}: {
-  agent: Agent
-  // Shows the Source tab. Without it the path is plain text.
-  onOpenSource?: () => void
-}) {
-  const inner = (
-    <>
-      <FileCode2Icon className="size-3.5 shrink-0" />
-      <span className="truncate font-mono">{agent.file}</span>
-    </>
-  )
-  return onOpenSource ? (
-    <button
-      type="button"
-      data-slot="agent-source-link"
-      onClick={onOpenSource}
-      className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      {inner}
-    </button>
-  ) : (
-    <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-      {inner}
-    </span>
-  )
-}
-
 /** The agent page: a header, then three tabs. Runs is the feed. */
 export function AgentScreen({ agentId }: { agentId: string }) {
   const navigate = useNavigate()
@@ -731,10 +701,6 @@ export function AgentScreen({ agentId }: { agentId: string }) {
       title={<span className="font-mono text-sm">{agent.id}</span>}
       sub={agent.blurb}
     >
-      <AgentHeaderBits
-        agent={agent}
-        onOpenSource={agent.setup ? () => setTab("source") : undefined}
-      />
       {agent.setup && canStart && <StartButton agent={agent.id} />}
     </PageHeader>
   )
@@ -763,10 +729,6 @@ export function AgentScreen({ agentId }: { agentId: string }) {
           <TabsList>
             <TabsTrigger value="runs" className={trigger}>
               Runs
-              <span className="text-xs font-normal text-muted-foreground num">
-                {runs.length}
-                {feed.hasNextPage ? "+" : ""}
-              </span>
             </TabsTrigger>
             <TabsTrigger value="settings" className={trigger}>
               Settings
@@ -776,9 +738,6 @@ export function AgentScreen({ agentId }: { agentId: string }) {
             </TabsTrigger>
             <TabsTrigger value="store" className={trigger}>
               Store
-              <span className="text-xs font-normal text-muted-foreground num">
-                {agent.kv.length}
-              </span>
             </TabsTrigger>
           </TabsList>
         </div>
