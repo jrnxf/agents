@@ -1,0 +1,547 @@
+// The budget at work (spec 5.10, criteria 19 to 21). The rules are in
+// rules.ts. This file reads the numbers from the database and the live
+// streams, and gives the executor its answers:
+//
+// - checkStart(): the check of a new run before it takes a slot. A held run
+//   stays `queued` and the executor parks it off the queue.
+// - openStream(): the check at the next step of a live run. It wraps the
+//   decider of the stream, so it sees each tool call, `auto` calls too. At
+//   the budget or the ceiling it defers the call, and the end of the stream
+//   opens one budget approval (the approval path of T26): approve lets the
+//   run go on past it, deny stops the run.
+// - A rejection by the plan pauses the run: a budget approval with a
+//   resume time. The service approves it by itself at that time, and the
+//   run resumes on the same session (the resume path of T26 and T31). The
+//   row survives a restart, and recover() sets its timer again.
+//
+// The executor tells the listeners about each hold, ask and pause with a
+// "budget" notice (BudgetNotice). The phone notifications (T36) hang off it.
+
+import type { Agent } from "../define"
+import {
+  answerApproval,
+  listApprovals,
+  listTimedApprovals,
+  type AnswerResult,
+  type ApprovalRecord,
+  type NewApproval,
+} from "../db/approvals"
+import type { Db } from "../db/pool"
+import type { RunRecord } from "../db/runs"
+import { latestWindowSamples, sumCostByAgent } from "../db/usage"
+import type { ApprovalField, StoredEvent } from "../runtime/events"
+import type { RunOutcome, ToolDecider } from "../runtime/runner"
+import {
+  budgetOf,
+  ceilingState,
+  estimateCostUsd,
+  liveDecision,
+  nextRecheck,
+  pauseUntil,
+  startDecision,
+  type AgentBudget,
+  type BudgetReason,
+  type BudgetView,
+  type CeilingState,
+} from "./rules"
+import { planBudgetWindow } from "./samples"
+
+/**
+ * What the owner hears about the budget. T36 sends it to the phone. It is
+ * not a stored event: a queued run has no stream yet, so an event of the
+ * service would take the seq that its first stream needs. The approval of
+ * an ask or a pause is the stored record.
+ */
+export type BudgetNotice = {
+  /** The budget of the agent, the global ceiling, or a rejection by the plan. */
+  reason: BudgetReason | "rejected"
+  /**
+   * - queued: a new run stays `queued` until the budget frees up.
+   * - ask: a live run waits for the owner at its next step.
+   * - paused: the plan rejected the run, which resumes at `resumeAt`.
+   */
+  action: "queued" | "ask" | "paused"
+  /** The spend and the budget of the agent in USD, for the reason "agent". */
+  spentUsd: number | null
+  limitUsd: number | null
+  /** The plan window, its utilization and the ceiling, for "ceiling". */
+  window: string | null
+  utilization: number | null
+  ceiling: number | null
+  /**
+   * When the hold can end (the end of the period or of the window), or when
+   * the paused run resumes. Null when no time is known. ISO 8601.
+   */
+  resumeAt: string | null
+}
+
+/** The sample of a window that rejected a query. resetsAt is in unix seconds. */
+export type Rejection = {
+  window: string | null
+  utilization: number | null
+  resetsAt: number | null
+}
+
+/** The cost of one live stream so far. An estimate (see createMeter). */
+export type Meter = {
+  observe(event: StoredEvent): void
+  usd(): number
+  /** The rejection by the plan that the stream saw, or null. */
+  rejection(): Rejection | null
+}
+
+/**
+ * The meter of one stream. Each `cost` event gives the cost of a query from
+ * its result. The open query has no cost yet, so its `step.usage` events
+ * count at the input price of the model (rules.ts). The count lags the
+ * model by about one call: the decider of a call runs before the final
+ * usage of that call, and the side calls of the SDK show only in the
+ * result.
+ */
+export function createMeter(model: string): Meter {
+  let current = model
+  let settled = 0
+  let pending = 0
+  let rejected: Rejection | null = null
+  return {
+    observe(event) {
+      switch (event.type) {
+        case "run.start":
+          current = event.model
+          break
+        case "step.usage":
+          pending += estimateCostUsd(current, event)
+          break
+        case "cost":
+          settled += event.queryCostUsd
+          pending = 0
+          break
+        case "rate_limit.sample": {
+          // Only the status of a window says that it rejected the query.
+          // overageStatus is not read: every recording names it "rejected".
+          if (event.status !== "rejected") break
+          // The window that resets last holds the run the longest.
+          const later =
+            rejected === null ||
+            (event.resetsAt !== null &&
+              (rejected.resetsAt === null ||
+                event.resetsAt > rejected.resetsAt))
+          if (later) {
+            rejected = {
+              window: event.window,
+              utilization: event.utilization,
+              resetsAt: event.resetsAt,
+            }
+          }
+          break
+        }
+        default:
+          break
+      }
+    },
+    usd: () => settled + pending,
+    rejection: () => rejected,
+  }
+}
+
+export type StartCheck =
+  | { kind: "start" }
+  | {
+      kind: "hold"
+      /** Null when the owner heard about this hold already. */
+      notice: BudgetNotice | null
+      /** When to check the held runs again with no other event. */
+      recheckAt: Date
+    }
+
+/** What the end of a stream must do for the budget. */
+export type BudgetStop = {
+  approval: NewApproval
+  notice: BudgetNotice
+  /** The calls that the budget deferred. They get no call approval. */
+  deferredIds: ReadonlySet<string>
+}
+
+/** The budget side of one live stream. */
+export type BudgetStream = {
+  /** The decider of the stream, around the decider of the approvals. */
+  decide: ToolDecider
+  observe(event: StoredEvent): void
+  /** What the outcome of the stream needs from the budget, or null. */
+  stop(outcome: RunOutcome): BudgetStop | null
+  /** The stream ended: its spend is in the run row now. */
+  close(): void
+}
+
+export type Enforcer = {
+  checkStart(run: RunRecord, agent: Agent): Promise<StartCheck>
+  openStream(run: RunRecord, agent: Agent, inner: ToolDecider): BudgetStream
+  /** Sets the timer of a paused run. */
+  arm(approval: Pick<ApprovalRecord, "id" | "resumeAt">): void
+  /** Sets the timers of the paused runs in the store, at the start. */
+  recover(): Promise<void>
+  /** Clears the timers. */
+  close(): void
+}
+
+export type EnforcerDeps = {
+  db: Db
+  /** `config.planCeiling`. */
+  planCeiling: number
+  now: () => Date
+  log: (message: string) => void
+  /** The service approved a paused run at its resume time. */
+  onAnswered: (result: Extract<AnswerResult, { kind: "answered" }>) => void
+}
+
+// setTimeout takes at most 2^31 - 1 ms (about 24 days).
+const maxTimerMs = 2 ** 31 - 1
+
+function usd(value: number): string {
+  return `$${value.toFixed(2)}`
+}
+
+function percent(value: number): string {
+  return `${Math.round(value * 100)}%`
+}
+
+function describeError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.split("\n")[0] ?? text
+}
+
+type Reading = { budget: AgentBudget; view: BudgetView }
+
+function agentNotice(
+  action: "queued" | "ask",
+  { budget, view }: Reading,
+  now: Date
+): BudgetNotice {
+  const ends = budget.period.end.getTime() > now.getTime()
+  return {
+    reason: "agent",
+    action,
+    spentUsd: view.spentUsd,
+    limitUsd: view.limitUsd,
+    window: null,
+    utilization: null,
+    ceiling: null,
+    resumeAt:
+      action === "queued" && ends ? budget.period.end.toISOString() : null,
+  }
+}
+
+function ceilingNotice(
+  action: "queued" | "ask",
+  ceiling: Extract<CeilingState, { reached: true }>,
+  planCeiling: number
+): BudgetNotice {
+  return {
+    reason: "ceiling",
+    action,
+    spentUsd: null,
+    limitUsd: null,
+    window: ceiling.window,
+    utilization: ceiling.utilization,
+    ceiling: planCeiling,
+    resumeAt:
+      action === "queued" ? (ceiling.resetsAt?.toISOString() ?? null) : null,
+  }
+}
+
+function askApproval(
+  agent: Agent,
+  reason: BudgetReason,
+  { budget, view }: Reading,
+  planCeiling: number,
+  toolUseId: string
+): NewApproval {
+  const shared = {
+    kind: "budget" as const,
+    toolName: "budget",
+    toolUseId,
+    input: { budget: reason },
+    matchKey: `budget:${reason}`,
+    reason: null,
+    body: null,
+    calls: 1,
+  }
+  if (reason === "agent" || !view.ceiling.reached) {
+    const period = budget.pool === "plan" ? "week" : "month"
+    const fields: ApprovalField[] = [
+      { label: "Spent", value: `${usd(view.spentUsd)} (an estimate)` },
+      { label: "Budget", value: `${usd(view.limitUsd)} per ${period}` },
+      { label: "Period ends", value: budget.period.end.toISOString() },
+    ]
+    return {
+      ...shared,
+      question: `Let ${agent.id} go on past its budget?`,
+      effect: `The agent spent ${usd(view.spentUsd)} of its ${usd(view.limitUsd)} budget for this ${period}. Approve to let this run go on to its end. Deny to stop the run.`,
+      fields,
+    }
+  }
+  const { ceiling } = view
+  return {
+    ...shared,
+    question: "Let this run go on past the plan ceiling?",
+    effect: `The plan window ${ceiling.window} is at ${percent(ceiling.utilization)}, and the ceiling for the agents is ${percent(planCeiling)}. Approve to let this run go on to its end. Deny to stop the run.`,
+    fields: [
+      { label: "Window", value: ceiling.window },
+      { label: "Used", value: percent(ceiling.utilization) },
+      { label: "Ceiling", value: percent(planCeiling) },
+      {
+        label: "Resets",
+        value: ceiling.resetsAt?.toISOString() ?? "unknown",
+      },
+    ],
+  }
+}
+
+function pauseApproval(resumeAt: Date): NewApproval {
+  const at = resumeAt.toISOString()
+  return {
+    kind: "budget",
+    toolName: "budget",
+    toolUseId: "budget:rejected",
+    input: { budget: "rejected" },
+    matchKey: "budget:rejected",
+    reason: null,
+    question: "The plan limit stopped this run. Resume it now?",
+    effect: `The service resumes the run on the same session at ${at}, when the limit resets. Approve to resume it now. Deny to stop the run.`,
+    fields: [{ label: "Resumes at", value: at }],
+    body: null,
+    calls: 1,
+    resumeAt,
+  }
+}
+
+/** The reasons of the budget approvals that the owner approved for a run. */
+function approvedReasons(
+  approvals: readonly ApprovalRecord[]
+): Set<BudgetReason> {
+  const reasons = new Set<BudgetReason>()
+  for (const approval of approvals) {
+    if (approval.kind !== "budget" || approval.state !== "approved") continue
+    const reason = approval.input.budget
+    if (reason === "agent" || reason === "ceiling") reasons.add(reason)
+  }
+  return reasons
+}
+
+/**
+ * True when the owner denied a budget approval of the last wait of the run.
+ * The resume then ends the run instead.
+ */
+export async function budgetDenied(db: Db, runId: string): Promise<boolean> {
+  const approvals = await listApprovals(db, runId)
+  const lastWait = Math.max(0, ...approvals.map((approval) => approval.wait))
+  return approvals.some(
+    (approval) =>
+      approval.wait === lastWait &&
+      approval.kind === "budget" &&
+      approval.state === "denied"
+  )
+}
+
+export function createEnforcer(deps: EnforcerDeps): Enforcer {
+  const { db, planCeiling, now, log } = deps
+  // The meters of the live streams of each agent.
+  const live = new Map<string, Set<Meter>>()
+  // The held runs that the owner heard about.
+  const notified = new Set<string>()
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  let closed = false
+
+  function liveSpend(agentId: string): number {
+    let sum = 0
+    for (const meter of live.get(agentId) ?? []) sum += meter.usd()
+    return sum
+  }
+
+  async function read(agent: Agent): Promise<Reading> {
+    const at = now()
+    const samples = await latestWindowSamples(db, { pool: "plan" })
+    const sevenDay = samples.find((s) => s.window === planBudgetWindow)
+    const budget = budgetOf(agent, sevenDay?.resetsAt ?? null, at)
+    const spent = await sumCostByAgent(db, {
+      pool: budget.pool,
+      from: budget.period.start,
+      to: budget.period.end,
+    })
+    // The rolling 7 days end now: a run created at this moment counts too.
+    return {
+      budget,
+      view: {
+        pool: budget.pool,
+        atBudget: budget.atBudget,
+        spentUsd: (spent.get(agent.id) ?? 0) + liveSpend(agent.id),
+        limitUsd: budget.limitUsd,
+        ceiling: ceilingState(samples, planCeiling, at),
+      },
+    }
+  }
+
+  function arm(approval: Pick<ApprovalRecord, "id" | "resumeAt">): void {
+    const { id, resumeAt } = approval
+    if (closed || resumeAt === null) return
+    clearTimeout(timers.get(id))
+    const delay = Math.max(0, resumeAt.getTime() - Date.now())
+    const timer = setTimeout(
+      () => {
+        timers.delete(id)
+        // A long pause takes more than one timer.
+        if (resumeAt.getTime() > Date.now()) {
+          arm(approval)
+          return
+        }
+        void answerApproval(db, id, { state: "approved", note: null })
+          .then((result) => {
+            if (result.kind === "answered") deps.onAnswered(result)
+          })
+          .catch((error: unknown) => {
+            log(`The pause ${id} could not end: ${describeError(error)}`)
+          })
+      },
+      Math.min(delay, maxTimerMs)
+    )
+    timer.unref?.()
+    timers.set(id, timer)
+  }
+
+  return {
+    async checkStart(run, agent) {
+      const reading = await read(agent)
+      const decision = startDecision(reading.view)
+      // An `ask` agent at its budget starts: its live check asks at its
+      // first tool call. An approval before the first stream would need a
+      // stored event, and the first stream starts its seq at 1.
+      if (decision.kind !== "hold") {
+        notified.delete(run.id)
+        return { kind: "start" }
+      }
+      const { view, budget } = reading
+      const at = now()
+      const notice =
+        decision.reason === "ceiling" && view.ceiling.reached
+          ? ceilingNotice("queued", view.ceiling, planCeiling)
+          : agentNotice("queued", reading, at)
+      const first = !notified.has(run.id)
+      notified.add(run.id)
+      const ends = budget.period.end.getTime() > at.getTime()
+      return {
+        kind: "hold",
+        notice: first ? notice : null,
+        recheckAt: nextRecheck(
+          [
+            view.ceiling.reached ? view.ceiling.resetsAt : null,
+            ends ? budget.period.end : null,
+          ],
+          at
+        ),
+      }
+    },
+
+    openStream(run, agent, inner) {
+      const meter = createMeter(agent.model)
+      let meters = live.get(agent.id)
+      if (meters === undefined) {
+        meters = new Set()
+        live.set(agent.id, meters)
+      }
+      meters.add(meter)
+      let approved: Promise<Set<BudgetReason>> | null = null
+      let asked: {
+        reason: BudgetReason
+        reading: Reading
+        toolUseId: string
+      } | null = null
+      const deferredIds = new Set<string>()
+
+      return {
+        async decide(call) {
+          // After the ask, every later call of the stream waits too.
+          if (asked !== null) {
+            deferredIds.add(call.toolUseId)
+            return { decision: "defer" }
+          }
+          approved ??= listApprovals(db, run.id).then(approvedReasons)
+          const reading = await read(agent)
+          const decision = liveDecision(reading.view, await approved)
+          if (decision.kind === "go") return inner(call)
+          asked = {
+            reason: decision.reason,
+            reading,
+            toolUseId: call.toolUseId,
+          }
+          deferredIds.add(call.toolUseId)
+          return { decision: "defer" }
+        },
+        observe(event) {
+          meter.observe(event)
+        },
+        stop(outcome) {
+          if (outcome.status === "deferred" && asked !== null) {
+            const { reason, reading, toolUseId } = asked
+            return {
+              approval: askApproval(
+                agent,
+                reason,
+                reading,
+                planCeiling,
+                toolUseId
+              ),
+              notice:
+                reason === "ceiling" && reading.view.ceiling.reached
+                  ? ceilingNotice("ask", reading.view.ceiling, planCeiling)
+                  : agentNotice("ask", reading, now()),
+              deferredIds,
+            }
+          }
+          const rejection = meter.rejection()
+          if (
+            outcome.status === "failed" &&
+            (outcome.failure.kind === "result" ||
+              outcome.failure.kind === "process") &&
+            agent.pool === "plan" &&
+            rejection !== null &&
+            // With no session there is nothing to resume.
+            outcome.sessionId !== null
+          ) {
+            const resumeAt = pauseUntil(rejection.resetsAt, now())
+            return {
+              approval: pauseApproval(resumeAt),
+              notice: {
+                reason: "rejected",
+                action: "paused",
+                spentUsd: null,
+                limitUsd: null,
+                window: rejection.window,
+                utilization: rejection.utilization,
+                ceiling: null,
+                resumeAt: resumeAt.toISOString(),
+              },
+              deferredIds,
+            }
+          }
+          return null
+        },
+        close() {
+          meters.delete(meter)
+          if (meters.size === 0) live.delete(agent.id)
+        },
+      }
+    },
+
+    arm,
+
+    async recover() {
+      for (const approval of await listTimedApprovals(db)) arm(approval)
+    },
+
+    close() {
+      closed = true
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    },
+  }
+}

@@ -77,7 +77,9 @@ function setup(
   const states: string[] = []
   executor.subscribeAll((notice) => {
     if (notice.type === "event") events.push(notice.event)
-    else states.push(`${notice.run.id}:${notice.run.state}`)
+    else if (notice.type === "state") {
+      states.push(`${notice.run.id}:${notice.run.state}`)
+    }
   })
   return {
     executor,

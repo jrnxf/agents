@@ -27,6 +27,7 @@ describe("migrate", () => {
       "0007_approvals",
       "0008_ledger",
       "0009_usage",
+      "0010_budget",
     ])
 
     const second = await migrate(postgres.url)
@@ -50,6 +51,7 @@ describe("migrate", () => {
         "0007_approvals",
         "0008_ledger",
         "0009_usage",
+        "0010_budget",
       ])
     } finally {
       await pool.end()

@@ -154,10 +154,39 @@ export function approvalDecider(
   }
 }
 
+/** What the model reads about an approved budget approval, if anything. */
+export const rejectionResumeText =
+  "The usage limit of the plan stopped the run before it finished. The limit has reset. Go on with the task."
+
+function budgetLine(approval: ApprovalRecord): string | null {
+  const note =
+    approval.note === null || approval.note === ""
+      ? ""
+      : ` Note from the owner: ${approval.note}`
+  switch (approval.input.budget) {
+    // The run stopped with an error, so the model needs to hear that it
+    // goes on.
+    case "rejected":
+      return `${rejectionResumeText}${note}`
+    // The deferred call comes again, so the model needs no text unless the
+    // owner wrote a note.
+    case "agent":
+      return note === ""
+        ? null
+        : `The owner let the run go on past its budget.${note}`
+    case "ceiling":
+      return note === ""
+        ? null
+        : `The owner let the run go on past the usage ceiling of the plan.${note}`
+    default:
+      return null
+  }
+}
+
 /**
  * The first user message of a resume. A deny note goes with the deny, so
  * only the notes of approved calls and the notes that came after the last
- * answer are here.
+ * answer are here. An approved budget (spec 5.10) adds its line.
  */
 export function resumePrompt(
   answered: readonly ApprovalRecord[],
@@ -177,6 +206,13 @@ export function resumePrompt(
         (approval) =>
           `The owner approved ${approval.toolName}. Note from the owner: ${approval.note}`
       ),
+    ...answered
+      .filter(
+        (approval) =>
+          approval.kind === "budget" && approval.state === "approved"
+      )
+      .map(budgetLine)
+      .filter((line) => line !== null),
     ...lateNotes.map((note) => `Note from the owner: ${note}`),
   ]
   return lines.join("\n\n")

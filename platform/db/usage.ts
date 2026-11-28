@@ -53,13 +53,24 @@ export async function listRunSamples(
   return rows.map(toSample)
 }
 
-/** The newest sample of each named window, by window name. */
-export async function latestWindowSamples(db: Db): Promise<UsageSample[]> {
+/**
+ * The newest sample of each named window, by window name. With `pool`, only
+ * the samples of the runs of that pool count. The budget reads the plan
+ * windows from plan-pool runs only, so a sample that an API-pool run gets
+ * does not hide a newer state of the plan.
+ */
+export async function latestWindowSamples(
+  db: Db,
+  filter: { pool?: RunPool } = {}
+): Promise<UsageSample[]> {
   const rows = await db.query<SampleRow>(
-    `SELECT DISTINCT ON (window_name) *
-     FROM usage_samples
-     WHERE window_name IS NOT NULL
-     ORDER BY window_name, sampled_at DESC, seq DESC`
+    `SELECT DISTINCT ON (s.window_name) s.*
+     FROM usage_samples s
+     JOIN runs r ON r.id = s.run_id
+     WHERE s.window_name IS NOT NULL
+       AND ($1::text IS NULL OR r.pool = $1)
+     ORDER BY s.window_name, s.sampled_at DESC, s.seq DESC`,
+    [filter.pool ?? null]
   )
   return rows.map(toSample)
 }

@@ -79,6 +79,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       registry,
       liveRunLimit: config.liveRunLimit,
       log,
+      budget: { planCeiling: config.planCeiling },
       runner: createSdkRunner({
         sessionStore: new PostgresSessionStore(db),
         // The work dirs must not move with the cwd: the store key derives

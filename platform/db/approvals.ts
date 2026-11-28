@@ -28,10 +28,12 @@ import {
 
 /**
  * A call approval asks before an `ask` call runs (spec 5.7). A rerun
- * approval asks if an interrupted write call runs again (spec 5.6). Only a
- * call approval answers a repeat call of the model.
+ * approval asks if an interrupted write call runs again (spec 5.6). A budget
+ * approval asks if a run goes on past its budget or the ceiling, or waits
+ * for the reset of the plan after a rejection (spec 5.10). Only a call
+ * approval answers a repeat call of the model.
  */
-export type ApprovalKind = "call" | "rerun"
+export type ApprovalKind = "call" | "rerun" | "budget"
 
 export type ApprovalRecord = {
   id: string
@@ -55,6 +57,8 @@ export type ApprovalRecord = {
   uses: number
   state: ApprovalState
   note: string | null
+  /** When the service answers it by itself, or null. */
+  resumeAt: Date | null
   createdAt: Date
   answeredAt: Date | null
 }
@@ -73,6 +77,8 @@ export type NewApproval = {
   fields: ApprovalField[]
   body: string | null
   calls: number
+  /** The service approves it by itself at this time. */
+  resumeAt?: Date
 }
 
 type ApprovalRow = {
@@ -93,6 +99,7 @@ type ApprovalRow = {
   uses: number
   state: ApprovalState
   note: string | null
+  resume_at: Date | null
   created_at: Date
   answered_at: Date | null
 }
@@ -116,6 +123,7 @@ function toApproval(row: ApprovalRow): ApprovalRecord {
     uses: row.uses,
     state: row.state,
     note: row.note,
+    resumeAt: row.resume_at,
     createdAt: row.created_at,
     answeredAt: row.answered_at,
   }
@@ -164,11 +172,12 @@ export async function openApprovalsIn(
     const { rows } = await client.query<ApprovalRow>(
       `INSERT INTO approvals
            (run_id, wait, position, step, tool_name, tool_use_id, input,
-            match_key, reason, question, effect, fields, body, calls, kind)
+            match_key, reason, question, effect, fields, body, calls, kind,
+            resume_at)
          VALUES ($1, $2, $3,
            (SELECT step FROM run_steps WHERE run_id = $1 AND tool_use_id = $4
             ORDER BY step DESC LIMIT 1),
-           $5, $4, $6::json, $7, $8, $9, $10, $11::json, $12, $13, $14)
+           $5, $4, $6::json, $7, $8, $9, $10, $11::json, $12, $13, $14, $15)
          RETURNING *`,
       [
         runId,
@@ -185,6 +194,7 @@ export async function openApprovalsIn(
         approval.body,
         approval.calls,
         approval.kind ?? "call",
+        approval.resumeAt ?? null,
       ]
     )
     const row = rows[0]
@@ -324,7 +334,7 @@ export async function answerApproval(
 
 // Marks the approvals of a run that ends: an approved call that the model
 // did not make again is not used, and an approval with no answer is
-// cancelled.
+// cancelled. An approved budget is not a call, so it keeps its answer.
 async function endApprovalsIn(
   client: PoolClient,
   runId: string
@@ -334,7 +344,8 @@ async function endApprovalsIn(
        UPDATE approvals SET
          state = CASE WHEN state = 'pending' THEN 'cancelled' ELSE 'not_used' END
        WHERE run_id = $1
-         AND (state = 'pending' OR (state = 'approved' AND uses = 0))
+         AND (state = 'pending'
+              OR (state = 'approved' AND uses = 0 AND kind <> 'budget'))
        RETURNING *
      )
      SELECT * FROM ended ORDER BY wait, position`,
@@ -416,4 +427,18 @@ export async function listResumableRuns(db: Db): Promise<string[]> {
      ORDER BY r.created_at`
   )
   return rows.map((row) => row.id)
+}
+
+/**
+ * The pending approvals that the service answers by itself, of the runs
+ * that wait, in the order of their times.
+ */
+export async function listTimedApprovals(db: Db): Promise<ApprovalRecord[]> {
+  const rows = await db.query<ApprovalRow>(
+    `SELECT a.* FROM approvals a JOIN runs r ON r.id = a.run_id
+     WHERE a.state = 'pending' AND a.resume_at IS NOT NULL
+       AND r.state = 'waiting'
+     ORDER BY a.resume_at, a.created_at`
+  )
+  return rows.map(toApproval)
 }

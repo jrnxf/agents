@@ -25,10 +25,23 @@
 // resume. suspend() is the stop for a deploy: it kills the live streams and
 // keeps their runs in `running` for that recovery.
 //
+// The budget (T33) is here too: platform/budget/enforce.ts checks a new run
+// before its claim and each tool call of a live run. A held run stays
+// `queued` off the queue (`parked`), so it takes no slot and blocks no other
+// run. The end of each run and a timer check the held runs again. An ask or
+// a pause after a rejection by the plan is a budget approval, on the path
+// of the call approvals.
+//
 // SSE (T15) builds on subscribe() and subscribeAll().
 
 import { randomUUID } from "node:crypto"
 
+import {
+  budgetDenied,
+  createEnforcer,
+  type BudgetNotice,
+  type BudgetStream,
+} from "../budget/enforce"
 import { fromSdkName, type Agent } from "../define"
 import {
   claimResume,
@@ -109,6 +122,8 @@ export class RunRejectedError extends Error {
 export type ExecutorNotice =
   | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
   | { type: "state"; run: RunRecord }
+  /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
+  | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
 
 export type SubmitInput = {
   agentId: string
@@ -245,6 +260,8 @@ export type ExecutorDeps = {
   registry: Registry
   /** `config.liveRunLimit`. */
   liveRunLimit: number
+  /** The budget of spec 5.10. With none, no budget holds or stops a run. */
+  budget?: { planCeiling: number }
   now?: () => Date
   log?: (message: string) => void
 }
@@ -269,6 +286,7 @@ type StreamState = {
   /** The step of each tool call, to find the failed step of a tool error. */
   stepOfTool: Map<string, number>
   lastStep: number | null
+  budget: BudgetStream | null
 }
 
 /** The tries of the recovery of one run at one start. */
@@ -308,6 +326,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
   let claimTail: Promise<unknown> = Promise.resolve()
+  // The queued runs that the budget holds, in queue order. They are not in
+  // the queue, so they take no slot.
+  const parked: string[] = []
+  let recheckTimer: ReturnType<typeof setTimeout> | null = null
+  let recheckAt: number | null = null
+  const enforcer =
+    deps.budget === undefined
+      ? null
+      : createEnforcer({
+          db,
+          planCeiling: deps.budget.planCeiling,
+          now: clock,
+          log,
+          onAnswered(result) {
+            notifyEvent(result.run, result.event)
+            if (result.pendingLeft === 0) resumeRun(result.run.id)
+          },
+        })
 
   function serial<T>(work: () => Promise<T>): Promise<T> {
     const result = tail.then(work)
@@ -344,6 +380,54 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
+  function notifyBudget(
+    run: { id: string; agentId: string },
+    budget: BudgetNotice
+  ): void {
+    for (const listener of allListeners) {
+      guarded(() =>
+        listener({
+          type: "budget",
+          runId: run.id,
+          agentId: run.agentId,
+          budget,
+        })
+      )
+    }
+  }
+
+  // The held runs go back to the front of the queue, in their order, and
+  // the claim checks each again.
+  function unpark(): void {
+    if (closed || parked.length === 0) return
+    queue.unshift(...parked.splice(0))
+    pump()
+  }
+
+  // One timer for all held runs, at the earliest time that one asked for.
+  function scheduleRecheck(at: Date): void {
+    if (closed) return
+    if (recheckAt !== null && recheckAt <= at.getTime()) return
+    if (recheckTimer !== null) clearTimeout(recheckTimer)
+    recheckAt = at.getTime()
+    recheckTimer = setTimeout(
+      () => {
+        recheckTimer = null
+        recheckAt = null
+        unpark()
+      },
+      Math.max(0, at.getTime() - clock().getTime())
+    )
+    recheckTimer.unref?.()
+  }
+
+  function stopTimers(): void {
+    if (recheckTimer !== null) clearTimeout(recheckTimer)
+    recheckTimer = null
+    recheckAt = null
+    enforcer?.close()
+  }
+
   function settleIdle(): void {
     if (active.size > 0 || queue.length > 0) return
     for (const resolve of idleWaiters.splice(0)) resolve()
@@ -360,7 +444,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const claimed = claimTail.then(() => claim(id))
       claimTail = claimed
       const done = claimed
-        .then((work) => (work === null ? undefined : execute(work)))
+        .then(async (work) => {
+          if (work === null) return
+          await execute(work)
+          // The end of a run can free the budget of a held run: a new
+          // period, or a ceiling sample that fell. A claim that parked a run
+          // returns null, so this does not loop.
+          unpark()
+        })
         .finally(() => {
           starting.get(id)?.()
           starting.delete(id)
@@ -452,6 +543,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             await handle.interrupt().catch(() => undefined)
             return reason
           }
+          stream.budget?.observe(event)
         }
         notifyEvent(run, event)
       }
@@ -519,6 +611,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
       )
     }
+    // The run row has the spend of the stream now.
+    stream.budget?.close()
+    const budgetStop = stream.budget?.stop(outcome) ?? null
     // A steer that the model never read has an open steer event. After a
     // defer it becomes a note for the answer of the owner, with the same
     // id. After the stop for a deploy the run goes on at the next start, and
@@ -562,6 +657,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       case "failed": {
+        // The plan rejected the run: it waits for the reset of the window,
+        // then resumes on the same session.
+        if (budgetStop !== null) {
+          const opened = await openApprovals(db, run.id, [budgetStop.approval])
+          for (const event of opened.events) notifyEvent(opened.run, event)
+          notifyState(opened.run)
+          notifyBudget(run, budgetStop.notice)
+          const paused = opened.events.find(
+            (event) => event.type === "approval"
+          )
+          if (paused !== undefined) {
+            enforcer?.arm({
+              id: paused.id,
+              resumeAt: budgetStop.approval.resumeAt ?? null,
+            })
+          }
+          return
+        }
         const message = outcome.failure.message
         // moveRun gives the failure message as the sentence of the run.
         await fail(run, message, failedStep(outcome.failure, stream))
@@ -570,7 +683,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       case "deferred": {
         // A deferred result with no deferred call would wait for an answer
         // that no one can give.
-        if (outcome.deferred.length === 0) {
+        if (outcome.deferred.length === 0 && budgetStop === null) {
           await fail(
             run,
             "The run deferred a call, but no call of an agent tool was deferred.",
@@ -578,13 +691,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           )
           return
         }
-        const opened = await openApprovals(
-          db,
-          run.id,
-          newApprovals(agent, outcome.deferred)
+        // The calls that the budget deferred wait for the budget approval
+        // alone. Their repeat after the answer meets the policy again.
+        const calls = outcome.deferred.filter(
+          (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true
         )
+        const opened = await openApprovals(db, run.id, [
+          ...newApprovals(agent, calls),
+          ...(budgetStop === null ? [] : [budgetStop.approval]),
+        ])
         for (const event of opened.events) notifyEvent(opened.run, event)
         notifyState(opened.run)
+        if (budgetStop !== null) notifyBudget(run, budgetStop.notice)
         return
       }
       case "interrupted":
@@ -763,6 +881,29 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     try {
       if (recovering.has(runId)) return await claimRecovered(runId)
       const isResume = resuming.has(runId)
+      // The owner denied a budget approval: the run stops instead.
+      if (isResume && enforcer !== null && (await budgetDenied(db, runId))) {
+        try {
+          await settleCancelled(runId, "waiting")
+        } catch (error) {
+          log(`The run ${runId} did not stop: ${describeError(error)}`)
+        }
+        return null
+      }
+      if (!isResume && enforcer !== null) {
+        const queued = await getRun(db, runId)
+        const agent =
+          queued === null ? undefined : registry.getAgent(queued.agentId)
+        if (queued !== null && queued.state === "queued" && agent) {
+          const check = await enforcer.checkStart(queued, agent)
+          if (check.kind === "hold") {
+            parked.push(runId)
+            if (check.notice !== null) notifyBudget(queued, check.notice)
+            scheduleRecheck(check.recheckAt)
+            return null
+          }
+        }
+      }
       let run: RunRecord
       try {
         // Both lock the row and throw when the run is gone.
@@ -813,6 +954,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     usageBase,
   }: Claimed): Promise<void> {
     const runId = run.id
+    let budget: BudgetStream | null = null
     try {
       let resume = claimed
       // The stop for a deploy came during the claim. The run stays in
@@ -853,14 +995,20 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       // The stop came while the reruns or the notes ran.
       if (suspending) return
-      const stream: StreamState = { stepOfTool: new Map(), lastStep: null }
+      const decide = approvalDecider(db, entry, run.id)
+      budget = enforcer?.openStream(run, entry, decide) ?? null
+      const stream: StreamState = {
+        stepOfTool: new Map(),
+        lastStep: null,
+        budget,
+      }
       let handle: RunHandle
       try {
         const input = {
           agent: entry,
           run: { id: run.id },
           context: { now: clock(), input: run.input },
-          decide: approvalDecider(db, entry, run.id),
+          decide: budget?.decide ?? decide,
           ledger,
         }
         handle =
@@ -906,8 +1054,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
       }
     } finally {
+      budget?.close()
       handles.delete(runId)
     }
+  }
+
+  function resumeRun(runId: string): void {
+    if (closed) return
+    // A resume in the queue covers this one.
+    if (queue.includes(runId)) return
+    if (active.has(runId)) {
+      resumeAfter.add(runId)
+      return
+    }
+    resuming.add(runId)
+    queue.push(runId)
+    pump()
   }
 
   function safeTitle(agent: Agent, input: unknown): string {
@@ -976,7 +1138,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
     async recover() {
       return serial(async () => {
-        const known = new Set([...queue, ...active.keys()])
+        const known = new Set([...queue, ...parked, ...active.keys()])
         // The runs that were live go first: they started before the rest.
         const recovered = (await listRunsInState(db, "running"))
           .filter((run) => !known.has(run.id))
@@ -996,6 +1158,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           resuming.add(id)
           queue.push(id)
         }
+        // The runs that a rejection by the plan paused get their timers.
+        await enforcer?.recover()
         pump()
         return {
           recovered,
@@ -1005,18 +1169,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       })
     },
 
-    resume(runId) {
-      if (closed) return
-      // A resume in the queue covers this one.
-      if (queue.includes(runId)) return
-      if (active.has(runId)) {
-        resumeAfter.add(runId)
-        return
-      }
-      resuming.add(runId)
-      queue.push(runId)
-      pump()
-    },
+    resume: resumeRun,
 
     announce(run, events) {
       for (const event of events) notifyEvent(run, event)
@@ -1057,16 +1210,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
     dequeue(runId) {
       const index = queue.indexOf(runId)
-      if (index === -1) return false
-      queue.splice(index, 1)
+      if (index !== -1) {
+        queue.splice(index, 1)
+      } else {
+        const held = parked.indexOf(runId)
+        if (held === -1) return false
+        parked.splice(held, 1)
+      }
       settleIdle()
       return true
     },
 
     settleCancelled,
 
-    slots: () => ({ live: active.size, queued: queue.length }),
+    slots: () => ({ live: active.size, queued: queue.length + parked.length }),
 
+    // A held run waits for its budget, not for a slot, so idle() does not
+    // wait for it.
     async idle() {
       await tail
       if (active.size === 0 && queue.length === 0) return
@@ -1075,6 +1235,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
     async close() {
       closed = true
+      stopTimers()
       await tail
       await Promise.allSettled([...active.values()])
     },
@@ -1082,6 +1243,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     async suspend() {
       closed = true
       suspending = true
+      stopTimers()
       await tail
       const held = [...active.keys()]
       // A run whose claim is still going has no handle yet. execute() sees

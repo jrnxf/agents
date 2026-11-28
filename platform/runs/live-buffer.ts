@@ -37,6 +37,8 @@ export function createLiveBuffer(
       steps.delete(notice.run.id)
       return
     }
+    // The budget notices are for the owner, not for the live view.
+    if (notice.type !== "event") return
     const { runId, event } = notice
     switch (event.type) {
       case "step.start":

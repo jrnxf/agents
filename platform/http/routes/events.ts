@@ -114,7 +114,7 @@ function streamRun(
   function handle(notice: ExecutorNotice): void {
     if (notice.type === "event") {
       if (notice.runId === runId) sendEvent(notice.event)
-    } else if (notice.run.id === runId) {
+    } else if (notice.type === "state" && notice.run.id === runId) {
       const state = endState(notice.run.state)
       if (state !== null) end(state)
     }
@@ -180,7 +180,7 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
   function handle(notice: ExecutorNotice): void {
     if (notice.type === "state") {
       send({ type: "run", run: toApiLiveRun(notice.run, liveBuffer) })
-    } else if (notice.event.type === "step.start") {
+    } else if (notice.type === "event" && notice.event.type === "step.start") {
       send({ type: "step", runId: notice.runId, step: notice.event.step })
     }
   }

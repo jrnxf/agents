@@ -15,7 +15,8 @@
 //   output count of the message start there, so step.usage reads the final
 //   message_delta.
 // - A live cost during a query. Cost arrives with each result. The budget
-//   (spec 5.10) reads the result, so a live value is a later need.
+//   (spec 5.10) estimates the open query from its step.usage events
+//   (platform/budget/rules.ts).
 
 export type Json =
   null | boolean | number | string | Json[] | { [key: string]: Json }
