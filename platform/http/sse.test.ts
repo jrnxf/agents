@@ -3,7 +3,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import { loadConfig } from "@/platform/config"
 import echo from "@/tests/fixtures/agents/echo"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -232,7 +236,7 @@ beforeAll(async () => {
     sse: { keepaliveMs: 40 },
   })
   base = `http://127.0.0.1:${server.port}`
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await server.stop()

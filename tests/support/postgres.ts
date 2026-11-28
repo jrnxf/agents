@@ -8,6 +8,13 @@ import { join } from "node:path"
 
 import { Client } from "pg"
 
+/**
+ * The timeout for a `beforeAll` hook that starts a cluster. A start takes about
+ * 1 s on an idle machine. Under a heavy load it takes more than 5 s, the
+ * default timeout of a hook.
+ */
+export const POSTGRES_START_TIMEOUT_MS = 30_000
+
 export type TestPostgres = {
   /** URL of a fresh, empty database made for this cluster start. */
   url: string

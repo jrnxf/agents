@@ -10,7 +10,11 @@ import {
 import { loadConfig } from "@/platform/config"
 import type { Agent } from "@/platform/define"
 import failingTool, { failOn } from "@/tests/fixtures/agents/failing-tool"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -57,7 +61,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await db.close()

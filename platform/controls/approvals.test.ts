@@ -27,7 +27,11 @@ import { loadConfig } from "@/platform/config"
 import type { Agent } from "@/platform/define"
 import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import { listApprovals, type ApprovalRecord } from "../db/approvals"
 import { migrate } from "../db/migrate"
@@ -74,7 +78,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await db.close()

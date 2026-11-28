@@ -11,7 +11,11 @@ import {
 } from "@/platform/define"
 import type { Agent } from "@/platform/define"
 import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -112,7 +116,7 @@ beforeAll(async () => {
     port: 0,
   })
   base = `http://127.0.0.1:${server.port}`
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await server.stop()

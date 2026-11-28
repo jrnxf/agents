@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import { defineAgent, manual, schedule, type Agent } from "@/platform/define"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -63,7 +67,7 @@ const open: Db[] = []
 
 beforeAll(async () => {
   postgres = await startPostgres()
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await Promise.all(open.map((db) => db.close().catch(() => undefined)))
@@ -665,6 +669,10 @@ describe("recordMissedSlots", () => {
   })
 })
 
+// Each test starts one to three real queues. That takes about a second on an
+// idle machine and more than 5 s, the default, under a heavy load.
+const QUEUE_TEST_TIMEOUT_MS = 30_000
+
 describe("startTriggers on a real queue", () => {
   test("a cron fire starts a run, and stop leaves no connection or timer", async () => {
     const { url, db } = await freshDatabase()
@@ -708,360 +716,397 @@ describe("startTriggers on a real queue", () => {
     await triggers.stop()
   }, 95_000)
 
-  test("a stop inside the window runs the slot at the start, marked late", async () => {
-    const { url, db } = await freshDatabase()
-    const registry = makeRegistry([dailyAt(3, "inside", "10m")])
-    const submit = storingSubmit(db)
+  test(
+    "a stop inside the window runs the slot at the start, marked late",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const registry = makeRegistry([dailyAt(3, "inside", "10m")])
+      const submit = storingSubmit(db)
 
-    // The first start makes the queue know the schedule.
-    const first = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    await first.stop()
-    // The service was down since 4 minutes ago. The slot is 3 minutes ago.
-    const down = new Date(Date.now() - 4 * MINUTE)
-    await db.query(
-      `UPDATE graphile_worker._private_known_crontabs
-       SET known_since = $1, last_execution = $1`,
-      [down]
-    )
-    await writeHeartbeat(db, down)
-
-    const startedAt = Date.now()
-    const second = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    try {
-      const run = await waitFor(
-        "the late run",
-        async () => (await runsOf(db, "inside"))[0],
-        20_000
-      )
-      expect(run.createdAt.getTime() - startedAt).toBeLessThanOrEqual(60_000)
-      expect(run.trigger.detail).toMatchObject({ late: true })
-      expect(second.missed).toEqual([])
-      expect(await runsOf(db, "inside")).toHaveLength(1)
-    } finally {
-      await second.stop()
-    }
-  })
-
-  test("the hook of the start runs after the lock and before the first slot submits", async () => {
-    const { url, db } = await freshDatabase()
-    const registry = makeRegistry([dailyAt(3, "ordered", "10m")])
-    const order: string[] = []
-    const store = storingSubmit(db)
-    const submit: typeof store = async (input) => {
-      order.push("submit")
-      return store(input)
-    }
-
-    const first = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    await first.stop()
-    const down = new Date(Date.now() - 4 * MINUTE)
-    await db.query(
-      `UPDATE graphile_worker._private_known_crontabs
-       SET known_since = $1, last_execution = $1`,
-      [down]
-    )
-    await writeHeartbeat(db, down)
-
-    const second = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-      beforeSlots: async () => {
-        // The slot of the outage is due, and the queue has not started.
-        await new Promise((resolve) => setTimeout(resolve, 200))
-        order.push("recover")
-      },
-    })
-    try {
-      await waitFor(
-        "the late run",
-        async () => (await runsOf(db, "ordered"))[0],
-        20_000
-      )
-      expect(order).toEqual(["recover", "submit"])
-    } finally {
-      await second.stop()
-    }
-  })
-
-  test("a stop past the window starts no run and stores a missed entry", async () => {
-    const { url, db } = await freshDatabase()
-    const registry = makeRegistry([dailyAt(30, "past", "10m")])
-    const submit = storingSubmit(db)
-
-    const first = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    await first.stop()
-    const down = new Date(Date.now() - 60 * MINUTE)
-    await db.query(
-      `UPDATE graphile_worker._private_known_crontabs
-       SET known_since = $1, last_execution = $1`,
-      [down]
-    )
-    await writeHeartbeat(db, down)
-
-    const second = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    try {
-      expect(second.missed).toHaveLength(1)
-      const [entry] = await listMissedSlots(db, "past")
-      expect(entry).toMatchObject({ agentId: "past", slotCount: 1 })
-      expect(entry?.from.getTime()).toBe(down.getTime())
-      expect(entry?.to.getTime()).toBeGreaterThan(Date.now() - 20_000)
-      // Give the queue time to start a run, which it must not do.
-      await new Promise((resolve) => setTimeout(resolve, 1_500))
-      expect(await runsOf(db, "past")).toHaveLength(0)
-    } finally {
-      await second.stop()
-    }
-
-    // The next start finds a fresh heartbeat and stores no second entry.
-    const third = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    await third.stop()
-    expect(await listMissedSlots(db, "past")).toHaveLength(1)
-  })
-
-  test("the start releases the lock of a dead worker, so its job runs", async () => {
-    const { url, db } = await freshDatabase()
-    const slot = new Date(minuteOf(Date.now()))
-    const registry = makeRegistry([
-      hourlyAt(slot.getUTCMinutes(), "locked", "5m"),
-    ])
-    const submit = storingSubmit(db)
-    const first = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    const deadWorker = first.workerId
-    await first.stop()
-
-    // A job that a killed worker held: locked, and the lock lasts 4 hours.
-    const ts = slot.toISOString()
-    await db.query(
-      `SELECT graphile_worker.add_job('schedule', $1::json, null, now(), 5)`,
-      [
-        JSON.stringify({
-          agentId: "locked",
-          index: 1,
-          _cron: { ts, backfilled: false },
-        }),
-      ]
-    )
-    await db.query(
-      `UPDATE graphile_worker._private_jobs
-       SET locked_by = $1, locked_at = now()
-       WHERE task_id = (SELECT id FROM graphile_worker._private_tasks WHERE identifier = 'schedule')`,
-      [deadWorker]
-    )
-    // The record of the dead worker is still there, as after a kill -9.
-    await db.query(
-      `INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING`,
-      [deadWorker]
-    )
-
-    const second = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    try {
-      const run = await waitFor(
-        "the run of the unlocked job",
-        async () => (await runsOf(db, "locked"))[0],
-        20_000
-      )
-      expect(run.trigger.kind).toBe("schedule")
-      const workers = await db.query<{ worker_id: string }>(
-        "SELECT worker_id FROM queue_workers"
-      )
-      expect(workers.map((row) => row.worker_id)).toEqual([second.workerId])
-    } finally {
-      await second.stop()
-    }
-  })
-
-  test("a job of a dead worker for a slot past the window gives one missed entry, and no run", async () => {
-    const { url, db } = await freshDatabase()
-    const slot = new Date(minuteOf(Date.now()) - 30 * MINUTE)
-    const registry = makeRegistry([dailyAt(30, "twice-seen", "10m")])
-    const submit = storingSubmit(db)
-    const first = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    const deadWorker = first.workerId
-    await first.stop()
-    // The service was down since an hour ago. The job of the slot of 30
-    // minutes ago was locked by the worker that died.
-    const down = new Date(Date.now() - 60 * MINUTE)
-    await db.query(
-      `UPDATE graphile_worker._private_known_crontabs
-       SET known_since = $1, last_execution = $1`,
-      [down]
-    )
-    await writeHeartbeat(db, down)
-    await db.query(
-      `SELECT graphile_worker.add_job('schedule', $1::json, null, now(), 4)`,
-      [
-        JSON.stringify({
-          agentId: "twice-seen",
-          index: 1,
-          _cron: { ts: slot.toISOString(), backfilled: false },
-        }),
-      ]
-    )
-    await db.query(
-      `UPDATE graphile_worker._private_jobs
-       SET locked_by = $1, locked_at = now(), attempts = 1`,
-      [deadWorker]
-    )
-    await db.query(
-      "INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING",
-      [deadWorker]
-    )
-
-    const second = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    try {
-      await waitFor(
-        "the job to finish",
-        async () => {
-          const jobs = await db.query(
-            `SELECT 1 FROM graphile_worker._private_jobs
-             WHERE payload->>'agentId' = 'twice-seen'`
-          )
-          return jobs.length === 0
-        },
-        20_000
-      )
-      // The scan skipped the slot, because its job was still in the queue.
-      expect(second.missed).toEqual([])
-      const entries = await listMissedSlots(db, "twice-seen")
-      expect(entries.reduce((sum, entry) => sum + entry.slotCount, 0)).toBe(1)
-      expect(await runsOf(db, "twice-seen")).toHaveLength(0)
-    } finally {
-      await second.stop()
-    }
-  })
-
-  test("a start that fails keeps the old heartbeat, also after the stop", async () => {
-    const { url, db } = await freshDatabase()
-    const down = new Date(Date.now() - 2 * 3_600_000)
-    await writeHeartbeat(db, down)
-    // A schedule that the queue cannot parse makes the start fail after the
-    // dead workers are released.
-    const broken = makeAgent({ id: "broken", cron: "0 7 * * *" })
-    const registry = makeRegistry([
-      {
-        ...broken,
-        triggers: broken.triggers.map((trigger) =>
-          trigger.kind === "schedule"
-            ? { ...trigger, cron: "not a cron" }
-            : trigger
-        ),
-      },
-    ])
-    await expect(
-      startTriggers({
+      // The first start makes the queue know the schedule.
+      const first = await startTriggers({
         databaseUrl: url,
         db,
         registry,
-        executor: { submit: storingSubmit(db) },
+        executor: { submit },
       })
-    ).rejects.toThrow()
-    expect((await readHeartbeat(db))?.getTime()).toBe(down.getTime())
-  })
-
-  test("a second service on the same database is refused", async () => {
-    const { url, db } = await freshDatabase()
-    const registry = makeRegistry([])
-    const submit = storingSubmit(db)
-    const first = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    try {
-      await expect(
-        startTriggers({ databaseUrl: url, db, registry, executor: { submit } })
-      ).rejects.toThrow(/another service/i)
-    } finally {
       await first.stop()
-    }
-    // The lock is free again after the stop.
-    const again = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry,
-      executor: { submit },
-    })
-    await again.stop()
-  })
+      // The service was down since 4 minutes ago. The slot is 3 minutes ago.
+      const down = new Date(Date.now() - 4 * MINUTE)
+      await db.query(
+        `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+        [down]
+      )
+      await writeHeartbeat(db, down)
 
-  test("the heartbeat is written at start, on a timer and at stop", async () => {
-    const { url, db } = await freshDatabase()
-    const submit = storingSubmit(db)
-    const triggers = await startTriggers({
-      databaseUrl: url,
-      db,
-      registry: makeRegistry([]),
-      executor: { submit },
-      heartbeatMs: 50,
-    })
-    const first = await readHeartbeat(db)
-    expect(first).not.toBeNull()
-    await waitFor(
-      "a later heartbeat",
-      async () => {
-        const beat = await readHeartbeat(db)
-        return beat !== null && first !== null && beat > first
-      },
-      3_000
-    )
-    await triggers.stop()
-    const final = (await readHeartbeat(db))?.getTime() ?? 0
-    expect(Date.now() - final).toBeLessThan(5_000)
-    // No timer runs after the stop.
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    expect((await readHeartbeat(db))?.getTime()).toBe(final)
-  })
+      const startedAt = Date.now()
+      const second = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      try {
+        const run = await waitFor(
+          "the late run",
+          async () => (await runsOf(db, "inside"))[0],
+          20_000
+        )
+        expect(run.createdAt.getTime() - startedAt).toBeLessThanOrEqual(60_000)
+        expect(run.trigger.detail).toMatchObject({ late: true })
+        expect(second.missed).toEqual([])
+        expect(await runsOf(db, "inside")).toHaveLength(1)
+      } finally {
+        await second.stop()
+      }
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
+    "the hook of the start runs after the lock and before the first slot submits",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const registry = makeRegistry([dailyAt(3, "ordered", "10m")])
+      const order: string[] = []
+      const store = storingSubmit(db)
+      const submit: typeof store = async (input) => {
+        order.push("submit")
+        return store(input)
+      }
+
+      const first = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      await first.stop()
+      const down = new Date(Date.now() - 4 * MINUTE)
+      await db.query(
+        `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+        [down]
+      )
+      await writeHeartbeat(db, down)
+
+      const second = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+        beforeSlots: async () => {
+          // The slot of the outage is due, and the queue has not started.
+          await new Promise((resolve) => setTimeout(resolve, 200))
+          order.push("recover")
+        },
+      })
+      try {
+        await waitFor(
+          "the late run",
+          async () => (await runsOf(db, "ordered"))[0],
+          20_000
+        )
+        expect(order).toEqual(["recover", "submit"])
+      } finally {
+        await second.stop()
+      }
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
+    "a stop past the window starts no run and stores a missed entry",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const registry = makeRegistry([dailyAt(30, "past", "10m")])
+      const submit = storingSubmit(db)
+
+      const first = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      await first.stop()
+      const down = new Date(Date.now() - 60 * MINUTE)
+      await db.query(
+        `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+        [down]
+      )
+      await writeHeartbeat(db, down)
+
+      const second = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      try {
+        expect(second.missed).toHaveLength(1)
+        const [entry] = await listMissedSlots(db, "past")
+        expect(entry).toMatchObject({ agentId: "past", slotCount: 1 })
+        expect(entry?.from.getTime()).toBe(down.getTime())
+        expect(entry?.to.getTime()).toBeGreaterThan(Date.now() - 20_000)
+        // Give the queue time to start a run, which it must not do.
+        await new Promise((resolve) => setTimeout(resolve, 1_500))
+        expect(await runsOf(db, "past")).toHaveLength(0)
+      } finally {
+        await second.stop()
+      }
+
+      // The next start finds a fresh heartbeat and stores no second entry.
+      const third = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      await third.stop()
+      expect(await listMissedSlots(db, "past")).toHaveLength(1)
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
+    "the start releases the lock of a dead worker, so its job runs",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const slot = new Date(minuteOf(Date.now()))
+      const registry = makeRegistry([
+        hourlyAt(slot.getUTCMinutes(), "locked", "5m"),
+      ])
+      const submit = storingSubmit(db)
+      const first = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      const deadWorker = first.workerId
+      await first.stop()
+
+      // A job that a killed worker held: locked, and the lock lasts 4 hours.
+      const ts = slot.toISOString()
+      await db.query(
+        `SELECT graphile_worker.add_job('schedule', $1::json, null, now(), 5)`,
+        [
+          JSON.stringify({
+            agentId: "locked",
+            index: 1,
+            _cron: { ts, backfilled: false },
+          }),
+        ]
+      )
+      await db.query(
+        `UPDATE graphile_worker._private_jobs
+       SET locked_by = $1, locked_at = now()
+       WHERE task_id = (SELECT id FROM graphile_worker._private_tasks WHERE identifier = 'schedule')`,
+        [deadWorker]
+      )
+      // The record of the dead worker is still there, as after a kill -9.
+      await db.query(
+        `INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+        [deadWorker]
+      )
+
+      const second = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      try {
+        const run = await waitFor(
+          "the run of the unlocked job",
+          async () => (await runsOf(db, "locked"))[0],
+          20_000
+        )
+        expect(run.trigger.kind).toBe("schedule")
+        const workers = await db.query<{ worker_id: string }>(
+          "SELECT worker_id FROM queue_workers"
+        )
+        expect(workers.map((row) => row.worker_id)).toEqual([second.workerId])
+      } finally {
+        await second.stop()
+      }
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
+    "a job of a dead worker for a slot past the window gives one missed entry, and no run",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const slot = new Date(minuteOf(Date.now()) - 30 * MINUTE)
+      const registry = makeRegistry([dailyAt(30, "twice-seen", "10m")])
+      const submit = storingSubmit(db)
+      const first = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      const deadWorker = first.workerId
+      await first.stop()
+      // The service was down since an hour ago. The job of the slot of 30
+      // minutes ago was locked by the worker that died.
+      const down = new Date(Date.now() - 60 * MINUTE)
+      await db.query(
+        `UPDATE graphile_worker._private_known_crontabs
+       SET known_since = $1, last_execution = $1`,
+        [down]
+      )
+      await writeHeartbeat(db, down)
+      await db.query(
+        `SELECT graphile_worker.add_job('schedule', $1::json, null, now(), 4)`,
+        [
+          JSON.stringify({
+            agentId: "twice-seen",
+            index: 1,
+            _cron: { ts: slot.toISOString(), backfilled: false },
+          }),
+        ]
+      )
+      await db.query(
+        `UPDATE graphile_worker._private_jobs
+       SET locked_by = $1, locked_at = now(), attempts = 1`,
+        [deadWorker]
+      )
+      await db.query(
+        "INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING",
+        [deadWorker]
+      )
+
+      const second = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      try {
+        await waitFor(
+          "the job to finish",
+          async () => {
+            const jobs = await db.query(
+              `SELECT 1 FROM graphile_worker._private_jobs
+             WHERE payload->>'agentId' = 'twice-seen'`
+            )
+            return jobs.length === 0
+          },
+          20_000
+        )
+        // The scan skipped the slot, because its job was still in the queue.
+        expect(second.missed).toEqual([])
+        const entries = await listMissedSlots(db, "twice-seen")
+        expect(entries.reduce((sum, entry) => sum + entry.slotCount, 0)).toBe(1)
+        expect(await runsOf(db, "twice-seen")).toHaveLength(0)
+      } finally {
+        await second.stop()
+      }
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
+    "a start that fails keeps the old heartbeat, also after the stop",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const down = new Date(Date.now() - 2 * 3_600_000)
+      await writeHeartbeat(db, down)
+      // A schedule that the queue cannot parse makes the start fail after the
+      // dead workers are released.
+      const broken = makeAgent({ id: "broken", cron: "0 7 * * *" })
+      const registry = makeRegistry([
+        {
+          ...broken,
+          triggers: broken.triggers.map((trigger) =>
+            trigger.kind === "schedule"
+              ? { ...trigger, cron: "not a cron" }
+              : trigger
+          ),
+        },
+      ])
+      await expect(
+        startTriggers({
+          databaseUrl: url,
+          db,
+          registry,
+          executor: { submit: storingSubmit(db) },
+        })
+      ).rejects.toThrow()
+      expect((await readHeartbeat(db))?.getTime()).toBe(down.getTime())
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
+    "a second service on the same database is refused",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const registry = makeRegistry([])
+      const submit = storingSubmit(db)
+      const first = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      try {
+        await expect(
+          startTriggers({
+            databaseUrl: url,
+            db,
+            registry,
+            executor: { submit },
+          })
+        ).rejects.toThrow(/another service/i)
+      } finally {
+        await first.stop()
+      }
+      // The lock is free again after the stop.
+      const again = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry,
+        executor: { submit },
+      })
+      await again.stop()
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
+    "the heartbeat is written at start, on a timer and at stop",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const submit = storingSubmit(db)
+      const triggers = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry: makeRegistry([]),
+        executor: { submit },
+        heartbeatMs: 50,
+      })
+      const first = await readHeartbeat(db)
+      expect(first).not.toBeNull()
+      await waitFor(
+        "a later heartbeat",
+        async () => {
+          const beat = await readHeartbeat(db)
+          return beat !== null && first !== null && beat > first
+        },
+        3_000
+      )
+      await triggers.stop()
+      const final = (await readHeartbeat(db))?.getTime() ?? 0
+      expect(Date.now() - final).toBeLessThan(5_000)
+      // No timer runs after the stop.
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect((await readHeartbeat(db))?.getTime()).toBe(final)
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
 })

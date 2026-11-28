@@ -2,14 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Pool } from "pg"
 
 import { migrate } from "./migrate"
-import { startPostgres, type TestPostgres } from "../../tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "../../tests/support/postgres"
 
 describe("migrate", () => {
   let postgres: TestPostgres
 
   beforeAll(async () => {
     postgres = await startPostgres()
-  })
+  }, POSTGRES_START_TIMEOUT_MS)
 
   afterAll(async () => {
     await postgres.stop()

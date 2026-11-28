@@ -19,7 +19,11 @@ import {
   type Agent,
   type AgentDefinition,
 } from "@/platform/define"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
@@ -54,7 +58,7 @@ let postgres: TestPostgres
 
 beforeAll(async () => {
   postgres = await startPostgres()
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await postgres.stop()

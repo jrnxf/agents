@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import { InvalidRunMoveError } from "../runs/lifecycle"
 import type { ResultEvent, StoredEvent } from "../runtime/events"
-import { startPostgres, type TestPostgres } from "../../tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "../../tests/support/postgres"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import {
@@ -62,7 +66,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await db.close()

@@ -22,7 +22,11 @@ import writeAgent, {
   savedNotes,
   toolRuns,
 } from "@/tests/fixtures/agents/write-tool"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import {
   answerApproval,
@@ -75,7 +79,7 @@ const opened: Db[] = []
 
 beforeAll(async () => {
   postgres = await startPostgres()
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   for (const one of opened.splice(0)) await one.close()

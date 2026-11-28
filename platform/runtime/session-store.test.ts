@@ -30,7 +30,11 @@ import {
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { startPostgres, type TestPostgres } from "../../tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "../../tests/support/postgres"
 import { PostgresSessionStore } from "./session-store"
 
 const entry = (type: string, extra: Record<string, unknown> = {}) =>
@@ -114,7 +118,7 @@ describe("PostgresSessionStore", () => {
     // The SDK resolves symlinks in cwd (macOS has /var -> /private/var), so
     // the tests work with resolved paths.
     base = realpathSync(mkdtempSync(join(tmpdir(), "agents-store-")))
-  })
+  }, POSTGRES_START_TIMEOUT_MS)
 
   afterAll(async () => {
     await db?.close()

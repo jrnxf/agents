@@ -24,7 +24,11 @@ import { getRun, readEventsAfter } from "@/platform/db/runs"
 import { serviceOf, stopBoundMs } from "@/platform/main"
 import { recoveryPrompt } from "@/platform/runs/recovery"
 import type { FakeStep } from "@/tests/support/fake-claude"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 import {
   freePort,
   spawnService,
@@ -46,7 +50,7 @@ beforeAll(async () => {
   databaseUrl = await postgres.createDatabase()
   await migrate(databaseUrl)
   db = createDb(databaseUrl)
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   for (const child of children) {

@@ -10,7 +10,11 @@ import {
   type Agent,
 } from "@/platform/define"
 import echo from "@/tests/fixtures/agents/echo"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 import { z } from "zod"
 
 import { migrate } from "../db/migrate"
@@ -110,7 +114,7 @@ beforeAll(async () => {
   await migrate(postgres.url)
   db = createDb(postgres.url)
   boot()
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await server.stop()

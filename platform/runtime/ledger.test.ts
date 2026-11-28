@@ -20,7 +20,11 @@ import writeAgent, {
   toolRuns,
   type ToolRun,
 } from "@/tests/fixtures/agents/write-tool"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
 
 import { answerApproval, listApprovals } from "../db/approvals"
 import {
@@ -58,7 +62,7 @@ beforeAll(async () => {
   await migrate(postgres.url)
   db = createDb(postgres.url)
   ledger = createLedger(db)
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await db.close()
