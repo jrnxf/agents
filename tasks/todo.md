@@ -407,6 +407,7 @@ Gate C4 comes first. Its result picks the first channel of T35.
   Acceptance:
   - "Now" with live and waiting runs, "Agents" with trigger, next run, recent runs and average cost, "Upcoming and recent".
   - The sidebar: Home with the count of waiting runs, Usage, the agents with live state, "Start a run", the usage card.
+  - Below 768 px the sidebar moves into a sheet behind a menu button, so the run view and every other screen get the full width (spec 7: the run view has a phone design, other screens stay usable). Added after T29: at 390 px the run route had about 158 px beside the 232 px sidebar.
   Verify: `bun run test:e2e -- home`, and screenshots beside the prototype.
 
 - [ ] **T39: Run feed logic**
