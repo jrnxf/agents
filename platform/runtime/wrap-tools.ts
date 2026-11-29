@@ -35,7 +35,7 @@ export type ToolFailure = {
 
 export type WrapToolsInput = {
   agent: Agent
-  run: { id: string }
+  run: { id: string; number?: number }
   /** Each call goes through the ledger (spec 5.6). */
   ledger: ToolLedger
   /** The store of the agent, for kv.get and kv.set (spec 6). */

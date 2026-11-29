@@ -740,7 +740,7 @@ describe("the resume after the owner answers a rerun", () => {
     await answerApproval(db, approvalId, { state: "approved", note: null })
     await resumed(runId)
 
-    const again = await runReruns(db, writeAgent, runId)
+    const again = await runReruns(db, writeAgent, { id: runId })
 
     expect(again).toEqual({ failure: null })
     expect(runsOf("mail.send")).toHaveLength(2)

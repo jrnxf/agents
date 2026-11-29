@@ -32,7 +32,7 @@ export type ToolDecider = (
 
 export type StartRunInput = {
   agent: Agent
-  run: { id: string }
+  run: { id: string; number?: number }
   context: PromptContext
   decide?: ToolDecider
   /**

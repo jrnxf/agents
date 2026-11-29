@@ -34,9 +34,14 @@ function toolOf(agent: Agent, call: ToolCallRecord): AnyTool | undefined {
   return agent.tools.find((tool) => tool.name === call.toolName)
 }
 
-function contextOf(db: Db, agent: Agent, call: ToolCallRecord): ToolContext {
+function contextOf(
+  db: Db,
+  agent: Agent,
+  call: ToolCallRecord,
+  runNumber?: number
+): ToolContext {
   return {
-    run: { id: call.runId },
+    run: { id: call.runId, number: runNumber },
     agent: { id: agent.id },
     toolCall: { id: call.toolUseId },
     store: createAgentStore(db, agent.id),
@@ -166,13 +171,14 @@ export async function settleInterruptedCalls(
 export async function runReruns(
   db: Db,
   agent: Agent,
-  runId: string,
+  run: { id: string; number?: number },
   /**
    * True when the service stops for a deploy. No rerun starts then: the call
    * stays `asked` with its approval, and the next start runs it.
    */
   stopped: () => boolean = () => false
 ): Promise<{ failure: string | null }> {
+  const runId = run.id
   for (const asked of await listAskedToolCalls(db, runId)) {
     if (stopped()) break
     const call = await claimRerun(db, runId, asked.toolUseId)
@@ -193,7 +199,11 @@ export async function runReruns(
       })
       return { failure: message }
     }
-    const end = await runHandler(tool, parsed.data, contextOf(db, agent, call))
+    const end = await runHandler(
+      tool,
+      parsed.data,
+      contextOf(db, agent, call, run.number)
+    )
     const finished = await finishToolCall(
       db,
       runId,

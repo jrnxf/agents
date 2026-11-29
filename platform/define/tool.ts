@@ -17,7 +17,8 @@ export type ToolStore = {
 
 // A later task adds the logger.
 export type ToolContext = {
-  run: { id: string }
+  /** The number is the run number of the agent, when the caller knows it. */
+  run: { id: string; number?: number }
   agent: { id: string }
   toolCall: { id: string }
   store: ToolStore

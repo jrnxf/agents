@@ -42,7 +42,7 @@ export function prepareRunDirs(dataDir: string, agentId: string): RunDirs {
 
 export type QueryOptionsInput = {
   agent: Agent
-  run: { id: string }
+  run: { id: string; number?: number }
   context: PromptContext
   dirs: RunDirs
   credentials: Credentials

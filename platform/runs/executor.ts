@@ -1000,7 +1000,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // A resume of this run, not a fork: the calls that a crash
       // interrupted get their reruns, and the model gets their results.
       if (resume !== null && resume.forkSession !== true) {
-        const reran = await runReruns(db, entry, runId, () => suspending)
+        const reran = await runReruns(
+          db,
+          entry,
+          { id: runId, number: run.number },
+          () => suspending
+        )
         if (reran.failure !== null) {
           await fail(
             run,
@@ -1041,7 +1046,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         const input = {
           agent: entry,
-          run: { id: run.id },
+          run: { id: run.id, number: run.number },
           context: { now: clock(), input: run.input },
           decide: budget?.decide ?? decide,
           ledger,

@@ -248,7 +248,7 @@ export function endResult(tool: AnyTool, end: ToolCallEnd): ToolResult {
 
 export type ToolCallerInput = {
   ledger: ToolLedger
-  run: { id: string }
+  run: { id: string; number?: number }
   agent: { id: string }
   /**
    * The store of the agent (spec 6). The executor passes the one in Postgres.
@@ -336,7 +336,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     attemptNumber: number
   ): Promise<ToolResult> {
     const context: ToolContext = {
-      run: { id: run.id },
+      run: { id: run.id, number: run.number },
       agent: { id: agent.id },
       toolCall: { id: call.toolUseId },
       store,
