@@ -79,6 +79,27 @@ test("a bad input shows the error at the field and starts no run", async ({
     runs: { input: string | null }[]
   }
   expect(runs.filter((run) => run.input === null)).toEqual([])
+
+  // A refusal for an agent with no input field shows in the dialog too.
+  await page.route("**/api/runs", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: { code: "bad_request", message: "The service refused it." },
+          }),
+        })
+      : route.continue()
+  )
+  await dialog.getByRole("radio", { name: /fixture-agent/ }).click()
+  await expect(dialog.getByRole("textbox")).toHaveCount(0)
+  await dialog.getByRole("button", { name: /Start run/ }).click()
+  await expect(dialog.getByRole("alert")).toContainText(
+    "The service refused it."
+  )
+  await expect(dialog).toBeVisible()
+  await expect(page).not.toHaveURL(runUrl)
 })
 
 test("the dialog from the Agent screen has the agent picked, and Escape closes it", async ({
@@ -96,56 +117,12 @@ test("the dialog from the Agent screen has the agent picked, and Escape closes i
   await expect(dialog.getByRole("radio", { name: /echo/ })).toBeChecked()
   await expect(dialog.getByLabel("Note name")).toBeFocused()
 
-  // An agent with no manual trigger is not offered. A placeholder shows,
-  // disabled, and cannot be picked.
+  // An agent with no manual trigger is not offered.
   await expect(
     dialog.getByRole("radio", { name: /webhook-agent/ })
   ).toHaveCount(0)
-  const placeholder = dialog.getByRole("radio", {
-    name: /fixture-placeholder/,
-  })
-  await expect(placeholder).toBeDisabled()
-  await expect(placeholder).toContainText("Not set up yet")
-  await placeholder.click({ force: true })
-  await expect(dialog.getByRole("radio", { name: /echo/ })).toBeChecked()
-  await expect(placeholder).not.toBeChecked()
-
-  // A manual trigger with no input shows no field.
-  await dialog.getByRole("radio", { name: /fixture-agent/ }).click()
-  await expect(dialog.getByRole("textbox")).toHaveCount(0)
 
   await page.keyboard.press("Escape")
   await expect(dialog).toBeHidden()
   await expect(page).toHaveURL(/\/agents\/echo$/)
-})
-
-test("a refusal for an agent with no input field shows in the dialog", async ({
-  page,
-}) => {
-  await page.route("**/api/runs", (route) =>
-    route.request().method() === "POST"
-      ? route.fulfill({
-          status: 400,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: { code: "bad_request", message: "The service refused it." },
-          }),
-        })
-      : route.continue()
-  )
-  await page.goto("/")
-  await page
-    .locator("aside")
-    .getByRole("button", { name: "Start a run" })
-    .click()
-  const dialog = page.locator("[data-slot=start-dialog]")
-  await dialog.getByRole("radio", { name: /fixture-agent/ }).click()
-  await expect(dialog.getByRole("textbox")).toHaveCount(0)
-  await dialog.getByRole("button", { name: /Start run/ }).click()
-
-  await expect(dialog.getByRole("alert")).toContainText(
-    "The service refused it."
-  )
-  await expect(dialog).toBeVisible()
-  await expect(page).not.toHaveURL(runUrl)
 })

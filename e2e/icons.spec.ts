@@ -12,7 +12,7 @@ function pngSize(bytes: Buffer): { width: number; height: number } {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
 }
 
-test("the page links a 180 px apple-touch-icon PNG", async ({
+test("the Home Screen icons are served as PNG files of the right size", async ({
   page,
   request,
 }) => {
@@ -23,14 +23,15 @@ test("the page links a 180 px apple-touch-icon PNG", async ({
   expect(response.ok()).toBe(true)
   expect(response.headers()["content-type"]).toContain("image/png")
   expect(pngSize(await response.body())).toEqual({ width: 180, height: 180 })
-})
 
-test("the manifest lists 192 and 512 px PNG icons that are served", async ({
-  request,
-}) => {
   const manifest = (await (
     await request.get("/manifest.webmanifest")
-  ).json()) as { icons: { src: string; sizes: string; type: string }[] }
+  ).json()) as {
+    display: string
+    icons: { src: string; sizes: string; type: string }[]
+  }
+  // The phone approval opens from the Home Screen, with no browser bar.
+  expect(manifest.display).toBe("standalone")
   for (const size of [192, 512]) {
     const icon = manifest.icons.find((i) => i.sizes === `${size}x${size}`)
     expect(icon?.type).toBe("image/png")
