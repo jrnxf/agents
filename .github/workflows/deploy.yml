@@ -1,0 +1,72 @@
+# Check every pull request. On a push to main, check the commit, then move the
+# `deploy` branch to it. The host pulls `deploy` and installs it (docs/host.md,
+# "Update"). This workflow never reaches the host, and the host holds no
+# GitHub credential but its read-only deploy key.
+name: Check and deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# No job gets a permission it does not name.
+permissions: {}
+
+# One run at a time for each ref, so two promotions of main never race. A new
+# push to a pull request cancels its old run. On main, a run waits for the one
+# before it.
+concurrency:
+  group: check-and-deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # The tests start throwaway Postgres 17 clusters (tests/support/postgres.ts).
+      PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install Postgres 17
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+
+      - run: bun install --frozen-lockfile
+
+      - name: Install Chromium for Playwright
+        run: bunx --bun playwright install --with-deps chromium
+
+      - run: bun run check
+
+  # Moves `deploy` to the checked commit. Fast-forward only: the API refuses a
+  # move that is not one, so `deploy` never goes back to an older commit.
+  promote:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Move the deploy branch to this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          if gh api "repos/$REPO/git/ref/heads/deploy" > /dev/null 2>&1; then
+            gh api -X PATCH "repos/$REPO/git/refs/heads/deploy" -f sha="$SHA" -F force=false
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref=refs/heads/deploy -f sha="$SHA"
+          fi
