@@ -29,12 +29,15 @@ function staleKeys({ runId, agentId }: RunChange): QueryKey[] {
     agentId === undefined ? keys.allStores : keys.store(agentId),
     // A run of a schedule moves its next slot.
     keys.schedule,
+    // The usage answer holds sums of run cost, so it changes when a run ends.
+    keys.usage,
   ]
 }
 
 /**
  * Marks stale all that a changed run can show in: the run, the runs of its
- * agent, the feeds of all agents, the schedule and the store of its agent.
+ * agent, the feeds of all agents, the schedule, the store of its agent and
+ * the usage.
  * The set is the same for every kind of change, so no caller has its own
  * list. That is cheap: a stale mark loads again only the queries on screen.
  */
