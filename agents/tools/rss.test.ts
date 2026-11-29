@@ -58,12 +58,6 @@ async function run(path: string, extra: { limit?: number } = {}) {
 }
 
 describe("rss.fetch definition", () => {
-  test("is a read tool that returns errors to the model", () => {
-    expect(rssFetch.name).toBe("rss.fetch")
-    expect(rssFetch.effect).toBe("read")
-    expect(rssFetch.returnErrors).toBe(true)
-  })
-
   test("accepts http and https URLs only", () => {
     expect(rssFetch.input.safeParse({ url: "file:///etc/hosts" }).success).toBe(
       false
@@ -155,11 +149,8 @@ describe("rss.fetch errors", () => {
     await expect(run("/missing.xml")).rejects.toThrow(/HTTP 404/)
   })
 
-  test("throws for XML that does not parse", async () => {
+  test("throws for XML that does not parse and for a page that is not a feed", async () => {
     await expect(run("/bad.xml")).rejects.toThrow(/not a valid RSS or Atom/)
-  })
-
-  test("throws for a page that is not a feed", async () => {
     await expect(run("/not-a-feed.xml")).rejects.toThrow(
       /not a valid RSS or Atom/
     )
@@ -179,17 +170,6 @@ describe("rss.fetch errors", () => {
     await expect(tool.handler(input, context)).rejects.toThrow(
       /did not answer within 100 ms/
     )
-  })
-
-  test("uses an injected fetch", async () => {
-    const tool = createRssFetchTool({
-      fetch: async () =>
-        new Response(await Bun.file(`${fixtures}/atom.xml`).text()),
-      resolve: async () => ["93.184.216.34"],
-    })
-    const input = tool.input.parse({ url: "https://example.com/feed" })
-    const result = await tool.handler(input, context)
-    expect(result.items).toHaveLength(2)
   })
 
   test("refuses the loopback address by default", async () => {

@@ -142,7 +142,11 @@ describe("wrapTools", () => {
       expect(config.type).toBe("sdk")
       expect(config.name).toBe(server)
       const { tools } = await (await connect(server)).listTools()
-      for (const tool of tools) names.push(`mcp__${server}__${tool.name}`)
+      for (const tool of tools) {
+        names.push(`mcp__${server}__${tool.name}`)
+        // Every tool loads up front, never behind tool search.
+        expect(tool._meta?.["anthropic/alwaysLoad"]).toBe(true)
+      }
     }
     expect(names.sort()).toEqual(
       agent.tools.map((tool) => toSdkName(tool.name)).sort()
@@ -160,12 +164,6 @@ describe("wrapTools", () => {
     const rss = await (await connect("rss")).listTools()
     expect(rss.tools[0]?.inputSchema.properties).not.toHaveProperty("reason")
     expect(rss.tools[0]?.description).toBe("Fetch one feed.")
-  })
-
-  test("every tool loads up front, never behind tool search", async () => {
-    const { connect } = setup()
-    const { tools } = await (await connect("rss")).listTools()
-    expect(tools[0]?._meta?.["anthropic/alwaysLoad"]).toBe(true)
   })
 
   test("the handler gets its context with the tool_use_id from _meta", async () => {
@@ -211,20 +209,16 @@ describe("wrapTools", () => {
     expect(failures).toEqual([])
   })
 
-  test("a result that is not text goes to the model as JSON", async () => {
+  test("a result that is not text goes to the model as JSON, and a handler with no result gives a short text", async () => {
     const { call } = setup()
     const result = await call("rss.fetch", { url: "https://example.com/a" })
     expect(result).toEqual({
       isError: false,
       text: JSON.stringify({ items: ["https://example.com/a has 5 items"] }),
     })
-  })
-
-  test("a handler with no result gives the model a short text", async () => {
-    const { call } = setup()
-    const result = await call("kv.set", { key: "seen", value: "1" })
-    expect(result.isError).toBe(false)
-    expect(result.text).not.toBe("")
+    const empty = await call("kv.set", { key: "seen", value: "1" })
+    expect(empty.isError).toBe(false)
+    expect(empty.text).not.toBe("")
   })
 
   test("without returnErrors, a handler error fails the run and the model gets no detail", async () => {

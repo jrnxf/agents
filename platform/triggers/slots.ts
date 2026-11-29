@@ -3,7 +3,7 @@
 // graphile-worker fires cron lines in UTC only. The platform registers one UTC
 // line per schedule (`utcCandidateLine`), and the task that the line starts
 // asks `matchSlot` whether this UTC minute is a real slot of the schedule in
-// its own time zone. `localSlotKey` of a match is the unique key of the run.
+// its own time zone. The key of a match is the unique key of the run.
 //
 // DST rules (spec 5.9 is silent, so these follow cronie/Vixie cron):
 // - Spring change, a local time that does not exist: the slot runs once, at
@@ -97,18 +97,13 @@ function pad(value: number, width = 2): string {
   return String(value).padStart(width, "0")
 }
 
+// The key of a local slot: `YYYY-MM-DDTHH:mm[Zone]`, the wall time without an
+// offset, then the zone name. A time that occurs twice has one key.
 function keyOfWall(wall: number, timeZone: string): string {
   const date = new Date(wall)
   const day = `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`
   const time = `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
   return `${day}T${time}[${timeZone}]`
-}
-
-// The key of a local slot: `YYYY-MM-DDTHH:mm[Zone]`, the wall time without an
-// offset, then the zone name. The key of the minute at `instant` is the wall
-// time of that minute in the zone. A time that occurs twice has one key.
-export function localSlotKey(instant: Date, timeZone: string): string {
-  return keyOfWall(wallOf(timeZone, instant.getTime()), timeZone)
 }
 
 export type SlotMatch = {

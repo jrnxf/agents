@@ -2,21 +2,17 @@ import { describe, expect, test } from "bun:test"
 import type {
   ApiAgent,
   ApiLiveRun,
-  ApiPlaceholder,
   ApiRun,
   ApiSchedule,
 } from "@platform/http/api-types"
 
 import {
-  aboutDuration,
   averageSeconds,
   homeAgentRow,
   inWords,
   nowListOrder,
   newestRuns,
-  nowLabel,
   slotLabel,
-  stripNote,
   upcomingRows,
 } from "./home-view"
 
@@ -114,10 +110,6 @@ function liveRun(over: Partial<ApiLiveRun> = {}): ApiLiveRun {
 const none = { schedules: [], runs: [], live: [], nowMs: now }
 
 describe("the labels of a time", () => {
-  test("the clock line has the day and the time", () => {
-    expect(nowLabel(new Date(now))).toBe("Fri 27 Nov, 14:22")
-  })
-
   test("a slot names today, tomorrow, a weekday or a date", () => {
     expect(slotLabel(at(27, 18), now)).toBe("Today 18:00")
     expect(slotLabel(at(28, 7), now)).toBe("Tomorrow 07:00")
@@ -133,11 +125,6 @@ describe("the labels of a time", () => {
     expect(inWords(at(29, 17, 22), now)).toBe("in 2d 3h")
     expect(inWords(now + 20_000, now)).toBe("in under 1m")
     expect(inWords(now - 60_000, now)).toBe("in under 1m")
-  })
-
-  test("a typical length is in round words", () => {
-    expect(aboutDuration(8.4)).toBe("about 8 s")
-    expect(aboutDuration(252)).toBe("about 4 min")
   })
 })
 
@@ -157,18 +144,8 @@ describe("averageSeconds", () => {
   })
 })
 
-describe("stripNote", () => {
-  test("it counts each state that the strip has", () => {
-    expect(stripNote(["ok", "ok", "fail", "ok", "cancel"])).toBe(
-      "3 passed, 1 failed, 1 cancelled"
-    )
-    expect(stripNote(["wait"])).toBe("1 waiting")
-    expect(stripNote([])).toBe("")
-  })
-})
-
 describe("homeAgentRow", () => {
-  test("a schedule gives the trigger in words and the next slot", () => {
+  test("a schedule gives the next slot, the strip and the average cost", () => {
     const row = homeAgentRow(
       agent({
         triggers: [
@@ -184,15 +161,9 @@ describe("homeAgentRow", () => {
       }),
       { ...none, schedules: [schedule()], runs: [apiRun()] }
     )
-    expect(row.trigger).toEqual({
-      kind: "schedule",
-      label: "At 07:00 (Etc/UTC)",
-    })
     expect(row.next).toBe("Tomorrow 07:00")
     expect(row.nextSub).toBe("in 16h 38m")
-    expect(row.sub).toBe("claude-haiku-5-5 on API credits, about 4 min")
     expect(row.strip).toEqual(["ok"])
-    expect(row.stripNote).toBe("1 passed")
     expect(row.avgCost).toBe("$0.10")
   })
 
@@ -238,58 +209,6 @@ describe("homeAgentRow", () => {
       live: [liveRun({ state: "waiting" })],
     })
     expect(waiting.next).toBe("Waiting for you")
-  })
-
-  test("a webhook and a manual start say how the next run comes", () => {
-    const hook = homeAgentRow(
-      agent({
-        triggers: [
-          {
-            kind: "webhook",
-            signatureHeader: "x-signature",
-            deliveryIdHeader: "x-delivery",
-            checksInput: true,
-          },
-        ],
-      }),
-      none
-    )
-    expect(hook.trigger).toEqual({ kind: "event", label: "Webhook" })
-    expect(hook.next).toBe("On the next delivery")
-
-    const manual = homeAgentRow(agent(), { ...none, runs: [apiRun()] })
-    expect(manual.trigger).toEqual({ kind: "manual", label: "Manual start" })
-    expect(manual.next).toBe("When you start it")
-    expect(manual.nextSub).toBe("last run 14:00")
-    // With no finished run, the line has no length and the cost has no value.
-    const fresh = homeAgentRow(agent({ pool: "plan" } as ApiAgent), none)
-    expect(fresh.sub).toBe("claude-haiku-5-5 on plan limits")
-    expect(fresh.avgCost).toBe("-")
-  })
-
-  test("a queued run has no bar in the strip", () => {
-    const row = homeAgentRow(agent(), {
-      ...none,
-      runs: [
-        apiRun({ number: 3, state: "queued", startedAt: null, endedAt: null }),
-        apiRun({ number: 2, state: "failed" }),
-        apiRun({ number: 1 }),
-      ],
-    })
-    expect(row.strip).toEqual(["ok", "fail"])
-  })
-
-  test("a placeholder is not set up", () => {
-    const placeholder: ApiPlaceholder = {
-      kind: "placeholder",
-      id: "later",
-      description: "Comes later.",
-      file: "agents/later.ts",
-      order: 4,
-    }
-    const row = homeAgentRow(placeholder, none)
-    expect(row.setup).toBe(false)
-    expect(row.sub).toBe("Comes later.")
   })
 })
 

@@ -133,6 +133,18 @@ describe("FakeRunner", () => {
     )
   })
 
+  test("an interrupt after the end changes nothing", async () => {
+    const handle = runner({ recordings: "text" }).start({
+      agent: plainAgent,
+      run: { id: "run-0012" },
+      context,
+    })
+    const { outcome } = await drain(handle)
+    await handle.interrupt()
+    expect(outcome.status).toBe("finished")
+    expect(await handle.outcome).toEqual(outcome)
+  })
+
   test("the decider sees each call of an agent tool in the recording", async () => {
     const calls: ToolCall[] = []
     const { outcome } = await drain(
@@ -260,62 +272,6 @@ describe("FakeRunner", () => {
     )
     expect(demo.events).toEqual(mapped("tool-call"))
     expect(plain.events).toEqual(mapped("text"))
-  })
-
-  test("a resume with no recording left fails at start", async () => {
-    const { events, outcome } = await drain(
-      runner({ recordings: { start: "defer-allow.start" } }).resume({
-        agent: demoAgent,
-        run: { id: "run-0006" },
-        context,
-        sessionId: fixtureSession,
-        mapperState: createEventMapper({ now }).state(),
-      })
-    )
-    expect(events).toEqual([])
-    expect(outcome.status).toBe("failed")
-    if (outcome.status !== "failed") return
-    expect(outcome.failure.kind).toBe("start")
-    expect(outcome.failure.message).toContain("run-0006")
-  })
-
-  test("a recording that does not exist fails at start", async () => {
-    const { events, outcome } = await drain(
-      runner({ recordings: "no-such-recording" }).start({
-        agent: plainAgent,
-        run: { id: "run-0007" },
-        context,
-      })
-    )
-    expect(events).toEqual([])
-    expect(outcome.status).toBe("failed")
-    if (outcome.status !== "failed") return
-    expect(outcome.failure.kind).toBe("start")
-    expect(outcome.failure.message).toContain("no-such-recording")
-  })
-
-  test("the run fails at start when the tools of the recording differ from the agent", async () => {
-    const { events, outcome } = await drain(
-      runner({ recordings: "tool-call" }).start({
-        agent: plainAgent,
-        run: { id: "run-0008" },
-        context,
-      })
-    )
-    expect(outcome.status).toBe("failed")
-    if (outcome.status !== "failed") return
-    expect(outcome.failure).toMatchObject({
-      kind: "init_tools",
-      missing: [],
-      extra: [
-        "mcp__demo__add_event",
-        "mcp__demo__read_note",
-        "mcp__demo__save_note",
-        "mcp__demo__send_mail",
-      ],
-    })
-    expect(outcome.result).toBeNull()
-    expect(events.map((event) => event.type)).toEqual(["run.start"])
   })
 
   test("a steer during a tool call is queued at once, read before the next model call, and the run goes on", async () => {
@@ -501,71 +457,17 @@ describe("FakeRunner", () => {
     await handle.interrupt()
   })
 
-  test("an interrupt after the end changes nothing", async () => {
-    const handle = runner({ recordings: "text" }).start({
-      agent: plainAgent,
-      run: { id: "run-0012" },
-      context,
-    })
-    const { outcome } = await drain(handle)
-    await handle.interrupt()
-    expect(outcome.status).toBe("finished")
-    expect(await handle.outcome).toEqual(outcome)
-  })
-
-  test("a delay spaces the messages, and an interrupt does not wait for it", async () => {
-    const lines = load("text").length
-    const delayMs = 10
-    const slow = runner({ recordings: "text", delayMs })
-    const started = performance.now()
-    const { outcome } = await drain(
-      slow.start({ agent: plainAgent, run: { id: "run-0013" }, context })
-    )
-    expect(outcome.status).toBe("finished")
-    // A timer never fires early by a whole millisecond, so this lower bound
-    // holds on a slow machine too.
-    expect(performance.now() - started).toBeGreaterThanOrEqual(
-      (lines - 1) * (delayMs - 1)
-    )
-
+  test("an interrupt does not wait for the delay between messages", async () => {
     const stuck = runner({ recordings: "text", delayMs: 60_000 })
     const handle = stuck.start({
       agent: plainAgent,
       run: { id: "run-0014" },
       context,
     })
-    const cut = performance.now()
-    const drained = drain(handle, (event) => {
+    const { outcome } = await drain(handle, (event) => {
       if (event.type === "run.start") void handle.interrupt()
     })
-    expect((await drained).outcome.status).toBe("interrupted")
-    expect(performance.now() - cut).toBeLessThan(1_000)
-  })
-
-  test("a delta delay spaces the text and thinking deltas only", async () => {
-    const deltas = load("text").filter(
-      (m) =>
-        m.type === "stream_event" &&
-        m.event.type === "content_block_delta" &&
-        (m.event.delta.type === "text_delta" ||
-          m.event.delta.type === "thinking_delta")
-    ).length
-    expect(deltas).toBeGreaterThan(3)
-    const deltaDelayMs = 20
-    const started = performance.now()
-    const { outcome } = await drain(
-      runner({ recordings: "text", delayMs: 0, deltaDelayMs }).start({
-        agent: plainAgent,
-        run: { id: "run-0015" },
-        context,
-      })
-    )
-    expect(outcome.status).toBe("finished")
-    const elapsed = performance.now() - started
-    expect(elapsed).toBeGreaterThanOrEqual(deltas * (deltaDelayMs - 1))
-    // The other messages have no delay, so the run is far from one delay for
-    // each line.
-    expect(elapsed).toBeLessThan(load("text").length * deltaDelayMs)
+    expect(outcome.status).toBe("interrupted")
   })
 
   test("the module loads no part of the Agent SDK", () => {

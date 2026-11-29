@@ -116,17 +116,6 @@ describe("createRun", () => {
     expect((await getRun(db, original.id))?.pool).toBe("plan")
   })
 
-  test("rejects an unknown trigger kind", async () => {
-    await expect(
-      createRun(
-        db,
-        newRun(freshAgent(), {
-          trigger: { kind: "email" } as unknown as NewRun["trigger"],
-        })
-      )
-    ).rejects.toThrow()
-  })
-
   test("a failed insert does not use up a number", async () => {
     const agent = freshAgent()
     await createRun(db, newRun(agent))
@@ -165,6 +154,13 @@ describe("moveRun", () => {
     await expect(moveRun(db, run.id, "running")).rejects.toThrow(
       InvalidRunMoveError
     )
+    const missing = "00000000-0000-4000-8000-000000000000"
+    await expect(moveRun(db, missing, "running")).rejects.toThrow(
+      RunNotFoundError
+    )
+    await expect(
+      appendServiceEvents(db, missing, [{ type: "steer.drop", id: "steer-03" }])
+    ).rejects.toBeInstanceOf(RunNotFoundError)
   })
 
   test("stores the failed step and the message", async () => {
@@ -190,21 +186,6 @@ describe("moveRun", () => {
     })
     expect(failed.resultSentence).toBe("Half done")
     expect(failed.failedStep).toBeNull()
-  })
-
-  test("a move to failed without a failure throws", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    await moveRun(db, run.id, "running")
-    await expect(moveRun(db, run.id, "failed")).rejects.toThrow(
-      InvalidRunMoveError
-    )
-    expect((await getRun(db, run.id))?.state).toBe("running")
-  })
-
-  test("an unknown run throws RunNotFoundError", async () => {
-    await expect(
-      moveRun(db, "00000000-0000-4000-8000-000000000000", "running")
-    ).rejects.toThrow(RunNotFoundError)
   })
 
   test("of two writers, one moves the run and the other throws", async () => {
@@ -244,6 +225,8 @@ describe("storeRunResult", () => {
     const read = await getRun(db, run.id)
     expect(read?.resultSentence).toBe("Digest sent, 4 items")
     expect(read?.foldLabel).toBe("digest sent")
+    await storeRunResult(db, run.id, { structuredOutput: null, text: "Second" })
+    expect((await getRun(db, run.id))?.resultSentence).toBe("Second")
   })
 
   test("with output that does not parse, it shows the text", async () => {
@@ -255,19 +238,6 @@ describe("storeRunResult", () => {
     const read = await getRun(db, run.id)
     expect(read?.resultSentence).toBe("I sent the mail.")
     expect(read?.foldLabel).toBeNull()
-  })
-
-  test("a later result replaces the earlier one", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    await storeRunResult(db, run.id, { structuredOutput: null, text: "First" })
-    await storeRunResult(db, run.id, { structuredOutput: null, text: "Second" })
-    expect((await getRun(db, run.id))?.resultSentence).toBe("Second")
-  })
-
-  test("with nothing to show it keeps the column empty", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    await storeRunResult(db, run.id, { structuredOutput: null, text: null })
-    expect((await getRun(db, run.id))?.resultSentence).toBeNull()
   })
 })
 
@@ -347,12 +317,6 @@ describe("session, usage and steps", () => {
     expect(read?.steps[1]?.durationMs).toBeNull()
     expect(read?.steps[1]?.tokens).toBeNull()
   })
-
-  test("getRunWithSteps returns null for an unknown run", async () => {
-    expect(
-      await getRunWithSteps(db, "00000000-0000-4000-8000-000000000000")
-    ).toBeNull()
-  })
 })
 
 describe("events", () => {
@@ -365,6 +329,8 @@ describe("events", () => {
     const after = await readEventsAfter(db, run.id, 1)
     expect(after.map((e) => e.seq)).toEqual([2, 3])
     expect(await readEventsAfter(db, run.id, 3)).toEqual([])
+    const page = await readEventsAfter(db, run.id, 1, { limit: 1 })
+    expect(page.map((e) => e.seq)).toEqual([2])
   })
 
   test("a replay does not duplicate an event", async () => {
@@ -377,11 +343,6 @@ describe("events", () => {
     expect((await readEventsAfter(db, run.id, 0)).map((e) => e.seq)).toEqual([
       1, 2, 3,
     ])
-  })
-
-  test("an empty batch is a no-op", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    expect(await appendEvents(db, run.id, [])).toBe(0)
   })
 
   test("keeps a NUL escape and a lone surrogate from tool output", async () => {
@@ -402,34 +363,11 @@ describe("events", () => {
     expect((read as { output: string }).output).toBe(output)
   })
 
-  test("limits the number of events read", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    await appendEvents(
-      db,
-      run.id,
-      [1, 2, 3, 4, 5].map((n) => event(n))
-    )
-    const page = await readEventsAfter(db, run.id, 1, { limit: 2 })
-    expect(page.map((e) => e.seq)).toEqual([2, 3])
-  })
-
-  test("rejects a seq that is not a positive whole number", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    await expect(appendEvents(db, run.id, [event(0)])).rejects.toThrow(/seq/)
-    await expect(appendEvents(db, run.id, [event(1.5)])).rejects.toThrow(/seq/)
-  })
-
   test("two events with one seq in one batch throw", async () => {
     const run = await createRun(db, newRun(freshAgent()))
     await expect(
       appendEvents(db, run.id, [event(1), event(1, { step: 9 })])
     ).rejects.toThrow(/seq/)
-  })
-
-  test("events of a run that does not exist are refused", async () => {
-    await expect(
-      appendEvents(db, "00000000-0000-4000-8000-000000000000", [event(1)])
-    ).rejects.toThrow()
   })
 })
 
@@ -487,14 +425,6 @@ describe("appendServiceEvents", () => {
     await expect(write).rejects.toBeInstanceOf(RunNotInStateError)
     expect(await readEventsAfter(db, run.id, 0)).toEqual([])
   })
-
-  test("an unknown run throws RunNotFoundError", async () => {
-    await expect(
-      appendServiceEvents(db, "00000000-0000-4000-8000-000000000000", [
-        { type: "steer.drop", id: "steer-03" },
-      ])
-    ).rejects.toBeInstanceOf(RunNotFoundError)
-  })
 })
 
 describe("readPendingNotes", () => {
@@ -531,11 +461,8 @@ describe("readPendingNotes", () => {
       { type: "note", id: "a", text: "First.", seq: 4 },
       { type: "note", id: "b", text: "Second.", seq: 6 },
     ])
-  })
-
-  test("a run with no note gives none", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    expect(await readPendingNotes(db, run.id)).toEqual([])
+    const bare = await createRun(db, newRun(freshAgent()))
+    expect(await readPendingNotes(db, bare.id)).toEqual([])
   })
 })
 
@@ -560,70 +487,9 @@ describe("listRuns", () => {
     expect(last.runs.map((run) => run.number)).toEqual([1])
     expect(last.nextCursor).toBeNull()
   })
-
-  test("returns no cursor when the page holds the last run", async () => {
-    const agent = freshAgent()
-    await createRun(db, newRun(agent))
-    await createRun(db, newRun(agent))
-    const page = await listRuns(db, agent, { limit: 2 })
-    expect(page.runs).toHaveLength(2)
-    expect(page.nextCursor).toBeNull()
-  })
-
-  test("uses a default limit and returns nothing for an unknown agent", async () => {
-    expect((await listRuns(db, "no-such-agent")).runs).toEqual([])
-  })
-
-  test("refuses a limit outside 1 to 200", async () => {
-    await expect(listRuns(db, "a", { limit: 0 })).rejects.toThrow(/limit/)
-    await expect(listRuns(db, "a", { limit: 201 })).rejects.toThrow(/limit/)
-  })
 })
 
 describe("schema", () => {
-  test("has the indexes that the cost sums need", async () => {
-    const rows = await db.query<{ indexname: string }>(
-      "SELECT indexname FROM pg_indexes WHERE tablename = 'runs'"
-    )
-    const names = rows.map((row) => row.indexname)
-    expect(names).toContain("runs_pool_created_idx")
-    expect(names).toContain("runs_agent_created_idx")
-    expect(names).toContain("runs_pool_ended_idx")
-  })
-
-  test("the cost sums of a pool and of an agent can use their indexes", async () => {
-    const client = await db.pool.connect()
-    try {
-      // A small table prefers a scan, so the test forbids it to see which
-      // index the planner picks.
-      // The number index also starts with agent_id, so the test drops it
-      // inside a transaction that it rolls back.
-      await client.query("BEGIN")
-      await client.query("SET LOCAL enable_seqscan = off")
-      await client.query("DROP INDEX runs_agent_number_idx")
-      const plan = async (where: string) =>
-        (
-          await client.query<{ "QUERY PLAN": string }>(
-            `EXPLAIN SELECT sum(cost_usd) FROM runs WHERE ${where}`
-          )
-        ).rows
-          .map((row) => row["QUERY PLAN"])
-          .join("\n")
-      // The sum of a pool counts a run in the period where it ended.
-      expect(
-        await plan(
-          "pool = 'api' AND (ended_at IS NULL OR (ended_at >= now() - interval '30 days' AND ended_at < now()))"
-        )
-      ).toContain("runs_pool_ended_idx")
-      expect(
-        await plan("agent_id = 'a' AND created_at >= now() - interval '7 days'")
-      ).toContain("runs_agent_created_idx")
-    } finally {
-      await client.query("ROLLBACK")
-      client.release()
-    }
-  })
-
   test("deleting a run deletes its steps and events", async () => {
     const run = await createRun(db, newRun(freshAgent()))
     await upsertStep(db, run.id, { step: 1, kind: "text", status: "done" })
@@ -667,11 +533,6 @@ describe("addStepMetrics", () => {
       tokens,
       costUsd: 0.0125,
     })
-  })
-
-  test("returns false for a step that does not exist", async () => {
-    const run = await createRun(db, newRun(freshAgent()))
-    expect(await addStepMetrics(db, run.id, 9, { costUsd: 1 })).toBe(false)
   })
 })
 

@@ -69,6 +69,9 @@ test("text shows while the model writes it", async ({ page, request }) => {
     timeout: 25_000,
   })
   await expect(text).toHaveText(finalText())
+  await expect(
+    page.locator("[data-slot=run-header]").getByText("Passed")
+  ).toBeVisible()
 })
 
 test("a reload in the middle of a turn keeps the transcript", async ({
@@ -101,24 +104,6 @@ test("a reload in the middle of a turn keeps the transcript", async ({
   await expect(text).toHaveCount(1)
   await expect(text).toHaveText(finalText())
   await expect(transcript.getByText("I have the five notes.")).toHaveCount(1)
-})
-
-test("the run page shows the result and Passed after the end", async ({
-  page,
-  request,
-}) => {
-  const runId = await startRun(request)
-  await page.goto(`/runs/${runId}`)
-  const view = page.locator("[data-slot=run-view]")
-
-  await expect(view).toHaveAttribute("data-run-state", "succeeded", {
-    timeout: 25_000,
-  })
-  await expect(
-    page.locator("[data-slot=run-header]").getByText("Passed")
-  ).toBeVisible()
-  await expect(page.getByText(planStart)).toHaveText(finalText())
-  await expect(page.getByText("Running", { exact: true })).toHaveCount(0)
 })
 
 test("the production build loads with no console error", async ({

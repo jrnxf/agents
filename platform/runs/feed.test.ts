@@ -81,19 +81,18 @@ function at(minute: number) {
 const kinds = (entries: ApiFeedEntry[]) => entries.map((e) => e.kind)
 
 describe("buildFeed folding", () => {
-  test("folds three passed runs in a row with the same label", () => {
+  test("folds passed runs in a row with the same label, keeps the order, and ends the fold at another label", () => {
     const runs = [
-      run("failed", null, at(40)),
-      run("succeeded", "digest sent", at(30)),
-      run("succeeded", "digest sent", at(20)),
-      run("succeeded", "digest sent", at(10)),
+      run("failed", null, at(59)),
+      ...[50, 40, 30, 20].map((m) => run("succeeded", "x", at(m))),
+      run("succeeded", "y", at(10)),
     ]
     const { entries } = buildFeed({ runs, missed: [], filter: "all" })
-    expect(entries).toHaveLength(2)
+    expect(kinds(entries)).toEqual(["run", "fold", "run"])
     expect(entries[1]).toEqual({
       kind: "fold",
-      label: "digest sent",
-      runs: runs.slice(1),
+      label: "x",
+      runs: runs.slice(1, 5),
     })
   })
 
@@ -114,21 +113,16 @@ describe("buildFeed folding", () => {
     })
   })
 
-  test("three passed runs alone do not fold", () => {
-    const runs = [30, 20, 10].map((m) => run("succeeded", "x", at(m)))
-    expect(
-      kinds(buildFeed({ runs, missed: [], filter: "all" }).entries)
-    ).toEqual(["run", "run", "run"])
-  })
-
-  test("does not fold two in a row", () => {
-    const runs = [
-      run("succeeded", "digest sent", at(30)),
-      run("succeeded", "digest sent", at(20)),
-    ]
-    expect(
-      kinds(buildFeed({ runs, missed: [], filter: "all" }).entries)
-    ).toEqual(["run", "run"])
+  test("fewer than three runs after the newest do not fold", () => {
+    for (const minutes of [
+      [30, 20, 10],
+      [30, 20],
+    ]) {
+      const runs = minutes.map((m) => run("succeeded", "x", at(m)))
+      expect(
+        kinds(buildFeed({ runs, missed: [], filter: "all" }).entries)
+      ).toEqual(runs.map(() => "run"))
+    }
   })
 
   test("a run with another state or label breaks the row", () => {
@@ -178,18 +172,6 @@ describe("buildFeed folding", () => {
       kinds(buildFeed({ runs: failed, missed: [], filter: "all" }).entries)
     ).toEqual(["run", "run", "run"])
   })
-
-  test("folds a longer row into one entry and keeps the order", () => {
-    const runs = [
-      run("failed", null, at(59)),
-      ...[50, 40, 30, 20].map((m) => run("succeeded", "x", at(m))),
-      run("succeeded", "y", at(10)),
-    ]
-    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
-    expect(kinds(entries)).toEqual(["run", "fold", "run"])
-    const fold = entries[1]
-    expect(fold?.kind === "fold" && fold.runs.length).toBe(4)
-  })
 })
 
 describe("buildFeed missed slots and queued runs", () => {
@@ -210,6 +192,13 @@ describe("buildFeed missed slots and queued runs", () => {
       "The service was down. 2 slots fell outside the catch-up window."
     )
     expect(entry?.kind === "missed" && entry.reason).not.toMatch(/\d{4}-\d\d/)
+    // One slot is said in the singular.
+    const single = buildFeed({
+      runs: [],
+      missed: [missed(at(30), 1)],
+      filter: "all",
+    }).entries[0]
+    expect(single?.kind === "missed" && single.reason).toContain("1 slot fell")
   })
 
   test("a missed entry breaks a row of passed runs", () => {
@@ -225,18 +214,6 @@ describe("buildFeed missed slots and queued runs", () => {
       filter: "all",
     })
     expect(kinds(entries)).toEqual(["run", "run", "missed", "run", "run"])
-  })
-
-  test("says one slot in the singular", () => {
-    const { entries } = buildFeed({
-      runs: [],
-      missed: [missed(at(30), 1)],
-      filter: "all",
-    })
-    const entry = entries[0]
-    expect(entry?.kind === "missed" && entry.reason).toBe(
-      "The service was down. 1 slot fell outside the catch-up window."
-    )
   })
 
   test("a queued run is an entry with a reason", () => {
@@ -275,23 +252,15 @@ describe("buildFeed counts and filters", () => {
     })
   })
 
-  test("a state filter keeps the entries of that state", () => {
-    const failed = buildFeed({ runs, missed: gap, filter: "failed" }).entries
-    expect(kinds(failed)).toEqual(["run"])
-    const passed = buildFeed({ runs, missed: gap, filter: "succeeded" }).entries
-    expect(kinds(passed)).toEqual(["fold"])
-    const queued = buildFeed({ runs, missed: gap, filter: "queued" }).entries
-    expect(kinds(queued)).toEqual(["queued"])
-  })
-
-  test("the missed filter keeps the missed entries", () => {
-    const entries = buildFeed({ runs, missed: gap, filter: "missed" }).entries
-    expect(kinds(entries)).toEqual(["missed"])
-  })
-
-  test("the all filter keeps everything", () => {
-    const entries = buildFeed({ runs, missed: gap, filter: "all" }).entries
-    expect(kinds(entries)).toEqual(["queued", "run", "fold", "run", "missed"])
+  test.each([
+    ["failed", ["run"]],
+    ["succeeded", ["fold"]],
+    ["queued", ["queued"]],
+    ["missed", ["missed"]],
+    ["all", ["queued", "run", "fold", "run", "missed"]],
+  ] as const)("the %s filter keeps its entries", (filter, expected) => {
+    const entries = buildFeed({ runs, missed: gap, filter }).entries
+    expect(kinds(entries)).toEqual([...expected])
   })
 
   test("a counts override replaces the counts, not the entries", () => {

@@ -555,27 +555,27 @@ describe("GET /api/runs/:id/events", () => {
 
     const end = frames.find((frame) => frame.event === "step.end")
     expect(assemble(frames).get(1)).toBe(dataOf<{ text: string }>(end!).text)
+
+    {
+      const run = await newRun("running")
+      await publish(run, runStart, 1)
+      await publish(run, { type: "step.start", step: 1, kind: "thinking" }, 2)
+      delta(run, "thinking.delta", 1, "Hmm")
+      const client = await connect(base, `/api/runs/${run.id}/events`)
+      const frames = await client.until(
+        (frame) => frame.event === "thinking.delta"
+      )
+      expect(dataOf(frames.at(-1)!)).toMatchObject({
+        type: "thinking.delta",
+        step: 1,
+        text: "Hmm",
+        snapshot: true,
+      })
+      client.close()
+    }
   })
 
-  test("a thinking block works the same", async () => {
-    const run = await newRun("running")
-    await publish(run, runStart, 1)
-    await publish(run, { type: "step.start", step: 1, kind: "thinking" }, 2)
-    delta(run, "thinking.delta", 1, "Hmm")
-    const client = await connect(base, `/api/runs/${run.id}/events`)
-    const frames = await client.until(
-      (frame) => frame.event === "thinking.delta"
-    )
-    expect(dataOf(frames.at(-1)!)).toMatchObject({
-      type: "thinking.delta",
-      step: 1,
-      text: "Hmm",
-      snapshot: true,
-    })
-    client.close()
-  })
-
-  test("sends no partial text after the block ended", async () => {
+  test("sends no partial text after the block ended, also when it ended before the read", async () => {
     const run = await newRun("running")
     await publish(run, runStart, 1)
     await publish(run, textStart(1), 2)
@@ -591,6 +591,28 @@ describe("GET /api/runs/:id/events", () => {
       1
     )
     client.close()
+
+    {
+      const run = await newRun("running")
+      await publish(run, runStart, 1)
+      await publish(run, textStart(1), 2)
+      delta(run, "text.delta", 1, "Hello ")
+      // The block ends before the read and after the subscribe: the buffer has
+      // a delta of an ended block.
+      readHooks.before = async () => {
+        readHooks.before = undefined
+        delta(run, "text.delta", 1, "world")
+        await publish(run, textEnd(1, "Hello world"), 3)
+        hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+      }
+      const client = await connect(base, `/api/runs/${run.id}/events`)
+      const frames = await client.rest()
+      const endAt = frames.findIndex((frame) => frame.event === "step.end")
+      expect(
+        frames.slice(endAt + 1).filter((frame) => frame.event === "text.delta")
+      ).toEqual([])
+      expect(seqs(frames)).toEqual([1, 2, 3])
+    }
   })
 
   test("a block that ends during the replay read gets its text once", async () => {
@@ -610,28 +632,6 @@ describe("GET /api/runs/:id/events", () => {
     expect(assemble(frames).get(1)).toBe("Hello world")
   })
 
-  test("a block that ended before the read sends no delta after its end", async () => {
-    const run = await newRun("running")
-    await publish(run, runStart, 1)
-    await publish(run, textStart(1), 2)
-    delta(run, "text.delta", 1, "Hello ")
-    // The block ends before the read and after the subscribe: the buffer has
-    // a delta of an ended block.
-    readHooks.before = async () => {
-      readHooks.before = undefined
-      delta(run, "text.delta", 1, "world")
-      await publish(run, textEnd(1, "Hello world"), 3)
-      hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
-    }
-    const client = await connect(base, `/api/runs/${run.id}/events`)
-    const frames = await client.rest()
-    const endAt = frames.findIndex((frame) => frame.event === "step.end")
-    expect(
-      frames.slice(endAt + 1).filter((frame) => frame.event === "text.delta")
-    ).toEqual([])
-    expect(seqs(frames)).toEqual([1, 2, 3])
-  })
-
   test("removes its listener when the client goes away", async () => {
     const before = hub.listenerCount()
     const run = await newRun("running")
@@ -643,13 +643,21 @@ describe("GET /api/runs/:id/events", () => {
     expect(hub.listenerCount()).toBe(before + 3)
     for (const client of clients) client.close()
     await waitFor(() => hub.listenerCount() === before, "listeners removed")
-  })
 
-  test("removes its listener when the stream ends", async () => {
-    const before = hub.listenerCount()
-    const run = await newRun("succeeded")
-    await (await connect(base, `/api/runs/${run.id}/events`)).rest()
-    await waitFor(() => hub.listenerCount() === before, "listener removed")
+    {
+      const before = hub.listenerCount()
+      const run = await newRun("succeeded")
+      await (await connect(base, `/api/runs/${run.id}/events`)).rest()
+      await waitFor(() => hub.listenerCount() === before, "listener removed")
+    }
+    {
+      const before = hub.listenerCount()
+      const client = await connect(base, "/api/events")
+      await client.next()
+      expect(hub.listenerCount()).toBe(before + 1)
+      client.close()
+      await waitFor(() => hub.listenerCount() === before, "listener removed")
+    }
   })
 })
 
@@ -760,15 +768,6 @@ describe("GET /api/events", () => {
     } finally {
       await own.stop()
     }
-  })
-
-  test("removes its listener when the client goes away", async () => {
-    const before = hub.listenerCount()
-    const client = await connect(base, "/api/events")
-    await client.next()
-    expect(hub.listenerCount()).toBe(before + 1)
-    client.close()
-    await waitFor(() => hub.listenerCount() === before, "listener removed")
   })
 })
 

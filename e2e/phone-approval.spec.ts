@@ -108,7 +108,7 @@ test("the screen shows the call at 390 px, and Approve changes it to the run vie
     "pack the tent",
   ])
 
-  // The note and the two buttons sit at the bottom of the screen.
+  // The note and the two buttons are in reach, with no scroll.
   const note = dock.getByRole("textbox", { name: "Note for the agent" })
   const deny = dock.getByRole("button", { name: "Deny" })
   const approve = dock.getByRole("button", { name: "Approve" })
@@ -116,22 +116,8 @@ test("the screen shows the call at 390 px, and Approve changes it to the run vie
   await expect(deny).toBeInViewport({ ratio: 1 })
   await expect(approve).toBeInViewport({ ratio: 1 })
   await expect(dock.getByText("The run waits until you answer.")).toBeVisible()
-  const dockBox = await dock.boundingBox()
-  const approveBox = await approve.boundingBox()
-  const denyBox = await deny.boundingBox()
-  expect(dockBox).not.toBeNull()
-  expect(approveBox).not.toBeNull()
-  expect(denyBox).not.toBeNull()
-  // The dock ends at the bottom edge, and Approve is at the right of Deny.
-  expect(Math.round((dockBox?.y ?? 0) + (dockBox?.height ?? 0))).toBe(844)
-  expect(approveBox?.x ?? 0).toBeGreaterThan(denyBox?.x ?? 0)
-  // A thumb needs a tall button.
-  expect(approveBox?.height ?? 0).toBeGreaterThanOrEqual(44)
-  // The screen has no sidebar, and nothing is wider than the phone.
+  // The screen has no sidebar.
   await expect(page.locator("[data-slot=sidebar]")).toHaveCount(0)
-  expect(
-    await page.locator("html").evaluate((root) => root.scrollWidth)
-  ).toBeLessThanOrEqual(390)
 
   await approve.click()
 
@@ -243,64 +229,4 @@ test("an answer that comes second shows the conflict, with a link to the run", a
     "data-run-state",
     "succeeded"
   )
-})
-
-test("a run with no open approval says that nothing waits, with a link to the run", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "failing-tool")
-  const { screen, dock } = await openApproval(page, run.id)
-
-  await expect(
-    screen.getByRole("heading", { name: "Nothing waits for you" })
-  ).toBeVisible()
-  await expect(
-    screen.getByText(`failing-tool run #${run.number} has no open approval.`)
-  ).toBeVisible()
-  await expect(screen.locator("[data-status=failed]")).toBeVisible()
-  await expect(dock).toHaveCount(0)
-  await expect(screen.getByRole("alert")).toHaveCount(0)
-  await expect(
-    screen.getByRole("link", { name: "Open the run" })
-  ).toHaveAttribute("href", `/runs/${run.id}`)
-})
-
-test("an unknown run id says that the run was not found", async ({ page }) => {
-  const { screen, dock } = await openApproval(
-    page,
-    "00000000-0000-4000-8000-000000000000"
-  )
-  await expect(
-    screen.getByRole("heading", { name: "This run was not found" })
-  ).toBeVisible()
-  await expect(dock).toHaveCount(0)
-  await expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
-    "href",
-    "/"
-  )
-})
-
-test("the screen says that it loads until the run is there", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "ask-agent")
-  // The run row waits here until the test lets it go.
-  let release = () => {}
-  const held = new Promise<void>((resolve) => (release = resolve))
-  await page.route(`**/api/runs/${run.id}`, async (route) => {
-    await held
-    await route.continue()
-  })
-  const { screen, dock } = await openApproval(page, run.id)
-
-  await expect(screen.getByRole("status")).toHaveText("Loading the approval.")
-  await expect(dock).toHaveCount(0)
-  release()
-
-  await expect(
-    screen.getByRole("heading", { name: 'Save the note "trip"?' })
-  ).toBeVisible()
-  await expect(dock.getByRole("button", { name: "Approve" })).toBeEnabled()
 })

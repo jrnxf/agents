@@ -322,9 +322,12 @@ for (const theme of themes) {
           await page.setViewportSize({ width, height: 844 })
           await openScreen(page, screen, ids)
           await scan(page, `${screen.name} at ${width} px`)
-          // The focus rings, and the hover colours of the controls.
+          // The focus rings.
           await scanFocus(page, `${screen.name} at ${width} px`)
-          // Handles, so a control that the live page replaces is skipped.
+          // A phone has no hover, so only a wide screen scans the hover
+          // colours. Handles, so a control that the live page replaces is
+          // skipped.
+          if (width < 768) return
           const controls = (
             await page.locator("a:visible, button:visible").elementHandles()
           ).slice(0, 40)

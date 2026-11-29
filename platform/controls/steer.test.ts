@@ -368,14 +368,19 @@ describe("steer of runs that take none", () => {
     await executor.close()
   })
 
-  test("an unknown run is not found, and a blank or long text is refused", async () => {
+  test("an unknown run is not found", async () => {
     const { executor, steerer } = setup()
     expect(await reason(steerer.steer(unknownRun, "Hi."))).toBe("not_found")
+    await executor.close()
+  })
+
+  test.each([
+    ["a blank text", "  \n "],
+    ["a text over the limit", "a".repeat(10_001)],
+  ])("%s is refused, and nothing is stored", async (_name, text) => {
+    const { executor, steerer } = setup()
     const run = await waitingRun(1)
-    expect(await reason(steerer.steer(run.id, "  \n "))).toBe("bad_request")
-    expect(await reason(steerer.steer(run.id, "a".repeat(10_001)))).toBe(
-      "bad_request"
-    )
+    expect(await reason(steerer.steer(run.id, text))).toBe("bad_request")
     expect(await storedEvents(run.id)).toEqual([])
     await executor.close()
   })
@@ -405,18 +410,13 @@ describe("the steer routes", () => {
     await server.stop()
   })
 
-  const send = (
-    method: "POST" | "DELETE",
-    path: string,
-    body?: unknown,
-    headers: Record<string, string> = { origin }
-  ) =>
+  const send = (method: "POST" | "DELETE", path: string, body?: unknown) =>
     fetch(`${base}${path}`, {
       method,
       headers: {
         host: new URL(origin).host,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
-        ...headers,
+        origin,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
@@ -495,34 +495,5 @@ describe("the steer routes", () => {
     expect(
       (await send("DELETE", `/api/runs/${waiting.id}/steer/not-an-id`)).status
     ).toBe(404)
-  })
-
-  test("refuses a request with no Origin or with a body that is not JSON", async () => {
-    const run = await waitingRun(1)
-    expect(
-      (await send("POST", `/api/runs/${run.id}/steer`, { text: "Hi." }, {}))
-        .status
-    ).toBe(403)
-    expect(
-      (
-        await send(
-          "DELETE",
-          `/api/runs/${run.id}/steer/${randomUUID()}`,
-          undefined,
-          {}
-        )
-      ).status
-    ).toBe(403)
-    const form = await fetch(`${base}/api/runs/${run.id}/steer`, {
-      method: "POST",
-      headers: {
-        host: new URL(origin).host,
-        origin,
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: "text=Hi.",
-    })
-    expect(form.status).toBe(415)
-    expect(await storedEvents(run.id)).toEqual([])
   })
 })

@@ -582,8 +582,12 @@ describe("the retry route", () => {
     expect(retryDetail.retries).toEqual([])
   })
 
-  test("answers 409 for a run that did not fail and 404 for no run", async () => {
+  test("answers 409 for a run that did not fail, 404 for no run and 400 for a bad body", async () => {
     const failed = await failedRun(executor)
+    for (const bad of [{}, { from: "middle" }, { from: "step", extra: true }]) {
+      expect((await post(`/api/runs/${failed.id}/retry`, bad)).status).toBe(400)
+    }
+    expect(await listRetries(db, failed.id)).toEqual([])
     failOn.note = null
     const { run } = (await (
       await post(`/api/runs/${failed.id}/retry`, { from: "start" })
@@ -602,22 +606,5 @@ describe("the retry route", () => {
     expect(
       (await post("/api/runs/not-an-id/retry", { from: "step" })).status
     ).toBe(404)
-  })
-
-  test("answers 400 for a body without a valid mode", async () => {
-    const failed = await failedRun(executor)
-    expect((await post(`/api/runs/${failed.id}/retry`, {})).status).toBe(400)
-    expect(
-      (await post(`/api/runs/${failed.id}/retry`, { from: "middle" })).status
-    ).toBe(400)
-    expect(
-      (
-        await post(`/api/runs/${failed.id}/retry`, {
-          from: "step",
-          extra: true,
-        })
-      ).status
-    ).toBe(400)
-    expect(await listRetries(db, failed.id)).toEqual([])
   })
 })

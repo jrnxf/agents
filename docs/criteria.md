@@ -21,7 +21,7 @@ Each criterion of spec section 15 has a test or a named manual check. Kinds: uni
 | 15 | Reload in a turn | `e2e/run-view.spec.ts` "a reload in the middle of a turn keeps the transcript"; `platform/http/sse.test.ts` "a client in the middle of a block gets the partial text first" | e2e, unit |
 | 16 | `Last-Event-ID` | `platform/http/sse.test.ts` "a client that connects again gets each event one time", "replays after Last-Event-ID" | unit |
 | 17 | `system:init` tools equal the definition | `platform/runtime/init-check.test.ts`; `platform/runtime/options.test.ts` "every option set isolates the child process"; `sdk-runner.test.ts` "the run fails at start when the init tools differ"; `tests/live/smoke.live.ts` (real init) | unit, live |
-| 18 | One Claude credential | `platform/runtime/env.test.ts`; `options.test.ts` "the env of the plan pool holds only the OAuth token", "...API pool holds only the API key" | unit |
+| 18 | One Claude credential | `platform/runtime/env.test.ts`; "the plan pool gets only the OAuth token and the config dir", "the API pool gets only the API key and the config dir"; `options.test.ts` "the child env comes from the pool of the agent: one credential, never the other" | unit |
 | 19 | API pool at budget: queued and notice | `platform/budget/enforce.test.ts` "C19: ..." | unit |
 | 20 | Plan pool at budget: stop and ask | `enforce.test.ts` "C20: ..." | unit |
 | 21 | Global ceiling | `enforce.test.ts` "C21: ..." | unit |
