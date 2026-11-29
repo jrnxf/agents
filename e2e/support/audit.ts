@@ -177,20 +177,29 @@ export const screens: Screen[] = [
  * that never ends (the pulse of a live run) is left out.
  */
 export async function settle(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  const settled = await page.evaluate(async () => {
     const frame = () => new Promise((done) => requestAnimationFrame(done))
-    // An entry transition starts a frame or two after the element shows, so
-    // the check runs again until a frame passes with none left to wait for.
-    for (let round = 0; round < 10; round++) {
+    // Base UI mounts a popup with data-starting-style (opacity 0, no
+    // transition yet) and removes it in a later frame, through a React
+    // update. Until then getAnimations() is empty, so a count of zero does
+    // not mean the popup is in place. The marker shows that wait, and
+    // data-ending-style shows the same wait for a popup that closes.
+    const marked = "[data-starting-style], [data-ending-style]"
+    for (let round = 0; round < 20; round++) {
       await frame()
       await frame()
       const pending = document
         .getAnimations()
         .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime))
-      if (pending.length === 0) return
+      if (pending.length === 0 && document.querySelector(marked) === null) {
+        return true
+      }
       await Promise.all(pending.map((a) => a.finished.catch(() => undefined)))
     }
+    return false
   })
+  // A scan of a page that still moves reads colors part way through a fade.
+  expect(settled, "the page settles before the audit").toBe(true)
 }
 
 /** Opens the screen, waits for its data and for the layout to settle. */
