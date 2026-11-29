@@ -147,11 +147,16 @@ test.describe("Runs", () => {
     const { screen, card, chip } = runs(page)
     await expect(chip("all")).toContainText(/0\s*runs/)
     await expect(card).toHaveText("No run yet.")
+    // A menu stays in the page while it animates out. The next menu opens
+    // only after it goes, so a name such as "All" finds one item.
+    const menus = page.getByRole("menu")
     await screen.getByRole("button", { name: /^Agent/ }).click()
     await page.getByRole("menuitemradio", { name: second }).click()
+    await expect(menus).toHaveCount(0)
     await expect(card).toHaveText("This agent has no run yet.")
     await screen.getByRole("button", { name: /^Trigger/ }).click()
     await page.getByRole("menuitemradio", { name: "Webhook" }).click()
+    await expect(menus).toHaveCount(0)
     await expect(card).toHaveText("This agent has no run with this trigger.")
     await screen.getByRole("button", { name: /^Agent/ }).click()
     await page.getByRole("menuitemradio", { name: "All" }).click()
