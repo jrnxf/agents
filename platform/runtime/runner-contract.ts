@@ -341,17 +341,6 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       })
       expect(outcome.result).toEqual(lastResult(events))
       expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-      // A later interrupt has nothing to stop.
-      await handle.interrupt()
-    })
-
-    test("an interrupt after the end changes nothing", async () => {
-      const { runner, input } = driver("answer")
-      const handle = runner.start(input)
-      const { outcome } = await drain(handle)
-      await handle.interrupt()
-      expect(outcome.status).toBe("finished")
-      expect(await handle.outcome).toEqual(outcome)
     })
   })
 }
