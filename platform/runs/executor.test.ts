@@ -371,6 +371,66 @@ describe("a run that does not succeed", () => {
     expect(run.endedAt).not.toBeNull()
   })
 
+  test("keeps the kind of the failure, and no detail when the model said nothing", async () => {
+    const runner = createFakeRunner({
+      recordings: "error-max-turns",
+      now: steppingClock(),
+    })
+    const { run } = await finished(makeExecutor(runner), "demo")
+    expect(run.failureKind).toBe("result")
+    expect(run.failureDetail).toBeNull()
+  })
+
+  test("a run with no valid result shows the last text of the model, and keeps the SDK error as the detail", async () => {
+    const said =
+      "The feeds key is empty. Add feed URLs with `bun run store set daily-digest feeds '[...]'`."
+    const sdk =
+      "The run ended with error_max_structured_output_retries: too many tries"
+    const runner = stubRunner(() => ({
+      events: (async function* () {
+        yield { seq: 1, type: "step.start", step: 1, kind: "text" } as const
+        yield {
+          seq: 2,
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 5,
+          text: `  ${said}  `,
+        } as const
+      })(),
+      outcome: Promise.resolve({
+        ...emptyOutcome(),
+        status: "failed",
+        failure: {
+          kind: "result",
+          message: sdk,
+          subtype: "error_max_structured_output_retries",
+        },
+        result: null,
+      }),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const { run } = await finished(makeExecutor(runner), "plain")
+    expect(run.state).toBe("failed")
+    expect(run.failureKind).toBe("result")
+    expect(run.failureMessage).toBe(said)
+    expect(run.failureDetail).toBe(sdk)
+    // The list row shows the words of the model, not the SDK code.
+    expect(run.resultSentence).toBe(said)
+  })
+
+  test("other failures keep their own kind and no detail", async () => {
+    const runner = stubRunner(() => {
+      throw new Error("no credential")
+    })
+    const { run } = await finished(makeExecutor(runner), "plain")
+    expect(run.failureKind).toBe("platform")
+    expect(run.failureDetail).toBeNull()
+  })
+
   test("fails before the first step when the tools do not match", async () => {
     // The echo agent has one tool, and the recording reports four.
     const runner = createFakeRunner({ recordings: "error-max-turns" })

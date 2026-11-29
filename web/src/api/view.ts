@@ -60,7 +60,7 @@ export type Run = {
   /** Runs with the same fold label fold into one line in the feed. */
   fold?: string
   /** Why a failed run failed. The step is null when it failed before step 1. */
-  fail?: { step: number | null; message: string }
+  fail?: { step: number | null; message: string; kind: ApiRun["failureKind"] }
   transcript: string
 }
 
@@ -215,7 +215,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
         : null,
     ...(run.foldLabel ? { fold: run.foldLabel } : {}),
     ...(run.state === "failed"
-      ? { fail: { step: run.failedStep, message } }
+      ? { fail: { step: run.failedStep, message, kind: run.failureKind } }
       : {}),
     transcript: "",
   }

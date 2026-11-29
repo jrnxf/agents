@@ -95,6 +95,7 @@ import {
   savedMapperState,
 } from "./approvals"
 import { interruptedCallNotes, runReruns } from "./interrupted"
+import type { FailureKind } from "./lifecycle"
 import { recoverRun } from "./recovery"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
@@ -297,7 +298,19 @@ type StreamState = {
   /** The step of each tool call, to find the failed step of a tool error. */
   stepOfTool: Map<string, number>
   lastStep: number | null
+  /**
+   * The last text of the model in this stream. A run with no valid result
+   * shows it as its reason, as the model often says there why it stopped.
+   */
+  lastText: string | null
   budget: BudgetStream | null
+}
+
+/** The longest last text of the model that a failed run keeps as its reason. */
+const maxSaidLength = 2000
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`
 }
 
 /** The tries of the recovery of one run at one start. */
@@ -507,6 +520,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         })
         break
       case "step.end":
+        if (event.kind === "text" && event.text?.trim()) {
+          stream.lastText = event.text.trim()
+        }
         await upsertStep(db, run.id, {
           step: event.step,
           kind: event.kind,
@@ -588,10 +604,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function fail(
     run: RunRecord,
     message: string,
-    step: number | null
+    step: number | null,
+    source: { kind: FailureKind; detail?: string | null } = {
+      kind: "platform",
+    }
   ): Promise<void> {
     const ended = await endRun(db, run.id, "failed", {
-      failure: { message, step },
+      failure: { message, step, ...source },
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
     notifyState(ended.run)
@@ -661,7 +680,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       await fail(
         run,
         `The event stream failed: ${streamError}`,
-        stream.lastStep
+        stream.lastStep,
+        { kind: "process" }
       )
       return
     }
@@ -696,9 +716,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           }
           return
         }
-        const message = outcome.failure.message
+        const { failure } = outcome
+        // A run with no valid result shows the last words of the model, and
+        // the error of the SDK moves to the detail (decision D).
+        const said = failure.kind === "result" ? stream.lastText : null
         // moveRun gives the failure message as the sentence of the run.
-        await fail(run, message, failedStep(outcome.failure, stream))
+        await fail(
+          run,
+          said === null ? failure.message : clip(said, maxSaidLength),
+          failedStep(failure, stream),
+          { kind: failure.kind, detail: said === null ? null : failure.message }
+        )
         return
       }
       case "deferred": {
@@ -1040,6 +1068,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
+        lastText: null,
         budget,
       }
       let handle: RunHandle

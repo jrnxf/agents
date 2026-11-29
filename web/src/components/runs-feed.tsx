@@ -29,6 +29,8 @@ import {
   toFeedItems,
   type FeedItem,
 } from "@/api/feed-view"
+import { failureView } from "@/api/failure"
+import { CodeSpans } from "@/components/run/code-spans"
 import { useRetryRun } from "@/api/queries"
 import {
   liveDur,
@@ -279,6 +281,11 @@ function RunText({
 }) {
   // A run with no result sentence shows its title as the result.
   const last = note ?? (run.title === run.summary ? "" : run.title)
+  // The kind of a failure that a retry from the step cannot fix, so the row
+  // says why it offers only a new start.
+  const failure =
+    run.fail?.kind == null ? null : failureView({ ...run.fail, detail: null })
+  const kindLabel = failure !== null && !failure.fromStep ? failure.label : null
   return (
     <span className="min-w-0">
       <span
@@ -287,11 +294,17 @@ function RunText({
           run.status === "failed" && "text-destructive"
         )}
       >
-        {run.summary}
+        <CodeSpans text={run.summary} />
       </span>
       <span className="block truncate text-xs leading-5 text-muted-foreground num">
         <span className={stateTone[run.status]}>{stateWord[run.status]}</span>
         <Sep />
+        {kindLabel && (
+          <>
+            {kindLabel}
+            <Sep />
+          </>
+        )}
         {agentColumn && <AgentInline agent={run.agent} />}
         <span className="font-mono">#{run.n}</span>
         {/* A queued run has no duration and no cost yet. */}
@@ -348,36 +361,44 @@ function RunLink({
 const openBox =
   "mt-1 mb-1.5 ml-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-card px-3 py-2.5 text-[0.8125rem] leading-5"
 
-/** The failed step of a failed run, with its retry button. */
+/** The failed step of a failed run, with the one retry that can pass. */
 function FailedBox({ run }: { run: Run }) {
   const navigate = useNavigate()
   const retry = useRetryRun(run.id)
   const step = run.fail?.step ?? null
   const message = run.fail?.message ?? ""
+  const view = failureView({
+    kind: run.fail?.kind ?? null,
+    message,
+    detail: null,
+    step,
+  })
+  const from = view.fromStep && step !== null ? "step" : "start"
   // The first line of the entry shows the message when the run has no result
-  // sentence. The box then says what a retry keeps.
-  const repeats = message === "" || message === run.summary
+  // sentence, or when the message is the text of the model. The box then says
+  // what a retry does.
+  const repeats = message === "" || message === run.summary || !!view.said
+  let text: React.ReactNode
+  if (!repeats) {
+    text =
+      step === null ? (
+        message
+      ) : (
+        <>
+          <span className="text-foreground">Step {step}</span> {message}
+        </>
+      )
+  } else if (view.fromStep) {
+    text = `The run stopped at step ${step}. ${view.short}`
+  } else if (step === null && view.said === null) {
+    text = "The run failed before its first step."
+  } else {
+    text = view.short
+  }
   return (
     <div data-feed-open="failed" className={openBox}>
       <span className="min-w-0 flex-1 basis-56 text-muted-foreground">
-        {step === null ? (
-          repeats ? (
-            "The run failed before its first step."
-          ) : (
-            message
-          )
-        ) : repeats ? (
-          <>
-            The run stopped at step {step}.{" "}
-            {step > 1
-              ? `A retry reuses ${step === 2 ? "step 1" : `steps 1 to ${step - 1}`}.`
-              : "A retry starts it again."}
-          </>
-        ) : (
-          <>
-            <span className="text-foreground">Step {step}</span> {message}
-          </>
-        )}
+        {text}
       </span>
       <Button
         size="sm"
@@ -385,8 +406,7 @@ function FailedBox({ run }: { run: Run }) {
         disabled={retry.isPending}
         onClick={() =>
           retry.mutate(
-            // With no failed step, the start is the one place to retry from.
-            { from: step === null ? "start" : "step" },
+            { from },
             {
               onSuccess: ({ run: next }) =>
                 void navigate({
@@ -398,7 +418,7 @@ function FailedBox({ run }: { run: Run }) {
         }
       >
         <RotateCcwIcon />
-        {step === null ? "Retry from the start" : `Retry from step ${step}`}
+        {from === "start" ? "Retry from the start" : `Retry from step ${step}`}
       </Button>
       {retry.isError && (
         <p

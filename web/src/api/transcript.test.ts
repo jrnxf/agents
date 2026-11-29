@@ -83,6 +83,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     foldLabel: null,
     failedStep: null,
     failureMessage: null,
+    failureKind: null,
+    failureDetail: null,
     costUsd: 0,
     tokens: zeroTokens,
     createdAt: new Date(2026, 10, 27, 14, 0, 0).toISOString(),

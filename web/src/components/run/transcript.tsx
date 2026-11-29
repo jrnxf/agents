@@ -12,6 +12,7 @@ import {
   MarkerRow,
   RetryCard,
   StepRow,
+  type FailureContext,
   ThinkingLine,
   UserRow,
 } from "./steps"
@@ -22,14 +23,14 @@ type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 function ItemView({
   item,
   card,
-  failureMessage,
+  failure,
   registerAnchor,
   onUnfold,
 }: {
   item: TranscriptItem
   /** Set when the item is a step that shows its approval card. */
   card: ApprovalCardState | null
-  failureMessage: string | null
+  failure: FailureContext | null
   registerAnchor: RegisterAnchor
   onUnfold: () => void
 }) {
@@ -47,8 +48,14 @@ function ItemView({
       return (
         <div className="pl-9">
           <RetryCard
-            stepNumber={null}
-            message={item.message}
+            failure={{
+              kind: failure?.failure.kind ?? null,
+              message: item.message,
+              detail: failure?.failure.detail ?? null,
+              step: null,
+            }}
+            saidAt={failure?.saidAt}
+            agentId={failure?.agentId}
             anchorRef={anchorRef}
           />
         </div>
@@ -58,7 +65,7 @@ function ItemView({
         <StepRow
           step={item.step}
           card={card}
-          failure={item.failed ? { message: failureMessage } : null}
+          failure={item.failed ? failure : null}
           anchorRef={anchorRef}
         />
       )
@@ -72,7 +79,7 @@ function ItemView({
 export function Transcript({
   items,
   cards,
-  failureMessage,
+  failure,
   thinking,
   registerAnchor,
   onUnfold,
@@ -82,7 +89,7 @@ export function Transcript({
   /** The steps of a waiting run that show an approval card, by step number. */
   cards: ReadonlyMap<number, ApprovalCardState>
   /** Why the run failed. Null for a run that did not fail. */
-  failureMessage: string | null
+  failure: FailureContext | null
   /** The number of the next step, shown with a shimmer line. */
   thinking: number | null
   /** Receives the buttons of each item that has some, for the pinned bar. */
@@ -110,7 +117,7 @@ export function Transcript({
                     ? (cards.get(item.step.step) ?? null)
                     : null
                 }
-                failureMessage={failureMessage}
+                failure={failure}
                 registerAnchor={registerAnchor}
                 onUnfold={onUnfold}
               />

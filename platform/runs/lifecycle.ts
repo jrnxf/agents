@@ -55,7 +55,31 @@ export function canMove(from: RunState, to: RunState): boolean {
  * The failure of a run. `step` is the failed step, or null for a run that
  * failed before its first step (for example with no credential).
  */
-export type RunFailureRecord = { message: string; step: number | null }
+export type RunFailureRecord = {
+  message: string
+  step: number | null
+  /** Where the failure came from. The UI picks the retry it offers by it. */
+  kind?: FailureKind
+  /**
+   * The error of the SDK when the message is the last text of the model, as
+   * for a run with no valid result. Null otherwise.
+   */
+  detail?: string | null
+}
+
+/**
+ * The kinds of RunFailure in the runtime, and `platform` for a failure of the
+ * executor itself, such as a resume that could not start.
+ */
+export const failureKinds = [
+  "start",
+  "init_tools",
+  "tool",
+  "result",
+  "process",
+  "platform",
+] as const
+export type FailureKind = (typeof failureKinds)[number]
 
 export type MoveDetail = { failure?: RunFailureRecord }
 
