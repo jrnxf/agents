@@ -6,7 +6,13 @@ import type { ApiRun, ApiRunState } from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/api/client"
-import { keys, useAgents, useAnswerApproval, useRun } from "@/api/queries"
+import {
+  keys,
+  refresh,
+  useAgents,
+  useAnswerApproval,
+  useRun,
+} from "@/api/queries"
 import {
   useRunStream,
   type RunView as RunStream,
@@ -415,7 +421,7 @@ export function PhoneApproval({ runId }: { runId: string }) {
     // The stream is ahead of the run row: the run went on, or it ended. The
     // row holds the end time, the cost and the failed step.
     if (ended || (streamState !== null && streamState !== rowState)) {
-      void client.invalidateQueries({ queryKey: keys.run(runId) })
+      void refresh(client, keys.run(runId))
     }
   }, [ended, streamState, rowState, client, runId])
 
