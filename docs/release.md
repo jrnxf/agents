@@ -1,6 +1,6 @@
 # Release check
 
-Run these steps in order before each release. The owner deploys from `main` only, after a merge. This repository has no deploy automation and no CI configuration.
+Run these steps in order before each release. A merge to `main` deploys itself, once `bun run check` passes on the merged commit in CI (`.github/workflows/deploy.yml`). Never deploy a branch that is not merged.
 
 ## Before the merge
 
@@ -24,7 +24,7 @@ Run these steps in order before each release. The owner deploys from `main` only
 
 ## After the merge
 
-5. Deploy from `main`. Follow "Update" in `docs/host.md`.
+5. Wait for the workflow run on the merge commit. Both jobs must pass. The second job moves `deploy`, and the host installs it a few minutes later. See "Update" in `docs/host.md`.
 6. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## The 7-day digest check
