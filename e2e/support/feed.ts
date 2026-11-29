@@ -56,6 +56,8 @@ export function history(agentId: string, nowMs: number = Date.now()): History {
     foldLabel: null,
     failedStep: null,
     failureMessage: null,
+    failureKind: null,
+    failureDetail: null,
     costUsd: 0.04 + (number % 4) * 0.01,
     tokens: { ...zeroTokens, inputTokens: 4000, outputTokens: 300 },
     createdAt: iso(startMs),
@@ -79,6 +81,7 @@ export function history(agentId: string, nowMs: number = Date.now()): History {
       state: "failed",
       failedStep: 3,
       failureMessage: failure,
+      failureKind: "tool",
       resultSentence: failure,
     }),
     run(15, nowMs - 1 * DAY - 2 * HOUR, 104, {

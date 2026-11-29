@@ -95,6 +95,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     foldLabel: null,
     failedStep: null,
     failureMessage: null,
+    failureKind: null,
+    failureDetail: null,
     costUsd: 0.1,
     tokens: {
       inputTokens: 0,

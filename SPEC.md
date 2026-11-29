@@ -196,6 +196,8 @@ Rules:
 - A message that the owner writes while the run is `waiting` is the note for the answer.
 - Retry from the failed step: a new run resumes a fork of the failed session (`resume` with `forkSession: true`). The transcript marks the earlier steps as reused. The failed run does not change.
 - Retry from the start: a new run with the same input and a new session.
+- A failed run keeps the kind of its failure: start, init_tools, tool, result, process or platform. The UI offers a retry from the failed step only for tool, process, platform and runs with no kind, because only there can the same input pass.
+- When the model gives no valid result (kind result), the failure message is the last text of the model, and the SDK error is kept as the detail. The end card shows that text and the first `code` span in it as the command to copy. An agent that cannot do its work says why in a text, with the fix in backticks, and gives no result.
 - Both retries have the trigger `retry` and a link to the failed run.
 
 ### 5.9 Triggers

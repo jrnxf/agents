@@ -120,6 +120,12 @@ export type ApiRun = {
   // The failed step of a failed run, or null when it failed before step 1.
   failedStep: number | null
   failureMessage: string | null
+  // Where the failure came from. Null for a run that is not failed, or that
+  // failed before the kind was kept. "result" means no valid result: then the
+  // message is the last text of the model and the detail is the SDK error.
+  failureKind:
+    "start" | "init_tools" | "tool" | "result" | "process" | "platform" | null
+  failureDetail: string | null
   // The cost is an estimate (spec risk R8).
   costUsd: number
   tokens: ApiTokens

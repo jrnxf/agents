@@ -331,6 +331,15 @@ describe("the daily-digest definition", () => {
     expect(text).toContain("watch the sea news")
     expect(digestPrompt(null, new Date(slot1))).not.toContain("note")
   })
+
+  test("with no feeds, the prompt asks for the fix command in backticks", () => {
+    // The end card of the failed run offers the first code span to copy.
+    const text = digestPrompt(null, new Date(slot1))
+    expect(text).toContain(
+      `\`bun run store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``
+    )
+    expect(text).toContain("give no result")
+  })
 })
 
 describe("a slot", () => {

@@ -66,6 +66,8 @@ export function toApiRun(run: RunRecord): ApiRun {
     foldLabel: run.foldLabel,
     failedStep: run.failedStep,
     failureMessage: run.failureMessage,
+    failureKind: run.failureKind,
+    failureDetail: run.failureDetail,
     costUsd: run.costUsd,
     tokens: { ...run.tokens },
     createdAt: run.createdAt.toISOString(),

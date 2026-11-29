@@ -244,7 +244,8 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   await expect(view).toHaveAttribute("data-run-state", "failed")
 
   const retry = page.locator("[data-slot=retry-actions]")
-  await expect(retry.getByText("The run stopped at step 4")).toBeVisible()
+  await expect(retry.getByText("Tool failed", { exact: true })).toBeVisible()
+  await expect(retry.getByText("A tool call failed at step 4")).toBeVisible()
   await expect(
     retry.getByText(
       "Steps 1 to 3 are kept. A retry from this step reuses them."
@@ -372,6 +373,67 @@ test("the pinned bar shows when the buttons leave the view, and jumps back to th
   await bar.getByRole("button", { name: "Approve" }).click()
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(bar).toHaveCount(0)
+})
+
+test("a run with no valid result quotes the model, gives the fix, and offers only a new start", async ({
+  page,
+  request,
+}) => {
+  const run = await startRun(request, "failing-tool", "no-result")
+  const { view } = await openRun(page, run.id)
+  await expect(view).toHaveAttribute("data-run-state", "failed")
+
+  const card = page.locator("[data-slot=retry-actions]")
+  await expect(card).toHaveAttribute("data-failure-kind", "result")
+  await expect(card.getByText("No valid result", { exact: true })).toBeVisible()
+  await expect(
+    card.getByText("The agent could not give a result that fits its schema")
+  ).toBeVisible()
+  // The words of the model are step 1, just above the card, so the card
+  // does not quote them again. The command in them is set in mono.
+  await expect(card.getByText("What the agent said")).toHaveCount(0)
+  await expect(
+    view.locator("[data-slot=code-span]", {
+      hasText: "bun run store set daily-digest feeds '[...]'",
+    })
+  ).toBeVisible()
+  await expect(card.locator("[data-slot=fix-command] code")).toHaveText(
+    "bun run store set daily-digest feeds '[...]'"
+  )
+  await expect(
+    card.getByText(
+      "A retry from step 1 sends the same input and fails again. Fix the cause, then start the run again."
+    )
+  ).toBeVisible()
+  // The SDK code is behind the technical detail, not in the words.
+  const detail = card.getByText(/error_max_structured_output_retries/)
+  await expect(detail).toBeHidden()
+  await card.getByRole("button", { name: "Technical detail" }).click()
+  await expect(detail).toBeVisible()
+
+  // Only the retry that can pass.
+  await expect(
+    card.getByRole("button", { name: /^Retry from step/ })
+  ).toHaveCount(0)
+  await expect(card.getByRole("link", { name: "Open Store" })).toHaveAttribute(
+    "href",
+    "/agents/failing-tool?tab=store"
+  )
+
+  // The run list shows the words of the model and the kind.
+  await page.goto("/agents/failing-tool")
+  const entry = page.locator(`[data-run='${run.id}']`)
+  await expect(entry).toContainText("The feeds key is empty")
+  await expect(entry).toContainText("No valid result")
+  const box = page.locator("[data-feed-open=failed]").filter({
+    hasText: "Fix the cause, then start the run again.",
+  })
+  await expect(
+    box.getByRole("button", { name: "Retry from the start" })
+  ).toBeVisible()
+  await expect(
+    box.getByRole("button", { name: /^Retry from step/ })
+  ).toHaveCount(0)
 })
 
 test("the pinned bar of a failed run retries from the failed step", async ({
