@@ -1,0 +1,235 @@
+import { z } from "zod"
+
+import { agentIdPattern } from "./ids"
+import { assertToolName, type ToolName } from "./names"
+import type { AnyTool } from "./tool"
+import { schedulePeriodMs } from "../triggers/slots"
+import type { Trigger } from "./triggers"
+
+export type Pool = "plan" | "api"
+export type PolicyRule = "auto" | "ask"
+export type AtBudget = "ask" | "queue"
+
+// The structured output of a run (spec 5.3). The run feed shows `sentence`
+// and folds passed runs that share a `foldLabel`. T13 reads this.
+export type AgentResult = { sentence: string; foldLabel?: string }
+
+export type PromptContext = { now: Date; input: unknown }
+
+// Plan pool: dollars at API prices for each 7-day window (spec 5.10).
+// API pool: dollars for each month.
+export type PlanBudget = { usdPerWeek: number; atBudget: AtBudget }
+export type ApiBudget = { usdPerMonth: number; atBudget: AtBudget }
+
+type AgentShape = {
+  id: string
+  description: string
+  model: string
+  triggers: readonly Trigger[]
+  tools: readonly AnyTool[]
+  policy?: Partial<Record<ToolName, PolicyRule>>
+  limits: { maxTurns: number }
+  title: (context: PromptContext) => string
+  prompt: (context: PromptContext) => string
+  result?: z.ZodType<AgentResult>
+}
+
+export type AgentDefinition = AgentShape &
+  ({ pool: "plan"; budget: PlanBudget } | { pool: "api"; budget: ApiBudget })
+
+export type Agent = Readonly<
+  Omit<AgentShape, "policy"> & {
+    kind: "agent"
+    policy: Readonly<Record<ToolName, PolicyRule>>
+  } & (
+      { pool: "plan"; budget: PlanBudget } | { pool: "api"; budget: ApiBudget }
+    )
+>
+
+export type PlaceholderDefinition = {
+  id: string
+  description: string
+  // Place in the build order (spec 6, A11). Starts at 1.
+  order: number
+}
+
+export type Placeholder = Readonly<
+  PlaceholderDefinition & { kind: "placeholder" }
+>
+
+export type AgentEntry = Agent | Placeholder
+
+function fail(id: string, field: string, reason: string): never {
+  throw new Error(`Invalid agent "${id}", field ${field}: ${reason}`)
+}
+
+function assertId(id: string): void {
+  if (!agentIdPattern.test(id)) {
+    fail(
+      id,
+      "id",
+      "use kebab-case: lowercase letters and digits with single - between groups"
+    )
+  }
+}
+
+function assertText(id: string, field: string, value: unknown): void {
+  if (typeof value !== "string" || value.trim() === "") {
+    fail(id, field, "it must be a non-empty string")
+  }
+}
+
+function assertPositive(id: string, field: string, value: unknown): void {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    fail(id, field, "it must be a number above 0")
+  }
+}
+
+function assertBudget(definition: AgentDefinition): void {
+  const { id, pool } = definition
+  const budget: Record<string, unknown> = { ...definition.budget }
+  const wanted = pool === "api" ? "usdPerMonth" : "usdPerWeek"
+  const other = pool === "api" ? "usdPerWeek" : "usdPerMonth"
+  if (Object.hasOwn(budget, other)) {
+    fail(id, `budget.${other}`, `the ${pool} pool uses ${wanted}`)
+  }
+  assertPositive(id, `budget.${wanted}`, budget[wanted])
+  if (budget.atBudget !== "ask" && budget.atBudget !== "queue") {
+    fail(id, "budget.atBudget", 'it must be "ask" or "queue"')
+  }
+}
+
+// Spec 5.9: a late run must not reach the next slot, or two runs of one agent
+// would compete for the same window. The period of an irregular schedule is
+// its shortest gap (see schedulePeriodMs).
+function assertCatchUp(id: string, triggers: readonly Trigger[]): void {
+  for (const [index, trigger] of triggers.entries()) {
+    if (trigger.kind !== "schedule") continue
+    const period = schedulePeriodMs(trigger.cron, trigger.timeZone)
+    if (trigger.catchUpMs >= period) {
+      fail(
+        id,
+        `triggers[${index}].catchUp`,
+        `"${trigger.catchUp}" must be shorter than the period of the schedule ("${trigger.cron}" in ${trigger.timeZone} has a shortest gap of ${Math.round(period / 60_000)} minutes)`
+      )
+    }
+  }
+}
+
+function resolvePolicy(
+  definition: AgentDefinition
+): Record<ToolName, PolicyRule> {
+  const { id } = definition
+  const policy: Record<string, PolicyRule> = {}
+  for (const tool of definition.tools) {
+    assertToolName(tool.name)
+    if (Object.hasOwn(policy, tool.name)) {
+      fail(id, "tools", `two tools have the name "${tool.name}"`)
+    }
+    policy[tool.name] = tool.effect === "read" ? "auto" : "ask"
+  }
+  for (const [name, rule] of Object.entries(definition.policy ?? {})) {
+    if (!Object.hasOwn(policy, name)) {
+      fail(id, "policy", `"${name}" names no tool of this agent`)
+    }
+    if (rule !== "auto" && rule !== "ask") {
+      fail(id, `policy["${name}"]`, 'it must be "auto" or "ask"')
+    }
+    policy[name] = rule
+  }
+  return policy as Record<ToolName, PolicyRule>
+}
+
+export function defineAgent(definition: AgentDefinition): Agent {
+  const { id } = definition
+  assertId(id)
+  assertText(id, "description", definition.description)
+  assertText(id, "model", definition.model)
+  if (definition.pool !== "plan" && definition.pool !== "api") {
+    fail(id, "pool", 'it must be "plan" or "api"')
+  }
+  if (definition.triggers.length === 0) {
+    fail(id, "triggers", "an agent needs at least one trigger")
+  }
+  assertCatchUp(id, definition.triggers)
+  assertBudget(definition)
+  const maxTurns: unknown = definition.limits?.maxTurns
+  if (!Number.isInteger(maxTurns) || (maxTurns as number) < 1) {
+    fail(id, "limits.maxTurns", "it must be a whole number of 1 or more")
+  }
+  if (typeof definition.title !== "function") {
+    fail(id, "title", "it must be a function")
+  }
+  if (typeof definition.prompt !== "function") {
+    fail(id, "prompt", "it must be a function")
+  }
+
+  const policy = resolvePolicy(definition)
+  // Copy before freezing, so the caller's own arrays and objects stay as they
+  // were.
+  const agent = Object.freeze({
+    ...definition,
+    kind: "agent" as const,
+    triggers: Object.freeze([...definition.triggers]),
+    tools: Object.freeze([...definition.tools]),
+    limits: Object.freeze({ ...definition.limits }),
+    budget: Object.freeze({ ...definition.budget }),
+    policy: Object.freeze(policy),
+  }) as Agent
+
+  // Build each schema once now, so a tool that cannot take a reason fails
+  // at definition time and not on the first run.
+  for (const tool of agent.tools) effectiveInputSchema(agent, tool)
+  return agent
+}
+
+export function definePlaceholder(
+  definition: PlaceholderDefinition
+): Placeholder {
+  assertId(definition.id)
+  assertText(definition.id, "description", definition.description)
+  if (!Number.isInteger(definition.order) || definition.order < 1) {
+    fail(definition.id, "order", "it must be a whole number of 1 or more")
+  }
+  return Object.freeze({ ...definition, kind: "placeholder" as const })
+}
+
+const reasonField = z
+  .string()
+  .trim()
+  .min(1, "Say why you make this call.")
+  .describe("Why you make this call. The owner reads this before they answer.")
+
+const effectiveSchemas = new WeakMap<AnyTool, z.ZodType>()
+
+// The schema the model sees for a tool of this agent. An `ask` tool gets a
+// required `reason` (spec 5.7, A13). The platform removes it before the handler
+// runs, and the handler schema is `tool.input`.
+export function effectiveInputSchema(agent: Agent, tool: AnyTool): z.ZodType {
+  const rule = agent.policy[tool.name]
+  if (rule === undefined) {
+    fail(agent.id, "tools", `"${tool.name}" is not a tool of this agent`)
+  }
+  if (rule === "auto") return tool.input
+
+  const cached = effectiveSchemas.get(tool)
+  if (cached) return cached
+
+  if (!(tool.input instanceof z.ZodObject)) {
+    fail(
+      agent.id,
+      "tools",
+      `"${tool.name}" needs approval, so its input must be a Zod object to take a reason field`
+    )
+  }
+  if ("reason" in tool.input.shape) {
+    fail(
+      agent.id,
+      "tools",
+      `"${tool.name}" needs approval and already has an input field "reason"`
+    )
+  }
+  const schema = tool.input.extend({ reason: reasonField })
+  effectiveSchemas.set(tool, schema)
+  return schema
+}

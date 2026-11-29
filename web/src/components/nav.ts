@@ -1,0 +1,42 @@
+import {
+  CalendarIcon,
+  ChartNoAxesColumnIcon,
+  HouseIcon,
+  ListIcon,
+  ServerIcon,
+  type LucideIcon,
+} from "lucide-react"
+
+/**
+ * The screens, in the order of the sidebar. The sidebar and the "Go to" group
+ * of the command menu both read this list.
+ */
+export const screens: {
+  id: "home" | "runs" | "schedule" | "machine" | "usage"
+  to: "/" | "/runs" | "/schedule" | "/machine" | "/usage"
+  label: string
+  icon: LucideIcon
+}[] = [
+  { id: "home", to: "/", label: "Home", icon: HouseIcon },
+  { id: "runs", to: "/runs", label: "Runs", icon: ListIcon },
+  { id: "schedule", to: "/schedule", label: "Schedule", icon: CalendarIcon },
+  { id: "machine", to: "/machine", label: "Machine", icon: ServerIcon },
+  { id: "usage", to: "/usage", label: "Usage", icon: ChartNoAxesColumnIcon },
+]
+
+const isMac =
+  typeof navigator !== "undefined" &&
+  /mac|iphone|ipad/i.test(navigator.platform)
+
+/** The chord of the command menu: ⌘K on a Mac, Ctrl+K elsewhere. */
+export const menuChord = {
+  /** As the Search row shows it. */
+  label: isMac ? "⌘K" : "Ctrl K",
+  /** As `aria-keyshortcuts` names it. */
+  aria: isMac ? "Meta+K" : "Control+K",
+  matches: (event: KeyboardEvent) =>
+    event.key.toLowerCase() === "k" &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey),
+}

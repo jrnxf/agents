@@ -1,0 +1,15 @@
+<!-- The source of the PNG app icons in web/public. It has square corners,
+     because iOS and Android round the icon themselves. Make the PNGs with:
+     rsvg-convert -w 180 -h 180 web/icons/app-icon.svg -o web/public/apple-touch-icon.png
+     (and 192 and 512 for web/public/icon-192.png and icon-512.png) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" fill="#171717" />
+  <g transform="translate(6.4 6.4) scale(0.8)" fill="none" stroke="#fafafa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 8V4H8" />
+    <rect width="16" height="12" x="4" y="8" rx="2" />
+    <path d="M2 14h2" />
+    <path d="M20 14h2" />
+    <path d="M15 13v2" />
+    <path d="M9 13v2" />
+  </g>
+</svg>

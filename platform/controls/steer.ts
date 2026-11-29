@@ -1,0 +1,146 @@
+// Steer a run by id (spec 5.14). A running run gets the message as a steer:
+// the runner stores it at once and marks it read when the model has it. The
+// live test tests/live/steer.live.ts shows when that is. A queued steer can
+// be taken back until the read. A waiting run has no process, so the message
+// becomes a note for the coming answer of the owner (T26 reads the notes).
+
+import {
+  getRun,
+  readPendingNotes,
+  RunNotInStateError,
+  type RunRecord,
+} from "../db/runs"
+import type { Db } from "../db/pool"
+import type { Executor } from "../runs/executor"
+import { isTerminalState } from "../runs/lifecycle"
+import type { NoteEvent } from "../runtime/events"
+import { RunNotLiveError } from "../runtime/runner"
+
+export type SteerFailure =
+  "bad_request" | "not_found" | "not_live" | "read" | "dropped"
+
+export class SteerError extends Error {
+  readonly reason: SteerFailure
+
+  constructor(reason: SteerFailure, message: string) {
+    super(message)
+    this.name = "SteerError"
+    this.reason = reason
+  }
+}
+
+export type SteerResult = {
+  id: string
+  /** A steer for the running query, or a note for a waiting run. */
+  kind: "steer" | "note"
+}
+
+export type Steerer = {
+  /**
+   * Gives the run the message. Throws SteerError: bad_request for a blank
+   * or long text, not_found for an unknown run, not_live for a run that
+   * takes no message (queued, ended, or left in `running` with no process).
+   */
+  steer(runId: string, text: string): Promise<SteerResult>
+  /**
+   * Takes a steer back before the model reads it. A repeat after a remove
+   * succeeds. Throws SteerError: not_live when the run has no process here,
+   * not_found for an unknown steer, read after the read, and dropped for a
+   * steer that the end of the stream left undelivered.
+   */
+  remove(runId: string, steerId: string): Promise<void>
+  /** The notes for the coming answer of a waiting run, in order. */
+  pendingNotes(runId: string): Promise<(NoteEvent & { seq: number })[]>
+}
+
+// The same cap as the input of a manual start.
+export const maxSteerLength = 10_000
+
+// A run that moves between the read and the write (it defers, or the owner
+// answers) shows as a changed state. Each round reads the row again. A run
+// changes state only a few times, so the rounds are few.
+const maxRounds = 5
+
+export function createSteerer(deps: { db: Db; executor: Executor }): Steerer {
+  const { db, executor } = deps
+
+  function notLive(run: RunRecord): SteerError {
+    if (run.state === "queued") {
+      return new SteerError("not_live", "The run has not started yet.")
+    }
+    if (isTerminalState(run.state)) {
+      return new SteerError(
+        "not_live",
+        `The run already ended as ${run.state}.`
+      )
+    }
+    return new SteerError("not_live", "The run takes no more messages.")
+  }
+
+  async function readRun(runId: string): Promise<RunRecord> {
+    const run = await getRun(db, runId)
+    if (run === null) {
+      throw new SteerError("not_found", `No run with id "${runId}".`)
+    }
+    return run
+  }
+
+  return {
+    async steer(runId, rawText) {
+      const text = rawText.trim()
+      if (text === "") {
+        throw new SteerError("bad_request", "The message is empty.")
+      }
+      if (text.length > maxSteerLength) {
+        throw new SteerError(
+          "bad_request",
+          `The message is longer than ${maxSteerLength} characters.`
+        )
+      }
+      for (let round = 0; round < maxRounds; round++) {
+        const run = await readRun(runId)
+        if (run.state === "waiting") {
+          try {
+            const note = await executor.addNote(runId, text)
+            return { id: note.id, kind: "note" }
+          } catch (error) {
+            if (error instanceof RunNotInStateError) continue
+            throw error
+          }
+        }
+        if (run.state !== "running") throw notLive(run)
+        try {
+          const accepted = await executor.steer(runId, text)
+          if (accepted === null) throw notLive(run)
+          return { id: accepted.id, kind: "steer" }
+        } catch (error) {
+          // The stream gave its last result. The run ends or defers soon,
+          // and a message for it now has no turn to go to.
+          if (error instanceof RunNotLiveError) throw notLive(run)
+          throw error
+        }
+      }
+      throw new Error(`The run ${runId} did not settle for a steer.`)
+    },
+
+    async remove(runId, steerId) {
+      const removal = await executor.removeSteer(runId, steerId)
+      if (removal === null) throw notLive(await readRun(runId))
+      switch (removal) {
+        case "removed":
+          return
+        case "read":
+          throw new SteerError("read", "The model has read the message.")
+        case "dropped":
+          throw new SteerError(
+            "dropped",
+            "The run gave its last answer before the model read the message."
+          )
+        case "not_found":
+          throw new SteerError("not_found", `No steer with id "${steerId}".`)
+      }
+    },
+
+    pendingNotes: (runId) => readPendingNotes(db, runId),
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+dist
+build
+coverage
+playwright-report
+test-results
+bun.lock
+# Prose files keep their own line breaks.
+*.md
+# Agent worktrees: each one is a full copy of the repository.
+.claude

@@ -1,0 +1,3 @@
+[test]
+# The browser specs run with Playwright (bun run test:e2e).
+pathIgnorePatterns = ["e2e/**"]

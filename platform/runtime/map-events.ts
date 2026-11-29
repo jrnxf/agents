@@ -1,0 +1,611 @@
+// Maps SDK messages to platform events (spec 5.4). The mapper is pure: it
+// reads no clock of its own and does no I/O. It is stateful, because steps,
+// sequence numbers and cost run across the messages of a run.
+//
+// A run can span several streams: a defer ends the process, and the resume
+// starts a new query() in a new one. state() gives a JSON value to store at
+// the end of a stream. A mapper made from it continues the numbers.
+
+import type {
+  SDKAssistantMessage,
+  SDKMessage,
+  SDKPartialAssistantMessage,
+  SDKRateLimitEvent,
+  SDKResultMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk"
+
+import type {
+  Json,
+  PlatformEvent,
+  RateLimitSampleEvent,
+  SteerEvent,
+  SteerReadEvent,
+  SteerRemoveEvent,
+  StepKind,
+  StepStatus,
+  StoredEvent,
+  StoredEventBody,
+  TokenCounts,
+} from "./events"
+import { toJsonObject } from "./policy"
+
+export type MapperState = {
+  nextSeq: number
+  nextStep: number
+  /** The totalCostUsd of the last result, to find the cost of a query. */
+  costBaselineUsd: number
+  /** Tool steps that wait for the owner, to end at the resume. */
+  waitingTools: { step: number; toolName: string; toolUseId: string }[]
+}
+
+export type EventMapper = {
+  map(message: SDKMessage): PlatformEvent[]
+  /**
+   * Gives a steer event of the runner its seq number. The SDK stream does
+   * not echo a steer, so the runner tells the mapper. JS runs one callback
+   * at a time, so a call from steer() outside the pump cannot split a map.
+   */
+  record(body: SteerEvent | SteerReadEvent | SteerRemoveEvent): StoredEvent
+  state(): MapperState
+  /**
+   * Stops new steps. An open step still ends, and a tool result, the usage
+   * of the open call and the cost still map. Any later model call maps to
+   * nothing, so a run that stops on a failure holds no step after it.
+   */
+  seal(): void
+}
+
+export type WeightedTokens = {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWrite5mTokens: number
+  cacheWrite1hTokens: number
+}
+
+/**
+ * The relative price of a set of tokens, in units of one input token. The
+ * ratios are those of the Anthropic list prices: output 5, cache read 0.1,
+ * 5-minute cache write 1.25, 1-hour cache write 2. The tests check them
+ * against the costUSD of every recording. The 5-minute rate is not in the
+ * recordings, because the SDK wrote only 1-hour caches.
+ */
+export function costWeight(tokens: WeightedTokens): number {
+  return (
+    tokens.inputTokens +
+    5 * tokens.outputTokens +
+    0.1 * tokens.cacheReadTokens +
+    1.25 * tokens.cacheWrite5mTokens +
+    2 * tokens.cacheWrite1hTokens
+  )
+}
+
+type Step = {
+  step: number
+  kind: StepKind
+  startedAt: number
+  text: string
+  /** The length of the content, to split the output tokens of a call. */
+  size: number
+  toolName?: string
+  toolUseId?: string
+}
+
+type StreamEvent = SDKPartialAssistantMessage["event"]
+type MessageStart = Extract<StreamEvent, { type: "message_start" }>
+type MessageDelta = Extract<StreamEvent, { type: "message_delta" }>
+
+// One model call: one message of the API, which can hold several blocks.
+type Call = { start: MessageStart["message"]["usage"]; steps: Step[] }
+
+export const initialMapperState: MapperState = {
+  nextSeq: 1,
+  nextStep: 1,
+  costBaselineUsd: 0,
+  waitingTools: [],
+}
+
+export function createEventMapper(options: {
+  state?: MapperState
+  /** Milliseconds. The service passes Date.now, the tests a fake clock. */
+  now: () => number
+}): EventMapper {
+  const { now } = options
+  const resumed = options.state !== undefined
+  const saved = options.state ?? initialMapperState
+  let nextSeq = saved.nextSeq
+  let nextStep = saved.nextStep
+  let costBaseline = saved.costBaselineUsd
+  let started = false
+  let sealed = false
+  let call: Call | null = null
+  let block: Step | null = null
+  let pending: { step: number; weight: number }[] = []
+  // A waiting tool step starts again at the resume, so the duration does not
+  // hold the wait for the owner.
+  const tools = new Map<string, Step>(
+    saved.waitingTools.map((tool) => [
+      tool.toolUseId,
+      { ...tool, kind: "tool", startedAt: now(), text: "", size: 1 },
+    ])
+  )
+
+  let out: PlatformEvent[] = []
+  const emit = (body: StoredEventBody): void => {
+    out.push({ ...body, seq: nextSeq++ })
+  }
+
+  function openStep(kind: StepKind, toolName = "", toolUseId = ""): Step {
+    const step: Step = {
+      step: nextStep++,
+      kind,
+      startedAt: now(),
+      text: "",
+      size: 1,
+    }
+    if (kind === "tool") {
+      step.toolName = toolName
+      step.toolUseId = toolUseId
+      tools.set(toolUseId, step)
+      emit({ type: "step.start", step: step.step, kind, toolName, toolUseId })
+    } else {
+      emit({ type: "step.start", step: step.step, kind })
+    }
+    call?.steps.push(step)
+    return step
+  }
+
+  function endStep(step: Step, status: StepStatus): void {
+    if (step.toolUseId) tools.delete(step.toolUseId)
+    emit({
+      type: "step.end",
+      step: step.step,
+      kind: step.kind,
+      status,
+      durationMs: now() - step.startedAt,
+      ...(step.kind === "tool" ? {} : { text: step.text }),
+    })
+  }
+
+  function onStream(event: StreamEvent): void {
+    switch (event.type) {
+      case "message_start":
+        // A call after the seal has no steps, so its usage maps to nothing.
+        if (sealed) {
+          call = null
+          return
+        }
+        call = { start: event.message.usage, steps: [] }
+        return
+      case "content_block_start": {
+        if (sealed) return
+        const content = event.content_block
+        if (content.type === "text" || content.type === "thinking") {
+          block = openStep(content.type)
+        } else if (content.type === "tool_use") {
+          block = openStep("tool", content.name, content.id)
+        }
+        return
+      }
+      case "content_block_delta": {
+        const delta = event.delta
+        if (!block) return
+        if (delta.type === "text_delta" && block.kind === "text") {
+          block.text += delta.text
+          out.push({
+            type: "text.delta",
+            step: block.step,
+            text: delta.text,
+            stored: false,
+          })
+        } else if (
+          delta.type === "thinking_delta" &&
+          block.kind === "thinking"
+        ) {
+          block.text += delta.thinking
+          out.push({
+            type: "thinking.delta",
+            step: block.step,
+            text: delta.thinking,
+            stored: false,
+          })
+        }
+        return
+      }
+      case "content_block_stop":
+        // A tool step ends at its result, which comes after the call.
+        if (block && block.kind !== "tool") endStep(block, "done")
+        block = null
+        return
+      case "message_delta":
+        if (call) onCallUsage(call, event.usage)
+        return
+      case "message_stop":
+        call = null
+        return
+    }
+  }
+
+  // The SDK sends one assistant message for each block, before the
+  // content_block_stop of that block. It holds the full block, so it gives
+  // the final text and the tool input. Without stream events, a block that
+  // has no open step opens and ends its step here.
+  function onAssistant(message: SDKAssistantMessage): void {
+    for (const content of message.message.content) {
+      if (content.type === "text" || content.type === "thinking") {
+        const text = content.type === "text" ? content.text : content.thinking
+        const open = block?.kind === content.type ? block : null
+        if (sealed && !open) continue
+        const step = open ?? openStep(content.type)
+        step.text = text
+        step.size = Math.max(1, text.length)
+        if (!open) endStep(step, "done")
+      } else if (content.type === "tool_use") {
+        const known = tools.get(content.id)
+        if (sealed && !known) continue
+        const step = known ?? openStep("tool", content.name, content.id)
+        const input = toJsonObject(content.input)
+        step.size = Math.max(1, JSON.stringify(input).length)
+        emit({
+          type: "tool.input",
+          step: step.step,
+          toolName: content.name,
+          toolUseId: content.id,
+          input,
+        })
+      }
+    }
+  }
+
+  function onUser(message: SDKUserMessage): void {
+    const content = message.message.content
+    if (typeof content === "string") return
+    for (const part of content) {
+      if (part.type !== "tool_result") continue
+      const step = tools.get(part.tool_use_id)
+      const isError = part.is_error === true
+      emit({
+        type: "tool.result",
+        step: step?.step ?? null,
+        toolUseId: part.tool_use_id,
+        isError,
+        output: resultText(part.content),
+      })
+      if (step) endStep(step, isError ? "error" : "done")
+    }
+  }
+
+  // The final usage of a call comes with message_delta. The input and cache
+  // tokens go to the first step of the call, because the call reads its
+  // prompt once. The thinking tokens go to the thinking steps. The other
+  // output tokens split over the other steps by the length of their content.
+  function onCallUsage(current: Call, final: MessageDelta["usage"]): void {
+    const { start, steps } = current
+    if (steps.length === 0) return
+    const input = final.input_tokens ?? start.input_tokens
+    const cacheRead =
+      final.cache_read_input_tokens ?? start.cache_read_input_tokens ?? 0
+    const cacheCreation =
+      final.cache_creation_input_tokens ??
+      start.cache_creation_input_tokens ??
+      0
+    const oneHour = Math.min(
+      cacheCreation,
+      start.cache_creation?.ephemeral_1h_input_tokens ?? 0
+    )
+    const output = final.output_tokens
+    const thinking =
+      numberField(field(final, "output_tokens_details"), "thinking_tokens") ?? 0
+
+    const thinkingSteps = steps.filter((s) => s.kind === "thinking")
+    const otherSteps = steps.filter((s) => s.kind !== "thinking")
+    const thinkingOut =
+      thinkingSteps.length > 0 ? Math.min(thinking, output) : 0
+    const outputs = new Map<Step, number>()
+    const thinkings = new Map<Step, number>()
+    share(thinkingOut, thinkingSteps).forEach((n, i) => {
+      const step = thinkingSteps[i]
+      if (!step) return
+      outputs.set(step, n)
+      thinkings.set(step, n)
+    })
+    const rest = output - thinkingOut
+    const restSteps = otherSteps.length > 0 ? otherSteps : thinkingSteps
+    share(rest, restSteps).forEach((n, i) => {
+      const step = restSteps[i]
+      if (step) outputs.set(step, (outputs.get(step) ?? 0) + n)
+    })
+
+    steps.forEach((step, i) => {
+      const first = i === 0
+      const counts: TokenCounts = {
+        inputTokens: first ? input : 0,
+        outputTokens: outputs.get(step) ?? 0,
+        cacheReadTokens: first ? cacheRead : 0,
+        cacheCreationTokens: first ? cacheCreation : 0,
+        thinkingTokens: thinkings.get(step) ?? 0,
+      }
+      emit({ type: "step.usage", step: step.step, ...counts })
+      pending.push({
+        step: step.step,
+        weight: costWeight({
+          inputTokens: counts.inputTokens,
+          outputTokens: counts.outputTokens,
+          cacheReadTokens: counts.cacheReadTokens,
+          cacheWrite5mTokens: first ? cacheCreation - oneHour : 0,
+          cacheWrite1hTokens: first ? oneHour : 0,
+        }),
+      })
+    })
+  }
+
+  // total_cost_usd is a running total for the session, and a resumed
+  // session starts from the saved total. So the cost of a query is the
+  // change of the total. The query cost holds side calls of the SDK that
+  // have no step, so the split by weight gives them to the steps.
+  function emitCost(total: number): void {
+    // A total below the baseline means the SDK started a new count.
+    const queryCost = total >= costBaseline ? total - costBaseline : total
+    costBaseline = total
+    if (pending.length === 0 && queryCost === 0) return
+    const weight = pending.reduce((sum, p) => sum + p.weight, 0)
+    const steps = pending.map((p) => ({
+      step: p.step,
+      costUsd:
+        weight > 0
+          ? (queryCost * p.weight) / weight
+          : queryCost / pending.length,
+    }))
+    // The last step takes the rounding, so the steps sum to the query cost.
+    const last = steps.at(-1)
+    if (last) {
+      const others = steps.slice(0, -1).reduce((sum, s) => sum + s.costUsd, 0)
+      last.costUsd = queryCost - others
+    }
+    pending = []
+    emit({
+      type: "cost",
+      queryCostUsd: queryCost,
+      totalCostUsd: total,
+      steps,
+      estimate: true,
+    })
+  }
+
+  function onResult(result: SDKResultMessage): void {
+    // A resumed stream starts with a replay of the defer as a
+    // tool_deferred_unavailable result. It is not the end of the run: the
+    // stream goes on to the tool result and to the last result.
+    const reason = result.terminal_reason ?? result.stop_reason
+    if (reason === "tool_deferred_unavailable") {
+      costBaseline = result.total_cost_usd
+      return
+    }
+    emitCost(result.total_cost_usd)
+
+    const deferred =
+      result.subtype === "success" ? result.deferred_tool_use : undefined
+    if (deferred) {
+      const step = tools.get(deferred.id)
+      emit({
+        type: "approval.request",
+        step: step?.step ?? null,
+        toolName: deferred.name,
+        toolUseId: deferred.id,
+        input: toJsonObject(deferred.input),
+      })
+      // A block that the defer cuts off has no stop of its own.
+      if (block && block.kind !== "tool") endStep(block, "stopped")
+      for (const [id, other] of tools) {
+        if (id !== deferred.id) endStep(other, "dropped")
+      }
+    } else {
+      if (block && block.kind !== "tool") endStep(block, "stopped")
+      for (const open of [...tools.values()]) endStep(open, "stopped")
+    }
+    block = null
+
+    const success = result.subtype === "success"
+    emit({
+      type: "result",
+      status: deferred
+        ? "deferred"
+        : success && !result.is_error
+          ? "success"
+          : "error",
+      subtype: result.subtype,
+      stopReason: result.stop_reason,
+      terminalReason: result.terminal_reason ?? null,
+      totalCostUsd: result.total_cost_usd,
+      costIsEstimate: true,
+      usage: runUsage(result),
+      text: success && result.result !== "" ? result.result : null,
+      structuredOutput: success ? toJson(result.structured_output) : null,
+      errors: success ? [] : result.errors,
+    })
+  }
+
+  // The typed utilization comes first, then the untyped unifiedWindows that
+  // check C2 found (spec 5.10). Each window gives one sample.
+  function onRateLimit(message: SDKRateLimitEvent): void {
+    const info = message.rate_limit_info
+    const samples = new Map<string, Omit<RateLimitSampleEvent, "type">>()
+    if (info.rateLimitType) {
+      samples.set(info.rateLimitType, {
+        window: info.rateLimitType,
+        utilization: info.utilization ?? null,
+        resetsAt: info.resetsAt ?? null,
+        status: info.status,
+      })
+    }
+    const windows = field(info, "unifiedWindows")
+    if (isRecord(windows)) {
+      for (const [name, window] of Object.entries(windows)) {
+        const typed = samples.get(name)
+        samples.set(name, {
+          window: name,
+          utilization:
+            typed?.utilization ?? numberField(window, "utilization") ?? null,
+          resetsAt: typed?.resetsAt ?? numberField(window, "resetsAt") ?? null,
+          status: typed?.status ?? stringField(window, "status") ?? info.status,
+        })
+      }
+    }
+    if (samples.size === 0) {
+      samples.set("", {
+        window: null,
+        utilization: info.utilization ?? null,
+        resetsAt: info.resetsAt ?? null,
+        status: info.status,
+      })
+    }
+    for (const sample of samples.values()) {
+      emit({ type: "rate_limit.sample", ...sample })
+    }
+  }
+
+  function map(message: SDKMessage): PlatformEvent[] {
+    out = []
+    // Subagent frames carry parent_tool_use_id. V1 agents have no Task
+    // tool, so the mapper keeps to the main loop.
+    if ("parent_tool_use_id" in message && message.parent_tool_use_id) {
+      return out
+    }
+    switch (message.type) {
+      case "system":
+        if (message.subtype === "init" && !started) {
+          started = true
+          emit({
+            type: "run.start",
+            model: message.model,
+            tools: message.tools,
+            sessionId: message.session_id,
+            resumed,
+          })
+        } else if (message.subtype === "mirror_error") {
+          emit({
+            type: "mirror_error",
+            error: message.error,
+            sessionId: message.key.sessionId,
+          })
+        }
+        break
+      case "stream_event":
+        onStream(message.event)
+        break
+      case "assistant":
+        onAssistant(message)
+        break
+      case "user":
+        onUser(message)
+        break
+      case "result":
+        onResult(message)
+        break
+      case "rate_limit_event":
+        onRateLimit(message)
+        break
+    }
+    return out
+  }
+
+  function record(
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent
+  ): StoredEvent {
+    return { ...body, seq: nextSeq++ }
+  }
+
+  function seal(): void {
+    sealed = true
+  }
+
+  function state(): MapperState {
+    return {
+      nextSeq,
+      nextStep,
+      costBaselineUsd: costBaseline,
+      waitingTools: [...tools.values()].map((tool) => ({
+        step: tool.step,
+        toolName: tool.toolName ?? "",
+        toolUseId: tool.toolUseId ?? "",
+      })),
+    }
+  }
+
+  return { map, record, state, seal }
+}
+
+function runUsage(result: SDKResultMessage): TokenCounts {
+  const counts: TokenCounts = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    thinkingTokens: 0,
+  }
+  for (const usage of Object.values(result.modelUsage)) {
+    counts.inputTokens += usage.inputTokens
+    counts.outputTokens += usage.outputTokens
+    counts.cacheReadTokens += usage.cacheReadInputTokens
+    counts.cacheCreationTokens += usage.cacheCreationInputTokens
+    counts.thinkingTokens += usage.thinkingTokens ?? 0
+  }
+  return counts
+}
+
+// Splits a whole number over steps by the size of each step, so that the
+// parts are whole numbers and sum to the total (largest remainder).
+function share(total: number, steps: Step[]): number[] {
+  if (steps.length === 0) return []
+  const size = steps.reduce((sum, s) => sum + s.size, 0)
+  const exact = steps.map((s) => (total * s.size) / size)
+  const parts = exact.map(Math.floor)
+  let left = total - parts.reduce((sum, n) => sum + n, 0)
+  const order = exact
+    .map((value, i) => ({ i, rest: value - Math.floor(value) }))
+    .sort((a, b) => b.rest - a.rest || a.i - b.i)
+  for (const { i } of order) {
+    if (left <= 0) break
+    parts[i] = (parts[i] ?? 0) + 1
+    left--
+  }
+  return parts
+}
+
+type ToolResultContent = Extract<
+  Exclude<SDKUserMessage["message"]["content"], string>[number],
+  { type: "tool_result" }
+>["content"]
+
+function resultText(content: ToolResultContent): string {
+  if (content === undefined) return ""
+  if (typeof content === "string") return content
+  return content
+    .map((part) => (part.type === "text" ? part.text : `[${part.type}]`))
+    .join("\n")
+}
+
+function toJson(value: unknown): Json {
+  if (value === undefined) return null
+  return JSON.parse(JSON.stringify(value)) as Json
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+// Reads a field that sdk.d.ts does not list, such as unifiedWindows.
+function field(value: unknown, key: string): unknown {
+  return isRecord(value) ? value[key] : undefined
+}
+
+function numberField(value: unknown, key: string): number | undefined {
+  const found = field(value, key)
+  return typeof found === "number" ? found : undefined
+}
+
+function stringField(value: unknown, key: string): string | undefined {
+  const found = field(value, key)
+  return typeof found === "string" ? found : undefined
+}

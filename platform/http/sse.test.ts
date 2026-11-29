@@ -1,0 +1,834 @@
+import type { QueryResultRow } from "pg"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+
+import { loadConfig } from "@/platform/config"
+import echo from "@/tests/fixtures/agents/echo"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
+
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import {
+  appendEvents,
+  createRun,
+  moveRun,
+  readEventsAfter,
+  type RunRecord,
+} from "../db/runs"
+import type { Registry } from "../registry"
+import {
+  createExecutor,
+  type Executor,
+  type ExecutorNotice,
+} from "../runs/executor"
+import { noLiveSpend } from "../budget/rules"
+import { createFakeRunner } from "../runtime/fake-runner"
+import type {
+  DeltaEvent,
+  PlatformEvent,
+  StoredEventBody,
+} from "../runtime/events"
+import type { ApiError, ApiLiveFrame, ApiRunDelta } from "./api-types"
+import { startServer, type HttpServer } from "./server"
+
+const config = loadConfig({
+  DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
+  PUBLIC_ORIGIN: "https://agents.example.com",
+})
+
+const registry: Registry = {
+  list: () => [echo],
+  agents: () => [echo],
+  get: (id) => (id === echo.id ? echo : undefined),
+  getAgent: (id) => (id === echo.id ? echo : undefined),
+  source: () => undefined,
+}
+
+// An executor that the test drives by hand, so each test picks the order of
+// the events and of the reads. It counts the listeners, to find a leak.
+function createHub() {
+  const listeners = new Set<(notice: ExecutorNotice) => void>()
+  const unused = () => {
+    throw new Error("The hub only has subscribers.")
+  }
+  const executor: Executor = {
+    submit: unused,
+    recover: unused,
+    subscribe: unused,
+    interrupt: unused,
+    dequeue: unused,
+    settleCancelled: unused,
+    steer: unused,
+    removeSteer: unused,
+    addNote: unused,
+    resume: unused,
+    announce: unused,
+    subscribeAll(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    slots: () => ({ live: 0, queued: 0 }),
+    liveSpend: noLiveSpend,
+    idle: async () => undefined,
+    close: async () => undefined,
+    suspend: async () => [],
+  }
+  return {
+    executor,
+    listenerCount: () => listeners.size,
+    emit(notice: ExecutorNotice) {
+      for (const listener of [...listeners]) listener(notice)
+    },
+  }
+}
+
+type Frame = { id?: string; event?: string; data?: string; comment?: string }
+
+function parseFrame(block: string): Frame {
+  const frame: Frame = {}
+  for (const line of block.split("\n")) {
+    if (line.startsWith(":")) frame.comment = line.slice(1).trim()
+    else if (line.startsWith("id: ")) frame.id = line.slice(4)
+    else if (line.startsWith("event: ")) frame.event = line.slice(7)
+    else if (line.startsWith("data: ")) {
+      frame.data =
+        (frame.data === undefined ? "" : `${frame.data}\n`) + line.slice(6)
+    }
+  }
+  return frame
+}
+
+type Client = {
+  response: Response
+  /** The next frame that is not a comment. Null when the stream ended. */
+  next(): Promise<Frame | null>
+  /** Frames up to the end of the stream. */
+  rest(): Promise<Frame[]>
+  /** Frames up to and with the first one that the test accepts. */
+  until(accept: (frame: Frame) => boolean): Promise<Frame[]>
+  comments(): string[]
+  close(): void
+}
+
+async function connect(
+  base: string,
+  path: string,
+  headers: Record<string, string> = {}
+): Promise<Client> {
+  const controller = new AbortController()
+  const response = await fetch(`${base}${path}`, {
+    headers,
+    signal: controller.signal,
+  })
+  const reader = response.body?.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let done = false
+  const seenComments: string[] = []
+
+  async function raw(): Promise<Frame | null> {
+    while (true) {
+      const cut = buffer.indexOf("\n\n")
+      if (cut !== -1) {
+        const frame = parseFrame(buffer.slice(0, cut))
+        buffer = buffer.slice(cut + 2)
+        return frame
+      }
+      if (done || reader === undefined) return null
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("No SSE data in 5 s.")), 5000)
+      )
+      const chunk = await Promise.race([reader.read(), timeout])
+      if (chunk.done) done = true
+      else buffer += decoder.decode(chunk.value, { stream: true })
+    }
+  }
+
+  async function next(): Promise<Frame | null> {
+    while (true) {
+      const frame = await raw()
+      if (frame === null) return null
+      if (frame.comment !== undefined && frame.event === undefined) {
+        seenComments.push(frame.comment)
+        continue
+      }
+      return frame
+    }
+  }
+
+  return {
+    response,
+    next,
+    async rest() {
+      const frames: Frame[] = []
+      for (let frame = await next(); frame; frame = await next()) {
+        frames.push(frame)
+      }
+      return frames
+    },
+    async until(accept) {
+      const frames: Frame[] = []
+      while (true) {
+        const frame = await next()
+        if (frame === null) throw new Error("The stream ended too early.")
+        frames.push(frame)
+        if (accept(frame)) return frames
+      }
+    },
+    comments: () => seenComments,
+    close: () => controller.abort(),
+  }
+}
+
+let postgres: TestPostgres
+let db: Db
+let hub: ReturnType<typeof createHub>
+let server: HttpServer
+let base: string
+// The test sets these to act in the middle of the replay read.
+const readHooks: {
+  before?: () => Promise<void>
+  after?: () => Promise<void>
+} = {}
+
+// A Db that lets the test act around a statement, to make a race on purpose.
+function spyDb(
+  inner: Db,
+  around: (text: string, run: () => Promise<void>) => Promise<void>
+): Db {
+  return {
+    ...inner,
+    query: async <Row extends QueryResultRow>(
+      text: string,
+      values?: unknown[]
+    ) => {
+      let rows: Row[] = []
+      await around(text, async () => {
+        rows = await inner.query<Row>(text, values)
+      })
+      return rows
+    },
+  }
+}
+
+function sseDb(inner: Db): Db {
+  return spyDb(inner, async (text, run) => {
+    if (!/FROM run_events/.test(text)) return run()
+    await readHooks.before?.()
+    await run()
+    await readHooks.after?.()
+  })
+}
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  hub = createHub()
+  server = startServer({
+    config,
+    deps: { registry, db: sseDb(db), executor: hub.executor },
+    staticDir: "/nonexistent",
+    port: 0,
+    sse: { keepaliveMs: 40 },
+  })
+  base = `http://127.0.0.1:${server.port}`
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await server.stop()
+  await db.close()
+  await postgres.stop()
+})
+
+async function newRun(
+  to?: "running" | "succeeded" | "failed"
+): Promise<RunRecord> {
+  let run = await createRun(db, {
+    agentId: "echo",
+    trigger: { kind: "manual" },
+    title: "Echo test",
+    pool: "api",
+  })
+  if (to === undefined) return run
+  run = await moveRun(db, run.id, "running")
+  if (to === "succeeded") run = await moveRun(db, run.id, "succeeded")
+  if (to === "failed") {
+    run = await moveRun(db, run.id, "failed", {
+      failure: { message: "It broke.", step: null },
+    })
+  }
+  return run
+}
+
+// What the executor does: the log first, then the listeners.
+async function publish(run: RunRecord, body: StoredEventBody, seq: number) {
+  const event = { ...body, seq }
+  await appendEvents(db, run.id, [event])
+  hub.emit({ type: "event", runId: run.id, agentId: run.agentId, event })
+}
+
+function delta(
+  run: RunRecord,
+  type: DeltaEvent["type"],
+  step: number,
+  text: string
+) {
+  const event: PlatformEvent = { type, step, text, stored: false }
+  hub.emit({ type: "event", runId: run.id, agentId: run.agentId, event })
+}
+
+const runStart: StoredEventBody = {
+  type: "run.start",
+  model: "claude-haiku-5-5",
+  tools: [],
+  sessionId: "session-1",
+  resumed: false,
+}
+const textStart = (step: number): StoredEventBody => ({
+  type: "step.start",
+  step,
+  kind: "text",
+})
+const textEnd = (step: number, text: string): StoredEventBody => ({
+  type: "step.end",
+  step,
+  kind: "text",
+  status: "done",
+  durationMs: 5,
+  text,
+})
+
+function seqs(frames: Frame[]): number[] {
+  return frames
+    .filter((frame) => frame.id !== undefined)
+    .map((frame) => Number(frame.id))
+}
+
+function dataOf<T>(frame: Frame): T {
+  return JSON.parse(frame.data ?? "null") as T
+}
+
+async function waitFor(check: () => boolean, what: string) {
+  const until = Date.now() + 3000
+  while (!check()) {
+    if (Date.now() > until) throw new Error(`Timed out: ${what}`)
+    await Bun.sleep(10)
+  }
+}
+
+// What a browser client does with the frames of one run.
+function assemble(frames: Frame[]): Map<number, string> {
+  const text = new Map<number, string>()
+  for (const frame of frames) {
+    if (frame.event === "text.delta") {
+      const body = dataOf<{ step: number; text: string; snapshot?: true }>(
+        frame
+      )
+      text.set(
+        body.step,
+        body.snapshot ? body.text : `${text.get(body.step) ?? ""}${body.text}`
+      )
+    }
+  }
+  return text
+}
+
+describe("GET /api/runs/:id/events", () => {
+  test("answers 404 as JSON before a stream starts", async () => {
+    const missing = await fetch(
+      `${base}/api/runs/00000000-0000-4000-8000-000000000000/events`
+    )
+    expect(missing.status).toBe(404)
+    expect(missing.headers.get("content-type")).toContain("application/json")
+    expect(((await missing.json()) as ApiError).error.code).toBe("not_found")
+    const malformed = await fetch(`${base}/api/runs/nope/events`)
+    expect(malformed.status).toBe(404)
+  })
+
+  test("sends the SSE headers and a keepalive comment", async () => {
+    const run = await newRun("running")
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    expect(client.response.headers.get("content-type")).toContain(
+      "text/event-stream"
+    )
+    expect(client.response.headers.get("cache-control")).toBe("no-store")
+    // The keepalive is 40 ms in this test.
+    const waiting = client.next()
+    await Bun.sleep(150)
+    client.close()
+    await waiting.catch(() => null)
+    expect(client.comments().length).toBeGreaterThanOrEqual(2)
+  })
+
+  test("replays a final run with the seq as id, then ends the stream", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    await publish(run, textEnd(1, "Hi"), 3)
+    await moveRun(db, run.id, "succeeded")
+
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.rest()
+    expect(frames.map((frame) => frame.event)).toEqual([
+      "run.start",
+      "step.start",
+      "step.end",
+      "end",
+    ])
+    expect(seqs(frames)).toEqual([1, 2, 3])
+    expect(dataOf(frames[2]!)).toMatchObject({ seq: 3, text: "Hi" })
+    expect(frames[3]?.id).toBeUndefined()
+    expect(dataOf(frames[3]!)).toEqual({ type: "end", state: "succeeded" })
+  })
+
+  test("a failed run ends with its state", async () => {
+    const run = await newRun("failed")
+    const frames = await (
+      await connect(base, `/api/runs/${run.id}/events`)
+    ).rest()
+    expect(dataOf(frames.at(-1)!)).toEqual({ type: "end", state: "failed" })
+  })
+
+  test("replays after Last-Event-ID, from the header or the query", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    await publish(run, textEnd(1, "Hi"), 3)
+    await moveRun(db, run.id, "succeeded")
+
+    const header = await connect(base, `/api/runs/${run.id}/events`, {
+      "Last-Event-ID": "1",
+    })
+    expect(seqs(await header.rest())).toEqual([2, 3])
+
+    const query = await connect(
+      base,
+      `/api/runs/${run.id}/events?lastEventId=2`
+    )
+    expect(seqs(await query.rest())).toEqual([3])
+
+    // The header wins when a client sends both.
+    const both = await connect(
+      base,
+      `/api/runs/${run.id}/events?lastEventId=1`,
+      { "Last-Event-ID": "2" }
+    )
+    expect(seqs(await both.rest())).toEqual([3])
+
+    const past = await connect(base, `/api/runs/${run.id}/events`, {
+      "Last-Event-ID": "99",
+    })
+    expect((await past.rest()).map((frame) => frame.event)).toEqual(["end"])
+  })
+
+  test("answers 400 for a Last-Event-ID that is no seq", async () => {
+    const run = await newRun("running")
+    for (const value of ["abc", "-1", "1.5", ""]) {
+      const response = await fetch(
+        `${base}/api/runs/${run.id}/events?lastEventId=${value}`
+      )
+      // An empty value counts as no value.
+      expect(response.status).toBe(value === "" ? 200 : 400)
+      await response.body?.cancel()
+    }
+  })
+
+  test("follows a live run until it ends", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    expect((await client.next())?.event).toBe("run.start")
+
+    await publish(run, textStart(1), 2)
+    delta(run, "text.delta", 1, "Hi")
+    await publish(run, textEnd(1, "Hi"), 3)
+    const done = await moveRun(db, run.id, "succeeded")
+    hub.emit({ type: "state", run: done })
+
+    const frames = await client.rest()
+    expect(frames.map((frame) => frame.event)).toEqual([
+      "step.start",
+      "text.delta",
+      "step.end",
+      "end",
+    ])
+    expect(frames[1]?.id).toBeUndefined()
+    expect(dataOf(frames[1]!)).toEqual({
+      type: "text.delta",
+      step: 1,
+      text: "Hi",
+    })
+  })
+
+  test("a state notice of another run does not end the stream", async () => {
+    const run = await newRun("running")
+    const other = await newRun("running")
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    hub.emit({ type: "state", run: await moveRun(db, other.id, "succeeded") })
+    await publish(run, runStart, 1)
+    expect((await client.next())?.event).toBe("run.start")
+    client.close()
+  })
+
+  test("an event that arrives after the replay read has no gap", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    // The read returns seq 1 and 2. Seq 3 comes after the read and before
+    // the stream follows: only the buffer has it.
+    readHooks.after = async () => {
+      readHooks.after = undefined
+      await publish(run, textEnd(1, "Hi"), 3)
+      hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    }
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.rest()
+    expect(seqs(frames)).toEqual([1, 2, 3])
+    expect(frames.at(-1)?.event).toBe("end")
+  })
+
+  test("an event that is in the replay and in the buffer comes one time", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    // Seq 2 is in the log before the read, and the listener heard it too.
+    readHooks.before = async () => {
+      readHooks.before = undefined
+      await publish(run, textStart(1), 2)
+      await publish(run, textEnd(1, "Hi"), 3)
+      hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    }
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.rest()
+    expect(seqs(frames)).toEqual([1, 2, 3])
+    expect(frames.filter((frame) => frame.event === "end")).toHaveLength(1)
+  })
+
+  test("a client that connects again gets each event one time", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    const first = await connect(base, `/api/runs/${run.id}/events`)
+    expect(seqs(await first.until((frame) => frame.id === "1"))).toEqual([1])
+    first.close()
+
+    await publish(run, textStart(1), 2)
+    const second = await connect(base, `/api/runs/${run.id}/events`, {
+      "Last-Event-ID": "1",
+    })
+    await publish(run, textEnd(1, "Hi"), 3)
+    hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    expect(seqs(await second.rest())).toEqual([2, 3])
+  })
+
+  test("a client in the middle of a block gets the partial text first", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    delta(run, "text.delta", 1, "Hel")
+    delta(run, "text.delta", 1, "lo ")
+
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.until((frame) => frame.event === "text.delta")
+    expect(frames.map((frame) => frame.event)).toEqual([
+      "run.start",
+      "step.start",
+      "text.delta",
+    ])
+    const snapshot = dataOf<ApiRunDelta>(frames[2]!)
+    expect(snapshot).toEqual({
+      type: "text.delta",
+      step: 1,
+      text: "Hello ",
+      snapshot: true,
+    })
+    expect(frames[2]?.id).toBeUndefined()
+
+    delta(run, "text.delta", 1, "world")
+    await publish(run, textEnd(1, "Hello world"), 3)
+    hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    frames.push(...(await client.rest()))
+
+    const end = frames.find((frame) => frame.event === "step.end")
+    expect(assemble(frames).get(1)).toBe(dataOf<{ text: string }>(end!).text)
+  })
+
+  test("a thinking block works the same", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, { type: "step.start", step: 1, kind: "thinking" }, 2)
+    delta(run, "thinking.delta", 1, "Hmm")
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.until(
+      (frame) => frame.event === "thinking.delta"
+    )
+    expect(dataOf(frames.at(-1)!)).toMatchObject({
+      type: "thinking.delta",
+      step: 1,
+      text: "Hmm",
+      snapshot: true,
+    })
+    client.close()
+  })
+
+  test("sends no partial text after the block ended", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    delta(run, "text.delta", 1, "Hi")
+    await publish(run, textEnd(1, "Hi"), 3)
+    delta(run, "text.delta", 2, "new")
+
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    // Seq 4 is the next block. Only its text is open.
+    const frames = await client.until((frame) => frame.event === "text.delta")
+    expect(dataOf(frames.at(-1)!)).toMatchObject({ step: 2, text: "new" })
+    expect(frames.filter((frame) => frame.event === "text.delta")).toHaveLength(
+      1
+    )
+    client.close()
+  })
+
+  test("a block that ends during the replay read gets its text once", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    delta(run, "text.delta", 1, "Hello ")
+    // The read is stale: the block ends after it, before the stream follows.
+    readHooks.after = async () => {
+      readHooks.after = undefined
+      delta(run, "text.delta", 1, "world")
+      await publish(run, textEnd(1, "Hello world"), 3)
+      hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    }
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.rest()
+    expect(assemble(frames).get(1)).toBe("Hello world")
+  })
+
+  test("a block that ended before the read sends no delta after its end", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    delta(run, "text.delta", 1, "Hello ")
+    // The block ends before the read and after the subscribe: the buffer has
+    // a delta of an ended block.
+    readHooks.before = async () => {
+      readHooks.before = undefined
+      delta(run, "text.delta", 1, "world")
+      await publish(run, textEnd(1, "Hello world"), 3)
+      hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    }
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.rest()
+    const endAt = frames.findIndex((frame) => frame.event === "step.end")
+    expect(
+      frames.slice(endAt + 1).filter((frame) => frame.event === "text.delta")
+    ).toEqual([])
+    expect(seqs(frames)).toEqual([1, 2, 3])
+  })
+
+  test("removes its listener when the client goes away", async () => {
+    const before = hub.listenerCount()
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    const clients = await Promise.all(
+      [1, 2, 3].map(() => connect(base, `/api/runs/${run.id}/events`))
+    )
+    for (const client of clients) await client.next()
+    expect(hub.listenerCount()).toBe(before + 3)
+    for (const client of clients) client.close()
+    await waitFor(() => hub.listenerCount() === before, "listeners removed")
+  })
+
+  test("removes its listener when the stream ends", async () => {
+    const before = hub.listenerCount()
+    const run = await newRun("succeeded")
+    await (await connect(base, `/api/runs/${run.id}/events`)).rest()
+    await waitFor(() => hub.listenerCount() === before, "listener removed")
+  })
+})
+
+describe("GET /api/events", () => {
+  function frameOf(frame: Frame) {
+    return dataOf<ApiLiveFrame>(frame)
+  }
+
+  test("starts with a snapshot of the live runs only", async () => {
+    const queued = await newRun()
+    const running = await newRun("running")
+    const finished = await newRun("succeeded")
+    const client = await connect(base, "/api/events")
+    expect(client.response.headers.get("content-type")).toContain(
+      "text/event-stream"
+    )
+    expect(client.response.headers.get("cache-control")).toBe("no-store")
+    const first = await client.next()
+    expect(first?.event).toBe("snapshot")
+    expect(first?.id).toBeUndefined()
+    const body = frameOf(first!)
+    if (body.type !== "snapshot") throw new Error("not a snapshot")
+    const ids = body.runs.map((run) => run.id)
+    expect(ids).toContain(queued.id)
+    expect(ids).toContain(running.id)
+    expect(ids).not.toContain(finished.id)
+    expect(body.runs.find((run) => run.id === running.id)).toEqual({
+      id: running.id,
+      agentId: "echo",
+      number: running.number,
+      title: "Echo test",
+      state: "running",
+      step: null,
+      startedAt: running.startedAt?.toISOString() ?? null,
+      createdAt: running.createdAt.toISOString(),
+    })
+    client.close()
+  })
+
+  test("sends state changes and steps, and knows the current step", async () => {
+    const run = await newRun()
+    const client = await connect(base, "/api/events")
+    await client.until((frame) => frame.event === "snapshot")
+
+    const started = await moveRun(db, run.id, "running")
+    hub.emit({ type: "state", run: started })
+    const first = await client.next()
+    expect(first?.event).toBe("run")
+    expect(frameOf(first!)).toMatchObject({
+      type: "run",
+      run: { id: run.id, state: "running", step: null },
+    })
+
+    await publish(run, textStart(3), 1)
+    const step = await client.next()
+    expect(step?.event).toBe("step")
+    expect(frameOf(step!)).toEqual({ type: "step", runId: run.id, step: 3 })
+    // Deltas and other events are not part of this stream.
+    delta(run, "text.delta", 3, "x")
+
+    const another = await connect(base, "/api/events")
+    const snapshot = frameOf((await another.next())!)
+    if (snapshot.type !== "snapshot") throw new Error("not a snapshot")
+    expect(snapshot.runs.find((item) => item.id === run.id)?.step).toBe(3)
+    another.close()
+
+    const ended = await moveRun(db, run.id, "succeeded")
+    hub.emit({ type: "state", run: ended })
+    const last = await client.next()
+    expect(frameOf(last!)).toMatchObject({
+      run: { id: run.id, state: "succeeded", step: null },
+    })
+    client.close()
+  })
+
+  test("a change that comes during the snapshot read is not lost", async () => {
+    const run = await newRun("running")
+    let fired = false
+    const slow = spyDb(db, async (text, query) => {
+      await query()
+      // A state change after the read, before the snapshot goes out.
+      if (!fired && /FROM runs WHERE state/.test(text)) {
+        fired = true
+        hub.emit({ type: "state", run: { ...run, state: "waiting" } })
+      }
+    })
+    const own = startServer({
+      config,
+      deps: { registry, db: slow, executor: hub.executor },
+      staticDir: "/nonexistent",
+      port: 0,
+    })
+    try {
+      const client = await connect(
+        `http://127.0.0.1:${own.port}`,
+        "/api/events"
+      )
+      const frames: Frame[] = []
+      frames.push((await client.next())!)
+      frames.push(
+        ...(await client.until((frame) => frameOf(frame).type === "run"))
+      )
+      expect(frames[0]?.event).toBe("snapshot")
+      expect(frameOf(frames.at(-1)!)).toMatchObject({
+        run: { id: run.id, state: "waiting" },
+      })
+      client.close()
+    } finally {
+      await own.stop()
+    }
+  })
+
+  test("removes its listener when the client goes away", async () => {
+    const before = hub.listenerCount()
+    const client = await connect(base, "/api/events")
+    await client.next()
+    expect(hub.listenerCount()).toBe(before + 1)
+    client.close()
+    await waitFor(() => hub.listenerCount() === before, "listener removed")
+  })
+})
+
+describe("with the real executor", () => {
+  let executor: Executor
+  let own: HttpServer
+  let ownBase: string
+
+  beforeAll(() => {
+    executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      runner: createFakeRunner({
+        recordings: () => ({ start: "echo-read" }),
+        delayMs: 5,
+      }),
+    })
+    own = startServer({
+      config,
+      deps: { registry, db, executor },
+      staticDir: "/nonexistent",
+      port: 0,
+    })
+    ownBase = `http://127.0.0.1:${own.port}`
+  })
+
+  afterAll(async () => {
+    await own.stop()
+    await executor.close()
+  })
+
+  test("streams a whole run, and a reconnect gets the rest", async () => {
+    const run = await executor.submit({
+      agentId: "echo",
+      trigger: { kind: "manual" },
+      input: "groceries",
+    })
+    const client = await connect(ownBase, `/api/runs/${run.id}/events`)
+    const frames = await client.rest()
+    await executor.idle()
+
+    const log = await readEventsAfter(db, run.id, 0)
+    expect(seqs(frames)).toEqual(log.map((event) => event.seq))
+    expect(frames.at(-1)?.event).toBe("end")
+    // The text of each block, from the deltas, equals the stored text.
+    const texts = assemble(frames)
+    const ends = log.flatMap((event) =>
+      event.type === "step.end" && event.kind === "text" ? [event] : []
+    )
+    expect(ends.length).toBeGreaterThan(0)
+    for (const end of ends) expect(texts.get(end.step)).toBe(end.text)
+
+    const cut = log[Math.floor(log.length / 2)]!.seq
+    const again = await connect(ownBase, `/api/runs/${run.id}/events`, {
+      "Last-Event-ID": String(cut),
+    })
+    expect(seqs(await again.rest())).toEqual(
+      log.filter((event) => event.seq > cut).map((event) => event.seq)
+    )
+  })
+})

@@ -1,0 +1,174 @@
+// The run state machine (spec 5.3). It is pure: no database, no clock. The
+// data access in platform/db/runs.ts calls it inside a transaction, so the
+// only moves that reach the table are the ones below.
+
+import { z } from "zod"
+
+import type { AgentResult } from "../define"
+
+export const runStates = [
+  "queued",
+  "running",
+  "waiting",
+  "succeeded",
+  "failed",
+  "cancelled",
+] as const
+
+export type RunState = (typeof runStates)[number]
+
+// The moves of spec 5.3, with the callers that spec 5.7 and 5.8 name:
+// - queued -> running: a slot is free and the budget allows it.
+// - queued -> cancelled: the owner cancels before the run starts.
+// - running -> waiting: an `ask` call deferred, and the process ended.
+// - running -> succeeded | failed | cancelled: the end of the stream.
+// - waiting -> running: the owner answered every approval, and the run resumes.
+// - waiting -> cancelled: a cancel needs no process.
+// A resume after a crash keeps the state `running`: it is no move.
+// A retry is a new run, so a final run never moves again.
+export const allowedMoves: Readonly<Record<RunState, readonly RunState[]>> = {
+  queued: ["running", "cancelled"],
+  running: ["waiting", "succeeded", "failed", "cancelled"],
+  waiting: ["running", "cancelled"],
+  succeeded: [],
+  failed: [],
+  cancelled: [],
+}
+
+export function isTerminalState(state: RunState): boolean {
+  return allowedMoves[state].length === 0
+}
+
+export function isLiveState(state: RunState): boolean {
+  return !isTerminalState(state)
+}
+
+export function isRunState(value: unknown): value is RunState {
+  return runStates.some((state) => state === value)
+}
+
+export function canMove(from: RunState, to: RunState): boolean {
+  return allowedMoves[from].includes(to)
+}
+
+/**
+ * The failure of a run. `step` is the failed step, or null for a run that
+ * failed before its first step (for example with no credential).
+ */
+export type RunFailureRecord = { message: string; step: number | null }
+
+export type MoveDetail = { failure?: RunFailureRecord }
+
+export type Transition = { state: RunState; failure: RunFailureRecord | null }
+
+export class InvalidRunMoveError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "InvalidRunMoveError"
+  }
+}
+
+/**
+ * Checks one move and returns the new state. Throws InvalidRunMoveError for
+ * a move that spec 5.3 does not allow, and for a move to `failed` that does
+ * not name the failed step.
+ */
+export function transition(
+  from: RunState,
+  to: RunState,
+  detail: MoveDetail = {}
+): Transition {
+  if (!canMove(from, to)) {
+    const reason = isTerminalState(from)
+      ? `The run is ${from}, which is a final state.`
+      : `A ${from} run moves to ${allowedMoves[from].join(" or ")}.`
+    throw new InvalidRunMoveError(
+      `A run cannot move from ${from} to ${to}. ${reason}`
+    )
+  }
+  if (to !== "failed") {
+    if (detail.failure !== undefined) {
+      throw new InvalidRunMoveError(
+        `Only a failed run has a failure, not a run that moves to ${to}.`
+      )
+    }
+    return { state: to, failure: null }
+  }
+  const { failure } = detail
+  if (failure === undefined) {
+    throw new InvalidRunMoveError(
+      "A failed run must name its failed step and give a message."
+    )
+  }
+  if (failure.message.trim() === "") {
+    throw new InvalidRunMoveError("The failure of a run needs a message.")
+  }
+  if (
+    failure.step !== null &&
+    !(Number.isInteger(failure.step) && failure.step >= 1)
+  ) {
+    throw new InvalidRunMoveError(
+      `The failed step must be a whole number from 1, or null. Got ${failure.step}.`
+    )
+  }
+  return { state: to, failure }
+}
+
+const defaultResultSchema: z.ZodType<AgentResult> = z.object({
+  sentence: z.string().trim().min(1),
+  foldLabel: z.string().trim().min(1).optional(),
+})
+
+export type DerivedResult = {
+  sentence: string | null
+  foldLabel: string | null
+  /** Where the sentence came from. The UI can mark a run with no structured output. */
+  source: "structured" | "text" | "failure" | "none"
+}
+
+const sentenceLimit = 200
+
+function firstLine(text: string | null): string | null {
+  if (text === null) return null
+  const line = text
+    .split("\n")
+    .map((part) => part.trim())
+    .find((part) => part !== "")
+  if (line === undefined) return null
+  return line.length > sentenceLimit
+    ? `${line.slice(0, sentenceLimit - 3)}...`
+    : line
+}
+
+/**
+ * The result sentence and the fold label of a run (spec 5.3). The agent
+ * gives them as structured output. Spec 5.3 does not say what a run shows
+ * without them, so this is the rule: the failure message of a failed run,
+ * else the first line of the final text, else nothing. A run that shows a
+ * fallback has no fold label, so it never folds with other runs.
+ */
+export function deriveResult(input: {
+  structuredOutput: unknown
+  text: string | null
+  failureMessage?: string | null
+  /** The `result` schema of the agent. The default checks only the shape. */
+  schema?: z.ZodType<AgentResult>
+}): DerivedResult {
+  if (input.structuredOutput !== null && input.structuredOutput !== undefined) {
+    const parsed = (input.schema ?? defaultResultSchema).safeParse(
+      input.structuredOutput
+    )
+    if (parsed.success) {
+      return {
+        sentence: parsed.data.sentence.trim(),
+        foldLabel: parsed.data.foldLabel?.trim() || null,
+        source: "structured",
+      }
+    }
+  }
+  const failure = input.failureMessage?.trim()
+  if (failure) return { sentence: failure, foldLabel: null, source: "failure" }
+  const line = firstLine(input.text)
+  if (line !== null) return { sentence: line, foldLabel: null, source: "text" }
+  return { sentence: null, foldLabel: null, source: "none" }
+}

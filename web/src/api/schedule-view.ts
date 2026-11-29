@@ -1,0 +1,132 @@
+// What the Schedule screen shows, from GET /api/schedule: the coming slots
+// with their wait, and the slots that the service missed in the last 7 days.
+import type {
+  ApiMissedSlot,
+  ApiSchedule,
+  ApiUnscheduled,
+} from "@platform/http/api-types"
+
+import { inWords } from "./home-view"
+import { localDay, localTime, startedLabel } from "./view"
+
+export type ScheduleRow = {
+  id: string
+  agentId: string
+  paused: boolean
+  /** "in 2h 33m", or "Paused". */
+  countdown: string
+  /** The time of the next run: "14:15", "Sat 07:00". Empty while paused. */
+  when: string
+  /** The owner skipped the next slot, so `when` is the slot after it. */
+  skipped: boolean
+  skipNote: string | null
+  words: string
+  cron: string
+}
+
+const labelOf = (iso: string, nowMs: number) => {
+  const at = new Date(iso)
+  return startedLabel(localDay(at), localTime(at), localDay(new Date(nowMs)))
+}
+
+/** The schedules, soonest run first. A paused schedule has no run, so last. */
+export function scheduleRows(
+  schedules: ApiSchedule[],
+  nowMs: number
+): ScheduleRow[] {
+  const at = (s: ApiSchedule) =>
+    s.nextRun === null ? Infinity : Date.parse(s.nextRun.at)
+  return [...schedules]
+    .sort((a, b) => at(a) - at(b) || a.id.localeCompare(b.id))
+    .map((s) => {
+      const skipped = s.next?.skipped === true
+      return {
+        id: s.id,
+        agentId: s.agentId,
+        paused: s.paused,
+        countdown: s.nextRun
+          ? inWords(Date.parse(s.nextRun.at), nowMs)
+          : "Paused",
+        when: s.nextRun ? labelOf(s.nextRun.at, nowMs) : "",
+        skipped,
+        skipNote:
+          skipped && s.next
+            ? `Skipped the slot of ${labelOf(s.next.at, nowMs)}`
+            : null,
+        words: s.words,
+        cron: s.cron,
+      }
+    })
+}
+
+export type MissedRow = {
+  key: string
+  kind: ApiMissedSlot["kind"]
+  agentId: string
+  /** The slot that did not run, in the words of its day: "07:00", "Thu 07:00". */
+  slot: string
+  title: string
+  note: string
+  runId: string | null
+  runNumber: number | null
+}
+
+// A slot key reads `2026-11-26T07:00[Europe/Paris]`. The wall time of the
+// schedule is in the key, so it shows as it is.
+const slotWall = (key: string, nowMs: number) =>
+  startedLabel(key.slice(0, 10), key.slice(11, 16), localDay(new Date(nowMs)))
+
+/** How late a run started: "26 min", "1 h 05 min". At least one minute. */
+function lateWords(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  return minutes < 60
+    ? `${minutes} min`
+    : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`
+}
+
+/** The missed slots of the last 7 days, newest first as the service sends. */
+export function missedRows(
+  missed: ApiMissedSlot[],
+  nowMs: number
+): MissedRow[] {
+  return missed.map((entry) => {
+    if (entry.kind === "ran_late") {
+      return {
+        key: `${entry.agentId}-${entry.runId}`,
+        kind: "ran_late",
+        agentId: entry.agentId,
+        slot: slotWall(entry.slot, nowMs),
+        title: `Ran at restart, ${localTime(new Date(entry.startedAt))}`,
+        note: `The run started ${lateWords(Date.parse(entry.startedAt) - Date.parse(entry.slotAt))} late.`,
+        runId: entry.runId,
+        runNumber: entry.runNumber,
+      }
+    }
+    const first = slotWall(entry.firstSlot, nowMs)
+    return {
+      key: `${entry.agentId}-${entry.firstSlot}`,
+      kind: "not_run",
+      agentId: entry.agentId,
+      slot: first,
+      title:
+        entry.slotCount === 1
+          ? "No run"
+          : `No run for ${entry.slotCount} slots, until ${slotWall(entry.lastSlot, nowMs)}`,
+      note: `The service was down from ${localTime(new Date(entry.downFrom))} to ${localTime(new Date(entry.downTo))}.`,
+      runId: null,
+      runNumber: null,
+    }
+  })
+}
+
+/** What an agent with no schedule says about the way it starts. */
+export function unscheduledWords(triggers: ApiUnscheduled["triggers"]): string {
+  const ways = [
+    ...(triggers.includes("manual") ? ["by hand"] : []),
+    ...(triggers.includes("webhook") ? ["by webhook"] : []),
+  ]
+  if (ways.length === 0) return "It has no trigger."
+  return ways.length === 1
+    ? `It starts ${ways[0]} only.`
+    : `It starts ${ways.join(" or ")}.`
+}

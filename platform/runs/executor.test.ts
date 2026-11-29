@@ -1,0 +1,665 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { z } from "zod"
+
+import {
+  defineAgent,
+  defineTool,
+  definePlaceholder,
+  manual,
+  type Agent,
+} from "@/platform/define"
+import echo from "@/tests/fixtures/agents/echo"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
+
+import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import type { Registry } from "../registry"
+import { isStored, type PlatformEvent } from "../runtime/events"
+import { createFakeRunner } from "../runtime/fake-runner"
+import type {
+  ResumeRunInput,
+  RunHandle,
+  RunOutcome,
+  Runner,
+  StartRunInput,
+} from "../runtime/runner"
+import {
+  createExecutor,
+  RunRejectedError,
+  type Executor,
+  type ExecutorNotice,
+} from "./executor"
+
+let postgres: TestPostgres
+let db: Db
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await db.close()
+  await postgres.stop()
+})
+
+// The four tools of the recordings that start with demo (scripts/record-sdk.ts).
+const demoTool = (name: string, effect: "read" | "write") =>
+  defineTool({
+    name,
+    description: `The ${name} tool.`,
+    effect,
+    input: z.object({ name: z.string() }),
+    handler: async () => "done",
+  })
+
+const demoTools = [
+  demoTool("demo.add_event", "write"),
+  demoTool("demo.read_note", "read"),
+  demoTool("demo.save_note", "write"),
+  demoTool("demo.send_mail", "write"),
+]
+
+const base = {
+  description: "An agent for the executor tests.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual()],
+  limits: { maxTurns: 6 },
+  title: () => "Demo run",
+  prompt: () => "Do the work.",
+} as const
+
+// Plays error-max-turns and defer-allow.start: they need the four tools.
+const demoAgent = defineAgent({ ...base, id: "demo", tools: demoTools })
+const plainAgent = defineAgent({ ...base, id: "plain", tools: [] })
+const structuredAgent = defineAgent({
+  ...base,
+  id: "structured",
+  tools: [],
+  result: z.object({
+    sentence: z.string().min(1),
+    foldLabel: z.string().optional(),
+  }),
+})
+const placeholder = definePlaceholder({
+  id: "later",
+  description: "A placeholder.",
+  order: 1,
+})
+
+const agents: Agent[] = [echo, demoAgent, plainAgent, structuredAgent]
+const registry: Registry = {
+  list: () => [...agents, placeholder],
+  agents: () => agents,
+  get: (id) => [...agents, placeholder].find((entry) => entry.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
+}
+
+// Each call of the clock moves 10 ms, so each step has a duration above 0.
+function steppingClock(): () => number {
+  let time = 1_000
+  return () => (time += 10)
+}
+
+function recordingFor(agent: Agent) {
+  switch (agent.id) {
+    case "echo":
+      return { start: "echo-read" }
+    case "demo":
+      return { start: "defer-allow.start" }
+    case "structured":
+      return { start: "structured-output" }
+    default:
+      return { start: "text" }
+  }
+}
+
+type Spy = {
+  runner: Runner
+  starts: string[]
+  handles: Map<string, RunHandle>
+  concurrent: { now: number; max: number }
+}
+
+// Wraps a runner to see the order of the starts, the number of live runs,
+// and to reach the handle of a run (for an interrupt).
+function spy(inner: Runner): Spy {
+  const starts: string[] = []
+  const handles = new Map<string, RunHandle>()
+  const concurrent = { now: 0, max: 0 }
+  const track = (handle: RunHandle, runId: string): RunHandle => {
+    handles.set(runId, handle)
+    concurrent.now += 1
+    concurrent.max = Math.max(concurrent.max, concurrent.now)
+    const outcome = handle.outcome.then((value) => {
+      concurrent.now -= 1
+      return value
+    })
+    return { ...handle, outcome }
+  }
+  return {
+    starts,
+    handles,
+    concurrent,
+    runner: {
+      start(input: StartRunInput) {
+        starts.push(input.run.id)
+        return track(inner.start(input), input.run.id)
+      },
+      resume(input: ResumeRunInput) {
+        return track(inner.resume(input), input.run.id)
+      },
+    },
+  }
+}
+
+function fakeRunner(delayMs = 0): Runner {
+  return createFakeRunner({
+    recordings: recordingFor,
+    delayMs,
+    now: steppingClock(),
+  })
+}
+
+function makeExecutor(
+  runner: Runner,
+  options: { liveRunLimit?: number; log?: (line: string) => void } = {}
+): Executor {
+  return createExecutor({
+    db,
+    runner,
+    registry,
+    liveRunLimit: options.liveRunLimit ?? 4,
+    log: options.log ?? (() => undefined),
+  })
+}
+
+const manualTrigger = { kind: "manual" } as const
+
+async function finished(executor: Executor, agentId: string, input?: string) {
+  const run = await executor.submit({
+    agentId,
+    trigger: manualTrigger,
+    input,
+  })
+  await executor.idle()
+  const read = await getRunWithSteps(db, run.id)
+  if (!read) throw new Error("The run is gone.")
+  return read
+}
+
+// A runner with a script, for the failures that no recording shows.
+function stubRunner(handle: () => RunHandle): Runner {
+  return { start: handle, resume: handle }
+}
+
+function emptyOutcome(): RunOutcome {
+  return {
+    status: "interrupted",
+    result: null,
+    sessionId: null,
+    mapperState: {
+      nextSeq: 1,
+      nextStep: 1,
+      costBaselineUsd: 0,
+      waitingTools: [],
+    },
+    undeliveredSteers: [],
+  }
+}
+
+describe("a finished run", () => {
+  test("stores the events, the steps, the totals and the result", async () => {
+    const executor = makeExecutor(fakeRunner())
+    const { run, steps } = await finished(executor, "echo", "groceries")
+
+    expect(run.state).toBe("succeeded")
+    expect(run.title).toBe("Echo groceries")
+    expect(run.input).toBe("groceries")
+    expect(run.startedAt).not.toBeNull()
+    expect(run.endedAt).not.toBeNull()
+    expect(run.resultSentence).toBeTruthy()
+    expect(run.sessionId).toBeTruthy()
+    expect(run.costUsd).toBeGreaterThan(0)
+    expect(run.tokens.outputTokens).toBeGreaterThan(0)
+
+    const events = await readEventsAfter(db, run.id, 0)
+    expect(events.map((event) => event.seq)).toEqual(
+      events.map((_, index) => index + 1)
+    )
+    expect(events[0]?.type).toBe("run.start")
+    expect(events.at(-1)?.type).toBe("result")
+    expect(
+      events.some((event) => (event.type as string).endsWith("delta"))
+    ).toBe(false)
+
+    expect(steps.length).toBeGreaterThanOrEqual(2)
+    const tool = steps.find((step) => step.kind === "tool")
+    expect(tool).toMatchObject({
+      toolName: "demo.read_note",
+      status: "done",
+    })
+    for (const step of steps) {
+      expect(step.status).toBe("done")
+      expect(step.durationMs).toBeGreaterThan(0)
+      expect(step.tokens).not.toBeNull()
+      expect(step.costUsd).not.toBeNull()
+    }
+    const stepCost = steps.reduce((sum, step) => sum + (step.costUsd ?? 0), 0)
+    expect(stepCost).toBeCloseTo(run.costUsd, 4)
+  })
+
+  test("takes the result sentence and fold label from structured output", async () => {
+    const executor = makeExecutor(fakeRunner())
+    const { run } = await finished(executor, "structured")
+    expect(run.state).toBe("succeeded")
+    expect(run.foldLabel).toBe("Sea weather")
+    expect(run.resultSentence).toContain("sea weather")
+  })
+
+  test("sends deltas to listeners and keeps them out of the log", async () => {
+    const executor = makeExecutor(fakeRunner())
+    const heard: PlatformEvent[] = []
+    const all: ExecutorNotice[] = []
+    const run = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    const stop = executor.subscribe(run.id, (event) => heard.push(event))
+    executor.subscribeAll((notice) => all.push(notice))
+    await executor.idle()
+    stop()
+
+    const stored = await readEventsAfter(db, run.id, 0)
+    expect(heard.filter(isStored).map((event) => event.seq)).toEqual(
+      stored.map((event) => event.seq)
+    )
+    expect(heard.some((event) => event.type === "text.delta")).toBe(true)
+    expect(
+      stored.some((event) => event.type === ("text.delta" as string))
+    ).toBe(false)
+    // The listener of one run hears no other run.
+    const other = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    await executor.idle()
+    expect(heard.length).toBeGreaterThan(0)
+    expect(all.some((n) => n.type === "event" && n.runId === other.id)).toBe(
+      true
+    )
+    expect(
+      all
+        .filter((n) => n.type === "state" && n.run.id === run.id)
+        .map((n) => (n.type === "state" ? n.run.state : null))
+    ).toEqual(["running", "succeeded"])
+  })
+
+  test("a listener that throws does not break the run", async () => {
+    const executor = makeExecutor(fakeRunner())
+    const run = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    executor.subscribe(run.id, () => {
+      throw new Error("listener failed")
+    })
+    await executor.idle()
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
+  })
+})
+
+describe("a store failure", () => {
+  test("sends no event that is not stored, and fails the run", async () => {
+    // The third insert into the log fails, as when the database drops.
+    let inserts = 0
+    const flaky: Db = {
+      ...db,
+      query: (text, values) => {
+        if (text.includes("INSERT INTO run_events") && (inserts += 1) === 3) {
+          return Promise.reject(new Error("disk full"))
+        }
+        return db.query(text, values)
+      },
+    }
+    const executor = createExecutor({
+      db: flaky,
+      runner: fakeRunner(),
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+    })
+    const heard: number[] = []
+    const run = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    executor.subscribe(run.id, (event) => {
+      if (isStored(event)) heard.push(event.seq)
+    })
+    await executor.idle()
+
+    const stored = (await readEventsAfter(db, run.id, 0)).map((e) => e.seq)
+    expect(heard).toEqual(stored)
+    const after = await getRun(db, run.id)
+    expect(after?.state).toBe("failed")
+    expect(after?.failureMessage).toContain("disk full")
+  })
+})
+
+describe("a run that does not succeed", () => {
+  test("fails with the failed step when the result is an error", async () => {
+    const runner = createFakeRunner({
+      recordings: "error-max-turns",
+      now: steppingClock(),
+    })
+    const { run, steps } = await finished(makeExecutor(runner), "demo")
+    expect(run.state).toBe("failed")
+    expect(run.failureMessage).toContain("error_max_turns")
+    expect(run.failedStep).toBe(steps.at(-1)?.step ?? null)
+    expect(run.failedStep).not.toBeNull()
+    expect(run.resultSentence).toBeTruthy()
+    expect(run.endedAt).not.toBeNull()
+  })
+
+  test("fails before the first step when the tools do not match", async () => {
+    // The echo agent has one tool, and the recording reports four.
+    const runner = createFakeRunner({ recordings: "error-max-turns" })
+    const { run } = await finished(makeExecutor(runner), "echo", "x")
+    expect(run.state).toBe("failed")
+    expect(run.failedStep).toBeNull()
+    expect(run.failureMessage).toContain("do not match")
+  })
+
+  test("turns a throw of the runner into a failed run", async () => {
+    const runner = stubRunner(() => {
+      throw new Error("no credential")
+    })
+    const { run } = await finished(makeExecutor(runner), "plain")
+    expect(run.state).toBe("failed")
+    expect(run.failedStep).toBeNull()
+    expect(run.failureMessage).toContain("no credential")
+  })
+
+  test("turns a failing event stream into a failed run", async () => {
+    const runner = stubRunner(() => ({
+      events: (async function* () {
+        yield* []
+        throw new Error("stream broke")
+      })(),
+      outcome: Promise.resolve(emptyOutcome()),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const { run } = await finished(makeExecutor(runner), "plain")
+    expect(run.state).toBe("failed")
+    expect(run.failureMessage).toContain("stream broke")
+  })
+
+  test("fails a queued run whose agent is gone", async () => {
+    const run = await createRun(db, {
+      agentId: "removed-agent",
+      trigger: manualTrigger,
+      title: "Gone",
+      pool: "api",
+    })
+    const executor = makeExecutor(fakeRunner())
+    await executor.recover()
+    await executor.idle()
+    const read = await getRun(db, run.id)
+    expect(read?.state).toBe("failed")
+    expect(read?.failureMessage).toContain("removed-agent")
+  })
+
+  test("moves to cancelled when the runner is interrupted", async () => {
+    const watch = spy(fakeRunner(20))
+    const executor = makeExecutor(watch.runner)
+    const run = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    while (!watch.handles.has(run.id)) await Bun.sleep(5)
+    await watch.handles.get(run.id)?.interrupt()
+    await executor.idle()
+    const { run: read, steps } = (await getRunWithSteps(db, run.id)) ?? {}
+    expect(read?.state).toBe("cancelled")
+    expect(read?.failureMessage).toBeNull()
+    expect(steps?.every((step) => step.status !== "running")).toBe(true)
+  })
+
+  test("waits on a deferred call, saves the session and holds no slot", async () => {
+    const watch = spy(fakeRunner(5))
+    const executor = makeExecutor(watch.runner, { liveRunLimit: 1 })
+    const asking = await executor.submit({
+      agentId: "demo",
+      trigger: manualTrigger,
+    })
+    const next = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    await executor.idle()
+
+    const waiting = await getRun(db, asking.id)
+    expect(waiting?.state).toBe("waiting")
+    expect(waiting?.sessionId).toBeTruthy()
+    expect(waiting?.mapperState).toMatchObject({ nextSeq: expect.any(Number) })
+    expect(waiting?.endedAt).toBeNull()
+    // The second run ran to its end while the first one waited.
+    expect((await getRun(db, next.id))?.state).toBe("succeeded")
+    expect(watch.starts).toEqual([asking.id, next.id])
+  })
+})
+
+describe("steers that the model never read", () => {
+  test("a defer turns them into notes with their ids, for the answer", async () => {
+    const executor = makeExecutor(fakeRunner(5))
+    const seen: PlatformEvent[] = []
+    let steered: ReturnType<Executor["steer"]> | null = null
+    const run = await executor.submit({
+      agentId: "demo",
+      trigger: manualTrigger,
+    })
+    executor.subscribe(run.id, (event) => {
+      seen.push(event)
+      if (event.type === "tool.input" && steered === null) {
+        steered = executor.steer(run.id, "Use the short form.")
+      }
+    })
+    await executor.idle()
+    const id = ((await steered) as { id: string } | null)?.id ?? ""
+    expect(id).not.toBe("")
+    expect((await getRun(db, run.id))?.state).toBe("waiting")
+    const stored = await readEventsAfter(db, run.id, 0)
+    const at = stored.findIndex((event) => event.type === "note")
+    const note = stored[at]
+    if (note === undefined) throw new Error("No note.")
+    expect(note).toEqual({
+      type: "note",
+      id,
+      text: "Use the short form.",
+      seq: (stored[at - 1]?.seq ?? 0) + 1,
+    })
+    expect(stored[at - 1]?.type).toBe("result")
+    // The approvals of the deferred calls come after the note.
+    const after = stored.slice(at + 1)
+    expect(after.length).toBeGreaterThan(0)
+    expect(after.every((event) => event.type === "approval")).toBe(true)
+    expect(seen.slice(-after.length - 1)).toEqual([note, ...after])
+    // The resume starts after the last of them.
+    expect((await getRun(db, run.id))?.mapperState).toMatchObject({
+      nextSeq: (stored.at(-1)?.seq ?? 0) + 1,
+    })
+  })
+
+  test("a run that ends drops them, and a listener hears the drop", async () => {
+    const executor = makeExecutor(fakeRunner(5))
+    const seen: PlatformEvent[] = []
+    let steered: ReturnType<Executor["steer"]> | null = null
+    const run = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    executor.subscribe(run.id, (event) => {
+      seen.push(event)
+      if (event.type === "text.delta" && steered === null) {
+        steered = executor.steer(run.id, "Make it short.")
+      }
+    })
+    await executor.idle()
+    const id = ((await steered) as { id: string } | null)?.id ?? ""
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
+    const stored = await readEventsAfter(db, run.id, 0)
+    expect(stored.filter((event) => event.type.startsWith("steer"))).toEqual([
+      { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
+      { type: "steer.drop", id, seq: (stored.at(-2)?.seq ?? 0) + 1 },
+    ])
+    expect(seen.at(-1)).toMatchObject({ type: "steer.drop", id })
+  })
+
+  test("a run that this executor does not run takes no steer", async () => {
+    const executor = makeExecutor(fakeRunner())
+    expect(
+      await executor.steer("00000000-0000-4000-8000-000000000000", "Hi.")
+    ).toBeNull()
+    expect(
+      await executor.removeSteer("00000000-0000-4000-8000-000000000000", "x")
+    ).toBeNull()
+  })
+})
+
+describe("the live run limit", () => {
+  test("keeps the runs above the limit queued and starts them in order", async () => {
+    const watch = spy(fakeRunner(15))
+    const executor = makeExecutor(watch.runner, { liveRunLimit: 2 })
+    const ids: string[] = []
+    for (let index = 0; index < 5; index++) {
+      const run = await executor.submit({
+        agentId: "plain",
+        trigger: manualTrigger,
+      })
+      ids.push(run.id)
+    }
+
+    // Right after the submits, 2 runs hold a slot and 3 wait.
+    while (executor.slots().live < 2) await Bun.sleep(1)
+    const states = await Promise.all(ids.map((id) => getRun(db, id)))
+    expect(states.map((run) => run?.state)).toEqual([
+      "running",
+      "running",
+      "queued",
+      "queued",
+      "queued",
+    ])
+    expect(executor.slots()).toEqual({ live: 2, queued: 3 })
+
+    await executor.idle()
+    const done = await Promise.all(ids.map((id) => getRun(db, id)))
+    expect(done.every((run) => run?.state === "succeeded")).toBe(true)
+    expect(watch.starts).toEqual(ids)
+    expect(watch.concurrent.max).toBe(2)
+    expect(executor.slots()).toEqual({ live: 0, queued: 0 })
+  })
+})
+
+describe("submit", () => {
+  test("rejects an unknown agent and a placeholder", async () => {
+    const executor = makeExecutor(fakeRunner())
+    const unknown = executor.submit({ agentId: "nope", trigger: manualTrigger })
+    await expect(unknown).rejects.toMatchObject({
+      name: "RunRejectedError",
+      reason: "unknown_agent",
+    })
+    const soon = executor.submit({ agentId: "later", trigger: manualTrigger })
+    await expect(soon).rejects.toBeInstanceOf(RunRejectedError)
+    await expect(soon).rejects.toMatchObject({ reason: "placeholder" })
+  })
+
+  test("rejects a run after close, and idle does not hang", async () => {
+    const executor = makeExecutor(fakeRunner())
+    await executor.close()
+    await expect(
+      executor.submit({ agentId: "plain", trigger: manualTrigger })
+    ).rejects.toMatchObject({ name: "RunRejectedError", reason: "closed" })
+    await executor.idle()
+  })
+
+  test("returns the queued record with the number of the agent", async () => {
+    const executor = makeExecutor(fakeRunner())
+    const first = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    const second = await executor.submit({
+      agentId: "plain",
+      trigger: manualTrigger,
+    })
+    await executor.idle()
+    expect(first.state).toBe("queued")
+    expect(second.number).toBe(first.number + 1)
+  })
+})
+
+describe("recover", () => {
+  test("recovers the running runs first, then starts the queued runs in creation order", async () => {
+    const queued: string[] = []
+    for (let index = 0; index < 3; index++) {
+      const run = await createRun(db, {
+        agentId: "plain",
+        trigger: manualTrigger,
+        title: `Queued ${index}`,
+        pool: "plan",
+      })
+      queued.push(run.id)
+    }
+    // A run that a crash cut off before its first event.
+    const crashed = await createRun(db, {
+      agentId: "plain",
+      trigger: manualTrigger,
+      title: "Crashed",
+      pool: "plan",
+    })
+    await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [
+      crashed.id,
+    ])
+
+    const watch = spy(fakeRunner(5))
+    const executor = makeExecutor(watch.runner, { liveRunLimit: 1 })
+    const report = await executor.recover()
+    await executor.idle()
+
+    expect(report.requeued).toEqual(queued)
+    expect(report.recovered).toContain(crashed.id)
+    const order = watch.starts.filter(
+      (id) => id === crashed.id || queued.includes(id)
+    )
+    expect(order).toEqual([crashed.id, ...queued])
+    for (const id of [crashed.id, ...queued])
+      expect((await getRun(db, id))?.state).toBe("succeeded")
+  })
+
+  test("a second call does not start a run twice", async () => {
+    const run = await createRun(db, {
+      agentId: "plain",
+      trigger: manualTrigger,
+      title: "Once",
+      pool: "plan",
+    })
+    const watch = spy(fakeRunner(10))
+    const executor = makeExecutor(watch.runner)
+    await executor.recover()
+    await executor.recover()
+    await executor.idle()
+    expect(watch.starts.filter((id) => id === run.id)).toHaveLength(1)
+  })
+})
