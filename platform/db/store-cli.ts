@@ -1,6 +1,6 @@
 // The command that reads and writes the key-value store of an agent, for the
-// owner. The UI shows the store read only, so this is how a value such as the
-// feed list of the daily digest gets in.
+// owner. The Store tab of the UI does the same. Both use the checks in
+// ./store-checks.ts, so they agree on what a valid write is.
 //
 //   bun run store list <agent>
 //   bun run store get <agent> <key>
@@ -11,10 +11,14 @@ import { resolve } from "node:path"
 import { loadConfig } from "../config"
 import type { Registry } from "../registry"
 import { loadRegistry } from "../registry"
-import type { Json } from "../runtime/events"
-import { kvLimits } from "../tools/kv"
 import { createDb, type Db } from "./pool"
-import { createAgentStore, listStore } from "./store"
+import { createAgentStore, listStore, setOwnerValue } from "./store"
+import {
+  checkStoreAgent,
+  checkStoreKey,
+  checkStoreValue,
+  parseStoreValue,
+} from "./store-checks"
 
 export const storeUsage = `Usage:
   bun run store list <agent>
@@ -34,9 +38,8 @@ export async function runStoreCommand(
 ): Promise<StoreCommandResult> {
   const [command, agentId, key, text, ...rest] = args
   if (agentId === undefined) return fail(storeUsage)
-  if (deps.registry.get(agentId) === undefined) {
-    return fail(`No agent has the id "${agentId}".`)
-  }
+  const agentIssue = checkStoreAgent(deps.registry, agentId)
+  if (agentIssue !== null) return fail(agentIssue.message)
   const store = createAgentStore(deps.db, agentId)
 
   if (command === "list" && key === undefined) {
@@ -49,9 +52,8 @@ export async function runStoreCommand(
   }
 
   if (key === undefined || key.length === 0) return fail(storeUsage)
-  if (key.length > kvLimits.keyChars) {
-    return fail(`The key is longer than ${kvLimits.keyChars} characters.`)
-  }
+  const keyIssue = checkStoreKey(key)
+  if (keyIssue !== null) return fail(keyIssue.message)
 
   if (command === "get" && text === undefined) {
     const entry = await store.get(key)
@@ -60,16 +62,11 @@ export async function runStoreCommand(
   }
 
   if (command === "set" && text !== undefined && rest.length === 0) {
-    let value: Json
-    try {
-      value = JSON.parse(text) as Json
-    } catch {
-      return fail("The value is not valid JSON.")
-    }
-    if (new TextEncoder().encode(text).length > kvLimits.valueBytes) {
-      return fail(`The value is larger than ${kvLimits.valueBytes} bytes.`)
-    }
-    await store.set(key, value)
+    const parsed = parseStoreValue(text)
+    if (!("value" in parsed)) return fail(parsed.message)
+    const valueIssue = checkStoreValue(parsed.value)
+    if (valueIssue !== null) return fail(valueIssue.message)
+    await setOwnerValue(deps.db, agentId, key, parsed.value)
     return { output: `Stored "${key}" for ${agentId}.`, code: 0 }
   }
 

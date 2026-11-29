@@ -1,7 +1,17 @@
+import { z } from "zod"
+
 import type { Agent, AgentEntry, Trigger } from "@/platform/define"
 import type { Registry } from "@/platform/registry"
+import type { Json } from "@/platform/runtime/events"
+import { kvLimits } from "@/platform/tools/kv"
 
-import { listStore } from "../../db/store"
+import {
+  deleteOwnerValue,
+  listStore,
+  setOwnerValue,
+  type OwnerStoreEntry,
+} from "../../db/store"
+import { checkStoreWrite, type StoreWriteIssue } from "../../db/store-checks"
 import type { Db } from "../../db/pool"
 
 import type {
@@ -10,9 +20,63 @@ import type {
   AgentResponse,
   ApiAgentEntry,
   ApiTrigger,
+  ApiStoreEntry,
+  StoreDeleteResponse,
   StoreResponse,
+  StoreSetResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
+import { parseBody, readBody } from "./runs"
+
+// The body of a set holds the value as JSON, not as a string, so it is the
+// value plus the key and the update time. 4 KiB covers a key of 200
+// characters at 4 bytes each, escapes included, with room left.
+const storeBodyBytes = kvLimits.valueBytes + 4 * 1024
+
+const expectedUpdatedAt = z.iso.datetime()
+const storeSetBody = z.strictObject({
+  key: z.string(),
+  value: z.json(),
+  expectedUpdatedAt: expectedUpdatedAt.nullable(),
+})
+const storeDeleteBody = z.strictObject({
+  key: z.string(),
+  expectedUpdatedAt,
+})
+
+function toApiStoreEntry(entry: OwnerStoreEntry): ApiStoreEntry {
+  return {
+    key: entry.key,
+    value: entry.value,
+    updatedAt: entry.updatedAt.toISOString(),
+    writtenBy: entry.writtenBy,
+  }
+}
+
+function issueError(issue: StoreWriteIssue): HttpError {
+  switch (issue.kind) {
+    case "agent":
+      return new HttpError(404, "not_found", issue.message)
+    case "key":
+      return new HttpError(400, "bad_request", issue.message)
+    case "value":
+      return new HttpError(413, "payload_too_large", issue.message)
+  }
+}
+
+// The words of a 409. They say what happened and that nothing was written.
+function staleMessage(
+  key: string,
+  current: OwnerStoreEntry | null,
+  action: "set" | "delete"
+): string {
+  const kept =
+    action === "set" ? "Your value is not saved." : "It is not deleted."
+  if (current === null) {
+    return `The key "${key}" was deleted after you opened it. ${kept}`
+  }
+  return `The key "${key}" changed after you opened it. ${kept}`
+}
 
 function toApiTrigger(trigger: Trigger): ApiTrigger {
   switch (trigger.kind) {
@@ -129,13 +193,68 @@ export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
       handler: async ({ params }) => {
         const entry = find(params.id)
         const entries = await listStore(deps.db, entry.id)
-        const body: StoreResponse = {
-          entries: entries.map((stored) => ({
-            key: stored.key,
-            value: stored.value,
-            updatedAt: stored.updatedAt.toISOString(),
-          })),
+        const body: StoreResponse = { entries: entries.map(toApiStoreEntry) }
+        return json(body)
+      },
+    },
+    {
+      // An owner write of one key. The key is in the body, so a key with a
+      // slash needs no escape in the path.
+      method: "POST",
+      path: "/api/agents/:id/store",
+      handler: async ({ params, request }) => {
+        // The agent comes first, so an unknown agent gets the same 404 as
+        // the other routes of the store, whatever the body.
+        const agentId = find(params.id).id
+        const write = parseBody(
+          storeSetBody,
+          await readBody(request, storeBodyBytes)
+        )
+        const value = write.value as Json
+        const issue = checkStoreWrite(deps.registry, {
+          agentId,
+          key: write.key,
+          value,
+        })
+        if (issue !== null) throw issueError(issue)
+        const result = await setOwnerValue(deps.db, agentId, write.key, value, {
+          updatedAt: write.expectedUpdatedAt,
+        })
+        if (result.kind === "stale") {
+          throw new HttpError(
+            409,
+            "conflict",
+            write.expectedUpdatedAt === null
+              ? `The key "${write.key}" already exists. Your value is not saved.`
+              : staleMessage(write.key, result.current, "set")
+          )
         }
+        const body: StoreSetResponse = {
+          entry: toApiStoreEntry(result.entry as OwnerStoreEntry),
+        }
+        return json(body)
+      },
+    },
+    {
+      method: "DELETE",
+      path: "/api/agents/:id/store",
+      handler: async ({ params, request }) => {
+        const entry = find(params.id)
+        const target = parseBody(storeDeleteBody, await readBody(request))
+        const result = await deleteOwnerValue(
+          deps.db,
+          entry.id,
+          target.key,
+          target.expectedUpdatedAt
+        )
+        if (result.kind === "stale") {
+          throw new HttpError(
+            409,
+            "conflict",
+            staleMessage(target.key, result.current, "delete")
+          )
+        }
+        const body: StoreDeleteResponse = { key: target.key }
         return json(body)
       },
     },

@@ -87,10 +87,18 @@ const agentRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/agents/$agentId",
   // The open tab is in the URL, so a reload and a link keep it. The Runs tab
-  // is the default and has no value.
-  validateSearch: (search: Record<string, unknown>): { tab?: AgentTab } => {
+  // is the default and has no value. A key opens the Store tab with that key
+  // ready to fill, for the fix of a failed run.
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { tab?: AgentTab; key?: string } => {
     const tab = parseAgentTab(search.tab)
-    return tab === "runs" ? {} : { tab }
+    const key =
+      tab === "store" && typeof search.key === "string" && search.key !== ""
+        ? search.key
+        : undefined
+    if (tab === "runs") return {}
+    return key === undefined ? { tab } : { tab, key }
   },
   loader: async ({ params: { agentId }, location }) => {
     // The page waits for the agent and for the data of the open tab only.
@@ -138,7 +146,7 @@ const agentRoute = createRoute({
   },
   component: function AgentRoute() {
     const { agentId } = agentRoute.useParams()
-    const { tab } = agentRoute.useSearch()
+    const { tab, key } = agentRoute.useSearch()
     const navigate = agentRoute.useNavigate()
     return (
       <AgentScreen
@@ -150,6 +158,11 @@ const agentRoute = createRoute({
             search: next === "runs" ? {} : { tab: next },
             replace: true,
           })
+        }
+        storeKey={key}
+        // The key opens its editor once. A reload then shows the plain list.
+        onStoreKeyUsed={() =>
+          void navigate({ search: { tab: "store" }, replace: true })
         }
       />
     )

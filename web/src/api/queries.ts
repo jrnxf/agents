@@ -30,7 +30,11 @@ import type {
   RunResponse,
   ScheduleResponse,
   StartRunRequest,
+  StoreDeleteRequest,
+  StoreDeleteResponse,
   StoreResponse,
+  StoreSetRequest,
+  StoreSetResponse,
   SteerRunRequest,
   SteerRunResponse,
   UsageResponse,
@@ -237,6 +241,38 @@ export function useSuspenseAgentSource(id: string) {
 /** The keys of the store of one agent. */
 export function useSuspenseAgentStore(id: string) {
   return useSuspenseQuery(storeQuery(id))
+}
+
+/**
+ * Adds or replaces one key of the store. The service refuses a save when the
+ * key changed after the editor opened it, so the list loads again after any
+ * answer, and the editor then holds the new value as its base.
+ */
+export function useSetStoreValue(agentId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: StoreSetRequest) =>
+      api.post<StoreSetResponse>(
+        `/api/agents/${encodeURIComponent(agentId)}/store`,
+        request
+      ),
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: keys.store(agentId) }),
+  })
+}
+
+/** Deletes one key of the store, unless it changed after the editor opened it. */
+export function useDeleteStoreValue(agentId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: StoreDeleteRequest) =>
+      api.delete<StoreDeleteResponse>(
+        `/api/agents/${encodeURIComponent(agentId)}/store`,
+        request
+      ),
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: keys.store(agentId) }),
+  })
 }
 
 /** The feed of one agent under one filter, with a cursor for older runs. */

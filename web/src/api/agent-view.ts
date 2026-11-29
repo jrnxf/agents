@@ -230,11 +230,22 @@ export function sentence(text: string): string {
   return trimmed === "" || /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
 }
 
-export type StoreRow = { key: string; value: string; updated: string }
+export type StoreRow = {
+  key: string
+  /** The value in one line, for the row. */
+  value: string
+  updated: string
+  /** The value as the service gives it, for the editor. */
+  raw: unknown
+  /** The time of the last write, sent back with a save to catch a stale one. */
+  updatedAt: string
+  /** A warning when the agent wrote the key last, or null. */
+  agentNote: string | null
+}
 
 const VALUE_LIMIT = 80
 
-function sizeWords(bytes: number): string {
+export function sizeWords(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`
   const kb = bytes / 1000
   if (kb < 1000) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} kB`
@@ -270,10 +281,19 @@ export function storeRows(
   const today = localDay(new Date(nowMs))
   return entries.map((entry) => {
     const at = new Date(entry.updatedAt)
+    const updated = startedLabel(localDay(at), localTime(at), today)
+    const when = localDay(at) === today ? `at ${updated}` : `on ${updated}`
     return {
       key: entry.key,
       value: storeValue(entry.value),
-      updated: startedLabel(localDay(at), localTime(at), today),
+      updated,
+      raw: entry.value,
+      updatedAt: entry.updatedAt,
+      // A key from before the service kept the writer has no note.
+      agentNote:
+        entry.writtenBy === "agent"
+          ? `The agent wrote this key ${when}. Its next run can replace your value.`
+          : null,
     }
   })
 }

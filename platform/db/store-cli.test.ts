@@ -52,6 +52,14 @@ describe("the store command", () => {
     })
   })
 
+  test("a set records the owner as the writer", async () => {
+    await run("set", "daily-digest", "by-owner", "1")
+    const entry = (await listStore(db, "daily-digest")).find(
+      (stored) => stored.key === "by-owner"
+    )
+    expect(entry?.writtenBy).toBe("owner")
+  })
+
   test("a second set replaces the value", async () => {
     await run("set", "daily-digest", "note", '"first"')
     await run("set", "daily-digest", "note", '"second"')
