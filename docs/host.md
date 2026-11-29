@@ -1,0 +1,139 @@
+# Host
+
+This page lists what the host must provide. The host is outside this repository, so this page names no machine. It also covers the install, the start, the update and the logs.
+
+## What the host must provide
+
+| Item | Requirement |
+|---|---|
+| Operating system | Linux on x86_64. Debian 13 is the tested family |
+| Supervisor | systemd. It starts the service after a boot and restarts it after a crash |
+| Bun | 1.4.3 or later. The tests run on 1.4.3 |
+| Postgres | PostgreSQL 17, with a database and a role for the service. V1 needs no extension |
+| Memory | 16 GiB. Plan for 1 GiB for each live agent process, plus the service and Postgres |
+| Processors | 1 for each live agent process. The default limit is 4 live runs |
+| Disk | Room for the repository, `node_modules`, the data folder and the database. Run history grows with each run |
+| Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
+| Network in | The private network only. The browser and the phone reach the service there. No public path |
+| HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
+| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on |
+| Backup | A backup of the database. It lives outside this repository |
+| User account | One account with no login shell and no sudo. It owns the repository, the data folder and the process |
+| Data folder | A folder that the account owns, for example `/srv/agents/data`. It is the value of `DATA_DIR` |
+| Secrets | In the environment of the service, from a file that only the account can read |
+
+The service reads no file as a secret store. All secrets come from the environment. See `.env.example` for each variable.
+
+## Claude credentials
+
+Each agent uses one pool. The service gives its child process exactly one credential.
+
+- Plan pool: set `CLAUDE_CODE_OAUTH_TOKEN`. Make it with `claude setup-token` under the plan login of the owner.
+- API pool: set `ANTHROPIC_API_KEY`. The `daily-digest` agent uses this pool.
+
+A run fails at its start if its pool has no credential.
+
+## Install
+
+1. Create the account and the data folder.
+
+   ```
+   sudo useradd --system --create-home --home-dir /srv/agents --shell /usr/sbin/nologin agents
+   sudo install -d -o agents -g agents -m 0750 /srv/agents/data
+   ```
+
+2. Install PostgreSQL 17 and Bun 1.4.3 or later.
+3. Create the database and the role. Give the role a password.
+
+   ```
+   sudo -u postgres createuser agents --pwprompt
+   sudo -u postgres createdb agents --owner agents
+   ```
+
+4. Clone the repository into `/srv/agents/app` and check out `main`.
+5. Install the dependencies and build the UI.
+
+   ```
+   cd /srv/agents/app
+   bun install --frozen-lockfile
+   bun run build
+   ```
+
+6. Copy `.env.example` to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
+
+   For phone notifications, make one VAPID key pair with the `web-push` package of the repository. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
+
+   ```
+   cd /srv/agents/app
+   bun x web-push generate-vapid-keys
+   ```
+7. Apply the migrations. The service also applies them at each start.
+
+   ```
+   cd /srv/agents/app
+   set -a && . /srv/agents/agents.env && set +a
+   bun run db:migrate
+   ```
+
+8. Create `/etc/systemd/system/agents.service`.
+
+   ```
+   [Unit]
+   Description=Agents platform
+   After=network-online.target postgresql.service
+   Wants=network-online.target
+
+   [Service]
+   User=agents
+   WorkingDirectory=/srv/agents/app
+   EnvironmentFile=/srv/agents/agents.env
+   ExecStart=/usr/local/bin/bun run start
+   Restart=on-failure
+   TimeoutStopSec=90
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   Set `ExecStart` to the real path of `bun` on the host.
+
+9. Start it.
+
+   ```
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now agents
+   ```
+
+10. Open `PUBLIC_ORIGIN` in a browser on the private network. The Agents list must show.
+
+## How the service stops
+
+SIGTERM stops the queue, then stops the live runs. A live run stays in `running` in the database. The next start resumes it. The service exits in about 10 seconds. systemd waits up to 90 seconds before it kills the process. A kill with no stop is also safe. The next start recovers the runs from the database.
+
+## Update
+
+The owner deploys from `main` only, after a merge. Never deploy a branch that is not merged.
+
+1. Pull `main` in `/srv/agents/app`.
+2. Run `bun install --frozen-lockfile`.
+3. Run `bun run build`.
+4. Run `sudo systemctl restart agents`. The service applies new migrations at start.
+5. Open the UI. Check that live runs resumed and the Agents list shows.
+
+## Logs
+
+The service writes to standard output and standard error. systemd sends both to the journal.
+
+```
+journalctl -u agents --since "1 hour ago"
+journalctl -u agents -f
+```
+
+Configuration errors name the variable and never print a value. The run history, the steps and the events are in the UI and in the database, not in the journal.
+
+## Not in this repository
+
+- Provisioning of the host.
+- Backups of Postgres.
+- The process supervisor unit as a managed file.
+- The reverse proxy and the certificate.

@@ -1,0 +1,131 @@
+import type { ApiError, ApiErrorCode } from "./api-types"
+
+export type RouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+
+export type RouteContext = {
+  request: Request
+  url: URL
+  // Decoded values of the `:name` segments of the path.
+  params: Record<string, string>
+  // For a route that must outlive the idle timeout of the server (SSE).
+  server: Bun.Server<undefined>
+}
+
+export type Route = {
+  method: RouteMethod
+  // Segments split by "/", and a segment that starts with ":" is a param.
+  path: string
+  // Skips the Origin check, for a route that proves itself in another way
+  // (the webhook route, by its signature). Host and Content-Type stay.
+  exemptOrigin?: boolean
+  handler: (context: RouteContext) => Response | Promise<Response>
+}
+
+export type Match =
+  | { kind: "found"; route: Route; params: Record<string, string> }
+  | { kind: "method"; allowed: RouteMethod[] }
+  | { kind: "none" }
+
+const stateChanging: ReadonlySet<string> = new Set([
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+])
+
+export function changesState(method: string): boolean {
+  return stateChanging.has(method)
+}
+
+// A thrown HttpError becomes the JSON error body. Anything else becomes a
+// generic 500, so no internal text leaves the service.
+export class HttpError extends Error {
+  readonly status: number
+  readonly code: ApiErrorCode
+  readonly headers: Record<string, string>
+
+  constructor(
+    status: number,
+    code: ApiErrorCode,
+    message: string,
+    headers: Record<string, string> = {}
+  ) {
+    super(message)
+    this.name = "HttpError"
+    this.status = status
+    this.code = code
+    this.headers = headers
+  }
+}
+
+export function json(body: unknown, init: ResponseInit = {}): Response {
+  return Response.json(body, init)
+}
+
+export function errorResponse(error: HttpError): Response {
+  const body: ApiError = { error: { code: error.code, message: error.message } }
+  return Response.json(body, { status: error.status, headers: error.headers })
+}
+
+type Compiled = { route: Route; segments: string[] }
+
+function split(path: string): string[] {
+  return path.split("/").filter((segment) => segment !== "")
+}
+
+export class Router {
+  private readonly routes: Compiled[] = []
+
+  constructor(routes: readonly Route[] = []) {
+    for (const route of routes) this.add(route)
+  }
+
+  add(route: Route): void {
+    const segments = split(route.path)
+    for (const existing of this.routes) {
+      const same =
+        existing.route.method === route.method &&
+        existing.segments.length === segments.length &&
+        existing.segments.every((segment, index) => {
+          const other = segments[index] ?? ""
+          return segment.startsWith(":")
+            ? other.startsWith(":")
+            : segment === other
+        })
+      if (same) {
+        throw new Error(`Route ${route.method} ${route.path} is added twice`)
+      }
+    }
+    this.routes.push({ route, segments })
+  }
+
+  match(method: string, pathname: string): Match {
+    const parts = split(pathname)
+    const allowed = new Set<RouteMethod>()
+    for (const { route, segments } of this.routes) {
+      if (segments.length !== parts.length) continue
+      const params: Record<string, string> = {}
+      let fits = true
+      for (const [index, segment] of segments.entries()) {
+        const part = parts[index] ?? ""
+        if (segment.startsWith(":")) {
+          try {
+            params[segment.slice(1)] = decodeURIComponent(part)
+          } catch {
+            fits = false
+            break
+          }
+        } else if (segment !== part) {
+          fits = false
+          break
+        }
+      }
+      if (!fits) continue
+      if (route.method === method) return { kind: "found", route, params }
+      allowed.add(route.method)
+    }
+    return allowed.size > 0
+      ? { kind: "method", allowed: [...allowed] }
+      : { kind: "none" }
+  }
+}

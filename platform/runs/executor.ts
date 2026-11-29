@@ -1,0 +1,1313 @@
+// The run executor (spec 5.3). It takes a run from `queued` to its end on a
+// Runner. It stores the events, the steps, the totals and the result, and it
+// moves the run through the lifecycle. It knows only the Runner interface, so
+// the service can pass the SDK runner or the fake one.
+//
+// Cancel (T24) is here too: interrupt() stops a live run, dequeue() takes a
+// queued one out, and settleCancelled() writes the end. platform/controls/
+// cancel.ts decides which of them a cancel needs.
+//
+// Steer (T25) is here too: steer() and removeSteer() reach the handle of a
+// live run, and addNote() writes a note for a waiting run. At the end of a
+// stream, the steers that the model never read become steer.drop events, or
+// notes for the answer of the owner after a defer. platform/controls/
+// steer.ts decides which of them a message needs.
+//
+// Approvals (T26) are here too: an `ask` call defers, the executor stores
+// its approval and the run waits with no process. resume() starts the new
+// stream when the owner answered every approval, from the database only, so
+// it works after a restart. The decider of each stream gives each answer to
+// one repeat call. platform/controls/approvals.ts stores the answers.
+//
+// Recovery (T31) is here too: recover() at the start of the service claims
+// each run that a crash or a stop for a deploy left in `running`, and
+// platform/runs/recovery.ts rebuilds its stream from the store before the
+// resume. suspend() is the stop for a deploy: it kills the live streams and
+// keeps their runs in `running` for that recovery.
+//
+// The budget (T33) is here too: platform/budget/enforce.ts checks a new run
+// before its claim and each tool call of a live run. A held run stays
+// `queued` off the queue (`parked`), so it takes no slot and blocks no other
+// run. The end of each run and a timer check the held runs again. An ask or
+// a pause after a rejection by the plan is a budget approval, on the path
+// of the call approvals.
+//
+// SSE (T15) builds on subscribe() and subscribeAll().
+
+import { randomUUID } from "node:crypto"
+
+import {
+  budgetDenied,
+  createEnforcer,
+  type BudgetNotice,
+  type BudgetStream,
+} from "../budget/enforce"
+import { noLiveSpend, type LiveSpend } from "../budget/rules"
+import { fromSdkName, type Agent } from "../define"
+import {
+  claimResume,
+  endRun,
+  listResumableRuns,
+  openApprovals,
+} from "../db/approvals"
+import {
+  addStepMetrics,
+  appendCancelMarker,
+  appendServiceEvents,
+  createRun,
+  getRun,
+  listRunsInState,
+  moveRun,
+  setRunSession,
+  setRunUsage,
+  addRunCost,
+  storeRunResult,
+  upsertStep,
+  appendEvents,
+  type RunFork,
+  type RunRecord,
+  type RunTrigger,
+} from "../db/runs"
+import type { Db } from "../db/pool"
+import { createAgentStore } from "../db/store"
+import type { Registry } from "../registry"
+import { createLedger } from "../runtime/ledger"
+import {
+  isStored,
+  type Json,
+  type NoteEvent,
+  type PlatformEvent,
+  type StoredEvent,
+  type TokenCounts,
+} from "../runtime/events"
+import type {
+  ResumeRunInput,
+  RunFailure,
+  RunHandle,
+  RunOutcome,
+  Runner,
+  SteerRemoval,
+} from "../runtime/runner"
+import {
+  answeredPrompt,
+  approvalDecider,
+  newApprovals,
+  savedMapperState,
+} from "./approvals"
+import { interruptedCallNotes, runReruns } from "./interrupted"
+import { recoverRun } from "./recovery"
+
+/** Why submit() refused a run. The routes map the reason to a status. */
+export class RunRejectedError extends Error {
+  readonly reason: "unknown_agent" | "placeholder" | "closed"
+
+  constructor(
+    reason: "unknown_agent" | "placeholder" | "closed",
+    agentId: string
+  ) {
+    super(
+      reason === "unknown_agent"
+        ? `No agent with id "${agentId}".`
+        : reason === "placeholder"
+          ? `The agent "${agentId}" is a placeholder and cannot run yet.`
+          : "The service is shutting down and takes no new runs."
+    )
+    this.name = "RunRejectedError"
+    this.reason = reason
+  }
+}
+
+/**
+ * What the live streams (T15) read. A state notice comes after each move of
+ * a run. An event notice comes after the event is in the log, so a client
+ * that replays the log and then follows has no gap.
+ */
+export type ExecutorNotice =
+  | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
+  | { type: "state"; run: RunRecord }
+  /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
+  | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
+
+export type SubmitInput = {
+  agentId: string
+  trigger: RunTrigger
+  input?: Json
+  /** The failed run that a retry follows (T27). */
+  retryOf?: string
+  /** A retry from the failed step: the run forks the failed session. */
+  fork?: RunFork
+}
+
+/**
+ * The first message of a fork (spec 5.8). The fork has the whole failed
+ * session as context, so the message only says that this is a retry.
+ */
+export const retryPrompt =
+  "The run stopped because of a failure. This is a retry: do the step that failed again, then finish the task."
+
+type Usage = { costUsd: number; tokens: TokenCounts }
+
+const tokenFields = [
+  "inputTokens",
+  "outputTokens",
+  "cacheReadTokens",
+  "cacheCreationTokens",
+  "thinkingTokens",
+] as const
+
+/**
+ * The usage of a fork alone. The SDK goes on from the totals that the failed
+ * session saved, when it saved a result (risk U3, tests/live/retry.live.ts),
+ * so those come off. A total below the base is a new count, and it stays.
+ */
+export function usageAfter(total: Usage, base: Usage | null): Usage {
+  if (base === null) return total
+  const goesOn =
+    total.costUsd >= base.costUsd &&
+    tokenFields.every((field) => total.tokens[field] >= base.tokens[field])
+  if (!goesOn) return total
+  const tokens = { ...total.tokens }
+  for (const field of tokenFields) tokens[field] -= base.tokens[field]
+  return { costUsd: total.costUsd - base.costUsd, tokens }
+}
+
+function addUsage(a: Usage, b: Usage): Usage {
+  const tokens = { ...a.tokens }
+  for (const field of tokenFields) tokens[field] += b.tokens[field]
+  return { costUsd: a.costUsd + b.costUsd, tokens }
+}
+
+export type RecoverReport = {
+  /**
+   * The runs that a crash or a stop for a deploy left in `running`, in
+   * creation order. Each resumes from the store, or waits for the owner
+   * when a write call needs an answer first (spec 5.5, 5.6).
+   */
+  recovered: string[]
+  /** The queued runs that start again, in creation order. */
+  requeued: string[]
+  /** The waiting runs that resume, as the owner answered while no executor ran. */
+  resumed: string[]
+}
+
+export type Executor = {
+  /** Creates a queued run and starts it when a slot is free. */
+  submit(input: SubmitInput): Promise<RunRecord>
+  /**
+   * For the start of the service: queues the recovery of each `running`
+   * run, the `queued` runs again, and the resume of each `waiting` run
+   * whose approvals all have an answer. Call it before any submit.
+   */
+  recover(): Promise<RecoverReport>
+  /**
+   * Queues the resume of a waiting run. The claim checks that the owner
+   * answered every approval, so a resume that is not due does nothing. A
+   * closed executor does nothing, and recover() at the next start finds
+   * the run.
+   */
+  resume(runId: string): void
+  /** Tells the listeners about events that the controls wrote. */
+  announce(run: { id: string; agentId: string }, events: StoredEvent[]): void
+  /** Hears the stored events and the deltas of one run. Returns the stop. */
+  subscribe(runId: string, listener: (event: PlatformEvent) => void): () => void
+  /** Hears the events and the state changes of all runs. Returns the stop. */
+  subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
+  /**
+   * Stops the process of a run that this executor runs, and resolves when
+   * the run has ended. False when it has no such run, as a `waiting` run or
+   * a run in `running` that waits in the queue for its recovery.
+   */
+  interrupt(runId: string): Promise<boolean>
+  /** Takes a run out of the queue. False when it is not in the queue. */
+  dequeue(runId: string): boolean
+  /**
+   * Ends a run as cancelled with the end marker, and tells the listeners.
+   * Throws InvalidRunMoveError when the run has ended already.
+   */
+  settleCancelled(
+    runId: string,
+    from: "queued" | "running" | "waiting"
+  ): Promise<RunRecord>
+  /**
+   * Gives a live run of this executor a steer. Null when it has no such run.
+   * A run that the pump took and that has no handle yet makes it wait.
+   * Throws RunNotLiveError when the stream takes no more input.
+   */
+  steer(runId: string, text: string): Promise<{ id: string } | null>
+  /** Takes a steer back. Null when this executor has no such live run. */
+  removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
+  /**
+   * Writes a note for the coming answer of a waiting run, and tells the
+   * listeners. Throws RunNotInStateError when the run is not waiting.
+   */
+  addNote(runId: string, text: string): Promise<NoteEvent & { seq: number }>
+  /** The runs that hold a slot and the runs that wait for one. */
+  slots(): { live: number; queued: number }
+  /** The estimated spend of the live streams. Zero with no budget. */
+  liveSpend: LiveSpend
+  /** Resolves when no run holds a slot and no run waits. */
+  idle(): Promise<void>
+  /** Starts no more runs and waits for the live ones. */
+  close(): Promise<void>
+  /**
+   * The stop for a deploy: starts no more runs, kills the live streams at
+   * once, and resolves when their runs let go. A run that the stop cut off
+   * stays in `running`, and recover() at the next start resumes it. A run
+   * that ended in the meantime keeps its end, and a cancel still wins.
+   * Returns the runs that held a slot.
+   */
+  suspend(): Promise<string[]>
+}
+
+export type ExecutorDeps = {
+  db: Db
+  runner: Runner
+  registry: Registry
+  /** `config.liveRunLimit`. */
+  liveRunLimit: number
+  /** The budget of spec 5.10. With none, no budget holds or stops a run. */
+  budget?: {
+    planCeiling: number
+    agentPlanUsdPerWeek?: number
+    apiCreditMonthlyUsd: number
+    /** The wait before a held run is checked again after a failed read of the budget. Default 5 seconds. */
+    retryMs?: number
+  }
+  now?: () => Date
+  log?: (message: string) => void
+}
+
+function describeError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.split("\n")[0] ?? text
+}
+
+// The events carry the SDK name of a tool. The step rows use the name of the
+// agent definition (spec 12). A name that is not an SDK name stays as it is.
+function platformToolName(sdkName: string): string {
+  try {
+    return fromSdkName(sdkName)
+  } catch {
+    return sdkName
+  }
+}
+
+// What the stream showed of the steps, to find the failed step.
+type StreamState = {
+  /** The step of each tool call, to find the failed step of a tool error. */
+  stepOfTool: Map<string, number>
+  lastStep: number | null
+  budget: BudgetStream | null
+}
+
+/** The tries of the recovery of one run at one start. */
+const recoveryAttempts = 3
+
+export function createExecutor(deps: ExecutorDeps): Executor {
+  const { db, runner, registry, liveRunLimit } = deps
+  const clock = deps.now ?? (() => new Date())
+  const log = deps.log ?? ((message: string) => console.warn(message))
+
+  const queue: string[] = []
+  const active = new Map<string, Promise<void>>()
+  const runListeners = new Map<string, Set<(event: PlatformEvent) => void>>()
+  const allListeners = new Set<(notice: ExecutorNotice) => void>()
+  const idleWaiters: (() => void)[] = []
+  const handles = new Map<string, RunHandle>()
+  // Open from the take of a run out of the queue to the point where the
+  // runner has a handle for it, or the start failed. A steer in that gap
+  // waits for it.
+  const starting = new Map<string, () => void>()
+  const startGate = new Map<string, Promise<void>>()
+  // A cancel that came before the runner had a handle, as for a run that the
+  // pump just took out of the queue.
+  const stopRequested = new Set<string>()
+  // The queued ids that are resumes of waiting runs, not starts.
+  const resuming = new Set<string>()
+  // The queued ids of runs that an earlier process left in `running`.
+  const recovering = new Set<string>()
+  const ledger = createLedger(db)
+  // Resumes asked for while the run still held its slot: the answer came
+  // after the new wait was stored and before the stream let go.
+  const resumeAfter = new Set<string>()
+  let closed = false
+  // Set by suspend(): an interrupted stream keeps its run in `running`.
+  let suspending = false
+  // Creation and queueing happen one at a time, so the queue has the order
+  // of the creation times.
+  let tail: Promise<unknown> = Promise.resolve()
+  let claimTail: Promise<unknown> = Promise.resolve()
+  // The queued runs that the budget holds, in queue order. They are not in
+  // the queue, so they take no slot.
+  const parked: string[] = []
+  let recheckTimer: ReturnType<typeof setTimeout> | null = null
+  let recheckAt: number | null = null
+  const enforcer =
+    deps.budget === undefined
+      ? null
+      : createEnforcer({
+          db,
+          planCeiling: deps.budget.planCeiling,
+          agentPlanUsdPerWeek: deps.budget.agentPlanUsdPerWeek,
+          apiCreditMonthlyUsd: deps.budget.apiCreditMonthlyUsd,
+          now: clock,
+          log,
+          onAnswered(result) {
+            notifyEvent(result.run, result.event)
+            if (result.pendingLeft === 0) resumeRun(result.run.id)
+          },
+        })
+
+  function serial<T>(work: () => Promise<T>): Promise<T> {
+    const result = tail.then(work)
+    tail = result.catch(() => undefined)
+    return result
+  }
+
+  // A listener is outside code. Its failure must not touch the run.
+  function guarded(call: () => void): void {
+    try {
+      call()
+    } catch (error) {
+      log(`A run listener failed: ${describeError(error)}`)
+    }
+  }
+
+  function notifyState(run: RunRecord): void {
+    for (const listener of allListeners) {
+      guarded(() => listener({ type: "state", run }))
+    }
+  }
+
+  function notifyEvent(
+    run: { id: string; agentId: string },
+    event: PlatformEvent
+  ): void {
+    for (const listener of runListeners.get(run.id) ?? []) {
+      guarded(() => listener(event))
+    }
+    for (const listener of allListeners) {
+      guarded(() =>
+        listener({ type: "event", runId: run.id, agentId: run.agentId, event })
+      )
+    }
+  }
+
+  function notifyBudget(
+    run: { id: string; agentId: string },
+    budget: BudgetNotice
+  ): void {
+    for (const listener of allListeners) {
+      guarded(() =>
+        listener({
+          type: "budget",
+          runId: run.id,
+          agentId: run.agentId,
+          budget,
+        })
+      )
+    }
+  }
+
+  // The held runs go back to the front of the queue, in their order, and
+  // the claim checks each again.
+  function unpark(): void {
+    if (closed || parked.length === 0) return
+    queue.unshift(...parked.splice(0))
+    pump()
+  }
+
+  // One timer for all held runs, at the earliest time that one asked for.
+  function scheduleRecheck(at: Date): void {
+    if (closed) return
+    if (recheckAt !== null && recheckAt <= at.getTime()) return
+    if (recheckTimer !== null) clearTimeout(recheckTimer)
+    recheckAt = at.getTime()
+    recheckTimer = setTimeout(
+      () => {
+        recheckTimer = null
+        recheckAt = null
+        unpark()
+      },
+      Math.max(0, at.getTime() - clock().getTime())
+    )
+    recheckTimer.unref?.()
+  }
+
+  function stopTimers(): void {
+    if (recheckTimer !== null) clearTimeout(recheckTimer)
+    recheckTimer = null
+    recheckAt = null
+    enforcer?.close()
+  }
+
+  function settleIdle(): void {
+    if (active.size > 0 || queue.length > 0) return
+    for (const resolve of idleWaiters.splice(0)) resolve()
+  }
+
+  function pump(): void {
+    while (!closed && active.size < liveRunLimit && queue.length > 0) {
+      const id = queue.shift()
+      if (id === undefined) break
+      startGate.set(
+        id,
+        new Promise<void>((resolve) => starting.set(id, resolve))
+      )
+      const claimed = claimTail.then(() => claim(id))
+      claimTail = claimed
+      const done = claimed
+        .then(async (work) => {
+          if (work === null) return
+          await execute(work)
+          // The end of a run can free the budget of a held run: a new
+          // period, or a ceiling sample that fell. A claim that parked a run
+          // returns null, so this does not loop.
+          unpark()
+        })
+        .finally(() => {
+          starting.get(id)?.()
+          starting.delete(id)
+          startGate.delete(id)
+          active.delete(id)
+          stopRequested.delete(id)
+          resuming.delete(id)
+          recovering.delete(id)
+          if (resumeAfter.delete(id) && !closed) {
+            resuming.add(id)
+            queue.push(id)
+          }
+          pump()
+          settleIdle()
+        })
+      active.set(id, done)
+    }
+  }
+
+  // Writes what one event changes. The event is in the log first, then the
+  // rows of the steps.
+  async function record(
+    run: RunRecord,
+    event: StoredEvent,
+    stream: StreamState
+  ): Promise<void> {
+    await appendEvents(db, run.id, [event])
+    switch (event.type) {
+      case "step.start":
+        stream.lastStep = event.step
+        if (event.kind === "tool") {
+          stream.stepOfTool.set(event.toolUseId, event.step)
+        }
+        await upsertStep(db, run.id, {
+          step: event.step,
+          kind: event.kind,
+          status: "running",
+          toolName: event.toolName && platformToolName(event.toolName),
+          toolUseId: event.toolUseId,
+        })
+        break
+      case "step.end":
+        await upsertStep(db, run.id, {
+          step: event.step,
+          kind: event.kind,
+          status: event.status,
+          durationMs: event.durationMs,
+        })
+        break
+      case "step.usage":
+        await addStepMetrics(db, run.id, event.step, {
+          tokens: {
+            inputTokens: event.inputTokens,
+            outputTokens: event.outputTokens,
+            cacheReadTokens: event.cacheReadTokens,
+            cacheCreationTokens: event.cacheCreationTokens,
+            thinkingTokens: event.thinkingTokens,
+          },
+        })
+        break
+      case "cost":
+        for (const step of event.steps) {
+          await addStepMetrics(db, run.id, step.step, {
+            costUsd: step.costUsd,
+          })
+        }
+        break
+      default:
+        break
+    }
+  }
+
+  async function consume(
+    run: RunRecord,
+    handle: RunHandle,
+    stream: StreamState
+  ): Promise<string | null> {
+    try {
+      for await (const event of handle.events) {
+        if (isStored(event)) {
+          try {
+            await record(run, event, stream)
+          } catch (error) {
+            // A listener must never see an event that the log lacks: a live
+            // client would move its lastSeq past the hole. So the run stops
+            // here and ends as failed.
+            const reason = `The run could not store its event ${event.seq}: ${describeError(error)}`
+            log(`The run ${run.id}: ${reason}`)
+            await handle.interrupt().catch(() => undefined)
+            return reason
+          }
+          stream.budget?.observe(event)
+        }
+        notifyEvent(run, event)
+      }
+      return null
+    } catch (error) {
+      return describeError(error)
+    }
+  }
+
+  // The step that a failure belongs to. A run that failed before its first
+  // step (no credential, tools that do not match) has none.
+  function failedStep(failure: RunFailure, stream: StreamState): number | null {
+    switch (failure.kind) {
+      case "start":
+      case "init_tools":
+        return null
+      case "tool":
+        return (
+          (failure.toolUseId === null
+            ? undefined
+            : stream.stepOfTool.get(failure.toolUseId)) ?? stream.lastStep
+        )
+      case "result":
+      case "process":
+        return stream.lastStep
+    }
+  }
+
+  async function fail(
+    run: RunRecord,
+    message: string,
+    step: number | null
+  ): Promise<void> {
+    const ended = await endRun(db, run.id, "failed", {
+      failure: { message, step },
+    })
+    for (const event of ended.events) notifyEvent(ended.run, event)
+    notifyState(ended.run)
+  }
+
+  async function finish(
+    run: RunRecord,
+    agent: Agent,
+    outcome: RunOutcome,
+    stream: StreamState,
+    streamError: string | null,
+    usageBase: Usage | null
+  ): Promise<void> {
+    if (outcome.sessionId !== null || outcome.status === "deferred") {
+      await setRunSession(db, run.id, {
+        sessionId: outcome.sessionId,
+        mapperState: outcome.mapperState,
+      })
+    }
+    if (outcome.result !== null) {
+      await setRunUsage(
+        db,
+        run.id,
+        usageAfter(
+          {
+            costUsd: outcome.result.totalCostUsd,
+            tokens: outcome.result.usage,
+          },
+          usageBase
+        )
+      )
+    } else {
+      // A stream with no result (a failure, a stop) still paid for the
+      // queries that settled before it ended. The tokens are not known.
+      const settled = stream.budget?.settledUsd() ?? 0
+      if (settled > 0) await addRunCost(db, run.id, settled)
+    }
+    // The run row has the spend of the stream now.
+    stream.budget?.close()
+    const budgetStop = stream.budget?.stop(outcome) ?? null
+    // A steer that the model never read has an open steer event. After a
+    // defer it becomes a note for the answer of the owner, with the same
+    // id. After the stop for a deploy the run goes on at the next start, and
+    // the steer becomes a note for that resume. Else the run ended first,
+    // and the steer is dropped. All come before the end marker of a cancel.
+    const staysRunning =
+      outcome.status === "interrupted" &&
+      suspending &&
+      !stopRequested.has(run.id)
+    // A pause for the plan limit resumes on the same session, so its steers
+    // stay as notes for that resume too.
+    const pauses = outcome.status === "failed" && budgetStop !== null
+    if (outcome.undeliveredSteers.length > 0) {
+      const ended = await appendServiceEvents(
+        db,
+        run.id,
+        outcome.undeliveredSteers.map((steer) =>
+          outcome.status === "deferred" || staysRunning || pauses
+            ? { type: "note" as const, id: steer.id, text: steer.text }
+            : { type: "steer.drop" as const, id: steer.id }
+        )
+      )
+      for (const event of ended) notifyEvent(run, event)
+    }
+    // A stream that threw is a failure, also when the runner saw a result.
+    if (streamError !== null && outcome.status !== "failed") {
+      await fail(
+        run,
+        `The event stream failed: ${streamError}`,
+        stream.lastStep
+      )
+      return
+    }
+    switch (outcome.status) {
+      case "finished": {
+        await storeRunResult(db, run.id, {
+          structuredOutput: outcome.result.structuredOutput,
+          text: outcome.result.text,
+          schema: agent.result,
+        })
+        const ended = await endRun(db, run.id, "succeeded")
+        for (const event of ended.events) notifyEvent(ended.run, event)
+        notifyState(ended.run)
+        return
+      }
+      case "failed": {
+        // The plan rejected the run: it waits for the reset of the window,
+        // then resumes on the same session.
+        if (budgetStop !== null) {
+          const opened = await openApprovals(db, run.id, [budgetStop.approval])
+          for (const event of opened.events) notifyEvent(opened.run, event)
+          notifyState(opened.run)
+          notifyBudget(run, budgetStop.notice)
+          const paused = opened.events.find(
+            (event) => event.type === "approval"
+          )
+          if (paused !== undefined) {
+            enforcer?.arm({
+              id: paused.id,
+              resumeAt: budgetStop.approval.resumeAt ?? null,
+            })
+          }
+          return
+        }
+        const message = outcome.failure.message
+        // moveRun gives the failure message as the sentence of the run.
+        await fail(run, message, failedStep(outcome.failure, stream))
+        return
+      }
+      case "deferred": {
+        // A deferred result with no deferred call would wait for an answer
+        // that no one can give.
+        if (outcome.deferred.length === 0 && budgetStop === null) {
+          await fail(
+            run,
+            "The run deferred a call, but no call of an agent tool was deferred.",
+            stream.lastStep
+          )
+          return
+        }
+        // The calls that the budget deferred wait for the budget approval
+        // alone. Their repeat after the answer meets the policy again.
+        const calls = outcome.deferred.filter(
+          (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true
+        )
+        const opened = await openApprovals(db, run.id, [
+          ...newApprovals(agent, calls),
+          ...(budgetStop === null ? [] : [budgetStop.approval]),
+        ])
+        for (const event of opened.events) notifyEvent(opened.run, event)
+        notifyState(opened.run)
+        if (budgetStop !== null) notifyBudget(run, budgetStop.notice)
+        return
+      }
+      case "interrupted":
+        // The stop for a deploy cut the stream off. The run stays in
+        // `running`, and the next start recovers it. A cancel wins.
+        if (staysRunning) {
+          log(`The run ${run.id} stays running for the next start.`)
+          return
+        }
+        await settleCancelled(run.id, "running")
+        return
+    }
+  }
+
+  async function settleCancelled(
+    runId: string,
+    from: "queued" | "running" | "waiting"
+  ): Promise<RunRecord> {
+    // The move first: it throws for a run that has ended, and then no marker
+    // is written. The marker comes before the state notice, so a stream
+    // sends it before its end.
+    // The marks of the open approvals come before the marker too.
+    // The move names the state that the cancel saw, so a resume that
+    // claimed the run in between is not ended without an interrupt.
+    const { run: cancelled, events } = await endRun(
+      db,
+      runId,
+      "cancelled",
+      {},
+      from
+    )
+    for (const event of events) notifyEvent(cancelled, event)
+    const marker = await appendCancelMarker(db, runId, from)
+    notifyEvent(cancelled, marker)
+    notifyState(cancelled)
+    return cancelled
+  }
+
+  type Resume = Pick<
+    ResumeRunInput,
+    "sessionId" | "mapperState" | "prompt" | "forkSession"
+  >
+  type Claimed = {
+    run: RunRecord
+    entry: Agent
+    resume: Resume | null
+    /** What comes off the totals of a fork, from its failed run. */
+    usageBase: Usage | null
+  }
+
+  // A run that has a session before its first start is a retry from the
+  // failed step (spec 5.8): createRun stored the failed session and the
+  // mapper state to go on from.
+  function forkOf(run: RunRecord): Resume | string {
+    if (run.sessionId === null) return "The run has no session to fork."
+    const mapperState = savedMapperState(run.mapperState)
+    if (mapperState === null) return "The run has no valid saved stream state."
+    return {
+      sessionId: run.sessionId,
+      mapperState,
+      prompt: retryPrompt,
+      forkSession: true,
+    }
+  }
+
+  // A fork, and each resume of a fork after an approval, reports totals
+  // that go on from the failed session. A retry from the start has a new
+  // session, so it has no base.
+  // The totals of the session that the fork goes on from. A fork stores only
+  // its own part, so the totals of the session are the sum along the chain
+  // of step retries, back to the first run of the session.
+  async function usageBaseOf(run: RunRecord): Promise<Usage | null> {
+    let base: Usage | null = null
+    let current = run
+    const seen = new Set<string>()
+    while (current.retryOf !== null && isStepRetry(current)) {
+      if (seen.has(current.id)) break
+      seen.add(current.id)
+      const failed = await getRun(db, current.retryOf)
+      if (failed === null) break
+      const part: Usage = { costUsd: failed.costUsd, tokens: failed.tokens }
+      base = base === null ? part : addUsage(base, part)
+      current = failed
+    }
+    return base
+  }
+
+  // What a resume needs, from the database only: the session, the saved
+  // mapper state, and the notes of the owner for the model.
+  async function resumeOf(run: RunRecord): Promise<Resume | string> {
+    if (run.sessionId === null) return "The run has no session to resume."
+    const mapperState = savedMapperState(run.mapperState)
+    if (mapperState === null) return "The run has no valid saved stream state."
+    return {
+      sessionId: run.sessionId,
+      mapperState,
+      prompt: await answeredPrompt(db, run.id),
+    }
+  }
+
+  // A run that an earlier process left in `running`. The recovery rebuilds
+  // its stream from the store and says how it goes on. Never throws.
+  async function claimRecovered(runId: string): Promise<Claimed | null> {
+    const run = await getRun(db, runId)
+    // A cancel came first.
+    if (run === null || run.state !== "running") return null
+    const entry = registry.getAgent(run.agentId)
+    if (entry === undefined) {
+      await fail(
+        run,
+        `The agent "${run.agentId}" is not in the registry, so the run cannot resume.`,
+        null
+      )
+      return null
+    }
+    // Each write of the recovery is safe to repeat, and an error at start is
+    // often one that goes away (a reset connection, a lock timeout). So the
+    // recovery tries again, and a run that still throws stays in `running`
+    // for the next start. It is not failed: a failed run cannot resume.
+    let plan: Awaited<ReturnType<typeof recoverRun>> | undefined
+    let lastError: unknown
+    for (let attempt = 1; attempt <= recoveryAttempts; attempt++) {
+      try {
+        plan = await recoverRun(db, entry, run)
+        break
+      } catch (error) {
+        lastError = error
+      }
+    }
+    if (plan === undefined) {
+      log(
+        `The run ${run.id} could not recover after ${recoveryAttempts} tries, and stays running for the next start: ${describeError(lastError)}`
+      )
+      return null
+    }
+    if (plan.kind !== "start" && plan.kind !== "fork") {
+      for (const event of plan.events) notifyEvent(run, event)
+    }
+    const usageBase = await usageBaseOf(run)
+    switch (plan.kind) {
+      case "start":
+        return { run, entry, resume: null, usageBase }
+      case "fork": {
+        const resume = forkOf(run)
+        if (typeof resume === "string") {
+          await fail(run, `The run could not resume: ${resume}`, null)
+          return null
+        }
+        return { run, entry, resume, usageBase }
+      }
+      case "resume":
+        return {
+          run: plan.run,
+          entry,
+          resume: {
+            sessionId: plan.sessionId,
+            mapperState: plan.mapperState,
+            prompt: plan.prompt,
+          },
+          usageBase,
+        }
+      case "waiting":
+        notifyState(plan.run)
+        return null
+      case "fail":
+        await fail(run, plan.message, null)
+        return null
+    }
+  }
+
+  // Moves a queued run, or a waiting run for its resume, to running. Never
+  // throws. The pump claims one run at a time, so the runs start in the
+  // order of the queue, also when two slots free up together. A run that
+  // cannot start is failed or left, and the result is null.
+  async function claim(runId: string): Promise<Claimed | null> {
+    try {
+      if (recovering.has(runId)) return await claimRecovered(runId)
+      const isResume = resuming.has(runId)
+      // The owner denied a budget approval: the run stops instead.
+      if (isResume && enforcer !== null && (await budgetDenied(db, runId))) {
+        try {
+          await settleCancelled(runId, "waiting")
+        } catch (error) {
+          log(`The run ${runId} did not stop: ${describeError(error)}`)
+        }
+        return null
+      }
+      if (!isResume && enforcer !== null) {
+        try {
+          const queued = await getRun(db, runId)
+          const agent =
+            queued === null ? undefined : registry.getAgent(queued.agentId)
+          if (queued !== null && queued.state === "queued" && agent) {
+            const check = await enforcer.checkStart(queued, agent)
+            if (check.kind === "hold") {
+              parked.push(runId)
+              if (check.notice !== null) notifyBudget(queued, check.notice)
+              scheduleRecheck(check.recheckAt)
+              return null
+            }
+          }
+        } catch (error) {
+          // A database error must not lose the run: it stays `queued`, with
+          // no stream, and nothing would pick it up before a restart. Hold
+          // it and check it again.
+          log(
+            `The budget of the run ${runId} could not be read: ${describeError(error)}`
+          )
+          parked.push(runId)
+          scheduleRecheck(
+            new Date(clock().getTime() + (deps.budget?.retryMs ?? 5000))
+          )
+          return null
+        }
+      }
+      let run: RunRecord
+      try {
+        // Both lock the row and throw when the run is gone.
+        if (isResume) {
+          const claimed = await claimResume(db, runId)
+          // A cancel came first, or the resume is not due.
+          if (claimed === null) return null
+          run = claimed
+        } else {
+          run = await moveRun(db, runId, "running")
+        }
+      } catch (error) {
+        // Someone moved the run first, for example a cancel of a queued run.
+        log(`The run ${runId} did not start: ${describeError(error)}`)
+        return null
+      }
+      notifyState(run)
+      const entry = registry.getAgent(run.agentId)
+      if (entry === undefined) {
+        await fail(
+          run,
+          `The agent "${run.agentId}" is not in the registry, so the run cannot start.`,
+          null
+        )
+        return null
+      }
+      const usageBase = await usageBaseOf(run)
+      if (!isResume && run.sessionId === null) {
+        return { run, entry, resume: null, usageBase }
+      }
+      const resume = isResume ? await resumeOf(run) : forkOf(run)
+      if (typeof resume === "string") {
+        await fail(run, `The run could not resume: ${resume}`, null)
+        return null
+      }
+      return { run, entry, resume, usageBase }
+    } catch (error) {
+      log(`The run ${runId} could not be claimed: ${describeError(error)}`)
+      return null
+    }
+  }
+
+  // Never throws: a failure of a run is a failed run.
+  async function execute({
+    run,
+    entry,
+    resume: claimed,
+    usageBase,
+  }: Claimed): Promise<void> {
+    const runId = run.id
+    let budget: BudgetStream | null = null
+    try {
+      let resume = claimed
+      // The stop for a deploy came during the claim. The run stays in
+      // `running`, and the next start recovers it. This comes before the
+      // reruns: a write handler must not start when the process is about
+      // to exit, as the exit could cut it off.
+      if (suspending) return
+      // A resume of this run, not a fork: the calls that a crash
+      // interrupted get their reruns, and the model gets their results.
+      if (resume !== null && resume.forkSession !== true) {
+        const reran = await runReruns(
+          db,
+          entry,
+          { id: runId, number: run.number },
+          () => suspending
+        )
+        if (reran.failure !== null) {
+          await fail(
+            run,
+            `The rerun of an interrupted call failed: ${reran.failure}`,
+            null
+          )
+          return
+        }
+        const notes = await interruptedCallNotes(
+          db,
+          entry,
+          runId,
+          resume.mapperState.waitingTools.map((tool) => tool.toolUseId)
+        )
+        if (notes.failure !== null) {
+          // The call failed in a tool that returns no errors, and the process
+          // died before the run could stop for it.
+          await fail(run, `An interrupted call failed: ${notes.failure}`, null)
+          return
+        }
+        if (notes.text !== "") {
+          const prompt = [notes.text, resume.prompt ?? ""]
+            .filter((part) => part !== "")
+            .join("\n\n")
+          resume = { ...resume, prompt }
+        }
+      }
+      // The stop came while the reruns or the notes ran.
+      if (suspending) return
+      const decide = approvalDecider(db, entry, run.id)
+      budget = enforcer?.openStream(run, entry, decide) ?? null
+      const stream: StreamState = {
+        stepOfTool: new Map(),
+        lastStep: null,
+        budget,
+      }
+      let handle: RunHandle
+      try {
+        const input = {
+          agent: entry,
+          run: { id: run.id, number: run.number },
+          context: { now: clock(), input: run.input },
+          decide: budget?.decide ?? decide,
+          ledger,
+          store: createAgentStore(db, entry.id),
+        }
+        handle =
+          resume === null
+            ? runner.start(input)
+            : runner.resume({ ...input, ...resume })
+      } catch (error) {
+        await fail(
+          run,
+          `The run could not ${resume === null ? "start" : "resume"}: ${describeError(error)}`,
+          null
+        )
+        return
+      }
+      handles.set(runId, handle)
+      starting.get(runId)?.()
+      if (stopRequested.has(runId)) {
+        await handle.interrupt().catch(() => undefined)
+      } else if (suspending) {
+        await handle.interrupt({ now: true }).catch(() => undefined)
+      }
+      const streamError = await consume(run, handle, stream)
+      let outcome: RunOutcome
+      try {
+        outcome = await handle.outcome
+      } catch (error) {
+        await fail(
+          run,
+          `The runner failed: ${describeError(error)}`,
+          stream.lastStep
+        )
+        return
+      }
+      await finish(run, entry, outcome, stream, streamError, usageBase)
+    } catch (error) {
+      log(`The run ${runId} hit an error: ${describeError(error)}`)
+      try {
+        await fail(run, `The run failed: ${describeError(error)}`, null)
+      } catch (secondError) {
+        // The database is out. The run stays as it is, and recovery (T31) finds it.
+        log(
+          `The run ${runId} could not be marked failed: ${describeError(secondError)}`
+        )
+      }
+    } finally {
+      budget?.close()
+      handles.delete(runId)
+    }
+  }
+
+  function resumeRun(runId: string): void {
+    if (closed) return
+    // A resume in the queue covers this one.
+    if (queue.includes(runId)) return
+    if (active.has(runId)) {
+      resumeAfter.add(runId)
+      return
+    }
+    resuming.add(runId)
+    queue.push(runId)
+    pump()
+  }
+
+  function safeTitle(agent: Agent, input: unknown): string {
+    try {
+      const title = agent.title({ now: clock(), input })
+      if (title.trim() !== "") return title
+    } catch (error) {
+      log(`The title of the agent ${agent.id} failed: ${describeError(error)}`)
+    }
+    return agent.id
+  }
+
+  return {
+    async steer(runId, text) {
+      // A run that the pump took, whose runner has no handle yet.
+      if (!handles.has(runId)) await startGate.get(runId)
+      const handle = handles.get(runId)
+      return handle === undefined ? null : handle.steer(text)
+    },
+    async removeSteer(runId, steerId) {
+      const handle = handles.get(runId)
+      return handle === undefined ? null : handle.removeSteer(steerId)
+    },
+    async addNote(runId, text) {
+      const [note] = await appendServiceEvents(
+        db,
+        runId,
+        [{ type: "note", id: randomUUID(), text }],
+        { inState: "waiting" }
+      )
+      if (note?.type !== "note") throw new Error("The note was not written.")
+      const run = await getRun(db, runId)
+      if (run !== null) notifyEvent(run, note)
+      return note
+    },
+    async submit(input) {
+      if (closed) throw new RunRejectedError("closed", input.agentId)
+      const entry = registry.get(input.agentId)
+      if (entry === undefined) {
+        throw new RunRejectedError("unknown_agent", input.agentId)
+      }
+      if (entry.kind !== "agent") {
+        throw new RunRejectedError("placeholder", input.agentId)
+      }
+      const title = safeTitle(entry, input.input ?? null)
+      return serial(async () => {
+        // close() may have run while this call waited its turn.
+        if (closed) throw new RunRejectedError("closed", input.agentId)
+        const run = await createRun(db, {
+          agentId: entry.id,
+          trigger: input.trigger,
+          input: input.input,
+          title,
+          pool: entry.pool,
+          retryOf: input.retryOf,
+          fork: input.fork,
+        })
+        queue.push(run.id)
+        notifyState(run)
+        // The copied steps of a fork are in the log before the run starts.
+        for (const event of input.fork?.events ?? []) notifyEvent(run, event)
+        pump()
+        return run
+      })
+    },
+
+    async recover() {
+      return serial(async () => {
+        const known = new Set([...queue, ...parked, ...active.keys()])
+        // The runs that were live go first: they started before the rest.
+        const recovered = (await listRunsInState(db, "running"))
+          .filter((run) => !known.has(run.id))
+          .map((run) => run.id)
+        for (const id of recovered) {
+          recovering.add(id)
+          queue.push(id)
+        }
+        const queued = (await listRunsInState(db, "queued")).filter(
+          (run) => !known.has(run.id)
+        )
+        for (const run of queued) queue.push(run.id)
+        const resumed = (await listResumableRuns(db)).filter(
+          (id) => !known.has(id)
+        )
+        for (const id of resumed) {
+          resuming.add(id)
+          queue.push(id)
+        }
+        // The runs that a rejection by the plan paused get their timers.
+        await enforcer?.recover()
+        pump()
+        return {
+          recovered,
+          requeued: queued.map((run) => run.id),
+          resumed,
+        }
+      })
+    },
+
+    resume: resumeRun,
+
+    announce(run, events) {
+      for (const event of events) notifyEvent(run, event)
+    },
+
+    subscribe(runId, listener) {
+      let set = runListeners.get(runId)
+      if (set === undefined) {
+        set = new Set()
+        runListeners.set(runId, set)
+      }
+      set.add(listener)
+      return () => {
+        const current = runListeners.get(runId)
+        current?.delete(listener)
+        if (current?.size === 0) runListeners.delete(runId)
+      }
+    },
+
+    subscribeAll(listener) {
+      allListeners.add(listener)
+      return () => {
+        allListeners.delete(listener)
+      }
+    },
+
+    async interrupt(runId) {
+      const done = active.get(runId)
+      if (done === undefined) return false
+      stopRequested.add(runId)
+      await handles
+        .get(runId)
+        ?.interrupt()
+        .catch(() => undefined)
+      await done
+      return true
+    },
+
+    dequeue(runId) {
+      const index = queue.indexOf(runId)
+      if (index !== -1) {
+        queue.splice(index, 1)
+      } else {
+        const held = parked.indexOf(runId)
+        if (held === -1) return false
+        parked.splice(held, 1)
+      }
+      settleIdle()
+      return true
+    },
+
+    settleCancelled,
+
+    slots: () => ({ live: active.size, queued: queue.length + parked.length }),
+
+    liveSpend: enforcer?.liveSpend ?? noLiveSpend,
+
+    // A held run waits for its budget, not for a slot, so idle() does not
+    // wait for it.
+    async idle() {
+      await tail
+      if (active.size === 0 && queue.length === 0) return
+      await new Promise<void>((resolve) => idleWaiters.push(resolve))
+    },
+
+    async close() {
+      closed = true
+      stopTimers()
+      await tail
+      await Promise.allSettled([...active.values()])
+    },
+
+    async suspend() {
+      closed = true
+      suspending = true
+      stopTimers()
+      await tail
+      const held = [...active.keys()]
+      // A run whose claim is still going has no handle yet. execute() sees
+      // the flag and does not start its stream.
+      await Promise.allSettled(
+        [...handles.values()].map((handle) => handle.interrupt({ now: true }))
+      )
+      await Promise.allSettled([...active.values()])
+      return held
+    },
+  }
+}
+
+/** A retry from the failed step, by the detail that the retry stored. */
+function isStepRetry(run: RunRecord): boolean {
+  const detail = run.trigger.detail
+  return (
+    run.trigger.kind === "retry" &&
+    detail !== null &&
+    typeof detail === "object" &&
+    !Array.isArray(detail) &&
+    detail.from === "step"
+  )
+}

@@ -1,0 +1,271 @@
+// The boundary between the executor and the agent loop (spec 5.1, 5.2). The
+// executor (T14) and the fake runner (T11) know only these types, so this
+// file imports no SDK type. The SDK runner in sdk-runner.ts is the one that
+// talks to the Agent SDK.
+
+import type { Agent, PromptContext, ToolName, ToolStore } from "../define"
+import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
+import type { ToolLedger } from "./ledger"
+import type { MapperState } from "./map-events"
+
+/** One call of an agent tool, as the policy hook sees it. */
+export type ToolCall = {
+  toolName: ToolName
+  toolUseId: string
+  input: JsonObject
+}
+
+export type ToolDecision =
+  | { decision: "allow" }
+  | { decision: "defer" }
+  | { decision: "deny"; reason: string }
+
+/**
+ * Decides one call of an agent tool. The default is the policy of the agent:
+ * auto allows, ask defers. A resume (T26) passes the decisions of the owner.
+ * The runner itself allows StructuredOutput and denies every tool that the
+ * agent does not define, so a decider sees only agent tools.
+ */
+export type ToolDecider = (
+  call: ToolCall
+) => ToolDecision | Promise<ToolDecision>
+
+export type StartRunInput = {
+  agent: Agent
+  run: { id: string; number?: number }
+  context: PromptContext
+  decide?: ToolDecider
+  /**
+   * The ledger of the tool calls (spec 5.6). The executor passes the one in
+   * Postgres. The default keeps the ledger of one stream in memory, for the
+   * tests of the runners.
+   */
+  ledger?: ToolLedger
+  /** The store of the agent (spec 6). The default is a store in memory. */
+  store?: ToolStore
+}
+
+/** A new stream of a run after a defer, from the state that the last one saved. */
+export type ResumeRunInput = StartRunInput & {
+  sessionId: string
+  /** The mapperState of the outcome before, so steps and seq go on. */
+  mapperState: MapperState
+  /** The first user message of the stream. The default is "". */
+  prompt?: string
+  /** Start a new session from the old one, for a retry (T27). */
+  forkSession?: boolean
+}
+
+export type RunFailure =
+  /** The run could not start, for example with no credential. */
+  | { kind: "start"; message: string }
+  /** The tools of system:init differ from the definition (spec 5.11). */
+  | { kind: "init_tools"; message: string; missing: string[]; extra: string[] }
+  /** A tool handler failed, and the tool does not return its errors. */
+  | {
+      kind: "tool"
+      message: string
+      toolName: string
+      toolUseId: string | null
+    }
+  /** The last result is an error, for example error_max_turns. */
+  | { kind: "result"; message: string; subtype: string }
+  /** The child failed or ended with no result. */
+  | { kind: "process"; message: string }
+
+/** A steer that got an id and never entered the context of the model. */
+export type UndeliveredSteer = { id: string; text: string }
+
+/**
+ * The answer of removeSteer. "removed": the CLI dropped it from its queue,
+ * also for a second call. "read": the model has it. "dropped": the stream
+ * ended first, and the steer is in undeliveredSteers. "not_found": no steer
+ * of this stream has the id.
+ */
+export type SteerRemoval = "removed" | "read" | "dropped" | "not_found"
+
+type OutcomeBase = {
+  /** The session of the stream, null when the child never reported one. */
+  sessionId: string | null
+  /** Saved with the run, for the resume after a defer. */
+  mapperState: MapperState
+  /**
+   * The steers that steer() accepted and that the model never read, for
+   * example because the last result came first. Each has a steer event and
+   * no steer.read, so the caller must end or resend them. Empty for a run
+   * with no such steer.
+   */
+  undeliveredSteers: UndeliveredSteer[]
+}
+
+export type RunOutcome = OutcomeBase &
+  (
+    | { status: "finished"; result: ResultEvent }
+    | { status: "failed"; failure: RunFailure; result: ResultEvent | null }
+    | {
+        status: "deferred"
+        result: ResultEvent
+        /**
+         * Every call that the decider deferred in this stream, in order. The
+         * result names only the last one, and the owner must answer all.
+         */
+        deferred: ToolCall[]
+      }
+    | { status: "interrupted"; result: ResultEvent | null }
+  )
+
+export type RunHandle = {
+  /**
+   * The events of the stream, in order. One consumer reads them. The run
+   * does not wait for the consumer, so the outcome comes even when nobody
+   * reads the events.
+   */
+  events: AsyncIterable<PlatformEvent>
+  /** Resolves when the child has ended. It never rejects. */
+  outcome: Promise<RunOutcome>
+  /**
+   * Gives the run a new user message for its next model call. Throws
+   * RunNotLiveError when the run takes no more input. The steer event comes
+   * at once, and steer.read comes when the model gets the message, before
+   * the step.start of that call. A steer that the model never reads is in
+   * the undeliveredSteers of the outcome.
+   */
+  steer(text: string): { id: string }
+  /**
+   * Takes a steer back before the model reads it. A removed steer gets a
+   * steer.remove event.
+   */
+  removeSteer(id: string): Promise<SteerRemoval>
+  /**
+   * Stops the run. The outcome is interrupted. With `now`, the stop for a
+   * deploy: the child dies at once, with no SDK interrupt, so the CLI writes
+   * no end of the turn into the transcript and recovery (T31) resumes the
+   * session as a crash left it. A runner with no child treats it as a
+   * plain interrupt.
+   */
+  interrupt(options?: { now?: boolean }): Promise<void>
+}
+
+/** What a runner saw of one stream, for its outcome. */
+export type StreamEnd = {
+  sessionId: string | null
+  mapperState: MapperState
+  undeliveredSteers: UndeliveredSteer[]
+  /** The first failure of the run, which is its reason. */
+  failure: RunFailure | null
+  interrupted: boolean
+  /** The last mapped result of the stream. */
+  lastResult: ResultEvent | null
+  deferred: ToolCall[]
+  /** The first line of what the stream threw, null when it ended. */
+  thrown: string | null
+}
+
+/**
+ * The outcome of a stream. Both runners use it, so a fake run ends the way
+ * a real one does.
+ */
+export function streamOutcome(end: StreamEnd): RunOutcome {
+  const base = {
+    sessionId: end.sessionId,
+    mapperState: end.mapperState,
+    undeliveredSteers: end.undeliveredSteers,
+  }
+  const { failure, lastResult } = end
+  if (failure !== null) {
+    return { ...base, status: "failed", failure, result: lastResult }
+  }
+  if (end.interrupted) {
+    return { ...base, status: "interrupted", result: lastResult }
+  }
+  // The iterator throws after an error result. The result is the reason.
+  if (lastResult === null) {
+    const message =
+      end.thrown === null
+        ? "The child ended with no result."
+        : `The child failed: ${end.thrown}`
+    return {
+      ...base,
+      status: "failed",
+      failure: { kind: "process", message },
+      result: null,
+    }
+  }
+  if (lastResult.status === "deferred") {
+    return {
+      ...base,
+      status: "deferred",
+      result: lastResult,
+      deferred: end.deferred,
+    }
+  }
+  if (lastResult.status === "error") {
+    const errors = lastResult.errors.join("; ")
+    return {
+      ...base,
+      status: "failed",
+      failure: {
+        kind: "result",
+        subtype: lastResult.subtype,
+        message: `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
+      },
+      result: lastResult,
+    }
+  }
+  return { ...base, status: "finished", result: lastResult }
+}
+
+export interface Runner {
+  start(input: StartRunInput): RunHandle
+  resume(input: ResumeRunInput): RunHandle
+}
+
+export class RunNotLiveError extends Error {
+  constructor(runId: string) {
+    super(`The run ${runId} takes no more input.`)
+    this.name = "RunNotLiveError"
+  }
+}
+
+export type EventChannel<T> = {
+  push(value: T): void
+  close(): void
+  iterable: AsyncIterable<T>
+}
+
+/**
+ * An unbounded queue with one reader. A runner pushes while the reader can
+ * lag behind, and the reader gets every value, also after close.
+ */
+export function createEventChannel<T>(): EventChannel<T> {
+  const values: T[] = []
+  let closed = false
+  let wake: (() => void) | null = null
+  const notify = () => {
+    wake?.()
+    wake = null
+  }
+  async function* read(): AsyncGenerator<T> {
+    for (;;) {
+      const value = values.shift()
+      if (value !== undefined) {
+        yield value
+        continue
+      }
+      if (closed) return
+      await new Promise<void>((resolve) => (wake = resolve))
+    }
+  }
+  return {
+    push(value) {
+      if (closed) return
+      values.push(value)
+      notify()
+    },
+    close() {
+      closed = true
+      notify()
+    },
+    iterable: { [Symbol.asyncIterator]: read },
+  }
+}

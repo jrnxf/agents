@@ -1,0 +1,213 @@
+import * as React from "react"
+import {
+  ArrowDownToLineIcon,
+  CircleXIcon,
+  RotateCcwIcon,
+  ShieldQuestionIcon,
+} from "lucide-react"
+
+import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
+import { useRunControls } from "./controls"
+
+/** Receives the buttons of one transcript item, or null when they are gone. */
+export type AnchorRef = (el: HTMLElement | null) => void
+
+/**
+ * What the pinned bar stands for: the open approval of a waiting run, or the
+ * retry of a failed run. `itemId` is the transcript item with the buttons.
+ */
+export type PinnedTarget = {
+  itemId: string
+  stepNumber: number | null
+  title: string
+  detail: string
+} & (
+  | { kind: "approval"; approvalId: string | null }
+  | { kind: "failed"; from: "step" | "start" }
+)
+
+type Anchors = ReadonlyMap<string, HTMLElement>
+
+/**
+ * The buttons that the pinned bar can stand in for, by transcript item: the
+ * buttons of each approval card with no answer, or the retry buttons.
+ */
+export function useAnchors(): {
+  anchors: Anchors
+  register: (itemId: string, el: HTMLElement | null) => void
+} {
+  const [anchors, setAnchors] = React.useState<Anchors>(new Map())
+  const register = React.useCallback(
+    (itemId: string, el: HTMLElement | null) =>
+      setAnchors((current) => {
+        if ((current.get(itemId) ?? null) === el) return current
+        const next = new Map(current)
+        if (el === null) next.delete(itemId)
+        else next.set(itemId, el)
+        return next
+      }),
+    []
+  )
+  return { anchors, register }
+}
+
+/** The ref of the buttons of one item. It stays the same between renders. */
+export function useAnchorRef(
+  register: ((itemId: string, el: HTMLElement | null) => void) | undefined,
+  itemId: string
+): AnchorRef {
+  return React.useCallback(
+    (el: HTMLElement | null) => register?.(itemId, el),
+    [register, itemId]
+  )
+}
+
+// The share of the buttons that must show for them to count as in view.
+const IN_VIEW_RATIO = 0.6
+
+/**
+ * Watches the buttons at the steps. True when all of them left the frame of
+ * the transcript, so the pinned bar must stand in. With several approval
+ * cards, buttons of one card in view are enough: the owner has an answer at
+ * hand.
+ */
+export function useLeftView(anchors: Anchors): boolean {
+  const [inView, setInView] = React.useState<ReadonlyMap<Element, boolean>>(
+    new Map()
+  )
+  React.useEffect(() => {
+    const [first] = anchors.values()
+    if (first === undefined) return
+    const root = first.closest<HTMLElement>(
+      "[data-slot=message-scroller-viewport]"
+    )
+    const observer = new IntersectionObserver(
+      (entries) =>
+        setInView((current) => {
+          // The buttons of an answered card are gone from the page.
+          const next = new Map(
+            [...current].filter(([element]) => element.isConnected)
+          )
+          for (const entry of entries) {
+            next.set(
+              entry.target,
+              entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO
+            )
+          }
+          return next
+        }),
+      { root, threshold: [0, IN_VIEW_RATIO, 1] }
+    )
+    for (const element of anchors.values()) observer.observe(element)
+    return () => observer.disconnect()
+  }, [anchors])
+  // Buttons with no report yet count as in view, so the bar never flashes.
+  return (
+    anchors.size > 0 &&
+    [...anchors.values()].every((element) => inView.get(element) === false)
+  )
+}
+
+/**
+ * Custom: the compact bar that takes over when the buttons of a waiting
+ * approval or a failed step leave the frame. Its buttons do what the buttons
+ * at the step do.
+ */
+export function PinnedBar({
+  target,
+  onJump,
+}: {
+  target: PinnedTarget
+  onJump: () => void
+}) {
+  const controls = useRunControls()
+  const { kind, stepNumber } = target
+  const approvalId = target.kind === "approval" ? target.approvalId : null
+  const error =
+    target.kind === "failed"
+      ? controls.retryError
+      : controls.answerError?.approvalId === approvalId
+        ? (controls.answerError?.message ?? null)
+        : null
+  const jump =
+    stepNumber === null ? "Jump to the end" : `Jump to step ${stepNumber}`
+  return (
+    <div
+      data-slot="pinned-bar"
+      className="bar-in mb-2 flex items-center gap-2.5 rounded-xl border bg-card py-2 pr-2 pl-3 shadow-sm"
+    >
+      <span
+        className={cn(
+          "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
+          kind === "approval"
+            ? "bg-attn-soft text-attn"
+            : "bg-destructive/10 text-destructive"
+        )}
+      >
+        {kind === "approval" ? <ShieldQuestionIcon /> : <CircleXIcon />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[0.8125rem] leading-5 font-medium">
+          {target.title}
+        </div>
+        {error !== null ? (
+          <div
+            role="alert"
+            className="truncate text-xs leading-4 text-destructive"
+          >
+            {error}
+          </div>
+        ) : (
+          <div className="truncate text-xs leading-4 text-muted-foreground">
+            {target.detail}
+          </div>
+        )}
+      </div>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="shrink-0 text-muted-foreground"
+        aria-label={jump}
+        onClick={onJump}
+      >
+        <ArrowDownToLineIcon />
+        <span className="hidden @md/composer:inline">{jump}</span>
+      </Button>
+      {target.kind === "approval" ? (
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={approvalId === null || controls.answering !== null}
+            onClick={() =>
+              approvalId !== null && controls.answer(approvalId, "deny")
+            }
+          >
+            Deny
+          </Button>
+          <Button
+            size="sm"
+            disabled={approvalId === null || controls.answering !== null}
+            onClick={() =>
+              approvalId !== null && controls.answer(approvalId, "approve")
+            }
+          >
+            Approve
+          </Button>
+        </>
+      ) : (
+        <Button
+          size="sm"
+          disabled={controls.retrying !== null}
+          onClick={() => controls.retry(target.from)}
+        >
+          <RotateCcwIcon />
+          {target.from === "start"
+            ? "Retry from the start"
+            : `Retry from step ${stepNumber}`}
+        </Button>
+      )}
+    </div>
+  )
+}

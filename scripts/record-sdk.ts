@@ -1,0 +1,486 @@
+// Records real Agent SDK message streams as test fixtures (spec 13, risk U4).
+// Usage: bun run scripts/record-sdk.ts [--raw <folder>] [name...]
+//        bun run scripts/record-sdk.ts --rescrub <folder>
+//
+// This is a development tool, not the service. It runs under the stored
+// Claude login of the development machine: it removes every CLAUDE* and
+// ANTHROPIC* variable from the child env and sets no config directory, as
+// the checks C1 and C2 did. The service builds its env and its config
+// directory differently (spec 5.11).
+//
+// Each stream is scrubbed (scripts/scrub.ts) and written to
+// tests/fixtures/sdk/<name>.jsonl, one SDK message per line. The script
+// refuses to write a file that still holds a leak. --raw also writes the
+// unscrubbed streams to a folder outside the repository, to audit the
+// scrubber. --rescrub writes the fixtures again from such a folder, with no
+// query, after a change to the scrubber.
+
+import {
+  createSdkMcpServer,
+  query,
+  tool,
+  type HookCallback,
+  type Options,
+  type SDKMessage,
+  type SessionStore,
+} from "@anthropic-ai/claude-agent-sdk"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { join } from "node:path"
+import { z } from "zod"
+
+import { createScrubber, findLeaks, type PathRule } from "./scrub"
+
+const model = "claude-haiku-5-5"
+const fixtureDir = join(import.meta.dir, "..", "tests", "fixtures", "sdk")
+function flag(name: string): string | undefined {
+  const at = process.argv.indexOf(name)
+  return at >= 0 ? process.argv[at + 1] : undefined
+}
+const rawDir = flag("--raw")
+const rescrubDir = flag("--rescrub")
+
+const env: Record<string, string | undefined> = {}
+for (const [key, value] of Object.entries(process.env)) {
+  if (/^(CLAUDE|ANTHROPIC)/i.test(key)) continue
+  env[key] = value
+}
+
+// The SDK keys sessions on cwd. An empty folder keeps the recordings apart
+// from any project. The real path matters on macOS, where tmpdir() is a link.
+const cwd = realpathSync(mkdtempSync(join(tmpdir(), "record-sdk-")))
+function pathRules(folder: string): PathRule[] {
+  return [
+    { real: folder, invented: "/home/user/agent" },
+    // The SDK names the session folder of a cwd this way.
+    {
+      real: folder.replace(/[^A-Za-z0-9]/g, "-"),
+      invented: "-home-user-agent",
+    },
+    { real: homedir(), invented: "/home/user" },
+  ]
+}
+
+let queries = 0
+let totalCost = 0
+
+const text = (value: string) => ({
+  content: [{ type: "text" as const, text: value }],
+})
+
+// One in-process server with one read tool and three write tools. The write
+// tools carry the required `reason` field of an `ask` tool (spec 5.7).
+const reason = z.string().describe("Why you make this call.")
+const demo = createSdkMcpServer({
+  name: "demo",
+  version: "1.0.0",
+  tools: [
+    tool(
+      "read_note",
+      "Reads a note by its name.",
+      { name: z.string() },
+      async ({ name }) => text(`Note ${name}: eggs, milk, bread.`)
+    ),
+    tool(
+      "save_note",
+      "Saves a note.",
+      { title: z.string(), body: z.string(), reason },
+      async ({ title }) => text(`Saved the note ${title}.`)
+    ),
+    tool(
+      "send_mail",
+      "Sends a mail.",
+      { to: z.string(), subject: z.string(), reason },
+      async ({ to }) => text(`Sent the mail to ${to}.`)
+    ),
+    tool(
+      "add_event",
+      "Adds a calendar event.",
+      { title: z.string(), date: z.string(), reason },
+      async ({ title }) => text(`Added the event ${title}.`)
+    ),
+  ],
+})
+
+type Decision = "allow" | "deny" | "defer"
+
+function hook(
+  decide: (name: string, id: string, input: unknown) => Decision,
+  denyReason?: string
+): Options["hooks"] {
+  const callback: HookCallback = async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {}
+    const decision = decide(
+      input.tool_name,
+      input.tool_use_id,
+      input.tool_input
+    )
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: decision,
+        ...(decision === "deny"
+          ? { permissionDecisionReason: denyReason }
+          : {}),
+      },
+    }
+  }
+  return { PreToolUse: [{ hooks: [callback] }] }
+}
+
+const allowAll = hook(() => "allow")
+const deferAll = hook(() => "defer")
+
+function options(extra: Partial<Options>): Options {
+  return {
+    model,
+    cwd,
+    env,
+    strictMcpConfig: true,
+    settingSources: [],
+    tools: [],
+    includePartialMessages: true,
+    systemPrompt: "You are a test agent. Keep every reply short.",
+    maxTurns: 6,
+    ...extra,
+  }
+}
+
+async function run(prompt: string, opts: Options): Promise<SDKMessage[]> {
+  queries++
+  const messages: SDKMessage[] = []
+  try {
+    for await (const message of query({ prompt, options: opts })) {
+      messages.push(message)
+    }
+  } catch (error) {
+    // The iterator throws after an error result (seen with error_max_turns).
+    // The messages before the throw are the recording.
+    if (!messages.some((m) => m.type === "result")) throw error
+    console.log(
+      `the query threw after its result: ${String(error).split("\n")[0]}`
+    )
+  }
+  // total_cost_usd is a running total for the session, and a resume starts
+  // from the saved total. So the cost of a query is the change from its
+  // first result (the replayed defer of a resume) to its last one.
+  const costs = messages.flatMap((m) =>
+    m.type === "result" ? [m.total_cost_usd] : []
+  )
+  const first = messages.find((m) => m.type === "result")
+  const replayed =
+    first?.type === "result" &&
+    first.terminal_reason === "tool_deferred_unavailable"
+  totalCost += (costs.at(-1) ?? 0) - (replayed ? (costs[0] ?? 0) : 0)
+  return messages
+}
+
+function sessionId(messages: SDKMessage[]): string {
+  const init = messages.find((m) => m.type === "system" && m.subtype === "init")
+  if (!init) throw new Error("the stream has no system:init message")
+  return init.session_id
+}
+
+function lastResult(messages: SDKMessage[]) {
+  const results = messages.filter((m) => m.type === "result")
+  const last = results.at(-1)
+  if (!last) throw new Error("the stream has no result message")
+  return last
+}
+
+type Stream = { name: string; messages: SDKMessage[] }
+
+// Streams of one recording share one scrubber, so the ids of a defer and of
+// its resume stay linked.
+function write(streams: Stream[], folder = cwd): void {
+  const scrub = createScrubber({ paths: pathRules(folder) })
+  for (const stream of streams) {
+    if (rawDir) {
+      mkdirSync(rawDir, { recursive: true })
+      writeFileSync(
+        join(rawDir, `${stream.name}.jsonl`),
+        stream.messages.map((m) => JSON.stringify(m)).join("\n") + "\n"
+      )
+    }
+    const lines = stream.messages.map((m) => JSON.stringify(scrub(m)))
+    const body = lines.join("\n") + "\n"
+    const leaks = findLeaks(body)
+    if (leaks.length > 0) {
+      throw new Error(`${stream.name}: leaks after scrub:\n${leaks.join("\n")}`)
+    }
+    writeFileSync(join(fixtureDir, `${stream.name}.jsonl`), body)
+    console.log(`wrote ${stream.name}.jsonl (${lines.length} messages)`)
+  }
+}
+
+// 1. A text turn with deltas.
+async function recordText(): Promise<void> {
+  const messages = await run(
+    "Write two short sentences about the sea.",
+    options({})
+  )
+  write([{ name: "text", messages }])
+}
+
+// 2. A thinking block. The SDK sends thinking only when the option asks for
+// it, and newer models omit the thinking text unless display is "summarized".
+async function recordThinking(): Promise<void> {
+  const messages = await run(
+    "What is 17 times 23? Think step by step, then reply with the number only.",
+    options({
+      thinking: { type: "enabled", budgetTokens: 2048, display: "summarized" },
+    })
+  )
+  const thinks = messages.some(
+    (m) =>
+      m.type === "assistant" &&
+      m.message.content.some((block) => block.type === "thinking")
+  )
+  if (!thinks) throw new Error("thinking: the stream has no thinking block")
+  write([{ name: "thinking", messages }])
+}
+
+// 3. A read tool that runs.
+async function recordToolCall(): Promise<void> {
+  const messages = await run(
+    'Call the tool mcp__demo__read_note with the name "groceries". Then reply with the note text.',
+    options({ mcpServers: { demo }, hooks: allowAll })
+  )
+  write([{ name: "tool-call", messages }])
+}
+
+// 4. A defer, then a resume in a new query() with allow or with deny.
+async function recordDefer(answer: "allow" | "deny"): Promise<void> {
+  const prompt =
+    'Save a note with the title "trip" and the body "pack the tent". ' +
+    "Use the tool mcp__demo__save_note. Then reply with one short sentence."
+  const start = await run(
+    prompt,
+    options({ mcpServers: { demo }, hooks: deferAll })
+  )
+  const deferred = lastResult(start)
+  if (deferred.stop_reason !== "tool_deferred") {
+    throw new Error(`defer-${answer}: the start did not defer`)
+  }
+  const resume = await run(
+    "",
+    options({
+      mcpServers: { demo },
+      resume: sessionId(start),
+      hooks: hook(
+        () => answer,
+        "The owner denied this call. Note from the owner: not now, the trip is cancelled."
+      ),
+    })
+  )
+  write([
+    { name: `defer-${answer}.start`, messages: start },
+    { name: `defer-${answer}.resume`, messages: resume },
+  ])
+}
+
+// 5. Several ask calls in one turn, with the rule of spec 5.7: defer every
+// call, and on resume allow a call whose name and input equal a stored one,
+// one time only.
+async function recordAsks(
+  name: string,
+  tools: string[],
+  labels: string[]
+): Promise<void> {
+  type Stored = { id: string; name: string; input: string; used: boolean }
+  const stored: Stored[] = []
+  let deferredId: string | undefined
+  const rule = hook((toolName, id, input) => {
+    const key = JSON.stringify(input)
+    if (id === deferredId) {
+      const byId = stored.find((s) => s.id === id)
+      if (byId) byId.used = true
+      return "allow"
+    }
+    const match = stored.find(
+      (s) => !s.used && s.name === toolName && s.input === key
+    )
+    if (match) {
+      match.used = true
+      return "allow"
+    }
+    stored.push({ id, name: toolName, input: key, used: false })
+    return "defer"
+  })
+  const prompt =
+    `Use these tools: ${labels.join(", ")}. ` +
+    `Call ${tools.join(", ")} in parallel. ` +
+    "After the results come back, reply with the single word done."
+  const streams: Stream[] = []
+  let messages = await run(
+    prompt,
+    options({ mcpServers: { demo }, hooks: rule })
+  )
+  streams.push({ name: `${name}.start`, messages })
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    const last = lastResult(messages)
+    if (last.stop_reason !== "tool_deferred") break
+    if (last.subtype !== "success" || !last.deferred_tool_use) {
+      throw new Error(`${name}: a deferred result without deferred_tool_use`)
+    }
+    deferredId = last.deferred_tool_use.id
+    messages = await run(
+      "",
+      options({
+        mcpServers: { demo },
+        hooks: rule,
+        resume: sessionId(messages),
+      })
+    )
+    streams.push({
+      name: cycle === 1 ? `${name}.resume` : `${name}.resume-${cycle}`,
+      messages,
+    })
+  }
+  write(streams)
+}
+
+// 6. An error result: the turn limit hits after the first tool call.
+async function recordMaxTurns(): Promise<void> {
+  const messages = await run(
+    'Call the tool mcp__demo__read_note with the name "groceries". Then reply with the note text.',
+    options({ mcpServers: { demo }, hooks: allowAll, maxTurns: 1 })
+  )
+  write([{ name: "error-max-turns", messages }])
+}
+
+// A store that drops every append, to record the mirror_error message.
+const failingStore: SessionStore = {
+  append: async () => {
+    throw new Error("the fixture store drops every append")
+  },
+  load: async () => null,
+}
+
+async function recordMirrorError(): Promise<void> {
+  const messages = await run(
+    "Reply with the single word ok.",
+    options({ sessionStore: failingStore })
+  )
+  write([{ name: "mirror-error", messages }])
+}
+
+// The agents give their result sentence as structured output (spec 5.3).
+async function recordStructuredOutput(): Promise<void> {
+  const messages = await run(
+    "Check the sea weather and give the result. The weather is calm.",
+    options({
+      outputFormat: {
+        type: "json_schema",
+        schema: {
+          type: "object",
+          properties: {
+            sentence: { type: "string" },
+            foldLabel: { type: "string" },
+          },
+          required: ["sentence"],
+          additionalProperties: false,
+        },
+      },
+    })
+  )
+  write([{ name: "structured-output", messages }])
+}
+
+const all: Record<string, () => Promise<void>> = {
+  text: recordText,
+  thinking: recordThinking,
+  "tool-call": recordToolCall,
+  "defer-allow": () => recordDefer("allow"),
+  "defer-deny": () => recordDefer("deny"),
+  "ask-two": () =>
+    recordAsks(
+      "ask-two",
+      ["save_note", "send_mail"],
+      [
+        'mcp__demo__save_note with the title "trip" and the body "pack the tent"',
+        'mcp__demo__send_mail to "crew@example.com" with the subject "trip"',
+      ]
+    ),
+  "ask-three": () =>
+    recordAsks(
+      "ask-three",
+      ["save_note", "send_mail", "add_event"],
+      [
+        'mcp__demo__save_note with the title "trip" and the body "pack the tent"',
+        'mcp__demo__send_mail to "crew@example.com" with the subject "trip"',
+        'mcp__demo__add_event with the title "trip" and the date "2026-12-05"',
+      ]
+    ),
+  "error-max-turns": recordMaxTurns,
+  "mirror-error": recordMirrorError,
+  "structured-output": recordStructuredOutput,
+}
+
+// The streams of one recording share the part of the name before the dot.
+// The cwd of a recording comes from its system:init message.
+function phase(name: string): number {
+  const part = name.split(".")[1] ?? "start"
+  if (part === "start") return 0
+  if (part === "resume") return 1
+  return Number(part.replace("resume-", ""))
+}
+
+function rescrub(folder: string): void {
+  const groups = new Map<string, Stream[]>()
+  for (const file of readdirSync(folder).sort()) {
+    if (!file.endsWith(".jsonl")) continue
+    const name = file.slice(0, -".jsonl".length)
+    const group = name.split(".")[0] ?? name
+    const messages = readFileSync(join(folder, file), "utf8")
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as SDKMessage)
+    groups.set(group, [...(groups.get(group) ?? []), { name, messages }])
+  }
+  for (const group of groups.values()) {
+    // Scrub in the order of the recording, so the invented ids count up in
+    // time: "resume-2" sorts before "resume" by name.
+    const streams = group.sort((a, b) => phase(a.name) - phase(b.name))
+    const init = streams[0]?.messages.find(
+      (m) => m.type === "system" && m.subtype === "init"
+    )
+    if (!init || init.type !== "system" || init.subtype !== "init") {
+      throw new Error("a raw recording has no system:init message")
+    }
+    write(streams, init.cwd)
+  }
+}
+
+// Names after the flags pick a subset, to record one again after a failure.
+const picked = process.argv
+  .slice(2)
+  .filter(
+    (arg, i, args) => !arg.startsWith("--") && !args[i - 1]?.startsWith("--")
+  )
+const names = picked.length > 0 ? picked : Object.keys(all)
+
+mkdirSync(fixtureDir, { recursive: true })
+if (rescrubDir) {
+  rmSync(cwd, { recursive: true, force: true })
+  rescrub(rescrubDir)
+  process.exit(0)
+}
+try {
+  for (const name of names) {
+    const record = all[name]
+    if (!record) throw new Error(`unknown recording: ${name}`)
+    await record()
+  }
+} finally {
+  rmSync(cwd, { recursive: true, force: true })
+  console.log(`queries: ${queries}, total_cost_usd: ${totalCost.toFixed(6)}`)
+}

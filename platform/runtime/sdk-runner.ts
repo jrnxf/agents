@@ -1,0 +1,647 @@
+// The runner on the Claude Agent SDK (spec 5.1, 5.2, 5.8, 5.11).
+//
+// Each stream is one query() in streaming input mode: the prompt is an
+// input queue that stays open, so a steer can reach the live run. The
+// runner reads the stream to its end and takes the outcome from the last
+// mapped result. It closes the input at the last result, so the child
+// exits.
+//
+// A steer is a user message with priority "next" and a uuid. The CLI puts
+// it in its command queue and tells its state in command_lifecycle frames:
+// "queued", then "started" when it takes the message into the coming model
+// call, or "cancelled" when cancel_async_message took it back. The frames of
+// that call also carry the uuid in user_message_uuids. The live test
+// (tests/live/steer.live.ts) shows the order. Either sign marks the steer
+// read. cancelAsyncMessage is a method of the Query of the pinned SDK that
+// its types leave out, while the request it sends is in them.
+//
+// The order of the init check: every tool call passes the PreToolUse hook,
+// which fails closed (onFailure "block"), and the hook waits for the verdict
+// of the check on system:init. The CLI writes system:init before its first
+// model call, so the verdict comes before any call. On a mismatch the hook
+// denies and the runner aborts the child. The one call that comes before
+// system:init is the deferred call of a resume, which the owner answered,
+// so the gate lets the waiting tools of the saved state pass.
+
+import { randomUUID } from "node:crypto"
+import {
+  query,
+  type Options,
+  type Query,
+  type SDKResultMessage,
+  type SDKUserMessage,
+  type SessionStore,
+} from "@anthropic-ai/claude-agent-sdk"
+
+import type { Credentials } from "./env"
+import type { PlatformEvent, ResultEvent } from "./events"
+import { checkInitTools } from "./init-check"
+import { memoryLedger } from "./ledger"
+import { createEventMapper } from "./map-events"
+import { buildQueryOptions, policyHooks, prepareRunDirs } from "./options"
+import { policyDecision } from "./policy"
+import {
+  createEventChannel,
+  RunNotLiveError,
+  type ResumeRunInput,
+  type RunFailure,
+  type RunHandle,
+  type RunOutcome,
+  type Runner,
+  type SteerRemoval,
+  streamOutcome,
+  type StartRunInput,
+  type ToolCall,
+  type ToolDecider,
+  type UndeliveredSteer,
+} from "./runner"
+
+export type SdkRunnerDeps = {
+  sessionStore: SessionStore
+  /** The data dir of the service, for the config dir and the work dirs. */
+  dataDir: string
+  credentials: Credentials
+  /** The env of the service, for the allowlisted names. */
+  sourceEnv: Record<string, string | undefined>
+  /** Milliseconds. The default is Date.now. */
+  now?: () => number
+  /** The claude binary. The tests pass a fake. */
+  executable?: string
+  /**
+   * The query function of the SDK. Only the live smoke test passes one: it
+   * reads the raw messages, and on a machine with no setup token it takes
+   * the credential and the config dir out of the env.
+   */
+  query?: typeof query
+  /**
+   * How long an interrupted child may take to stop before the runner kills
+   * it. The default keeps a cancel under the 5 s of T24.
+   */
+  interruptGraceMs?: number
+  /**
+   * The waits for a steer, in milliseconds: for the queued frame before a
+   * take-back, for the answer of a cancel, and for a sign after a cancel that
+   * answered false. The tests set them small.
+   */
+  steerWaits?: { queuedMs?: number; cancelMs?: number; removeMs?: number }
+}
+
+// The SDK ends stdin at an abort and sends SIGTERM 2 s later, so the
+// worst case of a cancel is about 4 s.
+const defaultInterruptGraceMs = 2_000
+
+// The live test saw the queued frame 2 ms after the push. A CLI may hold a
+// message for longer, behind start-up work, and a cancel then answers false.
+const defaultQueuedWaitMs = 2_000
+// A cancel that gets no answer must not keep the input of the child open.
+const defaultCancelWaitMs = 2_000
+// After a cancel that answered false, the sign of the read or the cancelled
+// frame comes at the next model call. A tool call can hold that call back.
+const defaultRemoveWaitMs = 60_000
+
+/**
+ * Where a steer is. sent: pushed, with no queued frame yet. queued: in the
+ * queue of the CLI. removing: a remove of the owner is in flight. withdrawing:
+ * the runner takes it back at the end of the stream. taken: a take-back
+ * found it out of the queue, so the CLI runs it. read, removed, dropped: the
+ * end states.
+ */
+type SteerState =
+  | "sent"
+  | "queued"
+  | "removing"
+  | "withdrawing"
+  | "taken"
+  | "read"
+  | "removed"
+  | "dropped"
+
+type Steer = { id: string; text: string; state: SteerState }
+
+// The steers that the CLI may still take into a model call.
+const openStates: ReadonlySet<SteerState> = new Set([
+  "sent",
+  "queued",
+  "removing",
+  "withdrawing",
+  "taken",
+])
+
+// The SDK passes frames through that its message types leave out, such as
+// command_lifecycle, so the runner reads the fields by name.
+function frameField(message: object, key: string): unknown {
+  return Reflect.get(message, key)
+}
+
+// The user messages that a frame of a turn answers.
+function stampedIds(message: object): string[] {
+  const ids: string[] = []
+  const one = frameField(message, "user_message_uuid")
+  if (typeof one === "string") ids.push(one)
+  const many = frameField(message, "user_message_uuids")
+  if (Array.isArray(many)) {
+    for (const id of many) if (typeof id === "string") ids.push(id)
+  }
+  return ids
+}
+
+export function createSdkRunner(deps: SdkRunnerDeps): Runner {
+  return {
+    start: (input) => launch(deps, input, null),
+    resume: (input) => launch(deps, input, input),
+  }
+}
+
+// A resumed stream starts with the replay of the defer. That result and a
+// result with queued turns are not the end of the stream.
+function isLastResult(result: SDKResultMessage): boolean {
+  const reason = result.terminal_reason ?? result.stop_reason
+  if (reason === "tool_deferred_unavailable") return false
+  return (result.queued_turn_count ?? 0) === 0
+}
+
+function userMessage(
+  text: string,
+  extra: Partial<SDKUserMessage> = {}
+): SDKUserMessage {
+  return {
+    type: "user",
+    message: { role: "user", content: [{ type: "text", text }] },
+    parent_tool_use_id: null,
+    ...extra,
+  }
+}
+
+function firstLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.split("\n")[0] ?? text
+}
+
+function launch(
+  deps: SdkRunnerDeps,
+  input: StartRunInput,
+  resume: ResumeRunInput | null
+): RunHandle {
+  const { agent } = input
+  const channel = createEventChannel<PlatformEvent>()
+  const prompt = createEventChannel<SDKUserMessage>()
+  const abortController = new AbortController()
+  const queuedWaitMs = deps.steerWaits?.queuedMs ?? defaultQueuedWaitMs
+  const cancelWaitMs = deps.steerWaits?.cancelMs ?? defaultCancelWaitMs
+  const removeWaitMs = deps.steerWaits?.removeMs ?? defaultRemoveWaitMs
+  const mapper = createEventMapper({
+    state: resume?.mapperState,
+    now: deps.now ?? Date.now,
+  })
+
+  let inputOpen = true
+  let sessionId: string | null = resume?.sessionId ?? null
+  let failure: RunFailure | null = null
+  let interrupted = false
+  let lastResult: ResultEvent | null = null
+  const deferred: ToolCall[] = []
+  let graceTimer: ReturnType<typeof setTimeout> | undefined
+  // Set when the pump ends. Nothing starts a timer after it.
+  let ended = false
+  let interrupting: Promise<void> | null = null
+  // Every steer of the stream, by id, in the order of steer().
+  const steers = new Map<string, Steer>()
+  const removals = new Map<string, Promise<SteerRemoval>>()
+  // Called at each change of a steer and at the end of the stream.
+  const watchers = new Set<() => void>()
+  let settleEnded: () => void = () => {}
+  const endedSignal = new Promise<void>((resolve) => (settleEnded = resolve))
+
+  let settleInit: (ok: boolean) => void = () => {}
+  const initVerdict = new Promise<boolean>((resolve) => (settleInit = resolve))
+  const answered = new Set(
+    resume?.mapperState.waitingTools.map((tool) => tool.toolUseId) ?? []
+  )
+
+  const closeInput = () => {
+    inputOpen = false
+    prompt.close()
+  }
+
+  const changed = () => {
+    for (const watcher of [...watchers]) watcher()
+  }
+
+  // Resolves when the check passes, at the end of the stream, or after the
+  // time. The caller reads the state again.
+  const waitUntil = (check: () => boolean, ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(finish, ms)
+      function finish() {
+        clearTimeout(timer)
+        watchers.delete(watch)
+        resolve()
+      }
+      function watch() {
+        if (ended || check()) finish()
+      }
+      watchers.add(watch)
+      watch()
+    })
+
+  // False when the steer changed no more: it ended already, or the stream
+  // ended. After the end, the outcome has listed the open steers, and the
+  // channel takes no event, so a late change must not claim a new state.
+  const settle = (
+    steer: Steer,
+    state: "read" | "removed" | "dropped"
+  ): boolean => {
+    if (ended || !openStates.has(steer.state)) return false
+    steer.state = state
+    if (state === "read") {
+      channel.push(mapper.record({ type: "steer.read", id: steer.id }))
+    }
+    if (state === "removed") {
+      channel.push(mapper.record({ type: "steer.remove", id: steer.id }))
+    }
+    changed()
+    return true
+  }
+
+  const onFrame = (message: object) => {
+    if (frameField(message, "type") === "command_lifecycle") {
+      const steer = steers.get(String(frameField(message, "command_uuid")))
+      const state = frameField(message, "state")
+      if (steer === undefined) return
+      if (state === "queued" && steer.state === "sent") {
+        steer.state = "queued"
+        changed()
+      }
+      if (state === "started") settle(steer, "read")
+      // A cancel that answered false can still plant a mark that the CLI
+      // honours later. The frame is the proof.
+      if (state === "cancelled") {
+        settle(steer, steer.state === "removing" ? "removed" : "dropped")
+      }
+      return
+    }
+    for (const id of stampedIds(message)) {
+      const steer = steers.get(id)
+      if (steer !== undefined) settle(steer, "read")
+    }
+  }
+
+  // The first failure is the reason of the run. A later one is a result of
+  // the first, for example the throw of the iterator after the abort.
+  const fail = (reason: RunFailure) => {
+    failure ??= reason
+    settleInit(false)
+    closeInput()
+  }
+
+  const gate = async (toolUseId: string): Promise<boolean> => {
+    if (failure !== null || interrupted) return false
+    if (answered.has(toolUseId)) return true
+    return initVerdict
+  }
+
+  const decideBase: ToolDecider =
+    input.decide ?? ((call) => policyDecision(agent, call.toolName))
+  const decide: ToolDecider = async (call) => {
+    const verdict = await decideBase(call)
+    if (verdict.decision === "defer") deferred.push(call)
+    return verdict
+  }
+
+  const undelivered = (): UndeliveredSteer[] =>
+    [...steers.values()]
+      .filter((steer) => steer.state !== "read" && steer.state !== "removed")
+      .map(({ id, text }) => ({ id, text }))
+
+  const outcomeBase = () => ({
+    sessionId,
+    mapperState: mapper.state(),
+    undeliveredSteers: undelivered(),
+  })
+
+  let run: Query
+  try {
+    const options: Options = {
+      ...buildQueryOptions({
+        agent,
+        run: input.run,
+        context: input.context,
+        dirs: prepareRunDirs(deps.dataDir, agent.id),
+        credentials: deps.credentials,
+        sourceEnv: deps.sourceEnv,
+        sessionStore: deps.sessionStore,
+        abortController,
+        ledger: input.ledger ?? memoryLedger(),
+        store: input.store,
+        onToolFailure: (toolFailure) => {
+          // The input stays open until stop() sends the interrupt.
+          failure ??= { kind: "tool", ...toolFailure }
+          settleInit(false)
+          // The step of the failed call still ends at its result. Nothing
+          // after it is mapped: the CLI model goes on until the interrupt
+          // lands, and a retry fork must not see those steps. Usage and
+          // cost pass, because the outcome carries the result of the run.
+          mapper.seal()
+          // No interrupted mark: the tool failure stays the reason.
+          if (!interrupting) interrupting = stop(false)
+        },
+        hooks: policyHooks(agent, { gate, decide }),
+      }),
+      ...(resume
+        ? {
+            resume: resume.sessionId,
+            ...(resume.forkSession ? { forkSession: true } : {}),
+          }
+        : {}),
+      ...(deps.executable
+        ? { pathToClaudeCodeExecutable: deps.executable }
+        : {}),
+    }
+    // A resume sends what a string prompt of "" sends, as in the
+    // recordings of scripts/record-sdk.ts.
+    prompt.push(
+      userMessage(resume ? (resume.prompt ?? "") : agent.prompt(input.context))
+    )
+    run = (deps.query ?? query)({ prompt: prompt.iterable, options })
+  } catch (error) {
+    closeInput()
+    channel.close()
+    const outcome: RunOutcome = {
+      ...outcomeBase(),
+      status: "failed",
+      failure: { kind: "start", message: firstLine(error) },
+      result: null,
+    }
+    return {
+      events: channel.iterable,
+      outcome: Promise.resolve(outcome),
+      steer: () => {
+        throw new RunNotLiveError(input.run.id)
+      },
+      removeSteer: async () => "not_found",
+      interrupt: async () => {},
+    }
+  }
+
+  const pump = async (): Promise<unknown> => {
+    try {
+      for await (const message of run) {
+        if (message.type === "system" && message.subtype === "init") {
+          sessionId = message.session_id
+          const check = checkInitTools(agent, message.tools)
+          if (check.ok) {
+            settleInit(true)
+          } else {
+            fail({
+              kind: "init_tools",
+              message: check.message,
+              missing: check.missing,
+              extra: check.extra,
+            })
+            // The abort kills the child at once. Nothing of the stream is
+            // worth a clean end, because no tool ran.
+            abortController.abort()
+          }
+        }
+        // A steer.read comes before the events of the frame that proves
+        // it, so it sits before the step.start of the model call.
+        onFrame(message)
+        for (const event of mapper.map(message)) {
+          if (event.type === "result") lastResult = event
+          channel.push(event)
+        }
+        if (message.type === "result" && isLastResult(message)) {
+          // No new steer from here. A steer in the queue would start an
+          // extra turn after the end, so the runner takes it back first.
+          inputOpen = false
+          void withdrawOpen().then(() => prompt.close())
+        }
+      }
+      return null
+    } catch (error) {
+      return error
+    } finally {
+      ended = true
+      settleInit(false)
+      closeInput()
+      clearTimeout(graceTimer)
+      settleEnded()
+      changed()
+      channel.close()
+    }
+  }
+
+  const outcome = pump().then((thrown) =>
+    streamOutcome({
+      ...outcomeBase(),
+      failure,
+      interrupted,
+      lastResult,
+      deferred,
+      thrown: thrown === null ? null : firstLine(thrown),
+    })
+  )
+
+  return {
+    events: channel.iterable,
+    outcome,
+    steer(text) {
+      if (!inputOpen) throw new RunNotLiveError(input.run.id)
+      const id = randomUUID()
+      // "next" lets the current tool calls end, and the message starts the
+      // next model call (spec 5.8).
+      prompt.push(userMessage(text, { priority: "next", uuid: id }))
+      steers.set(id, { id, text, state: "sent" })
+      channel.push(mapper.record({ type: "steer", id, text }))
+      // A steer that reaches the CLI after it wrote its last result, and
+      // before the pump reads that result, would start an extra turn. The
+      // pump takes it back at that result (withdrawOpen), so it ends as
+      // not delivered and costs nothing.
+      return { id }
+    },
+    removeSteer(id) {
+      const running = removals.get(id)
+      if (running !== undefined) return running
+      const removal = removeOnce(id).finally(() => removals.delete(id))
+      removals.set(id, removal)
+      return removal
+    },
+    interrupt(options = {}) {
+      if (options.now === true) return stopNow()
+      if (interrupting) return interrupting
+      if (!inputOpen) return Promise.resolve()
+      interrupting = stop()
+      return interrupting
+    },
+  }
+
+  // The stop for a deploy. A graceful interrupt would end the turn in the
+  // transcript (aborted_streaming), and the model could then call a write
+  // again under a new id. The abort keeps the transcript as a crash leaves
+  // it. A stream with its input closed has its last result or a failure
+  // already, so it ends on its own and keeps that outcome.
+  async function stopNow(): Promise<void> {
+    if (ended) return
+    if (inputOpen) {
+      interrupted = true
+      settleInit(false)
+      closeInput()
+      abortController.abort()
+    }
+    await endedSignal
+  }
+
+  // The timer starts before the request, so a child that never answers the
+  // interrupt still dies: the abort ends the input, and the SDK sends
+  // SIGTERM 2 s later.
+  async function stop(markInterrupted = true): Promise<void> {
+    if (markInterrupted) interrupted = true
+    settleInit(false)
+    const graceOver = new Promise<void>((resolve) => {
+      if (ended) return resolve()
+      graceTimer = setTimeout(() => {
+        abortController.abort()
+        resolve()
+      }, deps.interruptGraceMs ?? defaultInterruptGraceMs)
+    })
+    // The SDK interrupt ends the turn in the CLI, and the eager store
+    // flush keeps the transcript so far. The abort is the fallback for a
+    // child that does not answer.
+    // A queued steer survives the interrupt, and the CLI would run it after
+    // the end, so the runner takes it back before the input closes.
+    const answered = run
+      .interrupt()
+      .then(() => withdrawOpen())
+      .catch(() => abortController.abort())
+    await Promise.race([answered, graceOver, endedSignal])
+    closeInput()
+  }
+
+  // Asks the CLI to drop the message from its queue. True when it did.
+  async function cancelQueued(id: string): Promise<boolean> {
+    const method: unknown = Reflect.get(run, "cancelAsyncMessage")
+    if (typeof method !== "function") {
+      throw new Error(
+        "The Agent SDK has no cancelAsyncMessage, so a steer cannot be taken back."
+      )
+    }
+    const answer: unknown = await Reflect.apply(method, run, [id])
+    return answer === true
+  }
+
+  // A cancel with a time limit. No answer counts as false: the CLI keeps it.
+  async function cancelInTime(id: string): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), cancelWaitMs)
+    })
+    try {
+      return await Promise.race([cancelQueued(id), late])
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function withdrawOpen(): Promise<void> {
+    const open = [...steers.values()].filter(
+      (steer) => steer.state === "sent" || steer.state === "queued"
+    )
+    // A remove in flight also ends before the input closes, but only for
+    // the time of a cancel. A remove that waits for a sign after a cancel
+    // that answered false needs no process: it ends with the stream.
+    const removing = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, cancelWaitMs)
+      })
+      try {
+        await Promise.race([
+          Promise.all(
+            [...removals.values()].map((removal) =>
+              removal.catch(() => undefined)
+            )
+          ),
+          late,
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    })()
+    await Promise.all([
+      removing,
+      ...open.map(async (steer) => {
+        steer.state = "withdrawing"
+        const cancelled = !ended && (await cancelInTime(steer.id))
+        if (steer.state !== "withdrawing") return
+        // A steer that the CLI holds out of its queue may still run. Its
+        // stamped turn marks it read.
+        if (cancelled) settle(steer, "dropped")
+        else steer.state = "taken"
+        changed()
+      }),
+    ])
+  }
+
+  async function removeOnce(id: string): Promise<SteerRemoval> {
+    const steer = steers.get(id)
+    if (steer === undefined) return "not_found"
+    // The CLI may not have queued it yet, and a cancel before that answers
+    // false.
+    await waitUntil(() => steer.state !== "sent", queuedWaitMs)
+    for (;;) {
+      switch (steer.state) {
+        case "read":
+          return "read"
+        case "taken":
+          // The CLI holds it for a call that may run. The owner hears read,
+          // so the log says read too, unless the stream is over.
+          return settle(steer, "read") ? "read" : "dropped"
+        case "removed":
+          return "removed"
+        case "dropped":
+          return "dropped"
+        case "withdrawing":
+          await waitUntil(() => steer.state !== "withdrawing", cancelWaitMs * 2)
+          if (steer.state === "withdrawing") return "dropped"
+          continue
+        case "sent":
+        case "queued":
+        case "removing":
+          break
+      }
+      if (ended) return "dropped"
+      steer.state = "removing"
+      let cancelled: boolean
+      try {
+        cancelled = await cancelQueued(id)
+      } catch (error) {
+        if (ended) {
+          settle(steer, "dropped")
+          return "dropped"
+        }
+        if (steer.state === "removing") steer.state = "queued"
+        throw error
+      }
+      if (cancelled) {
+        // The cancelled frame can come first and settle it already. After the
+        // end of the stream the outcome lists it as not delivered.
+        settle(steer, "removed")
+        // The frame handler changes the state while the cancel is awaited.
+        return (steer.state as SteerState) === "removed" ? "removed" : "dropped"
+      }
+      // False: the CLI took it for the coming call, which marks it read, or
+      // it held the message, and a cancelled frame follows.
+      await waitUntil(() => steer.state !== "removing", removeWaitMs)
+      if (steer.state !== "removing") continue
+      if (ended) {
+        settle(steer, "dropped")
+        return "dropped"
+      }
+      // The CLI took it for the coming call, which reads it. The owner
+      // hears read, so the log says read now.
+      return settle(steer, "read") ? "read" : "dropped"
+    }
+  }
+}

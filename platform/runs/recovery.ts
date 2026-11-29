@@ -1,0 +1,333 @@
+// Recovery at start (spec 5.5, T31). A run that a crash or a stop for a
+// deploy left in `running` has three stores: a prefix of its event log, the
+// session in the session store, and the tool call ledger. The executor
+// saves the mapper state only at the end of a stream, so after a kill the
+// log is the truth. This file rebuilds the stream state from the log, ends
+// what the kill cut off, settles the interrupted calls, and says how the
+// executor goes on. The executor (platform/runs/executor.ts) calls it in the
+// claim of the run, before any stream starts.
+//
+// Each write here is safe to do two times, so a second crash during the
+// recovery leaves a run that the next start recovers.
+
+import type { Agent } from "../define"
+import { listToolCalls } from "../db/ledger"
+import type { Db } from "../db/pool"
+import {
+  appendServiceEvents,
+  appendStepEnd,
+  getRun,
+  readEventLog,
+  readEventsAfter,
+  setRunSession,
+  type LoggedEvent,
+  type RunRecord,
+} from "../db/runs"
+import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
+import type { MapperState } from "../runtime/map-events"
+import { answeredPrompt, resumePrompt, savedMapperState } from "./approvals"
+import { settleInterruptedCalls } from "./interrupted"
+
+/**
+ * The first message of a recovered stream, after the notes of the
+ * interrupted calls. The model sees the session as the kill left it.
+ */
+export const recoveryPrompt =
+  "The service stopped during this run and started again. Go on with the task from where it stopped."
+
+/** A step end that the kill cut off, for the log and the step row. */
+export type CutStep = Pick<
+  StepEndEvent,
+  "step" | "kind" | "status" | "durationMs"
+>
+
+export type RebuiltStream = {
+  /** The session of the last run.start. Null when the log has none. */
+  sessionId: string | null
+  /** The state that the next stream goes on from. */
+  mapperState: MapperState
+  /**
+   * The steps to end, in step order: a text or thinking step stops, and a
+   * tool step with a result ends as that result.
+   */
+  stepEnds: CutStep[]
+  /** The steers that the model never read, in order. */
+  openSteers: { id: string; text: string }[]
+  /**
+   * The notes after the last run.start: steers that an earlier stop or
+   * recovery carried over, and that no stream has read since.
+   */
+  carriedNotes: string[]
+  /**
+   * False when the owner answered after the last run.start: the claim of a
+   * resume moved the run, and its stream never began.
+   */
+  streamedAfterAnswer: boolean
+}
+
+type OpenStep = {
+  step: number
+  kind: StepKind
+  toolName?: string
+  toolUseId?: string
+  at: Date
+  result?: { isError: boolean; at: Date }
+}
+
+function sinceMs(from: Date, to: Date): number {
+  return Math.max(0, to.getTime() - from.getTime())
+}
+
+/**
+ * Rebuilds the stream state from the log, as the mapper would hold it at
+ * the last stored event. `saved` is the mapper state that the run saved at
+ * the end of its last stream, or that a fork stored. What the log has after
+ * it is newer.
+ */
+export function rebuildStream(
+  log: readonly LoggedEvent[],
+  saved: MapperState | null
+): RebuiltStream {
+  let sessionId: string | null = null
+  let lastRunStart: Date | null = null
+  let lastRunStartSeq = 0
+  let lastAnswerSeq = 0
+  let maxSeq = 0
+  let maxStep = 0
+  let cost: { totalUsd: number; seq: number } | null = null
+  const open = new Map<number, OpenStep>()
+  const stepOfTool = new Map<string, number>()
+  const steers: { id: string; text: string }[] = []
+  const notes: { seq: number; text: string }[] = []
+  const endedSteers = new Set<string>()
+
+  for (const { event, at } of log) {
+    maxSeq = Math.max(maxSeq, event.seq)
+    switch (event.type) {
+      case "run.start":
+        sessionId = event.sessionId
+        lastRunStart = at
+        lastRunStartSeq = event.seq
+        break
+      case "step.start":
+        maxStep = Math.max(maxStep, event.step)
+        // A waiting tool step starts again at the resume, as in the mapper.
+        open.set(event.step, {
+          step: event.step,
+          kind: event.kind,
+          toolName: event.toolName,
+          toolUseId: event.toolUseId,
+          at,
+        })
+        if (event.kind === "tool") stepOfTool.set(event.toolUseId, event.step)
+        break
+      case "step.end":
+        open.delete(event.step)
+        break
+      case "tool.result": {
+        const step = event.step ?? stepOfTool.get(event.toolUseId)
+        const found = step === undefined ? undefined : open.get(step)
+        if (found !== undefined) {
+          found.result = { isError: event.isError, at }
+        }
+        break
+      }
+      case "cost":
+      case "result":
+        cost = { totalUsd: event.totalCostUsd, seq: event.seq }
+        break
+      case "approval.update":
+        lastAnswerSeq = event.seq
+        break
+      case "steer":
+        steers.push({ id: event.id, text: event.text })
+        break
+      case "note":
+        notes.push({ seq: event.seq, text: event.text })
+        endedSteers.add(event.id)
+        break
+      case "steer.read":
+      case "steer.remove":
+      case "steer.drop":
+        endedSteers.add(event.id)
+        break
+      default:
+        break
+    }
+  }
+
+  const lastAt = log.at(-1)?.at ?? new Date(0)
+  // A step counts from its start, or from the last resume when it waited.
+  const startOf = (step: OpenStep, end: Date): Date => {
+    if (lastRunStart === null || lastRunStart > end) return step.at
+    return step.at > lastRunStart ? step.at : lastRunStart
+  }
+  const stepEnds: CutStep[] = []
+  const waitingTools: MapperState["waitingTools"] = []
+  for (const step of [...open.values()].sort((a, b) => a.step - b.step)) {
+    if (step.kind !== "tool") {
+      stepEnds.push({
+        step: step.step,
+        kind: step.kind,
+        status: "stopped",
+        durationMs: sinceMs(startOf(step, lastAt), lastAt),
+      })
+    } else if (step.result !== undefined) {
+      stepEnds.push({
+        step: step.step,
+        kind: "tool",
+        status: step.result.isError ? "error" : "done",
+        durationMs: sinceMs(startOf(step, step.result.at), step.result.at),
+      })
+    } else {
+      waitingTools.push({
+        step: step.step,
+        toolName: step.toolName ?? "",
+        toolUseId: step.toolUseId ?? "",
+      })
+    }
+  }
+
+  const savedNextSeq = saved?.nextSeq ?? 1
+  const costIsNewer = cost !== null && cost.seq >= savedNextSeq
+  return {
+    sessionId,
+    mapperState: {
+      nextSeq: Math.max(maxSeq + 1, savedNextSeq),
+      nextStep: Math.max(maxStep + 1, saved?.nextStep ?? 1),
+      costBaselineUsd:
+        cost !== null && (costIsNewer || saved === null)
+          ? cost.totalUsd
+          : (saved?.costBaselineUsd ?? 0),
+      waitingTools,
+    },
+    stepEnds,
+    openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
+    carriedNotes: notes
+      .filter((note) => note.seq > lastRunStartSeq)
+      .map((note) => note.text),
+    streamedAfterAnswer: lastRunStartSeq > lastAnswerSeq,
+  }
+}
+
+/** How the executor goes on with a recovered run. */
+export type RecoveryPlan =
+  /** The run died before its first event: it starts again. */
+  | { kind: "start" }
+  /** A retry from the failed step died before its fork began: it forks again. */
+  | { kind: "fork" }
+  | {
+      kind: "resume"
+      run: RunRecord
+      sessionId: string
+      mapperState: MapperState
+      prompt: string
+      events: StoredEvent[]
+    }
+  /** A write call needs the answer of the owner first. */
+  | { kind: "waiting"; run: RunRecord; events: StoredEvent[] }
+  | { kind: "fail"; message: string; events: StoredEvent[] }
+
+/**
+ * Recovers one run in `running` that no process runs. The caller makes
+ * sure that no stream of the run is live. `events` are the events that the
+ * recovery wrote, for the live views.
+ */
+export async function recoverRun(
+  db: Db,
+  agent: Agent,
+  run: RunRecord
+): Promise<RecoveryPlan> {
+  const log = await readEventLog(db, run.id)
+  const saved = savedMapperState(run.mapperState)
+  const rebuilt = rebuildStream(log, saved)
+  const maxSeq = log.at(-1)?.event.seq ?? 0
+
+  if (rebuilt.sessionId === null) {
+    // No run.start, so the session of the stream is not known. With no
+    // tool call, nothing took effect, and the run can start again.
+    const calls = await listToolCalls(db, run.id)
+    if (calls.length === 0 && run.sessionId === null && maxSeq === 0) {
+      return { kind: "start" }
+    }
+    // A fork has the copied steps in its log, below the saved nextSeq.
+    if (
+      calls.length === 0 &&
+      run.sessionId !== null &&
+      saved !== null &&
+      maxSeq < saved.nextSeq
+    ) {
+      return { kind: "fork" }
+    }
+    return {
+      kind: "fail",
+      message:
+        "The service stopped before the run stored its session, so the run cannot resume. Retry it from the start.",
+      events: [],
+    }
+  }
+
+  // The steps that the kill cut off end in the log and in their rows.
+  let seq = rebuilt.mapperState.nextSeq
+  for (const end of rebuilt.stepEnds) {
+    await appendStepEnd(db, run.id, { type: "step.end", ...end, seq: seq++ })
+  }
+  await setRunSession(db, run.id, {
+    sessionId: rebuilt.sessionId,
+    mapperState: { ...rebuilt.mapperState, nextSeq: seq },
+  })
+  // The run goes on, so a steer that the model never read is not lost: it
+  // becomes a note with the same id, and the first message of the resume
+  // carries it. The note closes the steer, so no later recovery reads it as
+  // open, and the model gets each steer one time.
+  if (rebuilt.openSteers.length > 0) {
+    await appendServiceEvents(
+      db,
+      run.id,
+      rebuilt.openSteers.map((steer) => ({
+        type: "note" as const,
+        id: steer.id,
+        text: steer.text,
+      }))
+    )
+  }
+  const settled = await settleInterruptedCalls(db, agent, run.id)
+  const events = await readEventsAfter(db, run.id, maxSeq)
+  const current = await getRun(db, run.id)
+  if (current === null) throw new Error(`The run ${run.id} is gone.`)
+  if (settled.next === "waiting") {
+    return { kind: "waiting", run: current, events }
+  }
+  const mapperState = savedMapperState(current.mapperState)
+  if (mapperState === null) {
+    throw new Error(`The run ${run.id} lost its saved stream state.`)
+  }
+  return {
+    kind: "resume",
+    run: current,
+    sessionId: rebuilt.sessionId,
+    mapperState,
+    prompt: await promptOf(db, run.id, rebuilt),
+    events,
+  }
+}
+
+// A stream that began has the notes of the owner in its transcript, so the
+// model gets the line about the restart, and the steers that no stream read.
+// A resume whose stream never began gets the first message that it would
+// have had: the answered approvals and every note after the answer.
+async function promptOf(
+  db: Db,
+  runId: string,
+  rebuilt: RebuiltStream
+): Promise<string> {
+  if (!rebuilt.streamedAfterAnswer) {
+    const answered = await answeredPrompt(db, runId)
+    return [answered, recoveryPrompt].filter((part) => part !== "").join("\n\n")
+  }
+  const carried = resumePrompt(
+    [],
+    [...rebuilt.carriedNotes, ...rebuilt.openSteers.map((steer) => steer.text)]
+  )
+  return [carried, recoveryPrompt].filter((part) => part !== "").join("\n\n")
+}

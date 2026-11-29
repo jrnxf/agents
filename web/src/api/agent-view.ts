@@ -1,0 +1,279 @@
+// What the Settings and the Store tabs of the agent page show, from
+// GET /api/agents/:id, GET /api/schedule, GET /api/usage, the newest runs and
+// GET /api/agents/:id/store.
+import type {
+  ApiAgent,
+  ApiAgentBudget,
+  ApiLiveRun,
+  ApiPlaceholder,
+  ApiRun,
+  ApiSchedule,
+  ApiStoreEntry,
+} from "@platform/http/api-types"
+
+import { aboutDuration, averageSeconds, homeAgentRow } from "./home-view"
+import {
+  AT_BUDGET,
+  budgetLine,
+  formatCost,
+  localDay,
+  localTime,
+  startedLabel,
+  type Pool,
+  type TriggerKind,
+} from "./view"
+
+export type TriggerRow = {
+  key: string
+  kind: TriggerKind
+  label: string
+  detail: string
+}
+
+export type TriggerCard = {
+  /** The word at the right of the card head: "schedule", "2 triggers". */
+  aside: string
+  triggers: TriggerRow[]
+  next: string
+  nextSub: string
+  /** The usual length of a run: "about 4 min". */
+  typical: string
+}
+
+const KIND_WORD = {
+  schedule: "schedule",
+  webhook: "webhook",
+  manual: "manual",
+} as const
+
+/** The triggers of an agent, in the order of its file. */
+export function triggerRows(
+  entry: ApiAgent,
+  schedules: ApiSchedule[]
+): TriggerRow[] {
+  return entry.triggers.map((trigger, index): TriggerRow => {
+    const key = `${trigger.kind}-${index}`
+    if (trigger.kind === "schedule") {
+      // The id of a schedule holds the index of its trigger.
+      const schedule = schedules.find((s) => s.id === `${entry.id}-s${index}`)
+      return {
+        key,
+        kind: "schedule",
+        label: schedule?.words ?? `Cron ${trigger.cron}`,
+        detail: [
+          `Cron ${trigger.cron} in ${trigger.timeZone}.`,
+          `A slot that the service missed still runs up to ${trigger.catchUp} late.`,
+          schedule?.paused ? "The schedule is paused." : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      }
+    }
+    if (trigger.kind === "webhook") {
+      return {
+        key,
+        kind: "event",
+        label: "Webhook",
+        detail: trigger.checksInput
+          ? "A signed delivery starts a run. The agent checks the body."
+          : "A signed delivery starts a run.",
+      }
+    }
+    return {
+      key,
+      kind: "manual",
+      label: "Manual start",
+      detail:
+        trigger.input === null
+          ? "You start it. It takes no input."
+          : `You start it with the input "${trigger.input.label}"${trigger.input.required ? "" : ", which is optional"}.`,
+    }
+  })
+}
+
+export function triggerCard(
+  entry: ApiAgent,
+  input: {
+    schedules: ApiSchedule[]
+    /** The newest runs of the agent. */
+    runs: ApiRun[]
+    live: ApiLiveRun[]
+    nowMs: number
+  }
+): TriggerCard {
+  const triggers = triggerRows(entry, input.schedules)
+  // The Home row of the agent has the same "next run" words.
+  const row = homeAgentRow(entry, input)
+  const seconds = averageSeconds(input.runs)
+  const first = entry.triggers[0]
+  return {
+    aside:
+      entry.triggers.length === 1 && first
+        ? KIND_WORD[first.kind]
+        : `${entry.triggers.length} triggers`,
+    triggers,
+    next: row.next,
+    nextSub: row.nextSub,
+    typical: seconds === null ? "No finished run yet" : aboutDuration(seconds),
+  }
+}
+
+export type PolicyRow = {
+  tool: string
+  rule: "auto" | "ask"
+  /** "Read only" or "Writes", then what the tool does. */
+  effect: string
+  description: string
+}
+
+/** Each tool with its rule, after the defaults of spec 5.7. */
+export function policyRows(entry: ApiAgent): PolicyRow[] {
+  return entry.tools.map((tool) => ({
+    tool: tool.name,
+    rule: entry.policy[tool.name] ?? "ask",
+    effect: tool.effect === "write" ? "Writes" : "Read only",
+    description: tool.description,
+  }))
+}
+
+export type ToolServer = { name: string; tools: number; note: string }
+
+/** The tools by server: the part of a tool name before its first dot. */
+export function toolServers(entry: ApiAgent): ToolServer[] {
+  const servers = new Map<string, string[]>()
+  for (const tool of entry.tools) {
+    const dot = tool.name.indexOf(".")
+    const server = dot < 0 ? tool.name : tool.name.slice(0, dot)
+    const name = dot < 0 ? tool.name : tool.name.slice(dot + 1)
+    servers.set(server, [...(servers.get(server) ?? []), name])
+  }
+  return [...servers].map(([name, names]) => ({
+    name,
+    tools: names.length,
+    note: names.join(", "),
+  }))
+}
+
+export type BudgetCard = {
+  pool: Pool
+  /** "API credits" or "plan limits", for the card head. */
+  aside: string
+  /** "claude-haiku-5-5 on monthly API credits" */
+  title: string
+  /** "$1.56 in November, estimate". Empty with no usage data. */
+  used: string
+  /** "$5.00 each month" */
+  limit: string
+  /** The used share of the budget, 0 to 100 and above. */
+  percent: number
+  atBudget: string
+  maxTurns: number
+}
+
+const monthName = new Intl.DateTimeFormat("en-GB", {
+  month: "long",
+  timeZone: "UTC",
+})
+
+function periodWords(budget: ApiAgentBudget): string {
+  if (budget.period === "month") {
+    return `in ${monthName.format(new Date(budget.periodStart))}`
+  }
+  return budget.periodFollowsPlan ? "in this plan window" : "in the last 7 days"
+}
+
+/** `budget` is the entry of the agent in GET /api/usage, when it has one. */
+export function budgetCard(
+  entry: ApiAgent,
+  budget: ApiAgentBudget | undefined
+): BudgetCard {
+  return {
+    pool: entry.pool,
+    aside: entry.pool === "plan" ? "plan limits" : "API credits",
+    title: `${entry.model} on ${
+      entry.pool === "plan" ? "Claude Max plan limits" : "monthly API credits"
+    }`,
+    used: budget
+      ? `${formatCost(budget.spentUsd)} ${periodWords(budget)}, estimate`
+      : "",
+    limit: budgetLine(entry),
+    percent:
+      budget && budget.limitUsd > 0
+        ? (budget.spentUsd / budget.limitUsd) * 100
+        : 0,
+    atBudget: AT_BUDGET[entry.budget.atBudget],
+    maxTurns: entry.limits.maxTurns,
+  }
+}
+
+const ORDINALS = [
+  "first",
+  "second",
+  "third",
+  "fourth",
+  "fifth",
+  "sixth",
+  "seventh",
+  "eighth",
+  "ninth",
+  "tenth",
+]
+
+/** The place of a placeholder in the build order, in words: "fourth". */
+export function orderWord(placeholder: ApiPlaceholder): string {
+  return ORDINALS[placeholder.order - 1] ?? `number ${placeholder.order}`
+}
+
+/** A sentence with one full stop at its end. */
+export function sentence(text: string): string {
+  const trimmed = text.trim()
+  return trimmed === "" || /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
+}
+
+export type StoreRow = { key: string; value: string; updated: string }
+
+const VALUE_LIMIT = 80
+
+function sizeWords(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`
+  const kb = bytes / 1000
+  if (kb < 1000) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} kB`
+  return `${(kb / 1000).toFixed(1)} MB`
+}
+
+/**
+ * A stored value in one line. A short value shows as its JSON. A long one
+ * shows its kind and its size, as the row has no room for it.
+ */
+export function storeValue(value: unknown): string {
+  const json = JSON.stringify(value) ?? "null"
+  if (json.length <= VALUE_LIMIT) return json
+  const size = sizeWords(new TextEncoder().encode(json).length)
+  if (typeof value === "string") {
+    return `${JSON.stringify(`${value.slice(0, 40)}…`)}, ${size}`
+  }
+  if (Array.isArray(value)) {
+    return `${value.length.toLocaleString("en-US")} items, ${size}`
+  }
+  if (typeof value === "object" && value !== null) {
+    const keys = Object.keys(value).length
+    return `${keys.toLocaleString("en-US")} ${keys === 1 ? "field" : "fields"}, ${size}`
+  }
+  return `${json.slice(0, VALUE_LIMIT)}…`
+}
+
+/** The keys of the store, in the order of the service. */
+export function storeRows(
+  entries: readonly ApiStoreEntry[],
+  nowMs: number = Date.now()
+): StoreRow[] {
+  const today = localDay(new Date(nowMs))
+  return entries.map((entry) => {
+    const at = new Date(entry.updatedAt)
+    return {
+      key: entry.key,
+      value: storeValue(entry.value),
+      updated: startedLabel(localDay(at), localTime(at), today),
+    }
+  })
+}

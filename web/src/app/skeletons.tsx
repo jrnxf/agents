@@ -1,0 +1,446 @@
+// The pending screens of the routes. Each one keeps the frame of its screen
+// (the header, the paddings, the borders) and puts skeleton blocks where the
+// data goes, so nothing moves when the data comes in.
+
+import { cn } from "cn"
+
+import { nowLabel } from "@/api/home-view"
+import { useAgents } from "@/api/queries"
+import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
+import { RunsFeedSkeleton } from "@/components/runs-feed"
+import { Marker, MarkerContent } from "@/components/ui/marker"
+import { Skeleton } from "@/components/ui/skeleton"
+import { agentGrid, recentGrid } from "@/routes/home"
+import {
+  heroGrid,
+  heroNote,
+  machineCard,
+  machinePane,
+  smallGrid,
+} from "@/routes/machine"
+import { RunsCuts } from "@/routes/runs"
+import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
+
+/** Two lines of text: a value and a smaller note under it. */
+function TwoLines({ top, bottom }: { top: string; bottom: string }) {
+  return (
+    <span className="grid gap-1.5 py-0.5">
+      <Skeleton className={cn("h-3.5", top)} />
+      <Skeleton className={cn("h-3", bottom)} />
+    </span>
+  )
+}
+
+export function HomeSkeleton() {
+  return (
+    <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Home" sub={nowLabel(new Date())} />
+      <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
+        <SectionLabel>Now</SectionLabel>
+        <div className="mt-2 overflow-hidden rounded-xl border px-3.5 py-5 text-[0.8125rem]">
+          <div className="flex h-5 items-center">
+            <Skeleton className="h-3.5 w-64" />
+          </div>
+        </div>
+
+        <SectionLabel className="mt-7">Agents</SectionLabel>
+        <div className="mt-2 overflow-hidden rounded-xl border">
+          <div className="min-w-[38rem]">
+            <div
+              className={cn(
+                agentGrid,
+                "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground"
+              )}
+            >
+              <span>Agent</span>
+              <span>Trigger</span>
+              <span>Next run</span>
+              <span>Recent runs</span>
+              <span className="text-right">Avg cost</span>
+            </div>
+            <div className="divide-y">
+              {[0, 1, 2, 3].map((row) => (
+                <div key={row} className={cn(agentGrid, "px-3.5 py-2.5")}>
+                  <TwoLines top="w-28" bottom="w-40" />
+                  <Skeleton className="h-3.5 w-24" />
+                  <TwoLines top="w-20" bottom="w-14" />
+                  <TwoLines top="w-32" bottom="w-24" />
+                  <Skeleton className="ml-auto h-3.5 w-12" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <SectionLabel className="mt-7">Upcoming and recent</SectionLabel>
+        <div className="mt-2 overflow-hidden rounded-xl border">
+          <div className="min-w-[38rem] divide-y">
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div
+                key={row}
+                className={cn(recentGrid, "h-9 px-3.5 text-[0.8125rem]")}
+              >
+                <Skeleton className="h-3.5 w-10" />
+                <Skeleton className="h-3.5 w-16" />
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-3.5 w-3/5" />
+                <Skeleton className="ml-auto h-3.5 w-12" />
+                <Skeleton className="ml-auto h-3.5 w-9" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A skeleton with the box of a text: its width, its line and its baseline.
+ * The text holds the place and does not show. The bar lies over it.
+ */
+function Ghost({
+  children,
+  className,
+  bar = "h-3",
+}: {
+  children: string
+  className?: string
+  /** The height of the bar. */
+  bar?: string
+}) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "relative whitespace-nowrap select-none",
+        className,
+        "text-transparent"
+      )}
+    >
+      {children}
+      <Skeleton
+        className={cn("absolute inset-x-0 top-1/2 -translate-y-1/2", bar)}
+      />
+    </span>
+  )
+}
+
+/** One line of text, 20 px high, with a bar in its middle. */
+function Line({ bar, className }: { bar: string; className?: string }) {
+  return (
+    <span className={cn("flex h-5 items-center", className)}>
+      <Skeleton className={bar} />
+    </span>
+  )
+}
+
+/** The Runs screen while its first feed loads: the header and the menus. */
+export function RunsSkeleton() {
+  return (
+    <div data-screen="runs" aria-busy className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Runs" sub="All agents" />
+      <div className="min-h-0 flex-1 px-6 pt-4 pb-5">
+        <RunsFeedSkeleton agentColumn controls={<RunsCuts />} />
+      </div>
+    </div>
+  )
+}
+
+const scheduleButton = "h-7 rounded-lg"
+
+/** A row of a schedule: the wait, the agent, the words, the cron, 3 buttons. */
+function ScheduleRowSkeleton({ words }: { words: string }) {
+  return (
+    <div data-slot="schedule-row" className={scheduleGrid}>
+      <span className="min-w-0">
+        <Line bar="h-3.5 w-16" />
+        <Line bar="h-3 w-10" />
+      </span>
+      <span className="min-w-0">
+        {/* A narrow list has the agent on its own line. */}
+        <Line bar="h-3.5 w-24" className="@xl/schedule:hidden" />
+        <Line bar={cn("h-3.5", words)} />
+        <Line bar="h-3 w-20" />
+      </span>
+      <span className={scheduleButtons}>
+        <Skeleton
+          className={cn(scheduleButton, "w-7 @xl/schedule:w-[4.5rem]")}
+        />
+        <Skeleton
+          className={cn(scheduleButton, "w-7 @xl/schedule:w-[5.75rem]")}
+        />
+        <Skeleton className={cn(scheduleButton, "w-[5.25rem]")} />
+      </span>
+    </div>
+  )
+}
+
+/** The row of an agent with no schedule: one line, and a button if it has a manual trigger. */
+function NoScheduleRowSkeleton({ manual }: { manual: boolean }) {
+  return (
+    <div data-slot="schedule-row" className={scheduleGrid}>
+      <Line bar="h-3.5 w-[4.5rem]" />
+      <span className="min-w-0">
+        <Line bar="h-3.5 w-24" className="@xl/schedule:hidden" />
+        <Line bar="h-3.5 w-36 @xl/schedule:w-64" />
+      </span>
+      {manual && (
+        <span className={scheduleButtons}>
+          <Skeleton className={cn(scheduleButton, "w-[5.25rem]")} />
+        </span>
+      )}
+    </div>
+  )
+}
+
+const WORDS = ["w-44", "w-56", "w-40"]
+
+/**
+ * The Schedule screen while its schedules load. The sidebar has the agents
+ * with their triggers, so the list has a row for each schedule and for each
+ * agent with none. Before the agents are in, it has three rows.
+ */
+export function ScheduleSkeleton() {
+  const { data: agents } = useAgents()
+  const known = agents?.filter((agent) => agent.kind === "agent")
+  const schedules = known?.reduce(
+    (sum, agent) =>
+      sum + agent.triggers.filter((t) => t.kind === "schedule").length,
+    0
+  )
+  const none = known?.filter(
+    (agent) => !agent.triggers.some((t) => t.kind === "schedule")
+  )
+  return (
+    <div
+      data-screen="schedule"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="Schedule" sub={nowLabel(new Date())} />
+      <div className="@container/schedule min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
+        <SectionLabel>Up next</SectionLabel>
+        <div data-section="up-next" className={scheduleList}>
+          {Array.from({ length: schedules ?? 3 }, (_, row) => (
+            <ScheduleRowSkeleton
+              key={row}
+              words={WORDS[row % WORDS.length] ?? "w-44"}
+            />
+          ))}
+          {none?.map((agent) => (
+            <NoScheduleRowSkeleton
+              key={agent.id}
+              manual={agent.triggers.some((t) => t.kind === "manual")}
+            />
+          ))}
+        </div>
+        <SectionLabel className="mt-7">Missed slots, last 7 days</SectionLabel>
+        {/* Most days no slot was missed: one line, as tall as a row. */}
+        <div data-section="missed" className={scheduleList}>
+          <div data-slot="schedule-row" className="px-3.5 py-5">
+            <Line bar="h-3.5 w-36" />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const HERO = [
+  {
+    title: "CPU",
+    meta: "12 CPUs",
+    value: "0.00",
+    unit: "load, 1 min",
+    note: heroNote.cpu("0.00", "0.00", "0.00"),
+  },
+  {
+    title: "Memory",
+    meta: "16 GiB in all",
+    value: "0.0 GiB",
+    unit: "free",
+    note: heroNote.memory("0.0 GiB", "000 MiB"),
+  },
+  {
+    title: "Live runs",
+    meta: "limit 4",
+    value: "0 of 4",
+    unit: "run now",
+    note: heroNote.runs("0"),
+  },
+]
+
+const SMALL = [
+  { title: "Disk", meta: "", value: "00 GiB", unit: "free, 00%" },
+  { title: "Postgres", meta: "version 00", value: "000 MiB", unit: "" },
+  { title: "Job queue", meta: "", value: "0", unit: "jobs wait" },
+  { title: "Uptime", meta: "", value: "00d 00h", unit: "v0.0.0" },
+]
+
+/**
+ * The Machine screen while the host answers: seven cards with their titles.
+ * Each value is a bar with the box of a usual value, and each note wraps as
+ * its sentence will, so the cards have their final size.
+ */
+export function MachineSkeleton() {
+  return (
+    <div
+      data-screen="machine"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="Machine" sub={<Ghost>updated 0 s ago</Ghost>} />
+      <div className={cn(machinePane, "overflow-hidden")}>
+        <div className={heroGrid}>
+          {HERO.map((card) => (
+            <section
+              key={card.title}
+              data-slot="machine-card"
+              className={machineCard.hero}
+            >
+              <div className={machineCard.head}>
+                <h4 className={machineCard.title}>{card.title}</h4>
+                <Ghost className={machineCard.meta}>{card.meta}</Ghost>
+              </div>
+              <div className={machineCard.heroValue}>
+                <Ghost
+                  bar="h-8 rounded-md"
+                  className="text-4xl leading-10 font-medium tracking-tight num"
+                >
+                  {card.value}
+                </Ghost>
+                <span className="text-[0.8125rem] whitespace-nowrap text-muted-foreground">
+                  {card.unit}
+                </span>
+              </div>
+              <Skeleton className={cn(machineCard.heroChart, "rounded-md")} />
+              <div aria-hidden className={machineCard.heroNote}>
+                <Skeleton className="inline box-decoration-clone text-transparent select-none">
+                  {card.note}
+                </Skeleton>
+              </div>
+            </section>
+          ))}
+        </div>
+        <div className={smallGrid}>
+          {SMALL.map((card) => (
+            <section
+              key={card.title}
+              data-slot="machine-card"
+              className={machineCard.small}
+            >
+              <div className={machineCard.head}>
+                <h4 className={machineCard.title}>{card.title}</h4>
+                {card.meta && (
+                  <Ghost className={machineCard.meta}>{card.meta}</Ghost>
+                )}
+              </div>
+              <div className={machineCard.smallValue}>
+                <Ghost bar="h-4" className="text-lg leading-6 font-medium num">
+                  {card.value}
+                </Ghost>
+                {card.unit && (
+                  <Ghost className="text-xs num">{card.unit}</Ghost>
+                )}
+                <Skeleton className={machineCard.smallChart} />
+              </div>
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The run view while the run row and the first frames of its stream load. */
+export function RunSkeleton() {
+  return (
+    <div data-screen="run" aria-busy className="flex h-full min-h-0 flex-col">
+      <header className="shrink-0 border-b px-5 pt-3 pb-3">
+        <div className="mx-auto w-full max-w-3xl">
+          <div className="flex min-h-7 items-center gap-2">
+            <SidebarButton />
+            <Skeleton className="h-3.5 w-28" />
+            <Skeleton className="ml-auto h-6 w-24 rounded-md" />
+          </div>
+          <div className="mt-1 flex h-6 items-center">
+            <Skeleton className="h-4 w-80" />
+          </div>
+          <div className="mt-2 flex items-center gap-x-4">
+            <Skeleton className="h-6 w-20 rounded-full" />
+            {["w-20", "w-24", "w-28"].map((width) => (
+              <span key={width} className="flex h-5 items-center">
+                <Skeleton className={cn("h-3.5", width)} />
+              </span>
+            ))}
+          </div>
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-hidden px-5">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-[1.375rem] pb-5">
+          <Marker variant="separator" className="text-xs">
+            <MarkerContent>
+              <span className="flex h-5 items-center">
+                <Skeleton className="h-3 w-64" />
+              </span>
+            </MarkerContent>
+          </Marker>
+          <Skeleton className="mt-1.5 ml-auto h-10 w-40 rounded-2xl" />
+          {[0, 1, 2].map((step) => (
+            <div key={step} className="grid gap-2 py-1">
+              <Skeleton className="h-3.5 w-1/3" />
+              <Skeleton className="h-3.5 w-11/12" />
+              <Skeleton className="h-3.5 w-3/4" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function UsageCardSkeleton() {
+  return (
+    <div className="rounded-xl border bg-card p-4">
+      <div className="flex items-baseline justify-between">
+        <Skeleton className="h-3.5 w-32" />
+        <Skeleton className="h-3 w-24" />
+      </div>
+      <div className="mt-3 flex items-baseline gap-2">
+        <Skeleton className="h-8 w-20" />
+        <Skeleton className="h-3.5 w-32" />
+      </div>
+      <Skeleton className="mt-3 h-2 w-full rounded-full" />
+      <div className="mt-3 border-t pt-3">
+        <Skeleton className="h-3 w-3/4" />
+      </div>
+    </div>
+  )
+}
+
+export function UsageSkeleton() {
+  return (
+    <div data-screen="usage" aria-busy className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Usage" sub={<Skeleton className="h-3.5 w-56" />} />
+      <div className="@container/usage min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
+        <div className="grid items-start gap-3 @2xl/usage:grid-cols-2">
+          <UsageCardSkeleton />
+          <UsageCardSkeleton />
+        </div>
+        <Skeleton className="mt-3 h-3 w-96 max-w-full" />
+        <SectionLabel className="mt-7">Budget for each agent</SectionLabel>
+        <div className="mt-2 overflow-hidden rounded-xl border">
+          <div className="border-b bg-subtle px-3.5 py-1.5 text-xs">&nbsp;</div>
+          <div className="divide-y">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="px-3.5 py-2.5">
+                <TwoLines top="w-48" bottom="w-full" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

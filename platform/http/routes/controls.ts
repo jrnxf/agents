@@ -1,0 +1,191 @@
+import { z } from "zod"
+
+import { ApprovalError, createApprovals } from "../../controls/approvals"
+import { createCanceller, CancelError } from "../../controls/cancel"
+import { createRetrier, RetryError } from "../../controls/retry"
+import { createSteerer, SteerError } from "../../controls/steer"
+import type { ApprovalRecord } from "../../db/approvals"
+import type { Db } from "../../db/pool"
+import { RunRejectedError, type Executor } from "../../runs/executor"
+import type {
+  AnswerApprovalResponse,
+  ApiApproval,
+  CancelRunResponse,
+  RemoveSteerResponse,
+  RetryRunResponse,
+  SteerRunResponse,
+} from "../api-types"
+import { HttpError, json, type Route } from "../router"
+import { parseBody, readBody, toApiRun, uuidPattern } from "./runs"
+
+const steerBody = z.strictObject({ text: z.string() })
+const retryBody = z.strictObject({ from: z.enum(["step", "start"]) })
+const answerBody = z.strictObject({
+  decision: z.enum(["approve", "deny"]),
+  note: z.string().optional(),
+})
+
+function toApiApproval(approval: ApprovalRecord): ApiApproval {
+  return {
+    id: approval.id,
+    runId: approval.runId,
+    wait: approval.wait,
+    step: approval.step,
+    toolName: approval.toolName,
+    toolUseId: approval.toolUseId,
+    input: approval.input,
+    reason: approval.reason,
+    question: approval.question,
+    effect: approval.effect,
+    fields: approval.fields.map((field) => ({ ...field })),
+    body: approval.body,
+    calls: approval.calls,
+    uses: approval.uses,
+    state: approval.state,
+    note: approval.note,
+    createdAt: approval.createdAt.toISOString(),
+    answeredAt: approval.answeredAt?.toISOString() ?? null,
+  }
+}
+
+function runId(params: Record<string, string>): string {
+  const id = params.id ?? ""
+  if (!uuidPattern.test(id)) {
+    throw new HttpError(404, "not_found", `No run with id "${id}".`)
+  }
+  return id
+}
+
+function steerHttpError(error: SteerError): HttpError {
+  switch (error.reason) {
+    case "bad_request":
+      return new HttpError(400, "bad_request", error.message)
+    case "not_found":
+      return new HttpError(404, "not_found", error.message)
+    case "not_live":
+    case "read":
+    case "dropped":
+      return new HttpError(409, "conflict", error.message)
+  }
+}
+
+// The controls of a run (spec 5.7, 5.8, 5.14): approve, cancel, steer and
+// retry.
+// The Origin and Content-Type checks of every POST and DELETE are in
+// guards.ts.
+export function controlRoutes(deps: { db: Db; executor: Executor }): Route[] {
+  const canceller = createCanceller(deps)
+  const steerer = createSteerer(deps)
+  const approvals = createApprovals(deps)
+  const retrier = createRetrier(deps)
+  return [
+    {
+      method: "POST",
+      path: "/api/approvals/:id",
+      handler: async ({ params, request }) => {
+        const id = params.id ?? ""
+        if (!uuidPattern.test(id)) {
+          throw new HttpError(404, "not_found", `No approval with id "${id}".`)
+        }
+        const answer = parseBody(answerBody, await readBody(request))
+        try {
+          const { approval, run } = await approvals.answer(id, answer)
+          const body: AnswerApprovalResponse = {
+            approval: toApiApproval(approval),
+            run: toApiRun(run),
+          }
+          return json(body)
+        } catch (error) {
+          if (error instanceof ApprovalError) {
+            throw error.reason === "not_found"
+              ? new HttpError(404, "not_found", error.message)
+              : new HttpError(409, "conflict", error.message)
+          }
+          throw error
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/runs/:id/cancel",
+      handler: async ({ params }) => {
+        const id = runId(params)
+        try {
+          const run = await canceller.cancel(id)
+          const body: CancelRunResponse = { run: toApiRun(run) }
+          return json(body)
+        } catch (error) {
+          if (error instanceof CancelError) {
+            throw error.reason === "not_found"
+              ? new HttpError(404, "not_found", error.message)
+              : new HttpError(409, "conflict", error.message)
+          }
+          throw error
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/runs/:id/retry",
+      handler: async ({ params, request }) => {
+        const id = runId(params)
+        const { from } = parseBody(retryBody, await readBody(request))
+        try {
+          const run = await retrier.retry(id, from)
+          const body: RetryRunResponse = { run: toApiRun(run) }
+          return json(body, { status: 201 })
+        } catch (error) {
+          if (error instanceof RetryError) {
+            throw error.reason === "not_found"
+              ? new HttpError(404, "not_found", error.message)
+              : new HttpError(409, "conflict", error.message)
+          }
+          if (error instanceof RunRejectedError) {
+            throw new HttpError(503, "unavailable", error.message)
+          }
+          throw error
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/runs/:id/steer",
+      handler: async ({ params, request }) => {
+        const id = runId(params)
+        const { text } = parseBody(steerBody, await readBody(request))
+        try {
+          const body: SteerRunResponse = await steerer.steer(id, text)
+          return json(body)
+        } catch (error) {
+          if (error instanceof SteerError) throw steerHttpError(error)
+          throw error
+        }
+      },
+    },
+    {
+      // The steer id is in the path, because one run can hold several
+      // queued steers and a DELETE has no body to name one.
+      method: "DELETE",
+      path: "/api/runs/:id/steer/:steerId",
+      handler: async ({ params }) => {
+        const id = runId(params)
+        const steerId = params.steerId ?? ""
+        if (!uuidPattern.test(steerId)) {
+          throw new HttpError(
+            404,
+            "not_found",
+            `No steer with id "${steerId}".`
+          )
+        }
+        try {
+          await steerer.remove(id, steerId)
+          const body: RemoveSteerResponse = { id: steerId, state: "removed" }
+          return json(body)
+        } catch (error) {
+          if (error instanceof SteerError) throw steerHttpError(error)
+          throw error
+        }
+      },
+    },
+  ]
+}
