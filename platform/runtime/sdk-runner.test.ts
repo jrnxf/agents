@@ -25,6 +25,7 @@ import {
   type ToolContext,
 } from "@/platform/define"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
+import { until } from "@/tests/support/service-process"
 
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
@@ -150,6 +151,25 @@ function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
         .split("\n")
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as LogEntry)
+    },
+    // Waits until the child is out of the process table. The child writes
+    // its pid in its first log line. Signal 0 sends nothing: it only asks.
+    async gone(): Promise<void> {
+      const pid = this.log().find((entry) => entry.kind === "argv")?.pid
+      if (typeof pid !== "number") throw new Error("the fake wrote no pid")
+      await until(
+        "end of the fake claude",
+        () => {
+          try {
+            process.kill(pid, 0)
+            return null
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") return true
+            throw error
+          }
+        },
+        5_000
+      )
     },
   }
 }
@@ -745,18 +765,16 @@ describe("SdkRunner", () => {
       { type: "fixture", file: "text.jsonl", to: 2 },
       { type: "wait_interrupt", result: interruptResult() },
     ])
-    // A grace time far above the test proves that the child stopped on the
-    // interrupt, and not on the abort.
+    // A grace time far above the timeout of the test proves that the child
+    // stopped on the interrupt, and not on the abort.
     const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
       agent: plainAgent,
       run: { id: "run-0012" },
       context,
     })
-    const started = Date.now()
     const { outcome } = await drain(handle, (event) => {
       if (event.type === "run.start") void handle.interrupt()
     })
-    expect(Date.now() - started).toBeLessThan(4_000)
     expect(outcome.status).toBe("interrupted")
     expect(outcome.sessionId).toBe(fixtureSession)
     expect(outcome.result?.terminalReason).toBe("aborted_streaming")
@@ -807,8 +825,12 @@ describe("SdkRunner", () => {
       200,
     ],
   ] as const)(
-    "a child that %s ends within the grace time and the SIGTERM delay, with one interrupt sent",
+    "a run with a child that %s ends as interrupted after the grace time, with one interrupt sent and the child gone",
     async (_name, extra, interruptGraceMs) => {
+      // The child hangs and ignores the end of its input, so only a signal
+      // ends it: the grace timer aborts, and the SDK sends SIGTERM 2 s after
+      // the abort. The test reads no clock, because the start of the child
+      // takes seconds on a busy machine.
       const claude = fake([
         { type: "wait_user" },
         ...extra,
@@ -820,19 +842,19 @@ describe("SdkRunner", () => {
         run: { id: "run-0013" },
         context,
       })
-      const started = Date.now()
       let interrupting: Promise<void> | null = null
       const { outcome } = await drain(handle, (event) => {
         if (event.type === "run.start") interrupting = handle.interrupt()
       })
       await interrupting
-      // The SDK sends SIGTERM 2 s after the abort ends the input.
-      expect(Date.now() - started).toBeLessThan(4_000)
       expect(outcome.status).toBe("interrupted")
       expect(outcome.result).toBeNull()
       expect(
         claude.log().filter((entry) => entry.subtype === "interrupt")
       ).toHaveLength(1)
+      // The run ends when the output of the child ends. Its parent takes
+      // the dead child out of the process table a moment later.
+      await claude.gone()
     },
     10_000
   )
@@ -843,21 +865,20 @@ describe("SdkRunner", () => {
       { type: "fixture", file: "text.jsonl", to: 2 },
       { type: "hang" },
     ])
-    // A grace time far above the test proves that the abort did not wait
-    // for it.
+    // A grace time far above the timeout of the test proves that the abort
+    // did not wait for it.
     const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
       agent: plainAgent,
       run: { id: "run-0024" },
       context,
     })
-    const started = Date.now()
     const { outcome } = await drain(handle, (event) => {
       if (event.type === "run.start") void handle.interrupt({ now: true })
     })
     // The SDK sends SIGTERM 2 s after the abort.
-    expect(Date.now() - started).toBeLessThan(4_000)
     expect(outcome.status).toBe("interrupted")
     expect(outcome.result).toBeNull()
+    await claude.gone()
     // No interrupt request, so the CLI writes no end of the turn into the
     // transcript, and the next start resumes the session as it was.
     expect(
