@@ -112,13 +112,18 @@ SIGTERM stops the queue, then stops the live runs. A live run stays in `running`
 
 ## Update
 
-The owner deploys from `main` only, after a merge. Never deploy a branch that is not merged.
+A merge to `main` deploys itself. Never deploy a branch that is not merged.
 
-1. Pull `main` in `/srv/agents/app`.
-2. Run `bun install --frozen-lockfile`.
-3. Run `bun run build`.
-4. Run `sudo systemctl restart agents`. The service applies new migrations at start.
-5. Open the UI. Check that live runs resumed and the Agents list shows.
+1. The workflow `.github/workflows/deploy.yml` runs `bun run check` on the merged commit.
+2. When the check passes, the workflow moves the `deploy` branch to that commit. The move is fast-forward only. The workflow never reaches the host.
+3. The host pulls `deploy` on a timer, with its read-only deploy key. It installs the commit only if the commit is on `main` and descends from the commit that runs now.
+4. The host builds the commit in a new folder: `bun install --frozen-lockfile`, then `bun run build`. A failed build leaves the running version up.
+5. The host switches to the new folder and restarts the service. The service applies new migrations at start.
+6. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
+
+The workflow cannot see the host, so its run is green once `deploy` moves. The result of the deploy is in the journal of the host. The host side lives outside this repository.
+
+A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
 
 ## Logs
 
@@ -136,4 +141,5 @@ Configuration errors name the variable and never print a value. The run history,
 - Provisioning of the host.
 - Backups of Postgres.
 - The process supervisor unit as a managed file.
+- The timer and the script that pull `deploy` on the host.
 - The reverse proxy and the certificate.
