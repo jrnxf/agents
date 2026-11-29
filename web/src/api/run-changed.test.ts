@@ -18,6 +18,7 @@ const cached = {
   otherStore: keys.store("digest"),
   schedule: keys.schedule,
   usage: keys.usage,
+  machine: keys.machine,
 } satisfies Record<string, QueryKey>
 
 type Cached = keyof typeof cached
@@ -34,8 +35,8 @@ function freshAfter(change: RunChange): Cached[] {
 }
 
 // Bug: after a run changes, a screen that shows data of that run (its row,
-// the runs of its agent, a feed, the schedule, the store or the usage) keeps
-// old data until a reload.
+// the runs of its agent, a feed, the schedule, the store, the usage or the
+// run counts of the machine) keeps old data until a reload.
 describe("a changed run marks stale each cache that can show it", () => {
   // What the caller knows of the run, and the caches that stay fresh. A cache
   // stays fresh only when the caller named another run or another agent.
