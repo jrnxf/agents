@@ -26,18 +26,28 @@ function toolStep(use: Json): ToolStep | null {
   }
 }
 
+function isInit(line: Json): boolean {
+  return line.type === "system" && line.subtype === "init"
+}
+
 // The tool calls that the CLI makes after it wrote this line: each tool_use
 // block of a model message, and the deferred call that a resume replays
-// before its system:init.
-function toolSteps(line: Json): ToolStep[] {
+// before its system:init. The fake runner asks its decider at the same
+// lines (decideCalls in fake-runner.ts).
+function toolSteps(line: Json, beforeInit: boolean): ToolStep[] {
   const uses: Json[] = []
   if (line.type === "assistant") {
     const { content } = line.message as { content: Json[] }
     uses.push(...content.filter((block) => block.type === "tool_use"))
   }
   const reason = line.terminal_reason ?? line.stop_reason
-  if (line.type === "result" && reason === "tool_deferred_unavailable") {
-    if (line.deferred_tool_use) uses.push(line.deferred_tool_use as Json)
+  const replayed =
+    beforeInit &&
+    line.type === "result" &&
+    line.subtype === "success" &&
+    reason === "tool_deferred_unavailable"
+  if (replayed && line.deferred_tool_use) {
+    uses.push(line.deferred_tool_use as Json)
   }
   return uses.flatMap((use) => toolStep(use) ?? [])
 }
@@ -55,11 +65,13 @@ export function recordedSteps(
   const lines = readFileSync(join(fixtureDir, file), "utf8")
     .split("\n")
     .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Json)
+  const initAt = lines.findIndex(isInit)
   const to = Math.min(range.to ?? lines.length, lines.length)
   const steps: FakeStep[] = []
   let from = range.from ?? 0
   for (let at = from; at < to; at++) {
-    const tools = toolSteps(JSON.parse(lines[at] ?? "{}") as Json)
+    const tools = toolSteps(lines[at] ?? {}, at < initAt)
     if (tools.length === 0) continue
     steps.push({ type: "fixture", file, from, to: at + 1 }, ...tools)
     from = at + 1

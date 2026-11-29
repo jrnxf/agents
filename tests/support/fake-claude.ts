@@ -28,7 +28,10 @@ export type FakeStep =
    * that gets a message while its model call runs.
    */
   | { type: "wait_queued" }
-  /** Wait until a cancel_async_message request took a message back. */
+  /**
+   * Wait until a cancel_async_message request took a message back. Each
+   * step waits for a take-back of its own.
+   */
   | { type: "wait_cancel" }
   /** Print lines of a recording, from line `from` (0-based) up to `to`. */
   | { type: "fixture"; file: string; from?: number; to?: number }
@@ -101,7 +104,7 @@ log({ kind: "argv", argv: process.argv.slice(3), pid: process.pid })
 // the end of stdin.
 const users: Json[] = []
 let userWaiter: (() => void) | null = null
-let withdrawn = false
+let withdrawals = 0
 let withdrawWaiter: (() => void) | null = null
 let interrupted = false
 let interruptWaiter: (() => void) | null = null
@@ -193,7 +196,7 @@ function onLine(line: string): void {
     respond(requestId, { cancelled: message !== undefined })
     if (message === undefined) return
     lifecycle(message, "cancelled")
-    withdrawn = true
+    withdrawals++
     withdrawWaiter?.()
     return
   }
@@ -316,9 +319,10 @@ async function play(): Promise<void> {
         await waitQueued()
         break
       case "wait_cancel":
-        if (!withdrawn) {
+        while (withdrawals === 0) {
           await new Promise<void>((resolve) => (withdrawWaiter = resolve))
         }
+        withdrawals--
         break
       case "fixture":
         for (const line of fixtureLines(step.file).slice(step.from, step.to)) {

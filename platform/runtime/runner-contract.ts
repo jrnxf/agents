@@ -154,11 +154,12 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
         {
           toolName: "demo.save_note",
           toolUseId: "toolu_fixture_01",
+          // The reason is free text of the model, so a new recording may
+          // change it.
           input: {
             title: "trip",
             body: "pack the tent",
-            reason:
-              'User asked me to save a note titled "trip" with the body "pack the tent".',
+            reason: expect.any(String),
           },
         },
       ])
