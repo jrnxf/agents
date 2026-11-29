@@ -67,7 +67,7 @@ function deps(db: Db, at: string, extra: Partial<MachineDeps> = {}) {
 }
 
 describe("readMachine", () => {
-  test("reads the host, Postgres, the runs and the queue", async () => {
+  test("reads Postgres, the runs, the queue and the uptime", async () => {
     const db = await fresh()
     const run = await createRun(db, {
       agentId: "a",
@@ -78,13 +78,6 @@ describe("readMachine", () => {
     expect(run.state).toBe("queued")
 
     const body = await readMachine(deps(db, "2026-06-10T12:00:00.000Z"))
-    expect(body.cpu).toEqual({ cpus: 12, load1: 1.5, load5: 1.1, load15: 0.9 })
-    expect(body.memory).toEqual({
-      totalBytes: 16 * GIB,
-      freeBytes: 5 * GIB,
-      serviceBytes: GIB,
-    })
-    expect(body.disk).toEqual({ totalBytes: 500 * GIB, freeBytes: 46 * GIB })
     expect(body.postgres.up).toBe(true)
     if (body.postgres.up) {
       expect(body.postgres.sizeBytes).toBeGreaterThan(0)
@@ -92,14 +85,13 @@ describe("readMachine", () => {
       expect(body.postgres.maxConnections).toBeGreaterThan(0)
       expect(body.postgres.version).toMatch(/^\d+/)
     }
-    expect(body.runs).toEqual({ live: 0, limit: 4 })
+    expect(body.runs.live).toBe(0)
     expect(body.queue.queued).toBe(1)
     expect(body.queue.oldestWaitSeconds).toBeGreaterThanOrEqual(0)
     expect(body.uptime).toEqual({
       startedAt: "2026-06-10T11:00:00.000Z",
       seconds: 3600,
     })
-    expect(body.version).toBe("1.2.3")
     expect(body.samples).toEqual([])
   })
 

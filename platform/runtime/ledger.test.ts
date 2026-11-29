@@ -421,6 +421,12 @@ describe("the wrapper", () => {
       },
     ])
     expect(runsOf("mail.send")).toHaveLength(1)
+    // The notes for the model give the same recorded failure.
+    const notes = await interruptedCallNotes(db, writeAgent, runId, [
+      "toolu_01",
+    ])
+    expect(notes.failure).toBe("SMTP refused the mail")
+    expect(notes.text).toContain("SMTP refused the mail")
   })
 
   test("runs no handler when the ledger cannot write the start", async () => {
@@ -567,22 +573,6 @@ describe("an interrupted call", () => {
     expect((await recorded(runId, "toolu_01")).state).toBe("interrupted")
     expect(notes).toContain("call it again")
     expect(await listApprovals(db, runId)).toEqual([])
-  })
-
-  test("the notes of a recorded failure of a tool that returns no errors give the failure", async () => {
-    const runId = await runningRun()
-    hooks.enter = async () => {
-      throw new Error("SMTP refused the mail")
-    }
-    await stream(runId).call("mail.send", mailInput, "toolu_01")
-    hooks.enter = null
-
-    const notes = await interruptedCallNotes(db, writeAgent, runId, [
-      "toolu_01",
-    ])
-
-    expect(notes.failure).toBe("SMTP refused the mail")
-    expect(notes.text).toContain("SMTP refused the mail")
   })
 
   test("a write with no reconcile sets the run to waiting and asks the owner", async () => {

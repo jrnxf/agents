@@ -1193,9 +1193,17 @@ describe("the end of a pause that fails", () => {
     const { run, approval } = await pausedRun(db)
     // The stream of the run has not ended yet, as at recover().
     await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [run.id])
-    const { enforcer, answered } = enforcerOf(db, { retryBaseMs: 10 })
+    // Each try of the end of the pause opens a connection: count them.
+    let tries = 0
+    const counted = shaky(db, {
+      connectFails: () => {
+        tries += 1
+        return false
+      },
+    })
+    const { enforcer, answered } = enforcerOf(counted, { retryBaseMs: 10 })
     enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    await Bun.sleep(80)
+    await waitFor(async () => tries >= 3, "three tries while the run runs")
     expect(answered).toEqual([])
     await db.query("UPDATE runs SET state = 'waiting' WHERE id = $1", [run.id])
     await waitFor(async () => answered.length === 1, "the pause ended")
@@ -1224,10 +1232,23 @@ describe("the end of a pause that fails", () => {
       [approval.id]
     )
     await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [run.id])
-    const { enforcer, answered } = enforcerOf(db, { retryBaseMs: 10 })
+    let tries = 0
+    const counted = shaky(db, {
+      connectFails: () => {
+        tries += 1
+        return false
+      },
+    })
+    const { enforcer, answered } = enforcerOf(counted, { retryBaseMs: 10 })
     enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    await Bun.sleep(100)
+    // Wait for the try, and for its connection to go back to the pool.
+    await waitFor(
+      async () =>
+        tries >= 1 && counted.pool.idleCount === counted.pool.totalCount,
+      "the try ended"
+    )
     expect(answered).toEqual([])
+    expect(tries).toBe(1)
     enforcer.close()
   })
 })
@@ -1448,8 +1469,21 @@ describe("review findings of the budget", () => {
     const { enforcer, answered } = enforcerOf(db, {
       now: () => new Date(Date.now() - 3_600_000),
     })
-    enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    await Bun.sleep(150)
+    // Read the delay of the timer that arm sets: the real clock would give 0.
+    const delays: number[] = []
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((handler: () => void, delay?: number) => {
+      delays.push(delay ?? 0)
+      return realSetTimeout(handler, delay)
+    }) as unknown as typeof setTimeout
+    try {
+      enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+    expect(delays).toHaveLength(1)
+    expect(delays[0]).toBeGreaterThan(0)
+    expect(delays[0]).toBeLessThanOrEqual(400)
     expect(answered).toEqual([])
     await waitFor(async () => answered.length === 1, "the pause ended")
     enforcer.close()

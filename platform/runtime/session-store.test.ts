@@ -145,25 +145,21 @@ describe("PostgresSessionStore", () => {
       ]
       await store.append(key, entries)
       expect(await store.load(key)).toEqual(entries)
+      // Later appends keep the call order.
+      await store.append(key, [entry("c")])
+      await store.append(key, [entry("d"), entry("e")])
+      expect(await store.load(key)).toEqual([
+        ...entries,
+        entry("c"),
+        entry("d"),
+        entry("e"),
+      ])
     })
 
     test("load of a key that was never written returns null", async () => {
       const key = freshKey()
       expect(await store.load(key)).toBeNull()
       expect(await store.load({ ...key, subpath: "subagents/a" })).toBeNull()
-    })
-
-    test("several appends keep the call order", async () => {
-      const key = freshKey()
-      await store.append(key, [entry("a")])
-      await store.append(key, [entry("b"), entry("c")])
-      await store.append(key, [entry("d")])
-      expect(await store.load(key)).toEqual([
-        entry("a"),
-        entry("b"),
-        entry("c"),
-        entry("d"),
-      ])
     })
 
     test("an empty append writes nothing", async () => {
@@ -254,16 +250,15 @@ describe("PostgresSessionStore", () => {
         expect(Math.abs(session.mtime - before)).toBeLessThan(60_000)
       }
       expect(await store.listSessions(`never-${randomUUID()}`)).toEqual([])
-    })
 
-    test("listSessions moves the mtime forward on a later append", async () => {
-      const key = freshKey()
-      await store.append(key, [entry("a")])
-      const [first] = await store.listSessions(key.projectKey)
+      // A later append moves the mtime forward.
+      const first = sessions.find((s) => s.sessionId === "s1")!
       await Bun.sleep(5)
-      await store.append(key, [entry("b")])
-      const [second] = await store.listSessions(key.projectKey)
-      expect(second!.mtime).toBeGreaterThan(first!.mtime)
+      await store.append({ projectKey, sessionId: "s1" }, [entry("a2")])
+      const later = (await store.listSessions(projectKey)).find(
+        (s) => s.sessionId === "s1"
+      )!
+      expect(later.mtime).toBeGreaterThan(first.mtime)
     })
 
     test("delete of the main key removes the session and its subpaths only", async () => {
@@ -286,17 +281,16 @@ describe("PostgresSessionStore", () => {
       expect(await store.load(otherProject)).toEqual([entry("p")])
       // A key that does not exist is not an error.
       await store.delete(freshKey())
-    })
 
-    test("delete with a subpath removes only that subpath", async () => {
-      const key = freshKey()
-      await store.append(key, [entry("main")])
-      await store.append({ ...key, subpath: "subagents/a" }, [entry("sa")])
-      await store.append({ ...key, subpath: "subagents/b" }, [entry("sb")])
-      await store.delete({ ...key, subpath: "subagents/a" })
-      expect(await store.load(key)).toEqual([entry("main")])
-      expect(await store.load({ ...key, subpath: "subagents/a" })).toBeNull()
-      expect(await store.load({ ...key, subpath: "subagents/b" })).toEqual([
+      // A delete with a subpath removes only that subpath.
+      const second = freshKey()
+      await store.append(second, [entry("main")])
+      await store.append({ ...second, subpath: "subagents/a" }, [entry("sa")])
+      await store.append({ ...second, subpath: "subagents/b" }, [entry("sb")])
+      await store.delete({ ...second, subpath: "subagents/a" })
+      expect(await store.load(second)).toEqual([entry("main")])
+      expect(await store.load({ ...second, subpath: "subagents/a" })).toBeNull()
+      expect(await store.load({ ...second, subpath: "subagents/b" })).toEqual([
         entry("sb"),
       ])
     })

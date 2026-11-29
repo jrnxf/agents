@@ -52,10 +52,8 @@ describe("agent mail", () => {
     expect(html).toContain("The body")
     expect(html).toContain("One · Two")
     expect(html).toContain('href="https://agents.example.com/runs/r-1"')
-  })
 
-  test("the HTML part has no footer without a run link", async () => {
-    const html = await renderMailHtml(
+    const bare = await renderMailHtml(
       createElement(AgentMail, {
         ...frame,
         runUrl: undefined,
@@ -63,7 +61,7 @@ describe("agent mail", () => {
         children: "The body",
       })
     )
-    expect(html).not.toContain("open run")
+    expect(bare).not.toContain("open run")
   })
 
   test("a run link matches the route of the run view", () => {

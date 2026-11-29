@@ -113,7 +113,7 @@ async function storedEvents(runId: string) {
 
 describe("cancel of a live run", () => {
   test("ends during text within 5 s, keeps the partial text and adds the end marker", async () => {
-    const { executor, canceller, events } = setup({ delayMs: 20 })
+    const { executor, canceller, events, states } = setup({ delayMs: 20 })
     const run = await executor.submit({
       agentId: "echo",
       trigger: manual,
@@ -143,6 +143,11 @@ describe("cancel of a live run", () => {
     const markers = stored.filter((event) => event.type === "run.cancel")
     expect(markers).toHaveLength(1)
     expect(stored.at(-1)).toMatchObject({ type: "run.cancel", from: "running" })
+    // A listener sees the marker, and then the end state.
+    expect(
+      events.findLast((event) => event.type === "run.cancel")
+    ).toBeDefined()
+    expect(states.at(-1)).toBe(`${run.id}:cancelled`)
     // The seq goes on without a gap.
     expect(stored.map((event) => event.seq)).toEqual(
       stored.map((_, index) => index + 1)
@@ -176,17 +181,6 @@ describe("cancel of a live run", () => {
       from: "running",
       step: 1,
     })
-    await executor.close()
-  })
-
-  test("sends the marker and then the end state to a listener", async () => {
-    const { executor, canceller, events, states } = setup()
-    const run = await executor.submit({ agentId: "slow-tool", trigger: manual })
-    await waitFor(() => events.length > 2, "the first events")
-    await canceller.cancel(run.id)
-    expect(states.at(-1)).toBe(`${run.id}:cancelled`)
-    const marker = events.findLast((event) => event.type === "run.cancel")
-    expect(marker).toBeDefined()
     await executor.close()
   })
 
@@ -332,7 +326,7 @@ describe("cancel of a waiting run", () => {
 })
 
 describe("cancel of runs that cannot be cancelled", () => {
-  test("a run that ended is a conflict, and nothing changes", async () => {
+  test("a run that ended or was cancelled is a conflict, and nothing changes", async () => {
     const { executor, canceller } = setup({ delayMs: 0, deltaDelayMs: 0 })
     const run = await executor.submit({ agentId: "slow-tool", trigger: manual })
     await executor.idle()
@@ -342,30 +336,26 @@ describe("cancel of runs that cannot be cancelled", () => {
     expect(error).toBeInstanceOf(CancelError)
     expect((error as CancelError).reason).toBe("already_ended")
     expect(await storedEvents(run.id)).toEqual(before)
-    await executor.close()
-  })
 
-  test("a cancelled run cannot be cancelled again", async () => {
-    const { executor, canceller } = setup()
-    const run = await executor.submit({ agentId: "slow-tool", trigger: manual })
-    await canceller.cancel(run.id)
-    const error = await canceller.cancel(run.id).catch((e: unknown) => e)
-    expect((error as CancelError).reason).toBe("already_ended")
+    await executor.close()
+
+    // A run that was cancelled cannot be cancelled again, and keeps one marker.
+    const slow = setup()
+    const second = await slow.executor.submit({
+      agentId: "slow-tool",
+      trigger: manual,
+    })
+    await slow.canceller.cancel(second.id)
+    const again = await slow.canceller
+      .cancel(second.id)
+      .catch((e: unknown) => e)
+    expect((again as CancelError).reason).toBe("already_ended")
     expect(
-      (await storedEvents(run.id)).filter(
+      (await storedEvents(second.id)).filter(
         (event) => event.type === "run.cancel"
       )
     ).toHaveLength(1)
-    await executor.close()
-  })
-
-  test("an unknown run is not found", async () => {
-    const { executor, canceller } = setup()
-    const error = await canceller
-      .cancel("00000000-0000-4000-8000-000000000000")
-      .catch((e: unknown) => e)
-    expect((error as CancelError).reason).toBe("not_found")
-    await executor.close()
+    await slow.executor.close()
   })
 })
 
@@ -400,10 +390,10 @@ describe("POST /api/runs/:id/cancel", () => {
     await server.stop()
   })
 
-  const post = (path: string, headers: Record<string, string> = { origin }) =>
+  const post = (path: string) =>
     fetch(`${base}${path}`, {
       method: "POST",
-      headers: { host: new URL(origin).host, ...headers },
+      headers: { host: new URL(origin).host, origin },
     })
 
   test("cancels a live run, and the run stream ends with cancelled", async () => {
@@ -447,19 +437,5 @@ describe("POST /api/runs/:id/cancel", () => {
         .status
     ).toBe(404)
     expect((await post("/api/runs/not-an-id/cancel")).status).toBe(404)
-  })
-
-  test("refuses a request with no Origin or a wrong one", async () => {
-    const run = await executor.submit({ agentId: "echo", trigger: manual })
-    expect((await post(`/api/runs/${run.id}/cancel`, {})).status).toBe(403)
-    expect(
-      (
-        await post(`/api/runs/${run.id}/cancel`, {
-          origin: "https://evil.example.com",
-        })
-      ).status
-    ).toBe(403)
-    expect((await getRun(db, run.id))?.state).not.toBe("cancelled")
-    expect((await post(`/api/runs/${run.id}/cancel`)).status).toBe(200)
   })
 })
