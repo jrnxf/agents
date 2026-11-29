@@ -77,10 +77,12 @@ describe("expectedSdkTools", () => {
 })
 
 describe("checkInitTools", () => {
-  test("the recorded init of the demo tools matches the demo agent", () => {
+  test("the recorded init matches the agent, with tools or with none", () => {
     expect(checkInitTools(defineAgent(base), initTools("tool-call"))).toEqual({
       ok: true,
     })
+    const bare = defineAgent({ ...base, tools: [] })
+    expect(checkInitTools(bare, initTools("text"))).toEqual({ ok: true })
   })
 
   test("the recorded init of a structured result matches an agent with a result", () => {
@@ -92,11 +94,6 @@ describe("checkInitTools", () => {
     expect(checkInitTools(agent, initTools("structured-output"))).toEqual({
       ok: true,
     })
-  })
-
-  test("an agent with no tools matches an init with no tools", () => {
-    const agent = defineAgent({ ...base, tools: [] })
-    expect(checkInitTools(agent, initTools("text"))).toEqual({ ok: true })
   })
 
   test("the order of the tools does not matter", () => {

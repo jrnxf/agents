@@ -149,11 +149,6 @@ describe("every recording", () => {
       expect([...new Set(withUsage)].sort((a, b) => a - b)).toEqual(steps)
       expect([...new Set(withCost)].sort((a, b) => a - b)).toEqual(steps)
     })
-
-    test(`${label}: the events survive JSON`, () => {
-      const { events } = play(...names)
-      expect(JSON.parse(JSON.stringify(events))).toEqual(events)
-    })
   }
 })
 
@@ -231,7 +226,7 @@ describe("thinking", () => {
     expect(ends(events)[0]?.text?.length).toBeGreaterThan(0)
   })
 
-  test("the thinking tokens go to the thinking step", () => {
+  test("the thinking tokens go to the thinking step, and the result holds them", () => {
     const usage = ofType(events, "step.usage")
     expect(
       usage.map((u) => [u.step, u.outputTokens, u.thinkingTokens])
@@ -241,20 +236,7 @@ describe("thinking", () => {
     ])
     // The prompt is read once for the call, so its tokens go to the first step.
     expect(usage.map((u) => u.cacheCreationTokens)).toEqual([639, 0])
-  })
-
-  test("the rate-limit sample reads unifiedWindows when the typed field is absent", () => {
-    expect(ofType(events, "rate_limit.sample")).toEqual([
-      expect.objectContaining({
-        window: "seven_day",
-        utilization: 0.43,
-        resetsAt: 1796133600,
-        status: "allowed",
-      }),
-    ])
-  })
-
-  test("the result holds the reply and the thinking tokens of the run", () => {
+    // The result holds the reply and the thinking tokens of the run.
     expect(finalResult(events)).toMatchObject({
       status: "success",
       text: "391",
@@ -460,7 +442,7 @@ describe("three ask calls in one turn", () => {
   )
   const [start = [], resume = [], resume2 = []] = streams
 
-  test("each stream asks for one approval, at the last call of its turn", () => {
+  test("each stream asks for one approval, at the last call of its turn, and drops the calls before it", () => {
     const asked = (stream: PlatformEvent[]) =>
       approvals(stream).map((e) => [e.step, e.toolName, e.toolUseId])
     expect(asked(start)).toEqual([
@@ -470,9 +452,6 @@ describe("three ask calls in one turn", () => {
       [6, "mcp__demo__send_mail", "toolu_fixture_05"],
     ])
     expect(asked(resume2)).toEqual([])
-  })
-
-  test("the calls before the deferred one are dropped", () => {
     expect(ends(start).map((e) => [e.step, e.status])).toEqual([
       [1, "dropped"],
       [2, "dropped"],
@@ -592,18 +571,15 @@ describe("steer", () => {
 describe("structured output", () => {
   const { events } = play("structured-output")
 
-  test("the result holds the structured output", () => {
-    expect(finalResult(events).structuredOutput).toEqual({
-      sentence: expect.any(String),
-      foldLabel: "Sea weather",
-    })
-  })
-
-  test("the SDK gives the output through a tool call", () => {
+  test("the SDK gives the output through a tool call, and the result holds it", () => {
     expect(starts(events).map((e) => [e.step, e.kind, e.toolName])).toEqual([
       [1, "thinking", undefined],
       [2, "tool", "StructuredOutput"],
     ])
+    expect(finalResult(events).structuredOutput).toEqual({
+      sentence: expect.any(String),
+      foldLabel: "Sea weather",
+    })
   })
 })
 

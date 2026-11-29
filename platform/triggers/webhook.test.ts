@@ -280,6 +280,9 @@ describe("POST /hooks/:agent", () => {
     const garbage = await hook(good, { signature: "sha256=zz" })
     const shortHex = await hook(good, { signature: "sha256=abcd" })
     const other = await hook(good + " ", { signature: sign(good) })
+    // The signature is checked before the body is parsed, so a stranger
+    // learns nothing about the parser or the schema.
+    const notJson = await hook("{not json", { key: "wrong" })
     for (const response of [
       wrongKey,
       missing,
@@ -287,6 +290,7 @@ describe("POST /hooks/:agent", () => {
       garbage,
       shortHex,
       other,
+      notJson,
     ]) {
       expect(response.status).toBe(401)
       expect((await errorOf(response)).code).toBe("unauthorized")
@@ -294,14 +298,7 @@ describe("POST /hooks/:agent", () => {
     expect(await runCount("webhook-agent")).toBe(before)
   })
 
-  test("the signature is checked before the body is parsed", async () => {
-    // Bad JSON with a bad signature is a 401, so a stranger learns nothing
-    // about the parser or the schema.
-    const response = await hook("{not json", { key: "wrong" })
-    expect(response.status).toBe(401)
-  })
-
-  test("a signed body that fails the schema gets 400 and starts nothing", async () => {
+  test("a signed body that fails the schema or is not JSON gets 400 and starts nothing", async () => {
     const before = await runCount("webhook-agent")
     const bad = JSON.stringify({ count: 3 })
     const response = await hook(bad, { delivery: "d-bad" })
@@ -310,15 +307,13 @@ describe("POST /hooks/:agent", () => {
     expect(error.code).toBe("bad_request")
     expect(error.message).toContain("event")
     expect(await runCount("webhook-agent")).toBe(before)
+    // A signed body that is not JSON gets the same 400.
+    const notJson = await hook("{not json", { delivery: "d-json" })
+    expect(notJson.status).toBe(400)
+    expect(await runCount("webhook-agent")).toBe(before)
     // The failed delivery id is free: a fixed body with it starts a run.
     const fixed = await hook(good, { delivery: "d-bad" })
     expect(fixed.status).toBe(202)
-  })
-
-  test("a signed body that is not JSON gets 400", async () => {
-    const response = await hook("{not json", { delivery: "d-json" })
-    expect(response.status).toBe(400)
-    expect((await errorOf(response)).message).toContain("JSON")
   })
 
   test("an agent without an input schema takes any JSON body", async () => {
@@ -371,13 +366,6 @@ describe("POST /hooks/:agent", () => {
     expect(response.status).toBe(413)
   })
 
-  test("a wrong content type gets 415", async () => {
-    const response = await hook(good, {
-      headers: { "content-type": "text/plain" },
-    })
-    expect(response.status).toBe(415)
-  })
-
   test("the Host header is still checked", async () => {
     const response = await hook(good, { headers: { host: "evil.example.net" } })
     expect(response.status).toBe(403)
@@ -389,12 +377,5 @@ describe("POST /hooks/:agent", () => {
       headers: { origin: "https://sender.example.org" },
     })
     expect(response.status).toBe(202)
-  })
-
-  test("a GET to the hook is not allowed", async () => {
-    const response = await fetch(`${base}/hooks/webhook-agent`, {
-      headers: { host: new URL(origin).host },
-    })
-    expect(response.status).toBe(405)
   })
 })

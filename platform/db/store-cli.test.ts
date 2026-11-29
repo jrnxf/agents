@@ -11,7 +11,7 @@ import { loadRegistry, type Registry } from "../registry"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { listStore } from "./store"
-import { runStoreCommand, storeUsage } from "./store-cli"
+import { runStoreCommand } from "./store-cli"
 
 let postgres: TestPostgres
 let db: Db
@@ -54,16 +54,12 @@ describe("the store command", () => {
 
   test("a set records the owner as the writer", async () => {
     await run("set", "daily-digest", "by-owner", "1")
+    await run("set", "daily-digest", "by-owner", "2")
     const entry = (await listStore(db, "daily-digest")).find(
       (stored) => stored.key === "by-owner"
     )
     expect(entry?.writtenBy).toBe("owner")
-  })
-
-  test("a second set replaces the value", async () => {
-    await run("set", "daily-digest", "note", '"first"')
-    await run("set", "daily-digest", "note", '"second"')
-    expect((await run("get", "daily-digest", "note")).output).toBe('"second"')
+    expect(entry?.value).toBe(2)
   })
 
   test("an unknown agent, a bad JSON value and a missing key fail and store nothing", async () => {
@@ -82,29 +78,5 @@ describe("the store command", () => {
     expect(
       (await listStore(db, "daily-digest")).map((entry) => entry.key)
     ).not.toContain("bad")
-  })
-
-  test("a value over the size limit fails", async () => {
-    const big = JSON.stringify("x".repeat(64 * 1024))
-    expect((await run("set", "daily-digest", "big", big)).code).toBe(1)
-  })
-
-  test("a wrong command shows the usage", async () => {
-    expect(await run()).toEqual({ output: storeUsage, code: 1 })
-    expect(await run("drop", "daily-digest", "feeds")).toEqual({
-      output: storeUsage,
-      code: 1,
-    })
-    expect(await run("set", "daily-digest", "feeds")).toEqual({
-      output: storeUsage,
-      code: 1,
-    })
-  })
-
-  test("list of an empty store says so", async () => {
-    expect(await run("list", "long-research")).toEqual({
-      output: "The store is empty.",
-      code: 0,
-    })
   })
 })

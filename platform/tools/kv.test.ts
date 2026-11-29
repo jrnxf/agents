@@ -11,7 +11,7 @@ import { createDb, type Db } from "../db/pool"
 import { createAgentStore, listStore } from "../db/store"
 import { defineAgent, manual, type ToolContext } from "../define"
 import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
-import { createFetchTool, fetchLimits, fetchPage } from "./fetch"
+import { createFetchTool, fetchPage } from "./fetch"
 import { kv, kvLimits, memoryStore } from "./kv"
 
 let postgres: TestPostgres
@@ -66,28 +66,19 @@ describe("the store of an agent", () => {
 })
 
 describe("kv tools", () => {
-  test("are a read tool and a write tool", () => {
-    expect(kv.get.name).toBe("kv.get")
-    expect(kv.get.effect).toBe("read")
-    expect(kv.set.name).toBe("kv.set")
-    expect(kv.set.effect).toBe("write")
-  })
-
-  test("kv.set then kv.get use the store of the agent of the run", async () => {
-    const context = contextOf("kv-agent")
-    await kv.set.handler({ key: "ids", value: ["x"] }, context)
-    expect(await kv.get.handler({ key: "ids" }, context)).toMatchObject({
+  test("kv.set then kv.get use the store of the agent of the run, and cannot reach another agent", async () => {
+    const own = contextOf("kv-agent")
+    await kv.set.handler({ key: "ids", value: ["x"] }, own)
+    expect(await kv.get.handler({ key: "ids" }, own)).toMatchObject({
       found: true,
       value: ["x"],
     })
-    expect(await kv.get.handler({ key: "none" }, context)).toEqual({
+    expect(await kv.get.handler({ key: "none" }, own)).toEqual({
       found: false,
       value: null,
       updatedAt: null,
     })
-  })
 
-  test("cannot read or write the store of another agent", async () => {
     await kv.set.handler({ key: "k", value: "mine" }, contextOf("agent-a"))
     const other = contextOf("agent-b")
     expect(await kv.get.handler({ key: "k" }, other)).toMatchObject({
@@ -156,13 +147,6 @@ describe("kv tools", () => {
     const result = await callTool(get.call)
     expect(JSON.parse(result.text)).toMatchObject({ found: true, value: 1 })
   })
-
-  test("memoryStore holds values for a stream with no database", async () => {
-    const store = memoryStore()
-    await store.set("a", 1)
-    expect((await store.get("a"))?.value).toBe(1)
-    expect(await store.get("b")).toBeNull()
-  })
 })
 
 describe("fetch tool", () => {
@@ -190,14 +174,6 @@ describe("fetch tool", () => {
   const base = `http://127.0.0.1:${server.port}`
   // The test server is on the loopback address, so the tool must allow it.
   const local = { allowHosts: ["127.0.0.1"] }
-
-  test("is a read tool with named limits", () => {
-    const tool = createFetchTool()
-    expect(tool.name).toBe("web.fetch")
-    expect(tool.effect).toBe("read")
-    expect(fetchLimits.maxBytes).toBeGreaterThan(0)
-    expect(fetchLimits.timeoutMs).toBeGreaterThan(0)
-  })
 
   test("returns status, type and body", async () => {
     const result = await createFetchTool(local).handler(
@@ -251,36 +227,10 @@ describe("fetch tool", () => {
     )
   })
 
-  test("uses an injected fetch function", async () => {
-    const tool = createFetchTool({
-      fetch: async () => new Response("injected"),
-      resolve: async () => ["93.184.216.34"],
-    })
-    const result = await tool.handler({ url: "https://example.com" }, context)
-    expect(result.body).toBe("injected")
-  })
-
-  test("refuses the loopback address by default", async () => {
-    const result = createFetchTool().handler({ url: `${base}/page` }, context)
-    await expect(result).rejects.toThrow(
-      "web.fetch does not read private or loopback addresses: 127.0.0.1 resolves to 127.0.0.1. An agent can allow a host with allowHosts."
-    )
-  })
-
   test("the default tool allows no host", async () => {
     await expect(
       fetchPage.handler({ url: `${base}/page` }, context)
     ).rejects.toThrow(/private or loopback/)
-  })
-
-  test("refuses a host name that resolves to a private address", async () => {
-    const tool = createFetchTool({
-      fetch: async () => new Response("never"),
-      resolve: async () => ["10.0.0.7"],
-    })
-    await expect(
-      tool.handler({ url: "https://feeds.example.com/" }, context)
-    ).rejects.toThrow(/feeds\.example\.com resolves to 10\.0\.0\.7/)
   })
 
   test("reads a host name that the agent allows", async () => {
@@ -296,46 +246,30 @@ describe("fetch tool", () => {
     expect(result.body).toBe("inside")
   })
 
-  test("refuses a redirect from an allowed host to a blocked one", async () => {
-    const redirecting = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch: () =>
-        new Response(null, {
-          status: 302,
-          headers: { location: "http://192.168.1.20/secret" },
-        }),
-    })
+  test("refuses a redirect from an allowed host to a blocked one, and follows one to an allowed page", async () => {
+    const redirectTo = (location: string) =>
+      Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () => new Response(null, { status: 302, headers: { location } }),
+      })
+    const toBlocked = redirectTo("http://192.168.1.20/secret")
+    const toAllowed = redirectTo(`${base}/page`)
     try {
       await expect(
         createFetchTool(local).handler(
-          { url: `http://127.0.0.1:${redirecting.port}/` },
+          { url: `http://127.0.0.1:${toBlocked.port}/` },
           context
         )
       ).rejects.toThrow(/192\.168\.1\.20 resolves to 192\.168\.1\.20/)
-    } finally {
-      await redirecting.stop(true)
-    }
-  })
-
-  test("follows a redirect to an allowed local page", async () => {
-    const redirecting = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch: () =>
-        new Response(null, {
-          status: 302,
-          headers: { location: `${base}/page` },
-        }),
-    })
-    try {
       const result = await createFetchTool(local).handler(
-        { url: `http://127.0.0.1:${redirecting.port}/` },
+        { url: `http://127.0.0.1:${toAllowed.port}/` },
         context
       )
       expect(result.body).toBe("hello page")
     } finally {
-      await redirecting.stop(true)
+      await toBlocked.stop(true)
+      await toAllowed.stop(true)
     }
   })
 

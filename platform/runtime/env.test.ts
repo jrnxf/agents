@@ -43,6 +43,7 @@ describe("buildChildEnv", () => {
       "CLAUDE_CONFIG_DIR",
     ])
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(planToken)
+    // The config dir is the one of the service, never the one of the source.
     expect(env.CLAUDE_CONFIG_DIR).toBe(configDir)
   })
 
@@ -50,11 +51,6 @@ describe("buildChildEnv", () => {
     const env = buildChildEnv({ pool: "api", credentials, configDir, source })
     expect(claudeNames(env)).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"])
     expect(env.ANTHROPIC_API_KEY).toBe(apiKey)
-  })
-
-  test("the config dir is the one of the service, never the one of the source", () => {
-    const env = buildChildEnv({ pool: "plan", credentials, configDir, source })
-    expect(env.CLAUDE_CONFIG_DIR).toBe(configDir)
   })
 
   test("only allowlisted names pass from the source", () => {
@@ -80,48 +76,28 @@ describe("buildChildEnv", () => {
     expect(env.ANTHROPIC_API_KEY).toBe("from-config")
   })
 
-  test("a missing plan token names the variable and holds no value", () => {
-    let caught: unknown
-    try {
-      buildChildEnv({
-        pool: "plan",
-        credentials: { apiKey },
-        configDir,
-        source,
-      })
-    } catch (error) {
-      caught = error
+  test.each([
+    ["plan", "CLAUDE_CODE_OAUTH_TOKEN", { apiKey }, planToken],
+    ["api", "ANTHROPIC_API_KEY", { planToken }, apiKey],
+  ] as const)(
+    "a missing credential of the %s pool names the variable and holds no value",
+    (pool, variable, credentials) => {
+      let caught: unknown
+      try {
+        buildChildEnv({ pool, credentials, configDir, source })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(MissingCredentialError)
+      const error = caught as MissingCredentialError
+      expect(error.variable).toBe(variable)
+      expect(error.message).toContain(variable)
+      expect(error.message).toContain(`${pool} pool`)
+      for (const secret of Object.values(source)) {
+        expect(error.message).not.toContain(secret)
+      }
     }
-    expect(caught).toBeInstanceOf(MissingCredentialError)
-    const error = caught as MissingCredentialError
-    expect(error.variable).toBe("CLAUDE_CODE_OAUTH_TOKEN")
-    expect(error.message).toContain("CLAUDE_CODE_OAUTH_TOKEN")
-    expect(error.message).toContain("plan pool")
-    for (const secret of Object.values(source)) {
-      expect(error.message).not.toContain(secret)
-    }
-  })
-
-  test("a missing API key names the variable and holds no value", () => {
-    expect(() =>
-      buildChildEnv({
-        pool: "api",
-        credentials: { planToken },
-        configDir,
-        source,
-      })
-    ).toThrow(new MissingCredentialError("api", "ANTHROPIC_API_KEY").message)
-    try {
-      buildChildEnv({
-        pool: "api",
-        credentials: { planToken },
-        configDir,
-        source,
-      })
-    } catch (error) {
-      expect((error as Error).message).not.toContain(planToken)
-    }
-  })
+  )
 
   test("an empty credential counts as missing", () => {
     expect(() =>

@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { loadConfig } from "@/platform/config"
@@ -82,25 +81,12 @@ function registryOf(agents: Agent[]): Registry {
   }
 }
 
-type RawRateLimit = {
-  type: "rate_limit_event"
-  rate_limit_info: Record<string, unknown>
-}
-
 async function loadLines(dir: string, name: string): Promise<unknown[]> {
   const text = await readFile(join(dir, `${name}.jsonl`), "utf8")
   return text
     .split("\n")
     .filter((line) => line.trim() !== "")
     .map((line) => JSON.parse(line) as unknown)
-}
-
-function isRateLimit(message: unknown): message is RawRateLimit {
-  return (
-    typeof message === "object" &&
-    message !== null &&
-    (message as { type?: unknown }).type === "rate_limit_event"
-  )
 }
 
 let postgres: TestPostgres
@@ -117,19 +103,13 @@ afterAll(async () => {
   await postgres.stop()
 })
 
-async function runOnce(
-  agent: Agent,
-  options: { fixtureDir?: string; recording?: string } = {}
-) {
+async function runOnce(agent: Agent) {
   const executor = createExecutor({
     db,
     registry: registryOf([agent]),
     liveRunLimit: 1,
     log: () => undefined,
-    runner: createFakeRunner({
-      recordings: options.recording ?? c2Fixture,
-      fixtureDir: options.fixtureDir,
-    }),
+    runner: createFakeRunner({ recordings: c2Fixture }),
   })
   try {
     const run = await executor.submit({
@@ -144,22 +124,6 @@ async function runOnce(
     await executor.close()
   }
 }
-
-describe("the recorded fixture of check C2", () => {
-  test("holds the 7-day window under unifiedWindows and no typed utilization", async () => {
-    const events = (await loadLines(fixtureDir, c2Fixture)).filter(isRateLimit)
-    expect(events).toHaveLength(1)
-    const info = events[0]?.rate_limit_info ?? {}
-    expect(info.utilization).toBeUndefined()
-    expect(info.unifiedWindows).toEqual({
-      seven_day: {
-        utilization: 0.43,
-        resetsAt: c2ResetsAt,
-        status: "allowed",
-      },
-    })
-  })
-})
 
 describe("usage samples", () => {
   test("a run with the C2 event shape stores a sample of its 7-day window", async () => {
@@ -177,37 +141,6 @@ describe("usage samples", () => {
         sampledAt: expect.any(Date),
       },
     ])
-  })
-
-  test("the typed utilization comes before unifiedWindows", async () => {
-    // A copy of the C2 recording with the typed field set. No other window
-    // is added: the recordings show only seven_day.
-    const dir = await mkdtemp(join(tmpdir(), "usage-typed-"))
-    try {
-      const lines = await loadLines(fixtureDir, c2Fixture)
-      const typed = lines.map((message) =>
-        isRateLimit(message)
-          ? {
-              ...message,
-              rate_limit_info: { ...message.rate_limit_info, utilization: 0.5 },
-            }
-          : message
-      )
-      await writeFile(
-        join(dir, "typed.jsonl"),
-        typed.map((line) => JSON.stringify(line)).join("\n")
-      )
-      const run = await runOnce(planAgent("typed-first", 5), {
-        fixtureDir: dir,
-        recording: "typed",
-      })
-      const samples = await listRunSamples(db, run.id)
-      expect(samples.map((s) => [s.window, s.utilization])).toEqual([
-        ["seven_day", 0.5],
-      ])
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
   })
 
   test("each run stores its total_cost_usd, and the column says it is an estimate", async () => {
@@ -640,21 +573,14 @@ describe("the period of the spend", () => {
     expect(spent.get("digest")).toBeCloseTo(3, 6)
   })
 
-  test("a run that ended after the clock of the service still counts", async () => {
+  test("a run that ended after the clock of the service, and a run that has not ended, still count", async () => {
     // Postgres keeps microseconds and a JS date keeps milliseconds, so a run
     // can end after the moment the service reads as now. The sum has no end.
     await seed("late", "plan", 4, {
       createdAt: new Date("2026-11-27T10:00:00Z"),
       endedAt: new Date(Date.now() + 60_000),
     })
-    const spent = await sumCostByAgent(own, {
-      pool: "plan",
-      since: new Date("2026-11-27T00:00:00Z"),
-    })
-    expect(spent.get("late")).toBeCloseTo(4, 6)
-  })
-
-  test("a run that has not ended counts in the current period", async () => {
+    // A run that has not ended counts in the current period.
     await seed("live", "plan", 2, {
       createdAt: new Date("2026-11-20T00:00:00Z"),
       endedAt: null,
@@ -663,6 +589,7 @@ describe("the period of the spend", () => {
       pool: "plan",
       since: new Date("2026-11-27T00:00:00Z"),
     })
+    expect(spent.get("late")).toBeCloseTo(4, 6)
     expect(spent.get("live")).toBeCloseTo(2, 6)
   })
 

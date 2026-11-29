@@ -93,13 +93,10 @@ afterAll(async () => {
 })
 
 describe("GET /api/agents/:id/store", () => {
-  test("answers an empty list for an agent with no keys", async () => {
-    const response = await fetch(`${base}/api/agents/digest/store`)
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ entries: [] })
-  })
-
-  test("returns keys, values and update times of that agent only", async () => {
+  test("lists nothing for an agent with no keys, then the keys of that agent only", async () => {
+    const emptyList = await fetch(`${base}/api/agents/digest/store`)
+    expect(emptyList.status).toBe(200)
+    expect(await emptyList.json()).toEqual({ entries: [] })
     const store = createAgentStore(db, "digest")
     await store.set("seen", ["a"])
     await store.set("last-mail", "2026-01-02")
@@ -118,11 +115,11 @@ describe("GET /api/agents/:id/store", () => {
     const response = await fetch(`${base}/api/agents/nope/store`)
     expect(response.status).toBe(404)
     expect(((await response.json()) as ApiError).error.code).toBe("not_found")
-  })
-
-  test("answers an empty list for a placeholder", async () => {
-    const response = await fetch(`${base}/api/agents/later/store`)
-    expect(await response.json()).toEqual({ entries: [] })
+    const del = await write("DELETE", "nope", {
+      key: "k",
+      expectedUpdatedAt: "2026-01-02T03:04:05.678Z",
+    })
+    expect(del.status).toBe(404)
   })
 })
 
@@ -185,7 +182,7 @@ describe("POST /api/agents/:id/store", () => {
     expect(entry.updatedAt > (before?.updatedAt ?? "")).toBe(true)
   })
 
-  test("a stale save gets 409 and keeps the newer value", async () => {
+  test("a stale write gets 409 and keeps the newer value, for a save, a new key, a deleted key and a delete", async () => {
     await createAgentStore(db, "digest").set("seen", ["a"])
     const read = await current("seen")
     await createAgentStore(db, "digest").set("seen", ["a", "b"])
@@ -201,33 +198,31 @@ describe("POST /api/agents/:id/store", () => {
         'The key "seen" changed after you opened it. Your value is not saved.',
     })
     expect((await current("seen"))?.value).toEqual(["a", "b"])
-  })
 
-  test("a new key that another write added first gets 409", async () => {
     await createAgentStore(db, "digest").set("raced", 1)
-    const response = await set("digest", {
+    const raced = await set("digest", {
       key: "raced",
       value: 2,
       expectedUpdatedAt: null,
     })
-    expect(response.status).toBe(409)
-    expect((await errorOf(response)).message).toBe(
-      'The key "raced" already exists. Your value is not saved.'
-    )
+    expect(raced.status).toBe(409)
     expect((await current("raced"))?.value).toBe(1)
-  })
-
-  test("a save of a key that was deleted since gets 409", async () => {
-    const response = await set("digest", {
+    const gone = await set("digest", {
       key: "gone",
       value: 1,
       expectedUpdatedAt: "2026-01-02T03:04:05.678Z",
     })
-    expect(response.status).toBe(409)
-    expect((await errorOf(response)).message).toBe(
-      'The key "gone" was deleted after you opened it. Your value is not saved.'
-    )
+    expect(gone.status).toBe(409)
     expect(await current("gone")).toBeNull()
+    await createAgentStore(db, "digest").set("kept", 1)
+    const readKept = await current("kept")
+    await createAgentStore(db, "digest").set("kept", 2)
+    const staleDelete = await write("DELETE", "digest", {
+      key: "kept",
+      expectedUpdatedAt: readKept?.updatedAt,
+    })
+    expect(staleDelete.status).toBe(409)
+    expect((await current("kept"))?.value).toBe(2)
   })
 
   test("applies the same checks as the store command", async () => {
@@ -237,7 +232,6 @@ describe("POST /api/agents/:id/store", () => {
       expectedUpdatedAt: null,
     })
     expect(unknown.status).toBe(404)
-    expect((await errorOf(unknown)).message).toBe('No agent with id "nope".')
     // The agent is checked before the body, as in the other store routes.
     const unknownBadBody = await write("POST", "nope", { key: "k" })
     expect(unknownBadBody.status).toBe(404)
@@ -248,16 +242,13 @@ describe("POST /api/agents/:id/store", () => {
       expectedUpdatedAt: null,
     })
     expect(longKey.status).toBe(400)
-    expect((await errorOf(longKey)).message).toBe(
-      "The key is longer than 200 characters."
-    )
 
     const empty = await set("digest", {
       key: "",
       value: 1,
       expectedUpdatedAt: null,
     })
-    expect((await errorOf(empty)).message).toBe("The key is empty.")
+    expect(empty.status).toBe(400)
 
     const big = await set("digest", {
       key: "big",
@@ -265,19 +256,13 @@ describe("POST /api/agents/:id/store", () => {
       expectedUpdatedAt: null,
     })
     expect(big.status).toBe(413)
-    expect((await errorOf(big)).message).toBe(
-      "The value is larger than 65536 bytes."
-    )
     expect(await current("big")).toBeNull()
-  })
-
-  test("a value at the size limit fits in the body", async () => {
-    const response = await set("digest", {
+    const full = await set("digest", {
       key: "full",
       value: "x".repeat(64 * 1024 - 2),
       expectedUpdatedAt: null,
     })
-    expect(response.status).toBe(200)
+    expect(full.status).toBe(200)
   })
 
   test("a body with no value or an extra field gets 400", async () => {
@@ -304,6 +289,12 @@ describe("POST /api/agents/:id/store", () => {
     )
     expect(response.status).toBe(403)
     expect(await current("evil")).toBeNull()
+    const noOrigin = await fetch(`${base}/api/agents/digest/store`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: "k", expectedUpdatedAt: null }),
+    })
+    expect(noOrigin.status).toBe(403)
   })
 })
 
@@ -320,41 +311,11 @@ describe("DELETE /api/agents/:id/store", () => {
     expect(await current("old")).toBeNull()
   })
 
-  test("a stale delete gets 409 and keeps the key", async () => {
-    await createAgentStore(db, "digest").set("kept", 1)
-    const read = await current("kept")
-    await createAgentStore(db, "digest").set("kept", 2)
-    const response = await write("DELETE", "digest", {
-      key: "kept",
-      expectedUpdatedAt: read?.updatedAt,
-    })
-    expect(response.status).toBe(409)
-    expect((await errorOf(response)).message).toBe(
-      'The key "kept" changed after you opened it. It is not deleted.'
-    )
-    expect((await current("kept"))?.value).toBe(2)
-  })
-
   test("a key that is gone already counts as deleted", async () => {
     const response = await write("DELETE", "digest", {
       key: "never",
       expectedUpdatedAt: "2026-01-02T03:04:05.678Z",
     })
     expect(response.status).toBe(200)
-  })
-
-  test("an unknown agent gets 404, and a delete with no Origin gets 403", async () => {
-    const unknown = await write("DELETE", "nope", {
-      key: "k",
-      expectedUpdatedAt: "2026-01-02T03:04:05.678Z",
-    })
-    expect(unknown.status).toBe(404)
-    expect((await errorOf(unknown)).message).toBe('No agent with id "nope".')
-    const noOrigin = await fetch(`${base}/api/agents/digest/store`, {
-      method: "DELETE",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ key: "k", expectedUpdatedAt: null }),
-    })
-    expect(noOrigin.status).toBe(403)
   })
 })

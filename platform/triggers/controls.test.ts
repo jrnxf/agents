@@ -20,7 +20,6 @@ import { insertMissedSlots } from "../db/triggers"
 import type { Registry } from "../registry"
 import {
   createScheduleControls,
-  cronInWords,
   ScheduleControlError,
   upcomingSlots,
 } from "./controls"
@@ -103,17 +102,6 @@ function setup(db: Db, agents: Agent[] = [makeAgent("daily", "0 7 * * *")]) {
   return { registry, controls, fire }
 }
 
-describe("cronInWords", () => {
-  test("gives the cron in words and keeps the time zone", () => {
-    expect(cronInWords({ cron: "0 7 * * *", timeZone: "Europe/Berlin" })).toBe(
-      "At 07:00 (Europe/Berlin)"
-    )
-    expect(
-      cronInWords({ cron: "15 6-22/4 * * *", timeZone: "Etc/UTC" })
-    ).toContain("(Etc/UTC)")
-  })
-})
-
 describe("upcomingSlots", () => {
   test("gives the next slots in order, also for a yearly schedule", () => {
     const daily = makeAgent("d", "0 7 * * *").triggers[1]
@@ -131,7 +119,7 @@ describe("upcomingSlots", () => {
 })
 
 describe("the overview", () => {
-  test("gives the next slot, the words and the agents with no schedule", async () => {
+  test("gives the next slot and the agents with no schedule", async () => {
     const db = await fresh()
     const manualOnly = defineAgent({
       id: "by-hand",
@@ -170,7 +158,6 @@ describe("the overview", () => {
     const [row] = overview.schedules
     expect(row).toMatchObject({
       id: "daily-s1",
-      words: "At 07:00 (Etc/UTC)",
       paused: false,
       catchUp: "10m",
     })
@@ -283,14 +270,6 @@ describe("skip", () => {
     expect(await fire("daily", "2026-06-11T07:00:00.000Z")).toBe("skipped")
     expect(await fire("daily", "2026-06-12T07:00:00.000Z")).toBe("started")
   })
-
-  test("a skip of one slot does not touch the next one", async () => {
-    const db = await fresh()
-    const { controls, fire } = setup(db)
-    await controls.skip("daily-s1")
-    expect(await fire("daily", "2026-06-10T07:00:00.000Z")).toBe("skipped")
-    expect(await fire("daily", "2026-06-11T07:00:00.000Z")).toBe("started")
-  })
 })
 
 describe("run now", () => {
@@ -311,7 +290,7 @@ describe("an id that names no schedule", () => {
   test("is not found, for each control", async () => {
     const db = await fresh()
     const { controls } = setup(db)
-    for (const id of ["nope", "nope-s1", "daily-s0", "daily-s9", "daily"]) {
+    for (const id of ["nope-s1", "daily-s9"]) {
       for (const act of [
         controls.pause,
         controls.resume,

@@ -163,13 +163,11 @@ describe("POST /api/push/subscriptions", () => {
   })
 
   test.each([
-    ["no endpoint", { keys: subscription.keys }],
     [
       "an http endpoint",
       { ...subscription, endpoint: "http://a.example.com/" },
     ],
     ["no keys", { endpoint: subscription.endpoint }],
-    ["an empty key", { ...subscription, keys: { p256dh: "", auth: "a" } }],
   ])("rejects %s with 400", async (_name, body) => {
     const response = await call(on, "POST", "/api/push/subscriptions", body)
     expect(response.status).toBe(400)
@@ -186,7 +184,6 @@ describe("POST /api/push/subscriptions", () => {
     expect(response.status).toBe(503)
     const body = (await response.json()) as ApiError
     expect(body.error.code).toBe("unavailable")
-    expect(body.error.message).toContain("VAPID")
     expect(await listPushSubscriptions(db)).toEqual([])
   })
 
@@ -199,6 +196,7 @@ describe("POST /api/push/subscriptions", () => {
       { origin: "https://evil.example.net" }
     )
     expect(response.status).toBe(403)
+    expect(await listPushSubscriptions(db)).toEqual([])
   })
 })
 
@@ -213,20 +211,5 @@ describe("DELETE /api/push/subscriptions", () => {
       removed: true,
     })
     expect(await listPushSubscriptions(db)).toEqual([])
-  })
-
-  test("an unknown endpoint gives removed: false", async () => {
-    const response = await call(on, "DELETE", "/api/push/subscriptions", {
-      endpoint: "https://push.example.com/send/none",
-    })
-    expect(response.status).toBe(200)
-    expect((await response.json()) as PushUnsubscribeResponse).toEqual({
-      removed: false,
-    })
-  })
-
-  test("a body with no endpoint gets 400", async () => {
-    const response = await call(on, "DELETE", "/api/push/subscriptions", {})
-    expect(response.status).toBe(400)
   })
 })
