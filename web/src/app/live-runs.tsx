@@ -2,7 +2,7 @@ import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import type { ApiLiveRun } from "@platform/http/api-types"
 
-import { keys } from "@/api/queries"
+import { keys, refresh } from "@/api/queries"
 import { useLiveRuns } from "@/api/sse"
 
 const LiveRunsContext = React.createContext<ApiLiveRun[]>([])
@@ -16,20 +16,20 @@ export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
   const client = useQueryClient()
   const { runs } = useLiveRuns(
     (run) => {
-      void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
-      void client.invalidateQueries({ queryKey: keys.allFeeds })
+      void refresh(client, keys.agentRuns(run.agentId))
+      void refresh(client, keys.allFeeds)
       // A run can write keys of the store of its agent.
-      void client.invalidateQueries({ queryKey: keys.store(run.agentId) })
-      void client.invalidateQueries({ queryKey: keys.run(run.id) })
+      void refresh(client, keys.store(run.agentId))
+      void refresh(client, keys.run(run.id))
       // A run of a schedule moves its next slot.
-      void client.invalidateQueries({ queryKey: keys.schedule })
+      void refresh(client, keys.schedule)
     },
     // A snapshot after a gap: any run may have ended unseen.
     () => {
-      void client.invalidateQueries({ queryKey: keys.allAgentRuns })
-      void client.invalidateQueries({ queryKey: keys.allStores })
-      void client.invalidateQueries({ queryKey: keys.allRuns })
-      void client.invalidateQueries({ queryKey: keys.schedule })
+      void refresh(client, keys.allAgentRuns)
+      void refresh(client, keys.allStores)
+      void refresh(client, keys.allRuns)
+      void refresh(client, keys.schedule)
     }
   )
   return (
