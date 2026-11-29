@@ -39,7 +39,8 @@ import {
 import { cn } from "@/lib/utils"
 import type { StoreRow } from "@/api/agent-view"
 import { ApiRequestError } from "@/api/client"
-import { keys, useDeleteStoreValue, useSetStoreValue } from "@/api/queries"
+import { keys } from "@/api/keys"
+import { useDeleteStoreValue, useSetStoreValue } from "@/api/queries"
 import {
   isStringList,
   itemIssue,

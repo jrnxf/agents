@@ -1,0 +1,43 @@
+import type { QueryClient, QueryKey } from "@tanstack/react-query"
+
+import { keys } from "./keys"
+import { refresh } from "./refresh"
+
+/** What a caller knows about the run that changed. */
+export type RunChange = {
+  /** The run. With no id, any run may be the one that changed. */
+  runId?: string | undefined
+  /** The agent of the run. With no id, it may be a run of any agent. */
+  agentId?: string | undefined
+}
+
+/**
+ * The query caches that go stale when a run changes. This is the one list:
+ * a cache that shows data of a run gets its key here, and every caller has it.
+ * An unknown id widens its part of the list to the prefix of the family.
+ */
+function staleKeys({ runId, agentId }: RunChange): QueryKey[] {
+  return [
+    // The run row, and the feeds of all agents. The prefix of all runs covers
+    // the feeds too, and a second mark would load them a second time.
+    ...(runId === undefined
+      ? [keys.allRuns]
+      : [keys.run(runId), keys.allFeeds]),
+    // The feeds and the newest runs of the agent.
+    agentId === undefined ? keys.allAgentRuns : keys.agentRuns(agentId),
+    // A run can write keys of the store of its agent.
+    agentId === undefined ? keys.allStores : keys.store(agentId),
+    // A run of a schedule moves its next slot.
+    keys.schedule,
+  ]
+}
+
+/**
+ * Marks stale all that a changed run can show in: the run, the runs of its
+ * agent, the feeds of all agents, the schedule and the store of its agent.
+ * The set is the same for every kind of change, so no caller has its own
+ * list. That is cheap: a stale mark loads again only the queries on screen.
+ */
+export function runChanged(client: QueryClient, change: RunChange = {}): void {
+  for (const queryKey of staleKeys(change)) void refresh(client, queryKey)
+}
