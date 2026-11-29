@@ -50,6 +50,7 @@ import {
   type TestPostgres,
 } from "@/tests/support/postgres"
 import {
+  decodedMail,
   smtpTestAuth,
   startSmtpServer,
   type TestSmtpServer,
@@ -99,6 +100,7 @@ afterAll(async () => {
 
 const mail = createMailSendTool({
   insecure: true,
+  publicOrigin: () => "https://agents.example.com",
   config: () => ({
     host: smtp.host,
     port: smtp.port,
@@ -177,7 +179,16 @@ function scriptedModel(): Runner {
       } else {
         await call("mail.send", {
           subject: "Digest for today",
-          body: fresh.map((f) => `${f.title} ${f.link}`).join("\n"),
+          top: fresh.slice(0, 1).map((f) => ({
+            title: f.title,
+            link: f.link,
+            why: "It is the first new item.",
+          })),
+          items: fresh.map((f) => ({
+            title: f.title,
+            link: f.link,
+            summary: `A summary of ${f.title}.`,
+          })),
         })
         await call("kv.set", {
           key: digestKeys.seen,
@@ -335,6 +346,12 @@ describe("a slot", () => {
     expect(sent?.envelopeTo).toEqual(["owner@example.com"])
     expect(sent?.body).toContain("First post")
     expect(sent?.body).toContain("Second post")
+    // The mail names the run and links to it.
+    const text = decodedMail(sent?.raw ?? "")
+    expect(text).toContain("daily-digest / run #1")
+    expect(text).toContain(
+      `Open the run: https://agents.example.com/runs/${run.id}`
+    )
 
     const stored = await store()
     expect(stored[digestKeys.seen]).toEqual(["post-1", "post-2"])

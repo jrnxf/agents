@@ -79,6 +79,7 @@ test.skipIf(!hasKey)(
     const mailServer = smtp
     const mail = createMailSendTool({
       insecure: true,
+      publicOrigin: () => "https://agents.example.com",
       config: () => ({
         host: mailServer.host,
         port: mailServer.port,

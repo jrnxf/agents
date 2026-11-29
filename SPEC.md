@@ -350,9 +350,10 @@ import { z } from "zod"
 
 export const mailSend = defineTool({
   name: "mail.send",
-  description: "Send one mail to the owner.",
+  description: "Send the digest mail to the owner.",
   effect: "write",
-  input: z.object({ subject: z.string(), html: z.string() }),
+  // The model gives the items as data. The platform lays out the mail.
+  input: z.object({ subject: z.string(), top: z.array(topItem), items: z.array(item) }),
   approval: (input) => ({
     question: "Send the digest mail?",
     effect: "Sends 1 mail to the owner. Nothing else changes.",
@@ -436,6 +437,7 @@ Look:
 - It reads a list of feed URLs from its store, fetches each feed, and drops the items that it saw before.
 - It writes a short summary of each new item and names the items that matter most.
 - It sends one mail to the owner with the summary.
+- The model gives the items of the mail as data: a title, a link, and a summary or a reason. The platform lays out the mail from a fixed template in `agents/mail/`, as a text part and an HTML part. The mail names the run and links to it.
 - It stores the ids of the items and the time of the mail.
 - Its tools: `rss.fetch`, `fetch`, `kv.get`, `kv.set`, `mail.send`. All run alone. `mail.send` can send only to the one address in the config.
 - Its pool is the API credits, with a small model and a budget for each month.

@@ -105,3 +105,20 @@ export async function startSmtpServer(): Promise<TestSmtpServer> {
       }),
   }
 }
+
+// The raw mail with the quoted-printable parts decoded: the soft breaks gone
+// and each =XX escape back to its byte, read as UTF-8.
+export function decodedMail(raw: string): string {
+  const text = raw.replaceAll("=\r\n", "")
+  const bytes: number[] = []
+  for (let at = 0; at < text.length; at++) {
+    const hex = /^=([0-9A-F]{2})/.exec(text.slice(at, at + 3))
+    if (hex) {
+      bytes.push(Number.parseInt(hex[1]!, 16))
+      at += 2
+    } else {
+      bytes.push(...Buffer.from(text[at]!, "utf8"))
+    }
+  }
+  return Buffer.from(bytes).toString("utf8")
+}

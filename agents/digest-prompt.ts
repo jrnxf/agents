@@ -35,7 +35,7 @@ export function digestPrompt(input: unknown, now: Date): string {
 4. An item is new when its id is not in the seen list. Drop every other item. Never send an item twice.
 5. If no item is new, send no mail and write nothing to the store. Give the result sentence "${quietSentence}" and the fold label "${quietFoldLabel}".
 6. Otherwise write one short summary line for each new item. Then name the one to three items that matter most, and say why in one sentence each.
-7. Call mail.send once. The subject is "Digest for <date>". The body holds the items that matter most, then one summary line for each new item with its link. Send only one mail.
+7. Call mail.send once, with the subject "Digest for <date>". Give "top" as the one to three items that matter most, each with its title, link and the reason in one sentence ("why"). Give "items" as every new item, each with its title, link and the one summary line ("summary"). Do not write HTML: the platform lays out the mail. Send only one mail.
 8. After the mail is sent, call kv.set with the key "${digestKeys.seen}" and the old seen ids plus the new ids. Keep at most the newest ${seenLimit} ids.
 9. Call kv.set with the key "${digestKeys.lastMail}" and the current time as an ISO 8601 string.
 10. Give the result sentence "${digestSentence("N")}" with N the number of new items, and the fold label "${digestFoldLabel}".${note}`
