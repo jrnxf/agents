@@ -75,10 +75,22 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
   --animate-skeleton: skeleton 2s -1s infinite linear;
+  --animate-saved-tint: saved-tint 2s ease-in both;
 
   @keyframes skeleton {
     to {
       background-position: -200% 0;
+    }
+  }
+
+  /* A saved row holds its tint, then fades it out. */
+  @keyframes saved-tint {
+    0%,
+    65% {
+      background-color: var(--live-soft);
+    }
+    100% {
+      background-color: transparent;
     }
   }
 
