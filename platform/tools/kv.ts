@@ -4,24 +4,19 @@
 
 import { z } from "zod"
 
+import { storeValueBytes } from "../db/store-checks"
 import { defineTool, type StoreEntry, type ToolStore } from "../define"
 import type { Json } from "../runtime/events"
+import { kvLimits } from "./kv-limits"
 
-// The limits of one key and one value. They live here and nowhere else.
-export const kvLimits = {
-  keyChars: 200,
-  /** The size of the JSON text of a value, in UTF-8 bytes. */
-  valueBytes: 64 * 1024,
-} as const
+export { kvLimits }
 
 const key = z.string().min(1).max(kvLimits.keyChars)
 
 const value = z
   .json()
   .refine(
-    (candidate) =>
-      new TextEncoder().encode(JSON.stringify(candidate)).length <=
-      kvLimits.valueBytes,
+    (candidate) => storeValueBytes(candidate as Json) <= kvLimits.valueBytes,
     { message: `The value must fit in ${kvLimits.valueBytes} bytes of JSON.` }
   )
 

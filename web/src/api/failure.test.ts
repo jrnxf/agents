@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
-import { failureView, firstCommand, type RunFailure } from "./failure"
+import {
+  failureView,
+  firstCommand,
+  storeTargetOf,
+  type RunFailure,
+} from "./failure"
 
 const said =
   "The feeds key is empty, so there is nothing to read. Add feed URLs with `bun run store set daily-digest feeds '[...]'`."
@@ -31,6 +36,29 @@ describe("firstCommand", () => {
   })
 })
 
+describe("storeTargetOf", () => {
+  test("gives the agent and the key of a store set command", () => {
+    expect(
+      storeTargetOf("bun run store set daily-digest feeds '[...]'")
+    ).toEqual({ agentId: "daily-digest", key: "feeds" })
+    expect(storeTargetOf("bun run store set digest 'my key' 1")).toEqual({
+      agentId: "digest",
+      key: "my key",
+    })
+    expect(storeTargetOf('bun run store set "digest" "seen" []')).toEqual({
+      agentId: "digest",
+      key: "seen",
+    })
+  })
+
+  test("gives null for any other command", () => {
+    expect(storeTargetOf("bun run store get daily-digest feeds")).toBeNull()
+    expect(storeTargetOf("bun run store list daily-digest")).toBeNull()
+    expect(storeTargetOf("git restore set a b")).toBeNull()
+    expect(storeTargetOf(null)).toBeNull()
+  })
+})
+
 describe("failureView", () => {
   test("a run with no valid result quotes the model and offers only a new start", () => {
     const view = failureView(
@@ -47,6 +75,7 @@ describe("failureView", () => {
     )
     expect(view.said).toBe(said)
     expect(view.command).toBe("bun run store set daily-digest feeds '[...]'")
+    expect(view.storeTarget).toEqual({ agentId: "daily-digest", key: "feeds" })
     // The failed step shows the error of the SDK, not the words of the model.
     expect(view.stepError).toContain("error_max_structured_output_retries")
     expect(view.fromStep).toBe(false)
@@ -61,6 +90,7 @@ describe("failureView", () => {
     expect(view.heading).toBe("A tool call failed at step 4")
     expect(view.said).toBeNull()
     expect(view.command).toBeNull()
+    expect(view.storeTarget).toBeNull()
     expect(view.stepError).toBe("HTTP 500")
     expect(view.fromStep).toBe(true)
     expect(view.note).toBe(

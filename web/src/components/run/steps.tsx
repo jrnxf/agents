@@ -608,9 +608,13 @@ export function RetryCard({
   const { step } = failure
   const fromStep = view.fromStep && step !== null
   // The store holds the input of the agent, so a fix that writes the store
-  // gets a link to it.
+  // gets a link to it. A store set command names its agent and its key: the
+  // link opens that key ready to fill, and it is the main action of the card.
+  const target = agentId === undefined ? null : view.storeTarget
   const store =
-    agentId !== undefined && /\bstore\b/.test(view.command ?? "")
+    target === null &&
+    agentId !== undefined &&
+    /\bstore\b/.test(view.command ?? "")
       ? agentId
       : null
   // The quote is left out when the quoted step is the step just above.
@@ -683,6 +687,18 @@ export function RetryCard({
           {view.note}
         </p>
         <div ref={anchorRef} className="flex flex-wrap items-center gap-2">
+          {target !== null && (
+            <Link
+              to="/agents/$agentId"
+              params={{ agentId: target.agentId }}
+              search={{ tab: "store", key: target.key }}
+              className={buttonVariants({ size: "sm" })}
+            >
+              {target.agentId === agentId
+                ? `Add ${target.key} in Store`
+                : `Add ${target.key} in the store of ${target.agentId}`}
+            </Link>
+          )}
           {store !== null && (
             <Link
               to="/agents/$agentId"
@@ -696,8 +712,9 @@ export function RetryCard({
           )}
           <Button
             size="sm"
-            // With no retry from the step this is the one way to retry.
-            variant={fromStep ? "outline" : "default"}
+            // With no retry from the step this is the one way to retry, unless
+            // the fix in the Store comes first.
+            variant={fromStep || target !== null ? "outline" : "default"}
             disabled={busy}
             onClick={() => controls.retry("start")}
           >

@@ -105,19 +105,22 @@ function toApiStep(step: StepRecord): ApiStep {
 // JSON escapes, that is about 60 KB, so 64 KiB leaves room and no more.
 export const maxBodyBytes = 64 * 1024
 
-function tooLarge(): HttpError {
+function tooLarge(limit: number): HttpError {
   return new HttpError(
     413,
     "payload_too_large",
-    `The body is larger than ${maxBodyBytes} bytes.`
+    `The body is larger than ${limit} bytes.`
   )
 }
 
 // Refuses early on the declared length, and counts the bytes of a body that
 // has no length, so a large body is never held in memory.
-export async function readRawBody(request: Request): Promise<Uint8Array> {
+export async function readRawBody(
+  request: Request,
+  limit = maxBodyBytes
+): Promise<Uint8Array> {
   const declared = request.headers.get("content-length")
-  if (declared !== null && Number(declared) > maxBodyBytes) throw tooLarge()
+  if (declared !== null && Number(declared) > limit) throw tooLarge(limit)
   const chunks: Uint8Array[] = []
   let size = 0
   if (request.body !== null) {
@@ -126,9 +129,9 @@ export async function readRawBody(request: Request): Promise<Uint8Array> {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > maxBodyBytes) {
+      if (size > limit) {
         await reader.cancel()
-        throw tooLarge()
+        throw tooLarge(limit)
       }
       chunks.push(value)
     }
@@ -136,8 +139,11 @@ export async function readRawBody(request: Request): Promise<Uint8Array> {
   return Buffer.concat(chunks)
 }
 
-export async function readBody(request: Request): Promise<unknown> {
-  const text = new TextDecoder().decode(await readRawBody(request))
+export async function readBody(
+  request: Request,
+  limit = maxBodyBytes
+): Promise<unknown> {
+  const text = new TextDecoder().decode(await readRawBody(request, limit))
   if (text.trim() === "") return {}
   try {
     return JSON.parse(text)
