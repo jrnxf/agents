@@ -556,6 +556,7 @@ Rules:
 - No coverage number is set. No data supports a specific number for this project.
 - A test that fails some of the time is a defect. It gets a fix, not a retry.
 - Test data uses invented values: `example.com`, documentation IP ranges, invented names.
+- Each test meets the bar in `docs/testing.md`. A browser test needs a critical flow or a rule that only a browser can check.
 
 ## 14. Boundaries
 
