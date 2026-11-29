@@ -43,12 +43,9 @@ describe("api client", () => {
       "application/json"
     )
     expect(init?.body).toBe('{"agentId":"echo","input":"alpha"}')
-  })
-
-  test("a POST with no body still sends the content type", async () => {
-    const { fetcher, seen } = fakeFetch(() => jsonResponse({}))
-    await createClient(fetcher).post("/api/runs/x/cancel")
-    expect(new Headers(seen[0]?.init?.headers).get("Content-Type")).toBe(
+    // A POST with no body still sends the content type.
+    await client.post("/api/runs/x/cancel")
+    expect(new Headers(seen[1]?.init?.headers).get("Content-Type")).toBe(
       "application/json"
     )
   })
@@ -80,6 +77,14 @@ describe("api client", () => {
     expect(error).toBeInstanceOf(ApiRequestError)
     expect(error.code).toBe("internal")
     expect(error.status).toBe(502)
+    // A success status with a body that is not JSON is the same error.
+    const { fetcher: ok } = fakeFetch(
+      () => new Response("nope", { status: 200 })
+    )
+    const bad = (await createClient(ok)
+      .get("/api/agents")
+      .catch((caught: unknown) => caught)) as ApiRequestError
+    expect(bad.code).toBe("internal")
   })
 
   test("a network failure maps to the network code", async () => {
@@ -92,13 +97,5 @@ describe("api client", () => {
     expect(error).toBeInstanceOf(ApiRequestError)
     expect(error.code).toBe("network")
     expect(error.status).toBe(0)
-  })
-
-  test("a success body that is not JSON is an error", async () => {
-    const { fetcher } = fakeFetch(() => new Response("nope", { status: 200 }))
-    const error = (await createClient(fetcher)
-      .get("/api/agents")
-      .catch((caught: unknown) => caught)) as ApiRequestError
-    expect(error.code).toBe("internal")
   })
 })

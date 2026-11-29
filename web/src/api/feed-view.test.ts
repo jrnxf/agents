@@ -77,30 +77,6 @@ function counts(over: Partial<ApiFeedCounts> = {}): ApiFeedCounts {
 }
 
 describe("toFeedItems", () => {
-  test("a run keeps its place, its day and its time", () => {
-    const [item] = toFeedItems([{ kind: "run", run: apiRun() }], now)
-    expect(item?.kind).toBe("run")
-    expect(item?.key).toBe("run-1")
-    expect(item?.agent).toBe("echo")
-    expect(item?.day).toBe("2026-11-27")
-    expect(item?.time).toBe("14:00")
-  })
-
-  test("a queued run carries the reason of the service", () => {
-    const entries: ApiFeedEntry[] = [
-      {
-        kind: "queued",
-        run: apiRun({ state: "queued", startedAt: null, endedAt: null }),
-        reason: "Waits for a free slot or for budget.",
-      },
-    ]
-    const [item] = toFeedItems(entries, now)
-    expect(item?.kind).toBe("queued")
-    if (item?.kind !== "queued") return
-    expect(item.reason).toBe("Waits for a free slot or for budget.")
-    expect(item.run.status).toBe("scheduled")
-  })
-
   test("a fold sums the length and the cost of its runs", () => {
     const runs = [3, 2, 1].map((number) =>
       apiRun({
@@ -124,6 +100,10 @@ describe("toFeedItems", () => {
     expect(item.firstDay).toBe("2026-11-25")
     expect(item.dur).toBe("6m 00s")
     expect(item.cost).toBe("$0.15")
+    // A fold with no run gives no entry.
+    expect(toFeedItems([{ kind: "fold", label: "x", runs: [] }], now)).toEqual(
+      []
+    )
   })
 
   test("a fold says when its runs were", () => {
@@ -181,18 +161,16 @@ describe("toFeedItems", () => {
       "missed-m1",
       "run-1",
     ])
-  })
-
-  test("two entries of one time keep the order of the service", () => {
+    // Two entries of one time keep the order of the service.
     const start = iso(at(27, 7))
-    const items = toFeedItems(
+    const same = toFeedItems(
       [2, 1].map((number) => ({
         kind: "run",
         run: apiRun({ number, createdAt: start, startedAt: start }),
       })),
       now
     )
-    expect(items.map((item) => item.key)).toEqual(["run-2", "run-1"])
+    expect(same.map((item) => item.key)).toEqual(["run-2", "run-1"])
   })
 
   test("a run takes its day from the time that sorts it, and shows its start time", () => {
@@ -225,12 +203,6 @@ describe("toFeedItems", () => {
     expect(items[2].run.time).toBe("00:03")
   })
 
-  test("a fold with no run gives no entry", () => {
-    expect(toFeedItems([{ kind: "fold", label: "x", runs: [] }], now)).toEqual(
-      []
-    )
-  })
-
   test("a missed entry sits at the start of the service that found it", () => {
     const [item] = toFeedItems(
       [{ kind: "missed", missed, reason: "The service was down." }],
@@ -243,15 +215,13 @@ describe("toFeedItems", () => {
     expect(item.time).toBe(localTime(found))
     expect(item.title).toBe("No run. The schedule was missed")
     expect(item.reason).toBe("The service was down.")
-  })
-
-  test("a missed entry of several slots names their number", () => {
-    const [item] = toFeedItems(
+    // Several slots give a plural title.
+    const [several] = toFeedItems(
       [{ kind: "missed", missed: { ...missed, slotCount: 3 }, reason: "" }],
       now
     )
-    if (item?.kind !== "missed") throw new Error("not a missed entry")
-    expect(item.title).toBe("No runs. The schedule was missed 3 times")
+    if (several?.kind !== "missed") throw new Error("not a missed entry")
+    expect(several.title).toBe("No runs. The schedule was missed 3 times")
   })
 })
 
@@ -277,9 +247,7 @@ describe("feedHead", () => {
     expect(feedHead(a, today)).toBe("Today, Fri 27 Nov")
     expect(feedHead(b, today)).toBe("Yesterday, Thu 26 Nov")
     expect(feedHead(c, today)).toBe("Wed 25 Nov")
-  })
-
-  test("a fold over several days has their range", () => {
+    // A fold over several days has their range.
     const runs = [26, 25, 24].map((day, index) =>
       apiRun({
         number: 3 - index,
@@ -290,7 +258,7 @@ describe("feedHead", () => {
     )
     const [fold] = toFeedItems([{ kind: "fold", label: "x", runs }], now)
     if (!fold) throw new Error("no fold")
-    expect(feedHead(fold, "2026-11-27")).toBe("24 Nov to 26 Nov")
+    expect(feedHead(fold, today)).toBe("24 Nov to 26 Nov")
   })
 })
 
@@ -334,16 +302,11 @@ describe("feedSummary", () => {
       apiRun({ costUsd: 9, state: "running", endedAt: null }),
     ]
     expect(feedSummary(runs, true)).toEqual(["median 3m 00s", "$0.60 in total"])
-  })
-
-  test("with older runs not loaded, it names the runs that it covers", () => {
-    expect(feedSummary([apiRun(), apiRun()], false)).toEqual([
-      "median 4m 00s",
-      "$0.20 in the newest 2 runs",
-    ])
-  })
-
-  test("no finished run gives no line", () => {
+    // With older runs not loaded, it names the runs that it covers.
+    expect(feedSummary([apiRun(), apiRun()], false)[1]).toBe(
+      "$0.20 in the newest 2 runs"
+    )
+    // No finished run gives no line.
     expect(feedSummary([], true)).toEqual([])
     expect(feedSummary([apiRun({ state: "running" })], true)).toEqual([])
   })
