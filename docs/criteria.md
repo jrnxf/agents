@@ -11,7 +11,7 @@ Each criterion of spec section 15 has a test or a named manual check. Kinds: uni
 | 5 | Signed webhook | `platform/triggers/webhook.test.ts` "a signed request starts one run", "a repeat of the delivery id starts none", "a bad or missing signature gets 401" | unit |
 | 6 | Manual start opens the live run | `e2e/manual-start.spec.ts` "a manual start opens the live run and it streams to Passed"; `platform/http/runs.test.ts` | e2e, unit |
 | 7 | Hard kill, resume, no second write | `platform/runs/recovery.test.ts` "resumes a running run from the store with no user action", "a killed write with no reconcile asks the owner..."; `platform/runtime/ledger.test.ts`; `tests/live/kill-resume.live.ts` (real SIGKILL) | unit, live |
-| 8 | History after a restart | `platform/http/runs.test.ts` "a new executor and server return the same records" | unit |
+| 8 | History after a restart | `e2e/restart.spec.ts` "every run and every step is still in the UI after a restart"; `platform/http/runs.test.ts` "a new executor and server return the same records" | e2e, unit |
 | 9 | Waiting run: no process, no tokens, one run after approval | `platform/controls/approvals.test.ts` "stores its approval, the run waits, and no process is left", "a waiting run adds no tokens, no cost and no new process", "a new executor resumes from the database, and the tool runs one time"; `tests/live/approval.live.ts` | unit, live |
 | 10 | Denial note reaches the model | `approvals.test.ts` "three calls with one deny..."; `ledger.test.ts` "a denial does not run the call..."; `tests/live/approval.live.ts` | unit, live |
 | 11 | Steer during a tool call | `platform/controls/steer.test.ts` "is stored at once, read before the next model call"; `e2e/controls.spec.ts` "a queued steer shows in the composer"; `e2e/steer.spec.ts`; `tests/live/steer.live.ts` | unit, e2e, live |
@@ -36,7 +36,6 @@ Each criterion of spec section 15 has a test or a named manual check. Kinds: uni
 ## Gaps
 
 - 7: the real SIGKILL test is live only. The unit test uses a fake runner and stored state.
-- 8: the restart is proved at the API. No e2e reloads the UI after a service restart.
 - 11: "queued, then in the transcript" is proved in two e2e tests, not in one flow.
 - 17: "no account connector" rests on `strictMcpConfig` in the options and on the live test. No unit test sees a real init.
 - 18: the env is proved on the options. No test reads the env of a real child.

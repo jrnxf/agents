@@ -54,6 +54,11 @@ export type FakeServiceOptions = {
 
 export type FakeService = {
   readonly url: string
+  /**
+   * Stops the service and starts it again on the same port and the same
+   * database, as a restart of the real service does.
+   */
+  restart(): Promise<void>
   stop(): Promise<void>
 }
 
@@ -156,23 +161,26 @@ function fixtureRunner(
   }
 }
 
-export async function startFakeService(
+type App = {
+  readonly url: string
+  stop(): Promise<void>
+}
+
+// The part of the service that a restart stops and starts again: the pool,
+// the executor, the server and the queue. Postgres and the recordings stay.
+async function startApp(
+  databaseUrl: string,
+  port: number,
+  fixtureDir: string,
   options: FakeServiceOptions
-): Promise<FakeService> {
-  const port = options.port ?? (await freePort())
-  // The recordings, plus the stream that this file writes next to them.
-  const fixtureDir = await mkdtemp(join(tmpdir(), "fake-service-"))
-  const postgres = await startPostgres().catch(async (error: unknown) => {
-    await rm(fixtureDir, { recursive: true, force: true })
-    throw error
-  })
+): Promise<App> {
   let db: ReturnType<typeof createDb> | undefined
   let server: ReturnType<typeof startServer> | undefined
   let executor: ReturnType<typeof createExecutor> | undefined
   let triggers: Triggers | undefined
   try {
     const config = loadConfig({
-      DATABASE_URL: postgres.url,
+      DATABASE_URL: databaseUrl,
       PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
       LISTEN_PORT: String(port),
       // The Usage screen needs a cap to show the agent plan dollars against.
@@ -182,8 +190,6 @@ export async function startFakeService(
     const registry = await loadRegistry(
       join(import.meta.dir, "../tests/fixtures/agents")
     )
-    await cp(defaultFixtureDir, fixtureDir, { recursive: true })
-    await writeTwoApproved(fixtureDir)
     db = createDb(config.databaseUrl)
     executor = createExecutor({
       db,
@@ -215,11 +221,9 @@ export async function startFakeService(
     await server?.stop()
     await executor?.close()
     await db?.close()
-    await postgres.stop()
-    await rm(fixtureDir, { recursive: true, force: true })
     throw error
   }
-  const running = { server, db, executor, postgres, triggers }
+  const running = { server, db, executor, triggers }
   return {
     url: running.server.url,
     async stop() {
@@ -230,7 +234,39 @@ export async function startFakeService(
       await running.executor.close()
       await running.server.stop()
       await running.db.close()
-      await running.postgres.stop()
+    },
+  }
+}
+
+export async function startFakeService(
+  options: FakeServiceOptions
+): Promise<FakeService> {
+  const port = options.port ?? (await freePort())
+  // The recordings, plus the stream that this file writes next to them.
+  const fixtureDir = await mkdtemp(join(tmpdir(), "fake-service-"))
+  const postgres = await startPostgres().catch(async (error: unknown) => {
+    await rm(fixtureDir, { recursive: true, force: true })
+    throw error
+  })
+  let app: App
+  try {
+    await cp(defaultFixtureDir, fixtureDir, { recursive: true })
+    await writeTwoApproved(fixtureDir)
+    app = await startApp(postgres.url, port, fixtureDir, options)
+  } catch (error) {
+    await postgres.stop()
+    await rm(fixtureDir, { recursive: true, force: true })
+    throw error
+  }
+  return {
+    url: app.url,
+    async restart() {
+      await app.stop()
+      app = await startApp(postgres.url, port, fixtureDir, options)
+    },
+    async stop() {
+      await app.stop()
+      await postgres.stop()
       await rm(fixtureDir, { recursive: true, force: true })
     },
   }
