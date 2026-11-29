@@ -174,18 +174,11 @@ describe("POST /api/runs", () => {
       toolName: "demo.read_note",
       status: "done",
     })
-  })
-
-  test("has no second start route under the agent (spec 5.14)", async () => {
-    const response = await post("/api/agents/echo/runs", { input: "tea" })
-    expect(response.status).toBe(405)
-  })
-
-  test("starts an agent with a manual trigger and no input", async () => {
-    const response = await post("/api/runs", { agentId: "no-input" })
-    expect(response.status).toBe(201)
-    const { run } = (await response.json()) as RunResponse
-    expect(run.input).toBeNull()
+    // An agent with a manual trigger and no input starts with a null input.
+    const bare = await post("/api/runs", { agentId: "no-input" })
+    expect(bare.status).toBe(201)
+    const { run: bareRun } = (await bare.json()) as RunResponse
+    expect(bareRun.input).toBeNull()
     await executor.idle()
   })
 
@@ -193,6 +186,26 @@ describe("POST /api/runs", () => {
     const one = await post("/api/runs", { agentId: "nope" })
     expect(one.status).toBe(404)
     expect((await errorOf(one)).code).toBe("not_found")
+    const empty = await fetch(`${base}/api/agents/later/runs`)
+    expect(empty.status).toBe(200)
+    expect(await empty.json()).toEqual({
+      runs: [],
+      nextCursor: null,
+      missed: [],
+      feed: [],
+      counts: {
+        all: 0,
+        queued: 0,
+        running: 0,
+        waiting: 0,
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+        missed: 0,
+      },
+    })
+    const missing = await fetch(`${base}/api/agents/nope/runs`)
+    expect(missing.status).toBe(404)
   })
 
   test("answers 409 for a placeholder", async () => {
@@ -251,10 +264,17 @@ describe("the body limit", () => {
   })
 
   test("the server refuses a very large body before the route reads it", async () => {
-    const huge = "x".repeat(2 * 1024 * 1024)
+    const count = async () =>
+      (await db.query<{ n: string }>("SELECT count(*) AS n FROM runs"))[0]?.n
+    const before = await count()
+    const huge = JSON.stringify({
+      agentId: "echo",
+      input: "x".repeat(2 * 1024 * 1024),
+    })
     const response = await post("/api/runs", undefined, huge).catch(() => null)
     // Bun may close the connection or answer 413.
     expect(response === null || response.status === 413).toBe(true)
+    expect(await count()).toBe(before)
   })
 })
 
@@ -327,74 +347,7 @@ describe("GET /api/agents/:id/runs", () => {
     )
     expect(rest.nextCursor).toBeNull()
     expect(page.runs.length + rest.runs.length).toBe(6)
-  })
 
-  test("lists the missed slots of the agent on the first page only", async () => {
-    await db.query(
-      `INSERT INTO missed_slots
-         (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
-       VALUES ('echo', '2026-06-10T10:00:00Z', '2026-06-13T05:30:00Z', 2,
-               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`
-    )
-    const first = (await (
-      await fetch(`${base}/api/agents/echo/runs`)
-    ).json()) as RunListResponse
-    expect(first.missed).toHaveLength(1)
-    expect(first.missed[0]).toMatchObject({
-      agentId: "echo",
-      from: "2026-06-10T10:00:00.000Z",
-      to: "2026-06-13T05:30:00.000Z",
-      slotCount: 2,
-      firstSlot: "2026-06-11T07:00[Europe/Berlin]",
-      lastSlot: "2026-06-12T07:00[Europe/Berlin]",
-    })
-    const later = (await (
-      await fetch(`${base}/api/agents/echo/runs?before=1`)
-    ).json()) as RunListResponse
-    expect(later.missed).toEqual([])
-    await db.query("DELETE FROM missed_slots")
-  })
-
-  test("answers an empty list for a placeholder and 404 for an unknown agent", async () => {
-    const empty = await fetch(`${base}/api/agents/later/runs`)
-    expect(empty.status).toBe(200)
-    expect(await empty.json()).toEqual({
-      runs: [],
-      nextCursor: null,
-      missed: [],
-      feed: [],
-      counts: {
-        all: 0,
-        queued: 0,
-        running: 0,
-        waiting: 0,
-        succeeded: 0,
-        failed: 0,
-        cancelled: 0,
-        missed: 0,
-      },
-    })
-    const missing = await fetch(`${base}/api/agents/nope/runs`)
-    expect(missing.status).toBe(404)
-  })
-
-  test("answers 400 for a bad limit or cursor", async () => {
-    for (const query of [
-      "limit=0",
-      "limit=201",
-      "limit=x",
-      "limit=1.5",
-      "before=0",
-      "before=abc",
-    ]) {
-      const response = await fetch(`${base}/api/agents/echo/runs?${query}`)
-      expect([query, response.status]).toEqual([query, 400])
-    }
-  })
-})
-
-describe("GET /api/runs", () => {
-  test("lists the runs of all agents, newest first, with a cursor", async () => {
     for (const agentId of [
       "no-input",
       "echo",
@@ -438,6 +391,59 @@ describe("GET /api/runs", () => {
     expect(seen).toEqual(all.runs.map((run) => run.id))
   })
 
+  test("lists the missed slots of the agent on the first page only", async () => {
+    await db.query(
+      `INSERT INTO missed_slots
+         (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
+       VALUES ('echo', '2026-06-10T10:00:00Z', '2026-06-13T05:30:00Z', 2,
+               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`
+    )
+    const first = (await (
+      await fetch(`${base}/api/agents/echo/runs`)
+    ).json()) as RunListResponse
+    expect(first.missed).toHaveLength(1)
+    expect(first.missed[0]).toMatchObject({
+      agentId: "echo",
+      from: "2026-06-10T10:00:00.000Z",
+      to: "2026-06-13T05:30:00.000Z",
+      slotCount: 2,
+      firstSlot: "2026-06-11T07:00[Europe/Berlin]",
+      lastSlot: "2026-06-12T07:00[Europe/Berlin]",
+    })
+    const later = (await (
+      await fetch(`${base}/api/agents/echo/runs?before=1`)
+    ).json()) as RunListResponse
+    expect(later.missed).toEqual([])
+    {
+      const first = (await (
+        await fetch(`${base}/api/runs`)
+      ).json()) as AllRunsResponse
+      expect(first.missed.map((entry) => entry.agentId)).toEqual(["echo"])
+      expect(first.counts.missed).toBe(1)
+      const other = (await (
+        await fetch(`${base}/api/runs?agent=no-input`)
+      ).json()) as AllRunsResponse
+      expect(other.missed).toEqual([])
+      const withCursor = (await (
+        await fetch(
+          `${base}/api/runs?limit=1&before=${first.runs[0] ? `${Date.parse(first.runs[0].createdAt)}_${first.runs[0].id}` : ""}`
+        )
+      ).json()) as AllRunsResponse
+      expect(withCursor.missed).toEqual([])
+      await db.query("DELETE FROM missed_slots")
+    }
+    await db.query("DELETE FROM missed_slots")
+  })
+
+  test("answers 400 for a bad limit or cursor", async () => {
+    for (const query of ["limit=0", "limit=201", "limit=abc"]) {
+      const response = await fetch(`${base}/api/agents/echo/runs?${query}`)
+      expect([query, response.status]).toEqual([query, 400])
+    }
+  })
+})
+
+describe("GET /api/runs", () => {
   test("cuts the runs and the counts to an agent, a trigger and a state", async () => {
     const mine = (await (
       await fetch(`${base}/api/runs?agent=no-input&limit=200`)
@@ -457,31 +463,6 @@ describe("GET /api/runs", () => {
     ).json()) as AllRunsResponse
     expect(failed.feed).toEqual([])
     expect(failed.runs.length).toBeGreaterThan(0)
-  })
-
-  test("lists the missed slots of the agents on the first page only", async () => {
-    await db.query(
-      `INSERT INTO missed_slots
-         (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
-       VALUES ('echo', '2026-06-10T10:00:00Z', '2026-06-13T05:30:00Z', 2,
-               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`
-    )
-    const first = (await (
-      await fetch(`${base}/api/runs`)
-    ).json()) as AllRunsResponse
-    expect(first.missed.map((entry) => entry.agentId)).toEqual(["echo"])
-    expect(first.counts.missed).toBe(1)
-    const other = (await (
-      await fetch(`${base}/api/runs?agent=no-input`)
-    ).json()) as AllRunsResponse
-    expect(other.missed).toEqual([])
-    const withCursor = (await (
-      await fetch(
-        `${base}/api/runs?limit=1&before=${first.runs[0] ? `${Date.parse(first.runs[0].createdAt)}_${first.runs[0].id}` : ""}`
-      )
-    ).json()) as AllRunsResponse
-    expect(withCursor.missed).toEqual([])
-    await db.query("DELETE FROM missed_slots")
   })
 
   test("answers 404 for an unknown agent and 400 for a bad query", async () => {

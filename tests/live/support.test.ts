@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
 } from "node:fs"
@@ -46,7 +47,13 @@ test("it removes only the folder of the live work dir", () => {
 
 test("it does nothing when the folder is absent", () => {
   const { projects, dataDir } = fixture()
-  removeClaudeProject(dataDir, "live-smoke", projects)
+  const other = join(projects, "-Users-someone-code-agents")
+  mkdirSync(other)
+  expect(() =>
+    removeClaudeProject(dataDir, "live-smoke", projects)
+  ).not.toThrow()
+  // The folder of another project stays, and nothing is created.
+  expect(readdirSync(projects)).toEqual(["-Users-someone-code-agents"])
   rmSync(projects, { recursive: true, force: true })
 })
 

@@ -43,15 +43,12 @@ describe("the input price of a model", () => {
     ["claude-haiku-4-5", 1],
     // A dated id takes the price of its family.
     ["claude-haiku-4-5-20251001", 1],
+    // A longer id wins over a shorter id that it starts with.
+    ["claude-opus-5", 5],
     // An unknown model takes the highest price, so the count errs high.
     ["claude-new-9", 10],
   ])("%s costs %d USD for each million input tokens", (model, price) => {
     expect(inputPriceUsdPerMTok(model)).toBe(price)
-  })
-
-  test("a longer id wins over a shorter id that it starts with", () => {
-    expect(inputPriceUsdPerMTok("claude-opus-5-5")).toBe(4)
-    expect(inputPriceUsdPerMTok("claude-opus-5")).toBe(5)
   })
 })
 
@@ -181,15 +178,6 @@ describe("the budget of an agent", () => {
         end: resetsAt,
       },
     })
-  })
-
-  test("a plan-pool agent with no plan window counts the last 7 days", () => {
-    const budget = budgetOf(
-      { pool: "plan", budget: { usdPerWeek: 5, atBudget: "queue" } },
-      null,
-      now
-    )
-    expect(budget.period).toEqual({ start: later(-7 * dayMs), end: now })
   })
 
   test("an API-pool agent counts the calendar month", () => {

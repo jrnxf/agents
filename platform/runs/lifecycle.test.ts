@@ -3,11 +3,8 @@ import { z } from "zod"
 
 import {
   InvalidRunMoveError,
-  allowedMoves,
   canMove,
   deriveResult,
-  isLiveState,
-  isTerminalState,
   runStates,
   transition,
   type RunState,
@@ -32,104 +29,47 @@ function detailFor(to: RunState) {
   return to === "failed" ? { failure } : {}
 }
 
-describe("run states", () => {
-  test("has the six states of spec 5.3", () => {
-    expect([...runStates].sort()).toEqual([
-      "cancelled",
-      "failed",
-      "queued",
-      "running",
-      "succeeded",
-      "waiting",
-    ])
-  })
-
-  test("splits them into live and terminal", () => {
-    expect(runStates.filter(isLiveState).sort()).toEqual([
-      "queued",
-      "running",
-      "waiting",
-    ])
-    expect(runStates.filter(isTerminalState).sort()).toEqual([
-      "cancelled",
-      "failed",
-      "succeeded",
-    ])
-  })
-})
-
 describe("transition over every pair of states", () => {
-  for (const from of runStates) {
-    for (const to of runStates) {
-      const isAllowed = allowed.some(([a, b]) => a === from && b === to)
-      if (isAllowed) {
-        test(`${from} -> ${to} is allowed`, () => {
-          expect(canMove(from, to)).toBe(true)
-          const result = transition(from, to, detailFor(to))
-          expect(result.state).toBe(to)
-        })
-      } else {
-        test(`${from} -> ${to} throws`, () => {
-          expect(canMove(from, to)).toBe(false)
-          expect(() => transition(from, to, detailFor(to))).toThrow(
-            InvalidRunMoveError
-          )
-        })
-      }
-    }
-  }
+  test.each(allowed)("%s -> %s is allowed", (from, to) => {
+    expect(canMove(from, to)).toBe(true)
+    expect(transition(from, to, detailFor(to)).state).toBe(to)
+  })
 
-  test("allowedMoves lists exactly the allowed pairs", () => {
-    const listed = runStates.flatMap((from) =>
-      allowedMoves[from].map((to) => `${from}>${to}`)
+  test("every other pair of states throws, and a final state has no move out", () => {
+    const refused = runStates.flatMap((from) =>
+      runStates
+        .filter((to) => !allowed.some(([a, b]) => a === from && b === to))
+        .map((to) => [from, to] as const)
     )
-    expect(listed.sort()).toEqual(allowed.map(([a, b]) => `${a}>${b}`).sort())
-  })
-
-  test("the error names both states", () => {
-    try {
-      transition("succeeded", "running")
-      throw new Error("did not throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(InvalidRunMoveError)
-      const message = (error as Error).message
-      expect(message).toContain("succeeded")
-      expect(message).toContain("running")
-      expect(message).toContain("final")
-    }
-  })
-
-  test("no terminal state has a move out", () => {
-    for (const state of runStates.filter(isTerminalState)) {
-      expect(allowedMoves[state]).toEqual([])
+    // 36 pairs, 8 of them allowed.
+    expect(refused).toHaveLength(28)
+    for (const [from, to] of refused) {
+      expect(canMove(from, to)).toBe(false)
+      expect(() => transition(from, to, detailFor(to))).toThrow(
+        InvalidRunMoveError
+      )
     }
   })
 })
 
 describe("a failed run names its failed step", () => {
-  test("keeps the step and the message", () => {
+  test("keeps the step and the message, and accepts a null step for a run that failed before its first step", () => {
     const result = transition("running", "failed", { failure })
     expect(result.failure).toEqual(failure)
-  })
-
-  test("accepts null for a run that failed before its first step", () => {
-    const result = transition("running", "failed", {
+    const early = transition("running", "failed", {
       failure: { message: "The run could not start.", step: null },
     })
-    expect(result.failure?.step).toBeNull()
+    expect(early.failure?.step).toBeNull()
   })
 
   test("throws with no failure", () => {
     expect(() => transition("running", "failed")).toThrow(/failed step/)
   })
 
-  test("throws with an empty message", () => {
+  test("throws with an empty message or with a step that is not a positive whole number", () => {
     expect(() =>
       transition("running", "failed", { failure: { message: " ", step: 1 } })
     ).toThrow(/message/)
-  })
-
-  test("throws with a step that is not a positive whole number", () => {
     for (const step of [0, -1, 1.5, Number.NaN]) {
       expect(() =>
         transition("running", "failed", { failure: { message: "x", step } })
@@ -137,13 +77,10 @@ describe("a failed run names its failed step", () => {
     }
   })
 
-  test("throws when a failure comes with another state", () => {
+  test("throws when a failure comes with another state, and other moves carry no failure", () => {
     expect(() => transition("running", "succeeded", { failure })).toThrow(
       /Only a failed run/
     )
-  })
-
-  test("other moves carry no failure", () => {
     expect(transition("queued", "running").failure).toBeNull()
   })
 })

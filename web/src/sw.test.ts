@@ -58,19 +58,17 @@ async function tap(windows: FakeWindow[], calls: Calls) {
 }
 
 describe("a tap on a notification", () => {
-  test("a navigate that gives null went through: stop and focus the window", async () => {
+  test("a navigate that gives null or a window went through: stop and focus it", async () => {
     const calls: Calls = []
     await tap(
       [windowOf("a", "null", calls), windowOf("b", "moves", calls)],
       calls
     )
     expect(calls).toEqual(["navigate a", "focus a"])
-  })
-
-  test("a navigate that gives a window focuses that window", async () => {
-    const calls: Calls = []
-    await tap([windowOf("a", "moves", calls)], calls)
-    expect(calls).toEqual(["navigate a", "focus a"])
+    // A navigate that gives a window focuses that window too.
+    const moved: Calls = []
+    await tap([windowOf("a", "moves", moved)], moved)
+    expect(moved).toEqual(["navigate a", "focus a"])
   })
 
   test("a window that rejects counts as a failure: the next one is tried", async () => {

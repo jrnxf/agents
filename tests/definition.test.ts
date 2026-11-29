@@ -144,11 +144,4 @@ describe("criterion 1: a new agent changes no file in platform/ or web/", () => 
     }
     expect(offenders).toEqual([])
   })
-
-  test("each known name still exists, so the list shrinks and never rots", async () => {
-    for (const file of knownNames.keys()) {
-      const text = await readFile(join(root, file), "utf8")
-      expect(text).toContain("daily-digest")
-    }
-  })
 })

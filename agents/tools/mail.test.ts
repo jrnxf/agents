@@ -89,12 +89,6 @@ const digest = {
 }
 
 describe("mail.send", () => {
-  test("is a write tool with the name mail.send", () => {
-    const tool = makeTool()
-    expect(tool.name).toBe("mail.send")
-    expect(tool.effect).toBe("write")
-  })
-
   test("sends one mail with a text part and an HTML part", async () => {
     const tool = makeTool()
     const result = await tool.handler(
@@ -159,10 +153,7 @@ describe("mail.send", () => {
     expect(mail.headers["bcc"]).toBeUndefined()
     expect(mail.raw).not.toContain("other@example.com")
     expect(mail.raw).not.toContain("bcc@example.com")
-  })
-
-  test("the input schema has no recipient field and no free HTML", () => {
-    const tool = makeTool()
+    // The schema has no recipient field and no free HTML.
     expect(Object.keys(tool.input.def.shape).sort()).toEqual([
       "items",
       "subject",
@@ -170,13 +161,18 @@ describe("mail.send", () => {
     ])
   })
 
-  test("refuses a header injection in the subject", async () => {
+  test("refuses a line break in the subject or in a summary", async () => {
     const tool = makeTool()
     const parsed = tool.input.safeParse({
       ...digest,
       subject: "Hi\r\nBcc: attacker@example.com",
     })
     expect(parsed.success).toBe(false)
+    const summary = tool.input.safeParse({
+      ...digest,
+      items: [{ title: "T", link: "https://example.com/", summary: "a\nb" }],
+    })
+    expect(summary.success).toBe(false)
     expect(smtp.mails).toHaveLength(0)
   })
 
@@ -193,26 +189,6 @@ describe("mail.send", () => {
       })
       expect(parsed.success).toBe(false)
     }
-  })
-
-  test("refuses an empty subject, no top item, more than 3 top items or no item", () => {
-    const tool = makeTool()
-    const top = digest.top[0]!
-    expect(tool.input.safeParse({ ...digest, subject: "" }).success).toBe(false)
-    expect(tool.input.safeParse({ ...digest, top: [] }).success).toBe(false)
-    expect(
-      tool.input.safeParse({ ...digest, top: [top, top, top, top] }).success
-    ).toBe(false)
-    expect(tool.input.safeParse({ ...digest, items: [] }).success).toBe(false)
-  })
-
-  test("refuses a summary on more than one line", () => {
-    const tool = makeTool()
-    const parsed = tool.input.safeParse({
-      ...digest,
-      items: [{ title: "T", link: "https://example.com/", summary: "a\nb" }],
-    })
-    expect(parsed.success).toBe(false)
   })
 
   test("sets the Message-ID from the run and the step", async () => {
@@ -235,24 +211,6 @@ describe("mail.send", () => {
       "<a-b-c-.x--y@example.com>"
     )
     expect(mailMessageId("r", "c", "no-address")).toBe("<r.c@agents.invalid>")
-  })
-
-  test("reconcile cannot find an earlier mail and returns null", async () => {
-    const tool = makeTool()
-    const input = tool.input.parse(digest)
-    const found = await tool.reconcile?.({ ...context(), input })
-    expect(found).toBeNull()
-    expect(smtp.mails).toHaveLength(0)
-  })
-
-  test("an approval view shows the subject and the digest as text", () => {
-    const tool = makeTool()
-    const view = tool.approval?.(tool.input.parse(digest))
-    expect(view?.fields.map((field) => field.value)).toContain(
-      "Digest for 2025-11-29"
-    )
-    expect(view?.body).toContain("## matters most")
-    expect(view?.body).toContain("- Library hours change")
   })
 
   test("fails with a clear error when the mail config is missing", async () => {

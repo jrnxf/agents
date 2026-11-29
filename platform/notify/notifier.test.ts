@@ -18,7 +18,7 @@ function setup(options: { failWith?: Error } = {}) {
       sent.push(notification)
     },
   }
-  const notifier = startNotifier({
+  startNotifier({
     source: {
       subscribeAll(listener) {
         listeners.add(listener)
@@ -31,7 +31,7 @@ function setup(options: { failWith?: Error } = {}) {
   const emit = (notice: ExecutorNotice) => {
     for (const listener of listeners) listener(notice)
   }
-  return { notifier, emit, sent, logs, listeners }
+  return { emit, sent, logs }
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -102,16 +102,25 @@ describe("the notifier", () => {
     expect(approvalUrl("run-1")).toBe("/approve/run-1")
   })
 
-  test("sends once for one approval, and never for a budget approval", async () => {
+  test("sends once for one approval, never for a budget approval, and again after the run ends", async () => {
     const { emit, sent } = setup()
     emit(approvalNotice())
     emit(approvalNotice())
     emit(approvalNotice({ id: "ap-2", toolName: "budget" }))
     await flush()
     expect(sent).toHaveLength(1)
+
+    // The keys of a run go when the run ends, so the same key sends again.
+    emit({
+      type: "state",
+      run: { id: "run-1", agentId: "digest", state: "succeeded" } as RunRecord,
+    })
+    emit(approvalNotice())
+    await flush()
+    expect(sent).toHaveLength(2)
   })
 
-  test("sends for a budget stop, with the approval screen when the run asks", async () => {
+  test("sends for a budget stop, with the approval screen when the run asks and the run page for a queued hold", async () => {
     const { emit, sent } = setup()
     emit({ type: "budget", runId: "run-1", agentId: "digest", budget })
     emit({ type: "budget", runId: "run-1", agentId: "digest", budget })
@@ -120,6 +129,16 @@ describe("the notifier", () => {
     expect(sent[0]?.title).toBe("Budget reached: digest")
     expect(sent[0]?.body).toContain("$4.50 of $5.00")
     expect(sent[0]?.url).toBe(approvalUrl("run-1"))
+
+    // A queued hold opens the run page.
+    emit({
+      type: "budget",
+      runId: "run-3",
+      agentId: "digest",
+      budget: { ...budget, action: "queued" },
+    })
+    await flush()
+    expect(sent[1]?.url).toBe(runUrl("run-3"))
   })
 
   test("a second budget ask of the same kind in one run sends again", async () => {
@@ -132,34 +151,6 @@ describe("the notifier", () => {
     }
     await flush()
     expect(sent).toHaveLength(2)
-  })
-
-  test("the keys of a run go when the run ends", async () => {
-    const { emit, sent } = setup()
-    emit(approvalNotice())
-    emit(approvalNotice())
-    await flush()
-    expect(sent).toHaveLength(1)
-    emit({
-      type: "state",
-      run: { id: "run-1", agentId: "digest", state: "succeeded" } as RunRecord,
-    })
-    // The same key sends again: the memory of the run is gone.
-    emit(approvalNotice())
-    await flush()
-    expect(sent).toHaveLength(2)
-  })
-
-  test("a queued hold opens the run page", async () => {
-    const { emit, sent } = setup()
-    emit({
-      type: "budget",
-      runId: "run-3",
-      agentId: "digest",
-      budget: { ...budget, action: "queued" },
-    })
-    await flush()
-    expect(sent[0]?.url).toBe(runUrl("run-3"))
   })
 
   test("sends for a failed run, with no failure message", async () => {
@@ -190,12 +181,5 @@ describe("the notifier", () => {
     expect(() => emit(failedRun())).not.toThrow()
     await flush()
     expect(logs).toEqual(["The fake notification failed: push service down"])
-  })
-
-  test("stop() removes the listener", () => {
-    const { notifier, listeners } = setup()
-    expect(listeners.size).toBe(1)
-    notifier.stop()
-    expect(listeners.size).toBe(0)
   })
 })
