@@ -1,7 +1,8 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
-import { keys, refresh, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
+import { useSuspenseAgents, useSuspenseRun } from "@/api/queries"
+import { runChanged } from "@/api/run-changed"
 import { useRunStream } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
 import { PageHeader } from "@/components/page"
@@ -20,10 +21,12 @@ function RunPageBody({ runId }: { runId: string }) {
   const agents = useSuspenseAgents()
   const { view, connection } = useRunStream(runId)
   const ended = view.ended
+  // The agent of a run stays the same, so it does not run the effect again.
+  const agentId = run.data.run.agentId
   React.useEffect(() => {
     // The run row holds the end time, the cost and the failed step.
-    if (ended) void refresh(client, keys.run(runId))
-  }, [ended, client, runId])
+    if (ended) runChanged(client, { runId, agentId })
+  }, [ended, client, runId, agentId])
 
   if (connection === "not_found") {
     return (
