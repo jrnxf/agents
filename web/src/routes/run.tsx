@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
-import { keys, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
+import { keys, refresh, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
 import { useRunStream } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
 import { PageHeader } from "@/components/page"
@@ -22,7 +22,7 @@ function RunPageBody({ runId }: { runId: string }) {
   const ended = view.ended
   React.useEffect(() => {
     // The run row holds the end time, the cost and the failed step.
-    if (ended) void client.invalidateQueries({ queryKey: keys.run(runId) })
+    if (ended) void refresh(client, keys.run(runId))
   }, [ended, client, runId])
 
   if (connection === "not_found") {

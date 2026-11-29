@@ -1,4 +1,5 @@
 import {
+  type QueryKey,
   QueryClient,
   infiniteQueryOptions,
   queryOptions,
@@ -56,6 +57,27 @@ export const queryClient = new QueryClient({
     },
   },
 })
+
+/**
+ * Marks the queries under a key as old and loads them again. A plain
+ * invalidate cancels a fetch in flight. For a feed that fetch can be
+ * "Load older runs", and the feed then loads only the pages it had, so the
+ * older rows never come. Here a fetch in flight ends first. It may have
+ * started before the change, so the queries load once more after it.
+ */
+export async function refresh(
+  client: QueryClient,
+  queryKey: QueryKey
+): Promise<void> {
+  const busy = client.isFetching({ queryKey }) > 0
+  await client.invalidateQueries({ queryKey }, { cancelRefetch: false })
+  if (busy) {
+    await client.refetchQueries(
+      { queryKey, type: "active" },
+      { cancelRefetch: false }
+    )
+  }
+}
 
 const RECENT_LIMIT = 20
 
@@ -256,8 +278,7 @@ export function useSetStoreValue(agentId: string) {
         `/api/agents/${encodeURIComponent(agentId)}/store`,
         request
       ),
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: keys.store(agentId) }),
+    onSettled: () => refresh(client, keys.store(agentId)),
   })
 }
 
@@ -270,8 +291,7 @@ export function useDeleteStoreValue(agentId: string) {
         `/api/agents/${encodeURIComponent(agentId)}/store`,
         request
       ),
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: keys.store(agentId) }),
+    onSettled: () => refresh(client, keys.store(agentId)),
   })
 }
 
@@ -302,7 +322,7 @@ export function useScheduleControl(scheduleId: string) {
         `/api/schedule/${encodeURIComponent(scheduleId)}/${action}`
       ),
     onSettled: () => {
-      void client.invalidateQueries({ queryKey: keys.schedule })
+      void refresh(client, keys.schedule)
     },
   })
 }
@@ -319,12 +339,10 @@ export function useScheduleRunNow(scheduleId: string) {
         `/api/schedule/${encodeURIComponent(scheduleId)}/run`
       ),
     onSettled: (data) => {
-      void client.invalidateQueries({ queryKey: keys.schedule })
-      void client.invalidateQueries({ queryKey: keys.allFeeds })
+      void refresh(client, keys.schedule)
+      void refresh(client, keys.allFeeds)
       if (data !== undefined) {
-        void client.invalidateQueries({
-          queryKey: keys.agentRuns(data.run.agentId),
-        })
+        void refresh(client, keys.agentRuns(data.run.agentId))
       }
     },
   })
@@ -375,8 +393,8 @@ export function useStartRun() {
     mutationFn: (request: StartRunRequest) =>
       api.post<RunResponse>("/api/runs", request),
     onSuccess: ({ run }) => {
-      void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
-      void client.invalidateQueries({ queryKey: keys.allFeeds })
+      void refresh(client, keys.agentRuns(run.agentId))
+      void refresh(client, keys.allFeeds)
     },
   })
 }
@@ -390,15 +408,13 @@ export function useCancelRun(runId: string) {
         `/api/runs/${encodeURIComponent(runId)}/cancel`
       ),
     onSettled: (data) => {
-      void client.invalidateQueries({ queryKey: keys.run(runId) })
-      void client.invalidateQueries({ queryKey: keys.allFeeds })
+      void refresh(client, keys.run(runId))
+      void refresh(client, keys.allFeeds)
       if (data !== undefined) {
-        void client.invalidateQueries({
-          queryKey: keys.agentRuns(data.run.agentId),
-        })
+        void refresh(client, keys.agentRuns(data.run.agentId))
       } else {
         // A failed cancel (409: the run ended first) still changes the lists.
-        void client.invalidateQueries({ queryKey: keys.allAgentRuns })
+        void refresh(client, keys.allAgentRuns)
       }
     },
   })
@@ -450,15 +466,13 @@ export function useAnswerApproval(runId: string) {
         request
       ),
     onSettled: (data) => {
-      void client.invalidateQueries({ queryKey: keys.run(runId) })
-      void client.invalidateQueries({ queryKey: keys.allFeeds })
+      void refresh(client, keys.run(runId))
+      void refresh(client, keys.allFeeds)
       if (data !== undefined) {
-        void client.invalidateQueries({
-          queryKey: keys.agentRuns(data.run.agentId),
-        })
+        void refresh(client, keys.agentRuns(data.run.agentId))
       } else {
         // A 409 (an answer came first, or the run ended) still changes them.
-        void client.invalidateQueries({ queryKey: keys.allAgentRuns })
+        void refresh(client, keys.allAgentRuns)
       }
     },
   })
@@ -478,9 +492,9 @@ export function useRetryRun(runId: string) {
         request
       ),
     onSuccess: ({ run }) => {
-      void client.invalidateQueries({ queryKey: keys.run(runId) })
-      void client.invalidateQueries({ queryKey: keys.agentRuns(run.agentId) })
-      void client.invalidateQueries({ queryKey: keys.allFeeds })
+      void refresh(client, keys.run(runId))
+      void refresh(client, keys.agentRuns(run.agentId))
+      void refresh(client, keys.allFeeds)
     },
   })
 }
