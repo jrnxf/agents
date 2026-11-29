@@ -18,6 +18,7 @@ import {
   type ApprovalCardState,
 } from "@/api/transcript"
 import { useCancelRun } from "@/api/queries"
+import { failureOf, failureView } from "@/api/failure"
 import { runStatusOf } from "@/api/view"
 import { SidebarButton } from "@/components/page"
 import { Button } from "@/components/ui/button"
@@ -41,6 +42,7 @@ import {
   type PinnedTarget,
 } from "./pinned-bar"
 import { StatusBadge } from "./status"
+import type { FailureContext } from "./steps"
 import { Transcript } from "./transcript"
 
 export type RunViewProps = {
@@ -243,6 +245,19 @@ function RunViewInner({
   })
 
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
+  // The stream can say the run failed before the run row does.
+  const runFailure = state === "failed" ? failureOf(run) : null
+  const failure: FailureContext | null =
+    runFailure === null
+      ? null
+      : {
+          failure: runFailure,
+          saidAt:
+            view.steps.findLast(
+              (s) => s.kind === "text" && s.text.trim() !== ""
+            )?.step ?? null,
+          agentId: run.agentId,
+        }
   let pinned: PinnedTarget | null = null
   if (state === "waiting") {
     // The bar stands for the first call with no answer, so the owner answers
@@ -267,15 +282,20 @@ function RunViewInner({
     const failed = items.findLast(
       (item) => item.type === "failure" || (item.type === "step" && item.failed)
     )
-    if (failed?.type === "step") {
+    if (failed?.type === "step" && failure !== null) {
       const n = failed.step.step
+      const fv = failureView({ ...failure.failure, step: n })
       pinned = {
         kind: "failed",
-        from: "step",
+        from: fv.fromStep ? "step" : "start",
         itemId: failed.id,
         stepNumber: n,
-        title: `The run failed at step ${n}`,
-        detail: n > 1 ? `Steps 1 to ${n - 1} are kept.` : "No step is kept.",
+        title: fv.fromStep ? `The run failed at step ${n}` : fv.heading,
+        detail: fv.fromStep
+          ? n > 1
+            ? `Steps 1 to ${n - 1} are kept.`
+            : "No step is kept."
+          : fv.short,
       }
     } else if (failed?.type === "failure") {
       pinned = {
@@ -316,7 +336,7 @@ function RunViewInner({
       <Transcript
         items={items}
         cards={cards}
-        failureMessage={state === "failed" ? run.failureMessage : null}
+        failure={failure}
         thinking={thinking}
         registerAnchor={register}
         onUnfold={() => setUnfolded(true)}

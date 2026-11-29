@@ -36,6 +36,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     foldLabel: null,
     failedStep: null,
     failureMessage: null,
+    failureKind: null,
+    failureDetail: null,
     costUsd: 0.0231,
     tokens: { ...zeroTokens, inputTokens: 300, outputTokens: 50 },
     createdAt: "2026-11-27T14:20:00.000Z",
@@ -151,14 +153,14 @@ describe("toViewRun", () => {
     )
     expect(run.status).toBe("failed")
     expect(run.summary).toBe("timed out")
-    expect(run.fail).toEqual({ step: 3, message: "timed out" })
+    expect(run.fail).toEqual({ step: 3, message: "timed out", kind: null })
   })
 
   test("a run that failed before step 1 has no failed step", () => {
     const run = toViewRun(
       apiRun({ state: "failed", failedStep: null, failureMessage: "no key" })
     )
-    expect(run.fail).toEqual({ step: null, message: "no key" })
+    expect(run.fail).toEqual({ step: null, message: "no key", kind: null })
   })
 
   test("a run with no result sentence falls back to its title", () => {

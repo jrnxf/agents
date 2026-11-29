@@ -9,7 +9,8 @@
 //   run of an approval, and a denial plays the recorded run of a denial. With
 //   the input "two" it asks for two calls in one turn.
 // - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
-//   from that step plays echo-read.
+//   from that step plays echo-read. With the input "no-result" it plays a run
+//   that ends with no valid result.
 // Every other agent plays the recording of the options.
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -92,6 +93,61 @@ async function writeTwoApproved(dir: string): Promise<void> {
   await writeFile(join(dir, `${twoApproved}.jsonl`), `${lines.join("\n")}\n`)
 }
 
+// A run that ends with no valid result, as when the model cannot fill the
+// schema of its result. Its one text names the fix in a code span, so the
+// end card of the run view shows the words of the model and the command.
+// The init is the one of notes-plan, so the tools of failing-tool match.
+export const noResultInput = "no-result"
+export const noResultText =
+  "The feeds key is empty, so there is nothing to read. Add feed URLs with `bun run store set daily-digest feeds '[...]'`, then start the run again."
+const noResult = "no-result"
+
+async function writeNoResult(dir: string): Promise<void> {
+  const [init] = await recordedLines(dir, "notes-plan")
+  const text = (await recordedLines(dir, "text")).map(
+    (line) => JSON.parse(line) as Record<string, unknown>
+  )
+  const isDelta = (m: Record<string, unknown>) =>
+    m.type === "stream_event" &&
+    (m.event as { type?: string }).type === "content_block_delta"
+  const firstDelta = text.findIndex(isDelta)
+  const delta = structuredClone(text[firstDelta]!) as {
+    event: { delta: { text: string } }
+  }
+  delta.event.delta.text = noResultText
+  const lines: unknown[] = []
+  for (const [index, message] of text.entries()) {
+    if (message.type === "system" && message.subtype === "init") continue
+    if (isDelta(message)) {
+      if (index === firstDelta) lines.push(delta)
+      continue
+    }
+    if (message.type === "assistant") {
+      const next = structuredClone(message) as {
+        message: { content: { type: string; text?: string }[] }
+      }
+      next.message.content = [{ type: "text", text: noResultText }]
+      lines.push(next)
+      continue
+    }
+    if (message.type === "result") {
+      // A failed result has no `result` field.
+      const rest: Record<string, unknown> = { ...message }
+      delete rest.result
+      lines.push({
+        ...rest,
+        subtype: "error_max_structured_output_retries",
+        is_error: true,
+        errors: ["The model did not give a valid result after 2 tries."],
+      })
+      continue
+    }
+    lines.push(message)
+  }
+  const body = [init, ...lines.map((line) => JSON.stringify(line))]
+  await writeFile(join(dir, `${noResult}.jsonl`), `${body.join("\n")}\n`)
+}
+
 // A handle for a stream that starts after a read of the database. The run
 // takes no steer before its stream starts.
 function lateHandle(runId: string, ready: Promise<RunHandle>): RunHandle {
@@ -129,6 +185,7 @@ function fixtureRunner(
     createFakeRunner({ ...base, recordings: { start, resumes }, runTools })
   const fallback = play(recording)
   const failing = play("notes-plan", ["echo-read"], true)
+  const failingNoResult = play(noResult)
   const askTwo = play("ask-two.start", [twoApproved])
   const askApproved = play("defer-allow.start", ["defer-allow.resume"])
   const askDenied = play("defer-allow.start", ["defer-deny.resume"])
@@ -137,7 +194,11 @@ function fixtureRunner(
 
   return {
     start(input) {
-      if (input.agent.id === "failing-tool") return failing.start(input)
+      if (input.agent.id === "failing-tool") {
+        return input.context.input === noResultInput
+          ? failingNoResult.start(input)
+          : failing.start(input)
+      }
       if (input.agent.id !== "ask-agent") return fallback.start(input)
       if (input.context.input !== "two") return askApproved.start(input)
       twoCalls.add(input.run.id)
@@ -252,6 +313,7 @@ export async function startFakeService(
   try {
     await cp(defaultFixtureDir, fixtureDir, { recursive: true })
     await writeTwoApproved(fixtureDir)
+    await writeNoResult(fixtureDir)
     app = await startApp(postgres.url, port, fixtureDir, options)
   } catch (error) {
     await postgres.stop()

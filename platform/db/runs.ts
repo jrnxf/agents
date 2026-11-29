@@ -12,6 +12,7 @@ import {
   isTerminalState,
   transition,
   type DerivedResult,
+  type FailureKind,
   type MoveDetail,
   type RunState,
 } from "../runs/lifecycle"
@@ -77,6 +78,10 @@ export type RunRecord = {
   foldLabel: string | null
   failedStep: number | null
   failureMessage: string | null
+  /** Null for a run that is not failed, or that failed before the kind was kept. */
+  failureKind: FailureKind | null
+  /** The error of the SDK when the message is the last text of the model. */
+  failureDetail: string | null
   sessionId: string | null
   /** The saved MapperState of the runner. This module does not read it. */
   mapperState: Json | null
@@ -141,6 +146,8 @@ type RunRow = {
   fold_label: string | null
   failed_step: number | null
   failure_message: string | null
+  failure_kind: FailureKind | null
+  failure_detail: string | null
   session_id: string | null
   mapper_state: Json | null
   cost_usd: string
@@ -172,6 +179,8 @@ function toRun(row: RunRow): RunRecord {
     foldLabel: row.fold_label,
     failedStep: row.failed_step,
     failureMessage: row.failure_message,
+    failureKind: row.failure_kind,
+    failureDetail: row.failure_detail,
     sessionId: row.session_id,
     mapperState: row.mapper_state,
     costUsd: Number(row.cost_usd),
@@ -388,6 +397,8 @@ export async function moveRunIn(
        ended_at = CASE WHEN $3 THEN now() ELSE ended_at END,
        failed_step = $4,
        failure_message = $5,
+       failure_kind = $6,
+       failure_detail = $7,
        -- A failed run shows its failure when no result sentence came first.
        result_sentence = COALESCE(result_sentence, $5)
      WHERE id = $1
@@ -398,6 +409,8 @@ export async function moveRunIn(
       isTerminalState(next.state),
       next.failure?.step ?? null,
       next.failure?.message ?? null,
+      next.failure === null ? null : (next.failure.kind ?? "platform"),
+      next.failure?.detail ?? null,
     ]
   )
   const updated = rows[0]

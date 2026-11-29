@@ -45,6 +45,8 @@ function run(
     foldLabel,
     failedStep: null,
     failureMessage: null,
+    failureKind: null,
+    failureDetail: null,
     costUsd: 0,
     tokens: {
       inputTokens: 0,
