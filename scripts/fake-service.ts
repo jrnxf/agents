@@ -99,7 +99,7 @@ async function writeTwoApproved(dir: string): Promise<void> {
 // The init is the one of notes-plan, so the tools of failing-tool match.
 export const noResultInput = "no-result"
 export const noResultText =
-  "The feeds key is empty, so there is nothing to read. Add feed URLs with `bun run store set daily-digest feeds '[...]'`, then start the run again."
+  "The feeds key is empty, so there is nothing to read. Add feed URLs with `bun run store set failing-tool feeds '[...]'`, then start the run again."
 const noResult = "no-result"
 
 async function writeNoResult(dir: string): Promise<void> {

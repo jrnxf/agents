@@ -285,7 +285,8 @@ The first channel is Web Push, sent by the service itself:
 |---|---|
 | `GET /api/agents`, `GET /api/agents/:id` | Agents with trigger, policy, model, pool, budget, tools |
 | `GET /api/agents/:id/runs` | Run feed with counts, filters and missed slots |
-| `GET /api/agents/:id/store` | Keys, values and update times |
+| `GET /api/agents/:id/store` | Keys, values, update times, and who wrote each key last: the owner or the agent |
+| `POST /api/agents/:id/store`, `DELETE /api/agents/:id/store` | Set or delete one key. The body holds the key and the `updatedAt` that the client saw. A key that changed since then gives 409. A value over 64 KiB of compact JSON gives 413. The `bun run store` command applies the same checks |
 | `POST /api/runs` | Start a run by hand |
 | `GET /api/runs/:id` | Run record and steps |
 | `GET /api/runs/:id/events` | SSE for one run |
@@ -396,7 +397,7 @@ Screens:
 | Runs | The run feed of all agents, with an agent column and the same filters as the agent page |
 | Schedule | "Up next": each schedule with its countdown, the cron in words, pause, skip and run now. The missed slots |
 | Machine | Hero cards for CPU, memory and live runs. Small cards for disk, Postgres, the queue, uptime and the version. Each card has a 24 h sparkline |
-| Agent | Four pill tabs. Runs: counts that filter the feed, then a feed by day. Settings: full-width cards for trigger, approval policy, model and budget, tools. Store: the keys of the agent. Source: the agent file, read only, with no line wrap |
+| Agent | Four pill tabs. Runs: counts that filter the feed, then a feed by day. Settings: full-width cards for trigger, approval policy, model and budget, tools. Store: the keys of the agent. A click on a row opens an editor under it: one field per item for a list of 8 strings or fewer, raw JSON for any other value. The tab also adds and deletes keys. Source: the agent file, read only, with no line wrap |
 | Run | A header with status, time, tokens, cost and the context chip. The transcript. The steer composer at the bottom |
 | Usage | The agent plan dollars of the 7-day window against their cap, the API dollars of the month against their cap, the safety stop of the account, the budget of each agent |
 | Start a run | A dialog: pick an agent, give its input, see how the run pays |
@@ -667,7 +668,7 @@ Engineering:
 - Phone designs for Home, Agent and Usage. Only the approval screen and the run view are designed.
 - Approve or deny inside the notification. The approval screen is the settled design.
 - A native iOS companion app: approve and deny buttons on the notification, a Face ID gate on Approve, and a Live Activity for a live run. The owner decided to build the web UI first. It gets its own delta spec after V1. The owner already pays for the Apple Developer Program, so it has no extra money cost.
-- Edits of agent settings or of store values in the UI. Both are read-only. Settings live in the agent file.
+- Edits of agent settings in the UI. They are read-only. Settings live in the agent file.
 - A login. The private network is the border in V1.
 - Provisioning of the host, backups of Postgres and the process supervisor. They live outside this repository. `docs/` lists what the host must provide.
 

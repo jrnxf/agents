@@ -394,11 +394,11 @@ test("a run with no valid result quotes the model, gives the fix, and offers onl
   await expect(card.getByText("What the agent said")).toHaveCount(0)
   await expect(
     view.locator("[data-slot=code-span]", {
-      hasText: "bun run store set daily-digest feeds '[...]'",
+      hasText: "bun run store set failing-tool feeds '[...]'",
     })
   ).toBeVisible()
   await expect(card.locator("[data-slot=fix-command] code")).toHaveText(
-    "bun run store set daily-digest feeds '[...]'"
+    "bun run store set failing-tool feeds '[...]'"
   )
   await expect(
     card.getByText(
@@ -415,10 +415,10 @@ test("a run with no valid result quotes the model, gives the fix, and offers onl
   await expect(
     card.getByRole("button", { name: /^Retry from step/ })
   ).toHaveCount(0)
-  await expect(card.getByRole("link", { name: "Open Store" })).toHaveAttribute(
-    "href",
-    "/agents/failing-tool?tab=store"
-  )
+  // The command names the key, so the link opens it ready to fill.
+  await expect(
+    card.getByRole("link", { name: "Add feeds in Store" })
+  ).toHaveAttribute("href", "/agents/failing-tool?tab=store&key=feeds")
 
   // The run list shows the words of the model and the kind.
   await page.goto("/agents/failing-tool")

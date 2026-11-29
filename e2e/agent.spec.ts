@@ -535,7 +535,7 @@ test("the Settings tab has full-width cards for trigger, policy, model and budge
   await expect(panel("tools")).toContainText("The agent has no tools.")
 })
 
-test("the Store tab lists the keys of the agent, read only", async ({
+test("the Store tab lists the keys of the agent, each closed", async ({
   page,
 }) => {
   // The store of the fake service is empty.
@@ -559,10 +559,14 @@ test("the Store tab lists the keys of the agent, read only", async ({
     /1,284 items, \d+ kB/
   )
   await expect(screen).toContainText("The values stay between runs.")
-  // The tab has no control that changes a key.
+  // The rows are closed: no field shows until a row or Add key opens one
+  // (e2e/store-edit.spec.ts).
   await expect(
-    screen.locator("[data-tab=store]").locator("button, input, textarea")
+    screen.locator("[data-tab=store]").locator("input, textarea")
   ).toHaveCount(0)
+  await expect(
+    screen.locator("[data-tab=store]").getByRole("button", { name: "Add key" })
+  ).toBeVisible()
 })
 
 test("the Source tab is read only and does not wrap its lines", async ({

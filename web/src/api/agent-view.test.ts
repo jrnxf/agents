@@ -356,14 +356,65 @@ describe("storeRows", () => {
   test("each key has its value and the time of its last write", () => {
     const rows = storeRows(
       [
-        { key: "last_sent_at", value: "x", updatedAt: iso(at(27, 7, 4)) },
-        { key: "feeds", value: ["a"], updatedAt: iso(at(3, 9, 0)) },
+        {
+          key: "last_sent_at",
+          value: "x",
+          updatedAt: iso(at(27, 7, 4)),
+          writtenBy: "agent",
+        },
+        {
+          key: "feeds",
+          value: ["a"],
+          updatedAt: iso(at(3, 9, 0)),
+          writtenBy: "owner",
+        },
+        { key: "old", value: 1, updatedAt: iso(at(25, 8, 0)), writtenBy: null },
       ],
       now
     )
     expect(rows).toEqual([
-      { key: "last_sent_at", value: '"x"', updated: "07:04" },
-      { key: "feeds", value: '["a"]', updated: "3 Nov 09:00" },
+      {
+        key: "last_sent_at",
+        value: '"x"',
+        updated: "07:04",
+        raw: "x",
+        updatedAt: iso(at(27, 7, 4)),
+        agentNote:
+          "The agent wrote this key at 07:04. Its next run can replace your value.",
+      },
+      {
+        key: "feeds",
+        value: '["a"]',
+        updated: "3 Nov 09:00",
+        raw: ["a"],
+        updatedAt: iso(at(3, 9, 0)),
+        agentNote: null,
+      },
+      {
+        key: "old",
+        value: "1",
+        updated: "Wed 08:00",
+        raw: 1,
+        updatedAt: iso(at(25, 8, 0)),
+        agentNote: null,
+      },
     ])
+  })
+
+  test("a key the agent wrote on an earlier day names the day", () => {
+    const [row] = storeRows(
+      [
+        {
+          key: "seen",
+          value: [],
+          updatedAt: iso(at(25, 6, 30)),
+          writtenBy: "agent",
+        },
+      ],
+      now
+    )
+    expect(row?.agentNote).toBe(
+      "The agent wrote this key on Wed 06:30. Its next run can replace your value."
+    )
   })
 })

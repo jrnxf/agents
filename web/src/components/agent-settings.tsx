@@ -24,6 +24,7 @@ import type {
 import { Mono } from "@/components/page"
 import { Meter, TriggerIcon } from "@/components/run/status"
 import { Skeleton } from "@/components/ui/skeleton"
+import { StoreRows, storeGrid } from "@/components/store-editor"
 
 export function Panel({
   icon,
@@ -332,11 +333,9 @@ export function SettingsSkeleton() {
 }
 
 /* ------------------------------------------------------------------
-   The Store tab: the keys of the agent. Read only.
+   The Store tab: the keys of the agent. The rows and the editor are in
+   ./store-editor.tsx.
 ------------------------------------------------------------------ */
-
-const storeGrid =
-  "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5.5rem] items-center gap-x-4 px-3.5 py-1.5"
 
 function StoreFrame({
   aside,
@@ -354,11 +353,15 @@ function StoreFrame({
         aside={aside}
       >
         <div
-          className={cn(storeGrid, "border-b text-xs text-muted-foreground")}
+          className={cn(
+            storeGrid,
+            "border-b text-xs leading-4 text-muted-foreground"
+          )}
         >
           <span>Key</span>
           <span>Value</span>
           <span className="text-right">Updated</span>
+          <span />
         </div>
         {children}
       </Panel>
@@ -371,29 +374,25 @@ function StoreFrame({
   )
 }
 
-export function StorePanel({ rows }: { rows: StoreRow[] }) {
+export function StorePanel({
+  agentId,
+  rows,
+  initialKey,
+  onKeyUsed,
+}: {
+  agentId: string
+  rows: StoreRow[]
+  initialKey?: string
+  onKeyUsed?: () => void
+}) {
   return (
     <StoreFrame aside={`${rows.length} ${rows.length === 1 ? "key" : "keys"}`}>
-      {rows.length === 0 && (
-        <p data-slot="store-empty" className={emptyRow}>
-          The store has no key yet.
-        </p>
-      )}
-      <ul className="divide-y text-[0.8125rem] leading-5">
-        {rows.map((row) => (
-          <li key={row.key} data-key={row.key} className={storeGrid}>
-            <span className="truncate font-mono text-xs text-foreground">
-              {row.key}
-            </span>
-            <span className="truncate font-mono text-xs text-muted-foreground">
-              {row.value}
-            </span>
-            <span className="text-right text-xs whitespace-nowrap text-muted-foreground num">
-              {row.updated}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <StoreRows
+        agentId={agentId}
+        rows={rows}
+        initialKey={initialKey}
+        onKeyUsed={onKeyUsed}
+      />
     </StoreFrame>
   )
 }
@@ -409,9 +408,14 @@ export function StoreSkeleton() {
               <Line width={width} className="h-4" />
               <Line width="w-2/3" className="h-4" />
               <Line width="w-12" className="h-4 justify-end" />
+              <span />
             </li>
           ))}
         </ul>
+        {/* The place of the Add key row. */}
+        <div className="flex items-center border-t px-3.5 py-1.5">
+          <Line width="w-16" className="h-4" />
+        </div>
       </StoreFrame>
     </div>
   )
