@@ -282,10 +282,11 @@ const isTextDelta = (message: SDKMessage) =>
   message.event.type === "content_block_delta" &&
   message.event.delta.type === "text_delta"
 
-// The script of each scenario of the contract. The tool steps come from the
-// recording. The child does not wait for the reader of its events, so where
-// a test acts on a live run, the script waits for that act.
-function scenarioSteps(scenario: Scenario): {
+// The agent and the script of each scenario of the contract. The tool steps
+// come from the recording. The child does not wait for the reader of its
+// events, so where a test acts on a live run, the script waits for that act.
+function scenarioScript(scenario: Scenario): {
+  agent: typeof demoAgent
   start: FakeStep[]
   resume?: FakeStep[]
 } {
@@ -301,9 +302,14 @@ function scenarioSteps(scenario: Scenario): {
   ]
   switch (scenario) {
     case "answer":
-      return { start: [first, ...play("text")] }
+      return { agent: plainAgent, start: [first, ...play("text")] }
     case "answer-steered-late":
+      // The CLI wrote its last result after the runner accepted the steer
+      // and before the pump read that result, so the result counts no
+      // waiting turn. The runner must take the message back, or the CLI
+      // starts an extra turn after the end.
       return {
+        agent: plainAgent,
         start: held(
           "text",
           lineOf("text", (message) => message.type === "result"),
@@ -312,6 +318,7 @@ function scenarioSteps(scenario: Scenario): {
       }
     case "answer-cut":
       return {
+        agent: plainAgent,
         start: [
           first,
           ...play("text", { to: lineOf("text", isTextDelta) + 1 }),
@@ -320,6 +327,7 @@ function scenarioSteps(scenario: Scenario): {
       }
     case "tool-steered":
       return {
+        agent: demoAgent,
         start: held("tool-call", lineOf("tool-call", isModelCall, 1), {
           type: "wait_user",
         }),
@@ -329,39 +337,40 @@ function scenarioSteps(scenario: Scenario): {
       // the queue of the CLI, so the case of the contract also proves the
       // cancel request.
       return {
+        agent: demoAgent,
         start: held("tool-call", lineOf("tool-call", isModelCall, 1), {
           type: "wait_cancel",
         }),
       }
     case "defer":
       return {
+        agent: demoAgent,
         start: [first, ...play("defer-allow.start")],
         resume: [first, ...play("defer-allow.resume")],
       }
   }
 }
 
-// A runner that plays a scenario of the contract: one child for the start
-// and one for the resume. The grace time is far above a test, so a run that
-// ends after an interrupt ended on the interrupt, and not on the abort.
+// A runner that plays a scenario of the contract: one child for the start,
+// and one for the resume when the scenario has one. The grace time is far
+// above a test, so a run that ends after an interrupt ended on the
+// interrupt, and not on the abort.
 function contractRun(scenario: Scenario, deps: Partial<SdkRunnerDeps> = {}) {
-  const steps = scenarioSteps(scenario)
-  const claude = fake(steps.start)
-  const resumed = fake(steps.resume ?? [])
+  const script = scenarioScript(scenario)
+  const claude = fake(script.start)
+  const resumed = script.resume ? fake(script.resume) : null
   const sdk = (child: ReturnType<typeof fake>) =>
     runner(child, { interruptGraceMs: 60_000, ...deps })
   const contract: Runner = {
     start: (input) => sdk(claude).start(input),
-    resume: (input) => sdk(resumed).resume(input),
+    resume(input) {
+      if (resumed === null) throw new Error(`${scenario} has no resume`)
+      return sdk(resumed).resume(input)
+    },
   }
   return {
     runner: contract,
-    input: {
-      // The text recording is of an agent with no tools.
-      agent: scenario.startsWith("answer") ? plainAgent : demoAgent,
-      run: { id: "run-0001" },
-      context,
-    },
+    input: { agent: script.agent, run: { id: "run-0001" }, context },
     /** The child of the start, for what it saw of the runner. */
     claude,
     /** The child of the resume. */
@@ -406,7 +415,7 @@ describe("SdkRunner and the CLI", () => {
     expect(calls.map((call) => call.input)).toEqual([
       { title: "trip", body: "pack the tent" },
     ])
-    const log = resumed.log()
+    const log = resumed?.log() ?? []
     const argv = log[0]?.argv as string[]
     expect(argv).toContain(`--resume=${fixtureSession}`)
     expect(userTexts(log)).toEqual([""])
@@ -451,8 +460,8 @@ describe("SdkRunner and the CLI", () => {
   )
 
   test("two interrupts at once send the child one interrupt request and start one grace timer, and the child ends with no abort", async () => {
-    // A grace time far above the test proves that the child stopped on the
-    // interrupt, and not on the abort.
+    // The grace time is far above the time limit of a test, so a test that
+    // ends shows that the child stopped on the interrupt, and not on the abort.
     const graceMs = 54_321
     const timers: unknown[] = []
     const realSetTimeout = globalThis.setTimeout
@@ -465,14 +474,12 @@ describe("SdkRunner and the CLI", () => {
         interruptGraceMs: graceMs,
       })
       const handle = runner.start(input)
-      const started = Date.now()
       let both: Promise<unknown> | null = null
       await drain(handle, (event) => {
         if (event.type !== "run.start") return
         both = Promise.all([handle.interrupt(), handle.interrupt()])
       })
       await both
-      expect(Date.now() - started).toBeLessThan(4_000)
       expect(timers).toHaveLength(1)
       const log = claude.log()
       expect(log.filter((entry) => entry.subtype === "interrupt")).toHaveLength(

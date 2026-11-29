@@ -88,27 +88,36 @@ async function drain(
   return { events, outcome: await handle.outcome }
 }
 
-// The recording of each scenario of the contract. The fake gives the reader
-// of its events a turn between two messages, so an act of a test on an event
-// lands before the next message, and no scenario needs a point to wait at.
-const scenarios: Record<Scenario, FakeRecordings> = {
-  answer: { start: "text" },
-  "answer-steered-late": { start: "text" },
-  "answer-cut": { start: "text" },
-  "tool-steered": { start: "tool-call" },
-  "tool-steer-removed": { start: "tool-call" },
-  defer: { start: "defer-allow.start", resumes: ["defer-allow.resume"] },
+// The recording and the agent of each scenario of the contract. The fake
+// gives the reader of its events a turn between two messages, so an act of a
+// test on an event lands before the next message, and no scenario needs a
+// point to wait at.
+const scenarios: Record<
+  Scenario,
+  { agent: typeof demoAgent; recordings: FakeRecordings }
+> = {
+  answer: { agent: plainAgent, recordings: { start: "text" } },
+  "answer-steered-late": { agent: plainAgent, recordings: { start: "text" } },
+  "answer-cut": { agent: plainAgent, recordings: { start: "text" } },
+  "tool-steered": { agent: demoAgent, recordings: { start: "tool-call" } },
+  "tool-steer-removed": {
+    agent: demoAgent,
+    recordings: { start: "tool-call" },
+  },
+  defer: {
+    agent: demoAgent,
+    recordings: {
+      start: "defer-allow.start",
+      resumes: ["defer-allow.resume"],
+    },
+  },
 }
 
 runnerContract("FakeRunner", (scenario) => {
-  const recordings = scenarios[scenario]
+  const { agent, recordings } = scenarios[scenario]
   return {
     runner: runner({ recordings }),
-    input: {
-      agent: recordings.start === "text" ? plainAgent : demoAgent,
-      run: { id: "run-0001" },
-      context,
-    },
+    input: { agent, run: { id: "run-0001" }, context },
   }
 })
 
