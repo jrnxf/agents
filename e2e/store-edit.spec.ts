@@ -85,19 +85,19 @@ test("a list of strings opens as one input per item, and a save shows the new ti
   await expect(items).toHaveCount(3)
   await expect(items.nth(2)).toBeFocused()
   await items.nth(2).fill("example.com/c.xml")
-  // An item that is not a URL in a list of URLs says so, and Save is off.
+  // An item that is not a URL in a list of URLs: a save says so, puts the
+  // caret in the item and saves nothing.
+  await save.click()
   await expect(editor).toContainText(
     "This item is not a URL. Start it with https:// or http://."
   )
-  await expect(save).toBeDisabled()
+  await expect(items.nth(2)).toBeFocused()
+  expect((await entry(request, agent, key))?.value).toHaveLength(2)
   await items.nth(2).fill("https://example.com/c.xml")
   await expect(editor).not.toContainText("This item is not a URL.")
   await items.nth(2).press("Alt+ArrowUp")
   await expect(items.nth(1)).toHaveValue("https://example.com/c.xml")
   await expect(items.nth(1)).toBeFocused()
-  await expect(editor.locator("[data-slot=store-meta]")).toHaveText(
-    /^3 items, \d+ B\. The limit is 66 kB\.$/
-  )
 
   await save.click()
   await expect(row.locator("[data-slot=store-editor]")).toHaveCount(0)
@@ -114,7 +114,7 @@ test("a list of strings opens as one input per item, and a save shows the new ti
   })
 })
 
-test("Add key makes a new key, and the key check stops a name that exists", async ({
+test("Add key asks for the type first, and the key check stops a name that exists", async ({
   page,
   request,
 }) => {
@@ -128,23 +128,31 @@ test("Add key makes a new key, and the key check stops a name that exists", asyn
   // The Add key row hides while its editor is open.
   await expect(store.getByRole("button", { name: "Add key" })).toHaveCount(0)
 
+  // A save with a taken name and no type says both, and saves nothing.
   await name.fill("taken")
+  const save = editor.getByRole("button", { name: "Save", exact: true })
+  await save.click()
   await expect(editor).toContainText(
     "The store has this key. Open its row to change it."
   )
-  const save = editor.getByRole("button", { name: "Save", exact: true })
-  await expect(save).toBeDisabled()
+  await expect(editor).toContainText("Pick a type for the value.")
+  await expect(name).toBeFocused()
 
   await name.fill(key)
-  // A value that is not a list of strings: the raw view.
-  await editor.getByRole("button", { name: "Raw JSON" }).click()
-  const raw = editor.getByRole("textbox", { name: "Value" })
-  await raw.fill('{ "max": 5 }')
-  await expect(editor.locator("[data-slot=store-meta]")).toHaveText(
-    "Valid JSON. An object with 1 field, 9 B. The limit is 66 kB."
-  )
-  // List is off: the value is not a list of strings.
-  await expect(editor.getByRole("button", { name: "List" })).toBeDisabled()
+  const types = editor.getByRole("group", { name: "Type of the value" })
+  await types.getByRole("button", { name: "Object" }).click()
+  await expect(types).toHaveCount(0)
+  await expect(
+    editor.getByRole("textbox", { name: "Name of field 1" })
+  ).toBeFocused()
+  // The rows hold strings. A number goes in the JSON input.
+  await editor.getByRole("button", { name: "Edit as JSON" }).click()
+  const json = editor.getByRole("textbox", { name: "Value as JSON" })
+  await expect(json).toBeFocused()
+  await json.fill('{ "max": 5 }')
+  await expect(
+    editor.getByRole("button", { name: "Edit as rows" })
+  ).toBeDisabled()
   await save.click()
 
   const row = store.locator(`[data-key="${key}"]`)
@@ -162,12 +170,9 @@ test("a delete asks once and names the key", async ({ page, request }) => {
   const editor = row.locator("[data-slot=store-editor]")
   await editor.getByRole("button", { name: "Delete key" }).click()
 
-  const confirm = editor.locator("[data-slot=store-confirm]")
-  await expect(confirm).toHaveText(
-    new RegExp(`Delete ${key}\\? The value is lost\\.`)
-  )
-  // The value is locked while the footer asks.
-  await expect(editor.getByRole("textbox", { name: "Value" })).toBeDisabled()
+  const confirm = page.getByRole("alertdialog")
+  await expect(confirm).toHaveAccessibleName(`Delete ${key}?`)
+  await expect(confirm).toContainText("The value is lost.")
   // Cancel keeps the key.
   await confirm.getByRole("button", { name: "Cancel" }).click()
   await expect(confirm).toHaveCount(0)
