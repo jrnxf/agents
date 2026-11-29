@@ -1,17 +1,31 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 
 import { startFakeService } from "./fake-service"
 
+// Reads the event stream of a run until a frame of a step arrives. This is
+// the signal that the run is live and has written its first events.
+async function untilFirstStep(url: string, runId: string): Promise<void> {
+  const response = await fetch(`${url}/api/runs/${runId}/events`)
+  expect(response.status).toBe(200)
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  let seen = ""
+  try {
+    while (!seen.includes("step.start")) {
+      const { done, value } = await reader.read()
+      if (done) throw new Error("The stream ended before the first step.")
+      seen += decoder.decode(value)
+    }
+  } finally {
+    await reader.cancel()
+  }
+}
+
 test("stop ends a live run before it closes the pool", async () => {
-  const service = await startFakeService({
-    recording: "echo-read",
-    delayMs: 60,
-  })
-  const lines: string[] = []
-  const warn = console.warn
-  const error = console.error
-  console.warn = (...args: unknown[]) => void lines.push(args.join(" "))
-  console.error = (...args: unknown[]) => void lines.push(args.join(" "))
+  const delayMs = 60
+  const service = await startFakeService({ recording: "echo-read", delayMs })
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  const error = spyOn(console, "error").mockImplementation(() => {})
   try {
     const response = await fetch(`${service.url}/api/runs`, {
       method: "POST",
@@ -19,14 +33,15 @@ test("stop ends a live run before it closes the pool", async () => {
       body: JSON.stringify({ agentId: "echo", input: "x" }),
     })
     expect(response.status).toBe(201)
-    // Let the run start and write its first events.
-    await Bun.sleep(400)
+    const { run } = (await response.json()) as { run: { id: string } }
+    await untilFirstStep(service.url, run.id)
     await service.stop()
-    // A run that still lives writes to the closed pool and logs the failure.
-    await Bun.sleep(500)
+    // A run that still lives writes to the closed pool at its next message,
+    // one delay later, and logs the failure.
+    await Bun.sleep(delayMs * 3)
+    expect([...warn.mock.calls, ...error.mock.calls]).toEqual([])
   } finally {
-    console.warn = warn
-    console.error = error
+    warn.mockRestore()
+    error.mockRestore()
   }
-  expect(lines).toEqual([])
 }, 30_000)
