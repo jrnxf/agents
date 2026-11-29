@@ -26,5 +26,38 @@ export default defineConfig({
     emptyOutDir: true,
     // Inline nothing: the CSP of the service allows `data:` for images only.
     assetsInlineLimit: 0,
+    rolldownOptions: {
+      output: {
+        // The largest libraries of the first load. They change less often
+        // than the app, so each group keeps its cache across a deploy, and
+        // no chunk passes the 500 kB warning. A catch-all node_modules group
+        // would also take the lazy Shiki languages into the first load.
+        codeSplitting: {
+          groups: [
+            {
+              name: "react",
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 3,
+            },
+            {
+              name: "base-ui",
+              test: /node_modules[\\/]@base-ui[\\/]/,
+              priority: 2,
+            },
+            {
+              // The highlighter core only. The languages and themes stay lazy.
+              name: "shiki",
+              test: /node_modules[\\/](@shikijs[\\/](core|engine-javascript|vscode-textmate|types|primitive)|oniguruma-to-es|oniguruma-parser|regex|regex-recursion|regex-utilities)[\\/]/,
+              priority: 1,
+            },
+            {
+              name: "tanstack",
+              test: /node_modules[\\/]@tanstack[\\/]/,
+              priority: 1,
+            },
+          ],
+        },
+      },
+    },
   },
 })

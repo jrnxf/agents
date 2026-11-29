@@ -178,8 +178,11 @@ export async function serveStore(
   entries: ApiStoreEntry[]
 ) {
   const body: StoreResponse = { entries }
+  // Only the read: a write goes on to the service.
   await page.route(`**/api/agents/${agentId}/store`, (route) =>
-    route.fulfill({ json: body })
+    route.request().method() === "GET"
+      ? route.fulfill({ json: body })
+      : route.fallback()
   )
 }
 
@@ -190,21 +193,25 @@ export function storeEntries(nowMs: number = Date.now()): ApiStoreEntry[] {
       key: "last_sent_at",
       value: "2026-01-01T07:04:12Z",
       updatedAt: iso(nowMs - 7 * HOUR),
+      writtenBy: "agent",
     },
     {
       key: "seen_ids",
       value: Array.from({ length: 1284 }, (_, index) => `id-${index}`),
       updatedAt: iso(nowMs - 7 * HOUR),
+      writtenBy: "agent",
     },
     {
       key: "feeds",
       value: ["https://example.com/a.xml", "https://example.com/b.xml"],
       updatedAt: iso(nowMs - 20 * DAY),
+      writtenBy: "owner",
     },
     {
       key: "recipient",
       value: "you@example.com",
       updatedAt: iso(nowMs - 40 * DAY),
+      writtenBy: null,
     },
   ]
 }

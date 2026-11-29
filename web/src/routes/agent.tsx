@@ -234,9 +234,24 @@ function SettingsTab({ entry }: { entry: ApiAgent }) {
   )
 }
 
-function StoreTab({ agentId }: { agentId: string }) {
+function StoreTab({
+  agentId,
+  storeKey,
+  onStoreKeyUsed,
+}: {
+  agentId: string
+  storeKey?: string
+  onStoreKeyUsed?: () => void
+}) {
   const { data } = useSuspenseAgentStore(agentId)
-  return <StorePanel rows={storeRows(data.entries)} />
+  return (
+    <StorePanel
+      agentId={agentId}
+      rows={storeRows(data.entries)}
+      initialKey={storeKey}
+      onKeyUsed={onStoreKeyUsed}
+    />
+  )
 }
 
 /* ------------------------------------------------------------------
@@ -303,10 +318,16 @@ export function AgentScreen({
   agentId,
   tab,
   onTab,
+  storeKey,
+  onStoreKeyUsed,
 }: {
   agentId: string
   tab: AgentTab
   onTab: (tab: AgentTab) => void
+  /** A key of the store to open ready to fill, from a failed run. */
+  storeKey?: string
+  /** Called once the Store tab opened the key, so a reload does not. */
+  onStoreKeyUsed?: () => void
 }) {
   const { data: entry } = useSuspenseAgent(agentId)
   if (entry.kind === "placeholder") {
@@ -325,7 +346,13 @@ export function AgentScreen({
           // A new boundary for each tab, so its skeleton shows at once.
           <React.Suspense key={tab} fallback={<TabSkeleton tab={tab} />}>
             {tab === "runs" && <RunsTab agentId={agentId} />}
-            {tab === "store" && <StoreTab agentId={agentId} />}
+            {tab === "store" && (
+              <StoreTab
+                agentId={agentId}
+                storeKey={storeKey}
+                onStoreKeyUsed={onStoreKeyUsed}
+              />
+            )}
             {tab === "source" && <AgentSource agentId={agentId} />}
           </React.Suspense>
         )}

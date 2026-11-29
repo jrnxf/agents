@@ -327,10 +327,27 @@ export type ApiStoreEntry = {
   key: string
   value: unknown
   updatedAt: string
+  // Who wrote the value last: the owner (the UI or the store command) or the
+  // agent (kv.set). Null for a value from before the service kept it.
+  writtenBy: "owner" | "agent" | null
 }
 
 // GET /api/agents/:id/store (spec 5.14)
 export type StoreResponse = { entries: ApiStoreEntry[] }
+
+// POST /api/agents/:id/store (spec 5.14). expectedUpdatedAt is the updatedAt
+// of the value the owner read, or null for a new key. A value that changed
+// since then gets 409, and the store keeps the newer value.
+export type StoreSetRequest = {
+  key: string
+  value: unknown
+  expectedUpdatedAt: string | null
+}
+export type StoreSetResponse = { entry: ApiStoreEntry }
+
+// DELETE /api/agents/:id/store (spec 5.14). The same check as a set.
+export type StoreDeleteRequest = { key: string; expectedUpdatedAt: string }
+export type StoreDeleteResponse = { key: string }
 
 export type UsageResponse = {
   plan: {

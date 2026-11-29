@@ -31,7 +31,7 @@ Run these steps in order before each release. The owner deploys from `main` only
 
 Criterion 27: on the host, the digest runs for 7 days in a row with no manual action. A first release waits for this check.
 
-1. Set the feed list. On the host, with the service environment loaded, run `bun run store set daily-digest feeds '["https://example.com/feed.xml"]'`. Check it with `bun run store get daily-digest feeds`.
+1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host with the service environment loaded, run `bun run store set daily-digest feeds '["https://example.com/feed.xml"]'`, and check it with `bun run store get daily-digest feeds`.
 2. Set the mail variables (`SMTP_*`, `MAIL_FROM`, `MAIL_TO`) and `ANTHROPIC_API_KEY`.
 3. Note the start day. The schedule is 07:00 UTC each day.
 4. Each day for 7 days, check the run feed of `daily-digest`. Do not start or retry a run by hand.
