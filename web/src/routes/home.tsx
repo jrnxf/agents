@@ -122,8 +122,17 @@ function AgentRow({ row }: { row: HomeAgentRow }) {
         rowFocus
       )}
     >
-      <span className={cn("min-w-0", !row.setup && "opacity-60")}>
-        <Mono className="block truncate">{row.id}</Mono>
+      {/* An agent that is not set up shows in the muted color, as in the
+          sidebar. Opacity on muted text gives too little contrast. */}
+      <span className="min-w-0">
+        <Mono
+          className={cn(
+            "block truncate",
+            !row.setup && "text-muted-foreground"
+          )}
+        >
+          {row.id}
+        </Mono>
         <span className="block truncate text-xs text-muted-foreground">
           {row.sub}
         </span>
