@@ -77,15 +77,56 @@ test.describe("Runs", () => {
     await expect.poll(() => queries.at(-1)?.get("filter")).toBe("succeeded")
   })
 
-  test("older runs load by the cursor, with no run twice", async ({ page }) => {
+  test("older runs load by the cursor, with no run twice, also when a run changes meanwhile", async ({
+    page,
+    request,
+  }) => {
     const queries = await serveAllRuns(page, twoAgents(first, second), 10)
+    // Hold the older page until a live event has refreshed the feed. The bug:
+    // the refresh cancelled the older page, and the older rows never came.
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const cursors: string[] = []
+    await page.route(/\/api\/runs\?.*before=/, async (route) => {
+      cursors.push(new URL(route.request().url()).searchParams.get("before")!)
+      await held
+      await route.fallback().catch(() => {})
+    })
     await page.goto("/runs")
     const { screen, entries } = runs(page)
     await expect(entries.first()).toBeVisible()
     const more = screen.getByRole("button", { name: "Load older runs" })
     await more.click()
-    await expect.poll(() => queries.length).toBeGreaterThan(1)
-    expect(queries.at(-1)?.get("before")).toMatch(/^\d+_[0-9a-f-]{36}$/)
+    await expect.poll(() => cursors.length).toBe(1)
+    expect(cursors[0]).toMatch(/^\d+_[0-9a-f-]{36}$/)
+    // A second stream on the page sees the live event when the app does.
+    await page.evaluate(() => {
+      const seen = new Set<string>()
+      Object.assign(window, { seenRuns: seen })
+      new EventSource("/api/events").addEventListener("run", (event) => {
+        seen.add((JSON.parse(event.data) as { run: { id: string } }).run.id)
+      })
+    })
+    const firstPages = () => queries.filter((q) => !q.has("before")).length
+    const before = firstPages()
+    const started = await request.post("/api/runs", {
+      data: { agentId: "echo", input: "older" },
+      headers: { origin: new URL(page.url()).origin },
+    })
+    expect(started.status()).toBe(201)
+    const { run } = (await started.json()) as { run: { id: string } }
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (id) =>
+            (window as unknown as { seenRuns: Set<string> }).seenRuns.has(id),
+          run.id
+        )
+      )
+      .toBe(true)
+    release()
+    // The live change still reaches the feed: the first page loads again.
+    await expect.poll(firstPages).toBeGreaterThan(before)
     await expect.poll(() => entries.count()).toBeGreaterThan(10)
     const links = await screen
       .locator("[data-feed-entry]")
