@@ -153,6 +153,7 @@ function startHarness(
     clock?: TestClock
     receive?: (delivery: RelayDelivery) => ReturnType<typeof receiveDelivery>
     ready?: () => Promise<unknown>
+    maxAttempts?: number
   } = {}
 ): Harness {
   const clock = over.clock ?? createTestClock()
@@ -166,6 +167,7 @@ function startHarness(
     clock,
     receive: over.receive ?? realReceive({ log: (line) => log.push(line) }),
     ready: over.ready,
+    maxAttempts: over.maxAttempts,
     channel: { name: "test", send: async (note) => void sent.push(note) },
     log: (line) => log.push(line),
   })
@@ -420,6 +422,87 @@ describe("the puller", () => {
       expect(await runsOf(message.headers["x-delivery-id"]!)).toBe(1)
     }
   })
+
+  test("messages that always throw do not hold back the other deliveries while the service is ready", async () => {
+    // Bug: an error that is no outage doubles the back-off at each batch, and
+    // one bad message holds back all other deliveries for minutes.
+    const good = relayMessage()
+    const receive = realReceive()
+    const harness = startHarness(
+      (queue) => {
+        for (let index = 0; index < 30; index++) {
+          queue.sendRelay(relayMessage({ delivery: `poison-${randomUUID()}` }))
+        }
+        queue.sendRelay(good)
+      },
+      {
+        receive: async (delivery) => {
+          if (delivery.headers.get("x-delivery-id")?.startsWith("poison-")) {
+            throw new Error("This message cannot be handled.")
+          }
+          return receive(delivery)
+        },
+        ready: () => Promise.resolve(),
+      }
+    )
+    const start = harness.clock.now()
+
+    await wakeUntil(
+      harness,
+      () => harness.queue.messages().at(-1)?.acked === true
+    )
+
+    // Three batches of bad messages, with the first delay after each one.
+    expect(harness.clock.now() - start).toBeLessThanOrEqual(30_000)
+    expect(await runsOf(good.headers["x-delivery-id"]!)).toBe(1)
+  })
+
+  test.each([
+    { maxAttempts: undefined, last: 3 },
+    { maxAttempts: 5, last: 5 },
+  ])(
+    "a message that cannot be handled sends one notification on attempt $last",
+    async ({ maxAttempts, last }) => {
+      // Bug: the queue deletes a message that always throws, and nobody learns
+      // that the event is lost.
+      const marker = "a-body-value-that-no-notification-may-hold"
+      const clock = createTestClock()
+      const queue = startFakeQueue({ clock, maxRetries: last + 1 })
+      let id = ""
+      const harness = startHarness(
+        () => {
+          id = queue.sendRelay(
+            relayMessage({ body: JSON.stringify({ event: marker }) })
+          )[0]!
+        },
+        {
+          clock,
+          queue,
+          maxAttempts,
+          receive: () => Promise.reject(new Error(`Could not read ${marker}`)),
+          ready: () => Promise.resolve(),
+        }
+      )
+      const attempts = () => harness.queue.messages()[0]!.attempts
+
+      await wakeUntil(harness, () => {
+        if (attempts() < last) expect(harness.sent).toHaveLength(0)
+        return attempts() === last
+      })
+      expect(harness.sent).toHaveLength(1)
+      // A queue that gives the message one more time sends no second one.
+      await wakeUntil(harness, () => harness.queue.messages()[0]!.dropped)
+
+      expect(harness.sent).toHaveLength(1)
+      const note = `${harness.sent[0]?.title} ${harness.sent[0]?.body}`
+      expect(note).toContain("webhook-agent")
+      expect(note).toContain(id)
+      expect(note).not.toContain(marker)
+      expect(
+        harness.log.some((line) => line.includes(harness.sent[0]!.title))
+      ).toBe(true)
+    }
+  )
 
   test("a pull refused for 15 minutes sends one notification, and one more when it works again", async () => {
     // Bug: a token that ended stops the puller with no sound (the silent
