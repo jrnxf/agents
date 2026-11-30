@@ -47,11 +47,36 @@ The process used 15.6 MB of memory at rest.
 
 What the build must handle:
 
-- **Install.** Debian 13 has no Envoy package. The Envoy project publishes a static Linux binary for each release with signed checksums ([release 1.40.2](https://github.com/envoyproxy/envoy/releases/tag/v1.40.2)). The host setup pins one version and checks the checksum. Section 6.8 and the dependencies row of the M4 spec expect "a host package", so this is a small change from the spec.
+- **Install.** Debian 13 has no Envoy package. The build runs the official image in rootless Podman, not a host binary. See [How Envoy runs](#how-envoy-runs). Section 6.8 and the dependencies row of the M4 spec expect "a host package", so this is a small change from the spec.
 - **A part marked work-in-progress.** Envoy 1.40.2 warns at start that the address ranges use `xds.core.v3.CidrRange`, a message in a proto file marked work-in-progress: "not covered by the threat model, are not supported by the security team, and are subject to breaking changes". The two extensions that use it (the dynamic forward proxy filter and cluster) are `stable` and `robust_to_untrusted_downstream` ([extension metadata](https://github.com/envoyproxy/envoy/blob/v1.40.2/source/extensions/extensions_metadata.yaml)). The probes of criterion 30 must cover the address rule, so an upgrade that breaks it fails the tests.
 - **A host with mixed addresses.** Envoy removes each blocked address and connects to the rest. `address-guard.ts` refuses the whole host if any address is blocked. Both never connect to a blocked address. The log line differs: Envoy logs a refusal only when no address is left.
 - **The ranges.** The config must hold the same ranges as `blockedV4` and `blockedV6` in `address-guard.ts`, plus the IPv4-mapped (`::ffff:0:0/96`) and NAT64 (`64:ff9b::/96`) forms, which the guard handles in code. A test can compare the two lists.
-- **The socket path.** A Unix socket path holds at most 108 bytes on Linux. The service must keep the path of each run short.
+- **The socket path.** A Unix socket path holds at most 108 bytes on Linux. The service must keep the path of each run short. The build meets this with short paths inside the containers, so the host path has no limit.
+
+## How Envoy runs
+
+Added 2026-11-30, with the build of the egress proxy (`platform/sandbox/egress.ts`).
+
+**Envoy runs in a rootless Podman container for each run, from the official image `docker.io/envoyproxy/envoy:v1.40.2`, pinned by its index digest.** The host needs no Envoy binary.
+
+Why a container and not the static binary:
+
+- **No install step.** The host already has rootless Podman for the sandbox. One `podman pull` by digest replaces a download, a checksum check and a path on the host. The digest pins the bytes, as the checksum would.
+- **The same life as the sandbox.** A detached container outlives a restart of the service, as the sandbox container does. A child process of the service would stop with it, and a resumed run would have no proxy.
+- **The cost is small.** Measured on the development machine on 2026-11-30: a start takes about 200 ms to a ready socket, and each container uses about 14.5 MB of memory at rest. A start with the same list, while the container runs, takes about 30 ms.
+
+The flags of the container:
+
+- `--network=host`. Envoy must reach the web, and rootless Podman without `/dev/net/tun` cannot make a separate network. The listener is a Unix socket only, so Envoy opens no TCP port on the host.
+- `--user=0:0`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`. Root in a rootless container is the account of the service, with no capabilities.
+- `--memory=256m`, `--pids-limit=64`, and an overload cap of 256 open connections.
+- `--http-proxy=false`, so a proxy variable of the host does not reach Envoy.
+
+The two containers meet only at one folder for each run. The proxy container mounts the run folder at `/egress` and makes `/egress/socket/proxy.sock`. The sandbox mounts the socket folder read-only at `/run/egress`. Both paths are short, so the 108-byte limit holds for any host path.
+
+Most tools in the sandbox speak HTTP to a proxy over TCP, not over a Unix socket. So the first command of the sandbox starts `socat` (in the sandbox image) as a relay from `127.0.0.1:3128` to the socket, and the sandbox gets `HTTPS_PROXY` for it. The sandbox keeps `--network none`. Its loopback is its own, so the relay is not open to any other container. A run with an empty list gets no proxy, no mount and no relay.
+
+A finding of the build: Envoy does not turn an IPv4-mapped IPv6 address into IPv4 before the filter. With the mapped range removed from the config, a listed name that resolves to `::ffff:10.0.0.1` passed the filter, and Envoy tried to connect to it. So `::ffff:0:0/96` must stay in the list. The probes of criterion 30 in `platform/sandbox/podman.sandbox.ts` cover this case, and a unit test compares the ranges with `address-guard.ts`.
 
 ## The alternative that lost
 

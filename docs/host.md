@@ -16,7 +16,7 @@ This page lists what the host must provide. The host is outside this repository,
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
 | Network in | The private network only. The browser and the phone reach the service there. No public path |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
-| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
+| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
 | Backup | A backup of the database. It lives outside this repository |
 | User account | One account with no login shell and no sudo. It owns the repository, the data folder and the process |
@@ -152,9 +152,18 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
      sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:1'
    ```
 
-The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, Node and `build-essential`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `platform/sandbox/egress.ts`.
 
-A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. While the image is absent, no sandbox starts, and the error gives the command to build it.
+   ```
+   sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
+     sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
+   ```
+
+The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, Node, `build-essential` and `socat`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+
+The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. `bun run test:sandbox` needs HTTPS to `registry.npmjs.org`.
+
+A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
 The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
 

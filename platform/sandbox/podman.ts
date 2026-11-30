@@ -1,11 +1,18 @@
 // The sandbox of a run as one rootless Podman container (M4 6.1, 6.2). This
-// is the only module that starts Podman (the lint rule in eslint.config.js).
+// is the only module that starts the container of a run (the lint rule in
+// eslint.config.js). egress.ts starts the proxy of the run.
 //
 // The container has no network, no capability, no new privileges, a
 // read-only image, one volume at /work and a tmpfs at /tmp. It runs as uid
 // 1000, not root. Memory has no swap, and processors and processes have a
 // cgroup limit. Nothing of the host passes into it: no env, no host path,
-// no proxy setting.
+// no proxy setting of the host.
+//
+// A sandbox with egress (M4 6.8) also mounts the socket folder of its proxy,
+// read-only. A relay on its loopback carries each connection to that socket,
+// and HTTPS_PROXY names the relay. The relay is a child of the first command
+// of the container, so a kill of the run spares it, and a start runs it
+// again.
 //
 // Bytes move in and out through standard input and output of an exec, never
 // through a host path. A command runs detached in the container, under the
@@ -22,6 +29,7 @@ import { readFileSync } from "node:fs"
 import { posix } from "node:path"
 
 import {
+  EGRESS_SOCKET,
   SandboxError,
   sandboxName,
   SANDBOX_PREFIX,
@@ -56,6 +64,12 @@ const ISOLATION = [
   "--http-proxy=false",
   "--pull=never",
 ]
+
+/** Where the socket folder of the egress proxy is in the container. */
+const EGRESS_DIR = "/run/egress"
+/** The relay on the loopback of the container. */
+const PROXY_URL = "http://127.0.0.1:3128"
+const RELAY = `socat TCP-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:${EGRESS_DIR}/${EGRESS_SOCKET} & exec sleep infinity`
 
 // A call id becomes a folder name in the container.
 const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -296,9 +310,20 @@ export function createPodmanSandbox(
         `--pids-limit=${pids}`,
         `--volume=${name}:${WORK}`,
         `--workdir=${WORK}`,
-        spec.image,
-        "sleep",
-        "infinity",
+        ...(spec.egress
+          ? [
+              `--volume=${spec.egress.socketDir}:${EGRESS_DIR}:ro`,
+              // Some tools read only the lower case form. Node reads
+              // neither without NODE_USE_ENV_PROXY.
+              `--env=HTTPS_PROXY=${PROXY_URL}`,
+              `--env=https_proxy=${PROXY_URL}`,
+              "--env=NODE_USE_ENV_PROXY=1",
+              spec.image,
+              "sh",
+              "-c",
+              RELAY,
+            ]
+          : [spec.image, "sleep", "infinity"]),
       ])
     },
 

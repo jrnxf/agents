@@ -11,10 +11,23 @@ export type SandboxLimits = {
   diskMb: number
 }
 
+/**
+ * The way out of a sandbox (M4 6.8): a host folder that holds the Unix socket
+ * of the egress proxy of the run, as `EGRESS_SOCKET`. With none, the sandbox
+ * has no egress at all.
+ */
+export type SandboxEgress = {
+  socketDir: string
+}
+
 export type SandboxSpec = {
   image: string
   limits: SandboxLimits
+  egress?: SandboxEgress
 }
+
+/** The file name of the socket of the egress proxy in its folder. */
+export const EGRESS_SOCKET = "proxy.sock"
 
 /** The limits of one command. The wrapper in the container enforces the time. */
 export type ExecLimits = {
