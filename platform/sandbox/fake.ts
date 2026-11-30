@@ -191,12 +191,24 @@ export function createFakeSandbox(
       const files = new Map<string, Uint8Array>()
       for (const [path, bytes] of from.files)
         files.set(path, new Uint8Array(bytes))
+      // The copy has the records and no process, so a command that ran at
+      // the copy is lost in it.
+      const calls: FakeRun["calls"] = new Map()
+      for (const [callId, { command, status }] of from.calls) {
+        calls.set(callId, {
+          command,
+          status:
+            status.state === "running"
+              ? { state: "lost", output: status.output }
+              : { ...status },
+        })
+      }
       runs.set(toRunId, {
         spec: from.spec,
         createdAt: now(),
         container: "removed",
         files,
-        calls: new Map(from.calls),
+        calls,
       })
     },
 

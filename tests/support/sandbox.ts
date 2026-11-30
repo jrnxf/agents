@@ -312,6 +312,37 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
+    // A retry must not wait for a command that runs only in the failed run.
+    test(
+      "a command that runs at the copy is lost in the copy, and its end in the source leaves the copy as it was",
+      async () => {
+        const from = await created()
+        await sandbox.exec(
+          from,
+          "call_runs",
+          CONTRACT_COMMANDS.runs.command,
+          LIMITS
+        )
+
+        const to = testRunId()
+        made.push(to)
+        await sandbox.copyVolume(from, to)
+        await sandbox.create(to, spec)
+        expect(await sandbox.status(to, "call_runs")).toEqual({
+          state: "lost",
+          output: "",
+        })
+
+        await sandbox.kill(from, "call_runs")
+        expect(await sandbox.status(from, "call_runs")).toEqual(KILLED)
+        expect(await sandbox.status(to, "call_runs")).toEqual({
+          state: "lost",
+          output: "",
+        })
+      },
+      timeoutMs
+    )
+
     test(
       "create twice fails, list shows the run, and remove leaves nothing and can run again",
       async () => {
