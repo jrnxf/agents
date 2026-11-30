@@ -117,7 +117,14 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
    sudo apt-get install podman uidmap
    ```
 
-2. Give the account a range of sub-user ids and sub-group ids. No other account can use the same ids. The range must be inside the ids that the machine maps. An unprivileged container often maps only 65536 ids, and the range below fits there.
+2. Give the account a range of sub-user ids and sub-group ids. No other account can use the same ids. The range must be inside the ids that the machine maps. An unprivileged container often maps only 65536 ids, and the range below fits there. It overlaps the ids that Debian gives to normal accounts (1000 to 60000). So first check that no account or group has an id in the range. These commands must print nothing:
+
+   ```
+   getent passwd | awk -F: '$3 >= 10000 && $3 <= 64999'
+   getent group | awk -F: '$3 >= 10000 && $3 <= 64999'
+   ```
+
+   The sandbox writes files under these ids. An account with the same id would own them on the host.
 
    ```
    sudo usermod --add-subuids 10000-64999 --add-subgids 10000-64999 agents
