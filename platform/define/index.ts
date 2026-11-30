@@ -40,5 +40,6 @@ export {
   type ScheduleTrigger,
   type Trigger,
   type WebhookOptions,
+  type WebhookSelect,
   type WebhookTrigger,
 } from "./triggers"
