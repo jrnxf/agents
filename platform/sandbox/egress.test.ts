@@ -132,7 +132,8 @@ test.each([
 )
 
 test("an empty egress list starts no proxy and gives the sandbox no way out", async () => {
-  // A Podman call would fail with this binary.
-  const egress = createEgress({ dir: "/nonexistent", binary: "/nonexistent" })
+  // Each Podman call succeeds with this binary and does nothing, so a start
+  // of a proxy would wait for a socket that never comes, and fail.
+  const egress = createEgress({ dir: "/nonexistent", binary: "true" })
   expect(await egress.start("run-1", [])).toBeUndefined()
 })
