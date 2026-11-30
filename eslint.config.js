@@ -34,7 +34,7 @@ export default tseslint.config(
     // Only the Podman sandbox starts Podman (M4 6.2), so no other module can
     // start a container without the boundary of M4 6.1. The one other
     // container is the egress proxy of a run (M4 6.8), with flags of its own.
-    files: ["**/*.ts"],
+    files: ["**/*.{ts,tsx,js,mjs,cjs}"],
     ignores: ["platform/sandbox/podman*", "platform/sandbox/egress.ts"],
     rules: {
       "no-restricted-syntax": [
