@@ -542,11 +542,26 @@ The exceptions to "no UI change". Each is generic:
 |---|---|---|---|
 | E1 | A terminal block and a diff block for a tool result | A new optional field of the tool definition, `output: "text" \| "terminal" \| "diff"`. The UI picks the block from that field, never from the tool name | Plain text in the generic block. A diff with no colour |
 | E2 | Live output of a running tool call | `ToolContext.emit` (6.4) and one new SSE event | A long command shows nothing until it ends |
-| E3 | A Workspace card in the Settings tab of an agent: repository, image, egress list, limits | The `workspace` field of the definition, through `GET /api/agents/:id` | The settings do not show in the UI |
+| E3 | A Workspace card in the Settings tab of an agent: repository, branch, egress list, installed tools, limits | The `workspace` field of the definition, through `GET /api/agents/:id`. The installed tools come from the image (see below) | The settings do not show in the UI |
 | E4 | The result link: the end card of a run and its feed entry show `url` as a link | The `url` field of the result | The URL is plain text in the sentence |
 | E5 | A Sandboxes card on the Machine screen: live sandboxes against the memory total, and the disk of the container storage | `GET /api/machine` | The owner reads it with `podman ps` on the host |
 
 E1, E3, E4 and E5 change the look, so the owner picks each from a mock before the build (task T19). The phone approval screen and the approval card need no change.
+
+The owner picked the look of each on 2026-11-30, from mocks made of the components and the theme of the app (T19). The build follows these picks:
+
+- E1, terminal block. The header is the command on one line, and an arrow opens a command that does not fit. A pill says how the command ended. A kill with no exit code says so in words. A footer shows only a cut or a kill. The duration stays in the column of the step. The cut line sits where the cut is, between the first and the last part.
+- E1, long lines. They scroll sideways. A wrap toggle sits next to the copy button, with the icon, tooltip and pressed state of the toggle in the Sources tab.
+- E1, diff block. It uses the added and removed lines of the code block of the app. The line numbers are those of the new file.
+- E2, live output. The pill says running. The footer is a bar of the time used against the limit of the command. The word "running" sits beside the time in the column of the step. This moves it for every live step, not only for `shell.run`.
+- E3, the card has three parts:
+  - Repository, and branch. "One PR per run" and its approval badge sit at the right of the branch row, and wrap under the branch when the card is narrow.
+  - Network: "Closed: no outbound connection" with no host, else "Outbound to N hosts" and a chip for each host. Installed tools: a chip for each tool. Above 3 items, each row shows the count as dotted text instead of chips. Hover, click, touch or keyboard focus on it opens a popover with a plain list. The list scrolls, with the scroll fade of the app. The name of the image does not show.
+  - The limits as five tiles: one row when the card is wide, three and two when it is narrow. A footnote gives the keep time of a failed run.
+- E4. The end card of a run has an "Open PR #N" button. The feed entry has a small "PR #N" chip, so a row stays one line high. The word is "PR".
+- E5. One Sandboxes card, two columns wide, on the Machine screen. One half: live sandboxes against the number that fits under the memory total, with the memory of each. The other half: the disk of the container storage. A failed run keeps its disk for 7 days but no memory, so the two halves differ.
+
+The installed tools are not a field of the definition. The plan phase picks how the service learns them from the image. A label that `sandbox:build` writes is one way. No check has tried it.
 
 The notification of an approval holds the agent, the question and the title of the call, and no tool output (V1 5.12). That rule matters more now: the output is not trusted.
 
@@ -661,6 +676,8 @@ Each is open to the owner's correction.
 
 One pick for each. The rally page shows them. The recommendation is first.
 
+The mock review ended on 2026-11-30 with no answer to D1 to D8, so all eight stay open. Its UI picks are in section 8.
+
 | # | Question | Options | Recommendation and its evidence |
 |---|---|---|---|
 | D1 | Which design? | A: tools in a container. B: `claude` in the container | A. Section 5: K9, C5. B is the first pattern of the vendor guide (F5), and no data compares model quality (S10) |
@@ -669,7 +686,7 @@ One pick for each. The rally page shows them. The recommendation is first.
 | D4 | The GitHub credential | 1: a fine-grained personal token for the one repository. 2: a GitHub App, and the service makes a token for each run | 1 to start. It is one secret, and it can name one repository (F23). 2 gives a token that lives one hour (F24) and its own name on the pull request, and needs an App, a private key and a token call in the service. C9 runs with either. No data says that the life of the token matters when the token never enters the sandbox (G3) |
 | D5 | A command that still runs when the service comes back | 1: wait for it, to its time limit. 2: kill it and tell the model | 1. A deploy would else kill a test suite at each merge. It needs the container to live through a stop of the service, which C8 tests (S7). If C8 fails and the owner does not want the host fix, 2 is the fallback, and the table of 6.5 already covers it |
 | D6 | The file tools | 1: build `fs.read`, `fs.search`, `fs.write`, `fs.edit`. 2: `shell.run` only | 1. An edit tool fails loudly, and its diff is what the transcript shows. No data on model quality for either (S10, C10) |
-| D7 | The UI exceptions | 1: all of E1 to E5. 2: E1 and E2 only. 3: none in M4 | 1, after the mocks of T19. With 3 the run works and shows plain text (K13) |
+| D7 | The UI exceptions | 1: all of E1 to E5. 2: E1 and E2 only. 3: none in M4 | 1. With 3 the run works and shows plain text (K13). On 2026-11-30 the owner kept each of E1 to E5 in the mock review (section 8), which matches 1. The box for D7 itself is still open |
 | D8 | The order of the milestones | 1: keep M2, M3, M4. 2: build M4 next | No recommendation. M4 works with manual runs (section 2). The order is a decision of V1 section 3 |
 
 ## 13. Assumptions
@@ -786,7 +803,7 @@ Module `web` (only the exceptions that the owner picked in D7):
 |---|---|---|---|
 | T17 | The `output` format of a tool, `ToolContext.emit`, the SSE event for live output | Opus | 23 |
 | T18 | Recordings of SDK streams with the new tools, for the fake runner | Sonnet | 9 |
-| T19 | Mocks of E1, E3, E4 and E5 on a page for the owner. The owner picks | Fable | 23 + wait |
+| T19 | Mocks of E1, E3, E4 and E5 on a page for the owner. The owner picks. Done on 2026-11-30: the picks are in section 8 | Fable | 23 + wait |
 | T20 | E1 and E2: the terminal block, the diff block, live output | Fable | 23 |
 | T21 | E3, E4, E5: the Workspace card, the result link, the Sandboxes card | Fable | 23 |
 | T22 | One browser flow: a live command, a diff, the approval of `pr.open` | Sonnet | 9 |
