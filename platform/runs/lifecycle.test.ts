@@ -143,6 +143,19 @@ describe("deriveResult", () => {
     expect(result.sentence).toBe(`${"a".repeat(197)}...`)
   })
 
+  // The bug: the cut falls inside an emoji, and the push holds half of a
+  // character.
+  test("the cut of a long sentence keeps an emoji whole", () => {
+    const result = deriveResult({
+      structuredOutput: {
+        sentence: `${"a".repeat(196)}😀${"b".repeat(10)}`,
+        notify: true,
+      },
+      text: null,
+    })
+    expect(result.sentence).toBe(`${"a".repeat(196)}😀...`)
+  })
+
   test("an unparsable structured output falls back to the first line of the text", () => {
     expect(
       deriveResult({

@@ -151,9 +151,11 @@ export type DerivedResult = {
 
 const sentenceLimit = 200
 
+// The limit counts code points, so a cut never splits a surrogate pair.
 function clipSentence(text: string): string {
-  return text.length > sentenceLimit
-    ? `${text.slice(0, sentenceLimit - 3)}...`
+  const points = Array.from(text)
+  return points.length > sentenceLimit
+    ? `${points.slice(0, sentenceLimit - 3).join("")}...`
     : text
 }
 
