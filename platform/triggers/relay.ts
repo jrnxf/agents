@@ -21,6 +21,7 @@
 // The queue token goes into the Authorization header and nowhere else: no log
 // line, no error text, no notification and no state holds it.
 
+import { deliveryClaimExpiryMs } from "../db/triggers"
 import type { Notification, NotificationChannel } from "../notify/channel"
 import type { ReceiveOutcome } from "./webhook"
 
@@ -83,7 +84,10 @@ export const cloudflareApiBase = "https://api.cloudflare.com/client/v4"
 // 10 has no data behind it (5.2). 30 s is the default of the docs.
 export const batchSize = 10
 export const visibilityTimeoutMs = 30_000
-export const busyRetrySeconds = 5
+// A busy delivery has a claim with no run. The retry waits until that claim
+// can be taken over, because each retry uses one attempt of the message. The
+// 30 s on top has no data behind it: it covers a small clock difference.
+export const busyRetrySeconds = deliveryClaimExpiryMs / 1000 + 30
 export const firstBackoffMs = 10_000
 export const maxBackoffMs = 5 * 60_000
 export const refusedNoticeMs = 15 * 60_000
