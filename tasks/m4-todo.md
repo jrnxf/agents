@@ -141,7 +141,7 @@ A task changes about five files at most.
 
 - [x] **T06: `workspace`, `limits.maxMinutes`, `result.url`, `ToolContext.sandbox`, the workspace table**
   Spec: M4 6.4, 7, 9. Model: `claude-sonnet-5-5`. Depends: T01. Minutes: 9.
-  Files: `platform/define/agent.ts`, `platform/define/tool.ts`, `platform/define/agent.test.ts`, `platform/db/migrations/0019_workspaces.sql`, `platform/db/workspaces.ts`.
+  Files: `platform/define/agent.ts`, `platform/define/tool.ts`, `platform/define/agent.test.ts`, `platform/db/migrations/0020_workspaces.sql`, `platform/db/workspaces.ts`.
   Acceptance:
   - `workspace` is optional. A tool that needs a sandbox, in an agent with no `workspace`, fails at definition time.
   - Each limit has a platform default and a platform maximum (6.9). A value over the maximum fails at definition time.
