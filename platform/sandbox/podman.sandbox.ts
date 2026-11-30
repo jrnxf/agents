@@ -1,17 +1,18 @@
 // The Podman sandbox against a real container: the contract that the fake
-// also meets, the probes of M4 criteria 29 and 31 from inside the container,
+// also meets, the probes of M4 criteria 29 to 31 from inside the container,
 // the tools of the image (M4 7), and the probes of one command: its record,
 // its time limit and its end (M4 6.5, criteria 32, 35 and 39). Run it with
 // `bun run test:sandbox`. It is not part of `bun run check`, because a
 // machine may have no Podman (M4 10).
 //
 // The bugs these probes catch: "a command of an agent reads a secret of the
-// service", or takes the memory or the processes of the host; "a deploy
-// kills the test run of an agent"; "a cancelled or timed out command still
-// runs".
+// service", reaches a service of the host or of the private network, or
+// takes the memory or the processes of the host; "a deploy kills the test
+// run of an agent"; "a cancelled or timed out command still runs".
 //
-// It needs rootless Podman and the image of `bun run sandbox:build` on the
-// machine. It pulls nothing.
+// It needs rootless Podman, the image of `bun run sandbox:build` and the
+// Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
+// probes need HTTPS to the npm registry.
 
 import {
   afterAll,
@@ -34,6 +35,13 @@ import {
   waitForEnd,
 } from "../../tests/support/sandbox"
 import { until } from "../../tests/support/service-process"
+import { isBlockedAddress } from "../tools/address-guard"
+import {
+  createEgress,
+  ENVOY_IMAGE,
+  type Egress,
+  type EgressLogLine,
+} from "./egress"
 import { createPodmanSandbox } from "./podman"
 import { SandboxError, type SandboxSpec } from "./types"
 
@@ -53,6 +61,12 @@ beforeAll(async () => {
   if (found.exitCode !== 0) {
     throw new Error(
       `The image ${image} is not on this machine. Build it with: bun run sandbox:build`
+    )
+  }
+  const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
+  if (envoy.exitCode !== 0) {
+    throw new Error(
+      `The image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`
     )
   }
 })
@@ -274,6 +288,163 @@ bun pm cache && echo && npm config get cache`
       const paths = status.output.split("\n").filter(Boolean)
       expect(paths).toHaveLength(2)
       for (const path of paths) expect(path).toStartWith("/work/")
+    },
+    TIMEOUT_MS
+  )
+})
+
+// Each try opens a raw CONNECT, as a tool that ignores HTTPS_PROXY would
+// not, and prints the status line of the answer. Then a fetch goes through
+// HTTPS_PROXY, as a tool makes it.
+const EGRESS_PROBE = `import { connect } from "node:net"
+
+for (const to of process.argv.slice(2)) {
+  const line = await new Promise((resolve) => {
+    let text = ""
+    const socket = connect(3128, "127.0.0.1", () =>
+      socket.write(\`CONNECT \${to} HTTP/1.1\\r\\nHost: \${to}\\r\\n\\r\\n\`)
+    )
+    socket.on("data", (data) => {
+      text += data
+      if (!text.includes("\\r\\n")) return
+      socket.destroy()
+      resolve(text.split("\\r\\n")[0])
+    })
+    socket.on("error", (error) => resolve(String(error)))
+  })
+  console.log(to, line)
+}
+const response = await fetch("https://registry.npmjs.org/-/ping")
+console.log("fetch", response.status)
+`
+
+describe("the egress of the Podman sandbox seen from inside (30)", () => {
+  const runId = testRunId()
+  let dir = ""
+  let egress: Egress
+  // A service on the loopback of the host, which must see no connection.
+  let hits = 0
+  let server: Bun.TCPSocketListener | undefined
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "m4-egress-"))
+    // Names with a fixed address in the proxy. The address rule must refuse
+    // them although they are on the list.
+    egress = createEgress({
+      dir,
+      addHosts: {
+        "private.test": "10.0.0.1",
+        "mapped.test": "::ffff:10.0.0.1",
+      },
+    })
+    server = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          hits++
+          socket.end()
+        },
+        data() {},
+      },
+    })
+    const way = await egress.start(runId, [
+      "registry.npmjs.org",
+      "localhost",
+      "private.test",
+      "mapped.test",
+    ])
+    await sandbox.create(runId, { ...spec, egress: way })
+  }, TIMEOUT_MS)
+
+  afterAll(async () => {
+    await sandbox.remove(runId)
+    await egress.remove(runId)
+    server?.stop(true)
+    await rm(dir, { recursive: true, force: true })
+  }, TIMEOUT_MS)
+
+  test(
+    "a command reaches no address but through the proxy",
+    async () => {
+      const port = server!.port
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `for to in 127.0.0.1:${port} 10.0.0.1:443 192.0.2.1:443; do
+  if socat -u /dev/null "TCP:$to,connect-timeout=3" 2> /dev/null; then echo "open $to"; else echo "closed $to"; fi
+done`
+      )
+      expect(status).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: `closed 127.0.0.1:${port}\nclosed 10.0.0.1:443\nclosed 192.0.2.1:443\n`,
+      })
+      expect(hits).toBe(0)
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "the proxy carries a listed host, refuses the rest and a listed name with a blocked address, and logs each try",
+    async () => {
+      const before = (await egress.log(runId)).length
+      const tries = [
+        "example.com:443",
+        "registry.npmjs.org:8443",
+        "localhost:443",
+        "private.test:443",
+        "mapped.test:443",
+      ]
+      await sandbox.writeFile(
+        runId,
+        "probe.ts",
+        new TextEncoder().encode(EGRESS_PROBE)
+      )
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `bun /work/probe.ts ${tries.join(" ")}`
+      )
+      expect(status).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: [
+          "example.com:443 HTTP/1.1 404 Not Found",
+          "registry.npmjs.org:8443 HTTP/1.1 404 Not Found",
+          "localhost:443 HTTP/1.1 503 Service Unavailable",
+          "private.test:443 HTTP/1.1 503 Service Unavailable",
+          "mapped.test:443 HTTP/1.1 503 Service Unavailable",
+          "fetch 200",
+          "",
+        ].join("\n"),
+      })
+
+      const lines = await until("a log line for each try", async () => {
+        const all = (await egress.log(runId)).slice(before)
+        return all.length >= tries.length + 1 ? all : null
+      })
+      const denied = "dns_resolution_failure{address_denied}"
+      expect(
+        lines.map((line: EgressLogLine) => [
+          line.method,
+          line.authority,
+          line.code,
+          line.details,
+        ])
+      ).toEqual([
+        ["CONNECT", "example.com:443", 404, "route_not_found"],
+        ["CONNECT", "registry.npmjs.org:8443", 404, "route_not_found"],
+        ["CONNECT", "localhost:443", 503, denied],
+        ["CONNECT", "private.test:443", 503, denied],
+        ["CONNECT", "mapped.test:443", 503, denied],
+        ["CONNECT", "registry.npmjs.org:443", 200, expect.any(String)],
+      ])
+      for (const line of lines.slice(0, -1)) expect(line.upstream).toBeNull()
+      const upstream = lines.at(-1)!.upstream!
+      expect(
+        isBlockedAddress(upstream.slice(0, upstream.lastIndexOf(":")))
+      ).toBe(false)
     },
     TIMEOUT_MS
   )

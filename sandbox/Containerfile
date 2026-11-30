@@ -1,6 +1,7 @@
 # The image of the sandbox of a run (M4 7): Debian 13 with git, ripgrep, Bun,
-# Node and a compiler tool chain. Build it with `bun run sandbox:build`. It is
-# for Linux on x86_64, as the host is (docs/host.md).
+# Node, a compiler tool chain, and socat for the relay to the egress proxy.
+# Build it with `bun run sandbox:build`. It is for Linux on x86_64, as the
+# host is (docs/host.md).
 #
 # Each tool has a pinned version. To change one, change its ARG, and for Bun
 # and Node also the checksum from the release page of that version. The label
@@ -62,6 +63,9 @@ ARG BUILD_ESSENTIAL_VERSION=12.12
 ARG CA_CERTIFICATES_VERSION=20250419+deb13u1
 ARG GIT_VERSION=1:2.47.3-0+deb13u1
 ARG RIPGREP_VERSION=14.1.1-1+b4
+# The relay to the egress proxy (M4 6.8), not a tool of the agent, so it is
+# not in the label.
+ARG SOCAT_VERSION=1.8.0.3-1+deb13u1
 # The same values as in the download stage, for the label.
 ARG BUN_VERSION=1.4.3
 ARG NODE_VERSION=26.13.1
@@ -70,6 +74,7 @@ RUN apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
       "ca-certificates=${CA_CERTIFICATES_VERSION}" \
       "git=${GIT_VERSION}" \
       "ripgrep=${RIPGREP_VERSION}" \
+      "socat=${SOCAT_VERSION}" \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
 COPY --from=download /out/ /usr/local/
 # A version that does not match its ARG fails the build here.

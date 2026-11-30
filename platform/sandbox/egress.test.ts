@@ -1,0 +1,117 @@
+// The config that the egress proxy of a run gets (M4 6.8, decision 0002).
+// `bun run test:sandbox` probes the same rules through a real Envoy.
+//
+// The bugs these tests catch: "the proxy connects to an address that the
+// address guard of web.fetch refuses", "one entry on an egress list opens
+// the proxy to every host or to another port", and "an agent with no egress
+// list gets a way out".
+
+import { describe, expect, test } from "bun:test"
+
+import ipaddr from "ipaddr.js"
+
+import {
+  blockedV4Ranges,
+  blockedV6Ranges,
+  isBlockedAddress,
+} from "../tools/address-guard"
+import { createEgress, envoyConfig } from "./egress"
+
+type Json = Record<string, unknown>
+
+/** Every object in the config, at any depth, that has the key. */
+function find(value: unknown, key: string): unknown[] {
+  if (Array.isArray(value)) return value.flatMap((item) => find(item, key))
+  if (value === null || typeof value !== "object") return []
+  const object = value as Json
+  return [
+    ...(key in object ? [object[key]] : []),
+    ...Object.values(object).flatMap((item) => find(item, key)),
+  ]
+}
+
+/** The ranges of the address filter, as `prefix/length`. */
+function filterRanges(config: unknown): string[] {
+  const filters = find(config, "resolved_address_filter") as {
+    ranges: { address_prefix: string; prefix_len: number }[]
+  }[]
+  // The filter and the cluster share one DNS cache, so they must agree.
+  expect(filters.length).toBeGreaterThan(0)
+  for (const filter of filters) expect(filter).toEqual(filters[0]!)
+  return filters[0]!.ranges.map(
+    (range) => `${range.address_prefix}/${range.prefix_len}`
+  )
+}
+
+describe("the Envoy config of a run", () => {
+  test("refuses every address that the address guard refuses, also in its IPv4-mapped and NAT64 forms", () => {
+    const ranges = filterRanges(envoyConfig(["registry.npmjs.org"]))
+    expect(ranges.toSorted()).toEqual(
+      [
+        ...blockedV4Ranges,
+        ...blockedV6Ranges,
+        "::ffff:0:0/96",
+        "64:ff9b::/96",
+      ].toSorted()
+    )
+
+    // Envoy compares an address with each range as it is. The guard turns
+    // the mapped and the NAT64 forms into IPv4 first.
+    const parsed = ranges.map((range) => ipaddr.parseCIDR(range))
+    const refused = (address: string) => {
+      const ip = ipaddr.parse(address)
+      return parsed.some(
+        ([prefix, length]) =>
+          prefix.kind() === ip.kind() && ip.match(prefix, length)
+      )
+    }
+    for (const address of [
+      "10.0.0.1",
+      "127.0.0.1",
+      "169.254.169.254",
+      "::1",
+      "fe80::1",
+      "::ffff:10.0.0.1",
+      "::ffff:127.0.0.1",
+      "64:ff9b::a00:1",
+    ]) {
+      expect(isBlockedAddress(address)).toBe(true)
+      expect(refused(address)).toBe(true)
+    }
+    for (const address of ["93.184.215.14", "2606:4700::1111"]) {
+      expect(isBlockedAddress(address)).toBe(false)
+      expect(refused(address)).toBe(false)
+    }
+  })
+
+  test("routes only CONNECT, and only to a listed host on port 443", () => {
+    const config = envoyConfig(["registry.npmjs.org", "Example.COM"])
+    const hosts = find(config, "virtual_hosts") as {
+      domains: string[]
+      routes: { match: Json }[]
+    }[][]
+    expect(hosts).toHaveLength(1)
+    expect(hosts[0]!.flatMap((host) => host.domains).toSorted()).toEqual([
+      "example.com:443",
+      "registry.npmjs.org:443",
+    ])
+    for (const route of hosts[0]!.flatMap((host) => host.routes)) {
+      expect(Object.keys(route.match)).toEqual(["connect_matcher"])
+    }
+  })
+
+  // Envoy reads `*` and `*.example.com` as patterns, and a port as its own
+  // domain.
+  test.each(["*", "*.npmjs.org", "registry.npmjs.org:8443"])(
+    "refuses %p on an egress list",
+    (host) => {
+      expect(() => envoyConfig([host])).toThrow(/egress/i)
+    }
+  )
+})
+
+test("an empty egress list starts no proxy and gives the sandbox no way out", async () => {
+  // A Podman call would fail with this binary.
+  const egress = createEgress({ dir: "/nonexistent", binary: "/nonexistent" })
+  expect(await egress.start("run-1", [])).toBeUndefined()
+})
