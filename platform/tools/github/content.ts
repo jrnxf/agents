@@ -83,6 +83,35 @@ function splitAt(text: string, start: number): number {
   return /[\ud800-\udbff]/.test(text.charAt(at - 1)) ? at - 1 : at
 }
 
+// A title or a link (an OSC code) that has no end in this text.
+// eslint-disable-next-line no-control-regex
+const openOsc = /\x1b\][^\x07\x1b]*$/
+
+// Where such a code ends: after its bell or its string end, or before the next
+// escape, which breaks it off.
+// eslint-disable-next-line no-control-regex
+const oscEnd = /\x07|\x1b\\|(?=\x1b)/
+
+// Removes the control codes of a line that comes in pieces. A title or a link
+// can be longer than a piece, such as a link with a signed URL. All of it goes,
+// also what the later pieces hold of it.
+function createCleaner() {
+  let inOsc = false
+
+  return (piece: string, ended: boolean) => {
+    if (inOsc) {
+      const stop = oscEnd.exec(piece)
+      inOsc = stop === null
+      piece = stop ? piece.slice(stop.index + stop[0].length) : ""
+    }
+    const open = ended ? null : openOsc.exec(piece)
+    if (open) piece = piece.slice(0, open.index)
+    // No code goes over the end of a line.
+    inOsc = !ended && (inOsc || open !== null)
+    return withoutControlCodes(piece)
+  }
+}
+
 // Gives `add` each line that holds `find`, with the lines around it, and a
 // line "--" where lines are left out between two of them. A long line comes in
 // pieces and counts as one line.
@@ -164,11 +193,12 @@ function createSearch(find: string, add: (text: string) => void) {
 export function createLogReader(find?: string) {
   const end = createEnd(contentLimits.logChars)
   const search = find === undefined ? undefined : createSearch(find, end.add)
+  const withoutCodes = createCleaner()
   // The text after the last newline.
   let rest = ""
 
   function line(text: string, ended: boolean) {
-    const clean = withoutControlCodes(text)
+    const clean = withoutCodes(text, ended)
     if (search) search.line(clean, ended)
     else end.add(ended ? `${clean}\n` : clean)
   }
