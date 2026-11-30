@@ -3,7 +3,7 @@ import type { Registry } from "@/platform/registry"
 import type { Db } from "../../db/pool"
 import { RunRejectedError, type Executor } from "../../runs/executor"
 import { receiveDelivery, type ReceiveOutcome } from "../../triggers/webhook"
-import type { RunResponse } from "../api-types"
+import type { IgnoredDeliveryResponse, RunResponse } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { readRawBody, toApiRun } from "./runs"
 
@@ -24,8 +24,10 @@ function answer(outcome: ReceiveOutcome): Response {
         "This delivery is still being handled. Send it again in a moment.",
         { "Retry-After": "1" }
       )
-    case "ignored":
-      return json({ ignored: true }, { status: 200 })
+    case "ignored": {
+      const out: IgnoredDeliveryResponse = { ignored: true }
+      return json(out, { status: 200 })
+    }
     case "started":
     case "repeat": {
       // 202: the run is queued and has not run yet. 200: the delivery is

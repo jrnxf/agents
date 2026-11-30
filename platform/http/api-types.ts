@@ -149,6 +149,9 @@ export type ApiStep = {
 // POST /api/runs. `input` is the text of the input of the manual trigger.
 export type StartRunRequest = { agentId: string; input?: string }
 export type RunResponse = { run: ApiRun }
+// POST /hooks/:agent answers with a RunResponse, or with this when the filter
+// of the agent has no interest in the event. Then no run starts.
+export type IgnoredDeliveryResponse = { ignored: true }
 // POST /api/runs/:id/cancel. The run is `cancelled` in the answer.
 export type CancelRunResponse = { run: ApiRun }
 // POST /api/runs/:id/steer. A running run gets a steer for the running query.
