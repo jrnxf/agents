@@ -144,6 +144,45 @@ describe("the GitHub App client", () => {
     expect(created).toHaveLength(3)
   })
 
+  // The bug: GitHub ends a token early, and every read of the repository fails
+  // until the 50 minutes are over.
+  test("replaces a kept token that GitHub refuses", async () => {
+    github.route("commits", () => Response.json([]))
+    const client = createGitHubClient(app, { apiUrl: github.url })
+    await client.request(repo, "commits")
+    github.revoke()
+
+    expect((await client.request(repo, "commits")).status).toBe(200)
+    expect((await client.request(repo, "commits")).status).toBe(200)
+
+    // The new token is kept too.
+    const created = github.requests.filter((call) => call.method === "POST")
+    expect(created).toHaveLength(2)
+  })
+
+  // The bug: a refusal that a new token cannot change makes the client send the
+  // read again and again, or ask for tokens until it reaches the rate limit.
+  test("sends a refused read once more at most, and only after a 401", async () => {
+    let status = 401
+    github.route("commits", () => new Response(null, { status }))
+    const client = createGitHubClient(app, { apiUrl: github.url })
+    // The reads that one call sends.
+    const readsOfOne = async () => {
+      const before = github.requests.length
+      expect((await client.request(repo, "commits")).status).toBe(status)
+      return github.requests
+        .slice(before)
+        .filter((call) => call.path.endsWith("/commits")).length
+    }
+
+    // With a new token.
+    expect(await readsOfOne()).toBe(1)
+    // With the kept token.
+    expect(await readsOfOne()).toBe(2)
+    status = 403
+    expect(await readsOfOne()).toBe(1)
+  })
+
   // The bug: a run reads a repository that the owner did not pick, or the
   // model gets an error that does not say why.
   test("names a repository where the App is not installed", async () => {

@@ -44,6 +44,8 @@ export type FakeGitHub = {
   route: (path: string, handle: FakeRoute) => void
   /** A URL on the other host that gives this answer. It needs no token. */
   download: (handle: () => Response) => string
+  /** Ends each token that the fake gave. GitHub then answers 401 to it. */
+  revoke: () => void
   stop: () => Promise<void>
 }
 
@@ -74,8 +76,9 @@ export function startFakeGitHub(
   const requests: RecordedRequest[] = []
   const routes: { path: string; handle: FakeRoute }[] = []
   const downloads: (() => Response)[] = []
-  // Each token that the fake gave, with the repositories that it reaches.
+  // Each token that works, with the repositories that it reaches.
   const tokens = new Map<string, string[]>()
+  let made = 0
 
   async function record(server: RecordedRequest["server"], request: Request) {
     const url = new URL(request.url)
@@ -105,7 +108,7 @@ export function startFakeGitHub(
         if (first === undefined) return notFound()
         const owner = first.split("/")[0]!
         const { repositories } = JSON.parse(body) as { repositories: string[] }
-        const token = `fake-installation-token-${tokens.size + 1}`
+        const token = `fake-installation-token-${++made}`
         tokens.set(
           token,
           repositories.map((name) => `${owner}/${name}`)
@@ -122,11 +125,15 @@ export function startFakeGitHub(
         return id === 0 ? notFound() : Response.json({ id })
       }
 
-      // GitHub answers 404, not 403, to a token that cannot see a repository.
       const token = request.headers
         .get("authorization")
         ?.replace(/^Bearer /, "")
-      if (!tokens.get(token ?? "")?.includes(repo)) return notFound()
+      const reached = tokens.get(token ?? "")
+      if (!reached) {
+        return Response.json({ message: "Bad credentials" }, { status: 401 })
+      }
+      // GitHub answers 404, not 403, to a token that cannot see a repository.
+      if (!reached.includes(repo)) return notFound()
       for (const route of routes.toReversed()) {
         const params = match(route.path, path)
         if (params) {
@@ -158,6 +165,7 @@ export function startFakeGitHub(
       // A real log URL holds a signature in its query.
       return `http://127.0.0.1:${storage.port}/${index}?sig=fake-signature`
     },
+    revoke: () => tokens.clear(),
     stop: async () => {
       await Promise.all([api.stop(true), storage.stop(true)])
     },

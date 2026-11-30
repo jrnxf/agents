@@ -21,6 +21,9 @@ export type GitHubClient = {
    *
    * It sends GET only. Any other method throws before a request leaves.
    *
+   * When GitHub answers 401 to a token that the client kept, it drops that
+   * token and sends the read once more with a new one.
+   *
    * It returns every status. It throws when the App has no installation on the
    * repository, or when GitHub gives no token. It follows a redirect (a job log
    * is on another host) with no token. That answer holds the status and, for a
@@ -142,7 +145,9 @@ export function createGitHubClient(
     const key = repo.toLowerCase()
     const time = now()
     const kept = tokens.get(key)
-    if (kept && time.getTime() < kept.until) return kept.token
+    if (kept && time.getTime() < kept.until) {
+      return { token: kept.token, reused: true }
+    }
 
     const authorization = headers(appToken(app, time))
     const found = await fetch(`${apiUrl}/repos/${repo}/installation`, {
@@ -176,7 +181,14 @@ export function createGitHubClient(
       )
     }
     tokens.set(key, { token, until: time.getTime() + tokenKeepMs })
-    return token
+    return { token, reused: false }
+  }
+
+  // Forgets a token that GitHub refused. A call that ran at the same time can
+  // have put a new one in its place, and that one stays.
+  function forget(repo: string, token: string) {
+    const key = repo.toLowerCase()
+    if (tokens.get(key)?.token === token) tokens.delete(key)
   }
 
   return {
@@ -188,13 +200,23 @@ export function createGitHubClient(
       }
       const url = readUrl(apiUrl, repo, path)
       const signal = AbortSignal.timeout(timeLimitMs)
-      const token = await installationToken(repo, signal)
-      const response = await fetch(url, {
-        method: "GET",
-        headers: headers(token),
-        redirect: "manual",
-        signal,
-      })
+      const get = (token: string) =>
+        fetch(url, {
+          method: "GET",
+          headers: headers(token),
+          redirect: "manual",
+          signal,
+        })
+      const { token, reused } = await installationToken(repo, signal)
+      let response = await get(token)
+      // GitHub can end a token before its hour, for example after a revoke. A
+      // 403 keeps the token: it names a permission or a rate limit, and a new
+      // token would only use up the limit.
+      if (response.status === 401 && reused) {
+        await response.body?.cancel()
+        forget(repo, token)
+        response = await get((await installationToken(repo, signal)).token)
+      }
       const location = response.headers.get("location")
       if (response.status < 300 || response.status >= 400 || !location) {
         return response
