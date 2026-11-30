@@ -128,7 +128,14 @@ A task changes about five files at most.
   - A command in the sandbox runs as the same user as the relay, so it can kill the relay. That breaks egress only for its own run.
 
 ### Checkpoint: sandbox
-- [ ] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+- [x] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+  Result (2026-11-30): the review found 10 problems, all fixed. 1084 unit tests, 180 browser tests and 26 sandbox tests pass.
+  - The egress list refuses IP addresses, and an empty list stops the proxy of an earlier start. A damaged line of the proxy log is skipped.
+  - The fake resolves paths under `/work` as Podman does, and a fake copy gets its own command records, with each running command lost.
+  - A write to a folder fails. The throwaway containers start from the image of the run's container.
+  - For the retry task: a copy from a run whose container is gone still uses the volume label. If that image is gone, the copy fails. Closing this needs an image argument on `copyVolume`.
+  - The host doc asks to check that no account has an id in the sub-id range of the service account.
+  - A browser test of the Schedule screen failed on two skip toasts. The toast of a skip now closes when the skip is taken back. That fix has its own commit.
 
 ## workspace
 
