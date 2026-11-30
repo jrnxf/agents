@@ -18,12 +18,13 @@ A task changes about five files at most.
   Done on 2026-11-30: 9 processors, 12 GiB, a 48 GiB disk.
 - [x] **C5 on Linux**
   Dropped by the owner on 2026-11-30.
-- [ ] **G1: Podman on the development machine**
+- [x] **G1: Podman on the development machine**
   Who: the owner, in the configuration repository of the machines. Model: none. Blocks: T02, T03, T04, T05, T12, C10.
   Acceptance:
   - The machine has Podman and `uidmap`, a sub-id range for the build account inside the 65 536 ids that the container maps, and linger for the account. Today the range is `100000:65536`, outside the map.
   - The steps match those of the host role.
   Verify: the change is merged and deployed.
+  Result (2026-11-30): Podman 5.4.2, `newuidmap` and `newgidmap`, the sub-id range `31000:34534` (inside the map of 65 536 ids), and linger on. G2 and T02 to T04 ran on it.
 - [x] **G2: C8 on the development machine**
   Who: this coordinator. Model: `claude-sonnet-5-5` for the record. Depends: G1. Minutes: 9.
   Acceptance:
