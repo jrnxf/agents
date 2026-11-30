@@ -93,6 +93,9 @@ describe("failureView", () => {
       { kind: "start", step: 3, fromStep: false },
       { kind: "init_tools", step: 3, fromStep: false },
       { kind: "result", step: 3, fromStep: false },
+      // A child that exited at startup ran no step, so nothing is kept.
+      { kind: "process", step: null, fromStep: false },
+      { kind: "process", step: 2, fromStep: true },
     ] as const
     for (const { kind, step, fromStep } of cases) {
       expect({

@@ -718,14 +718,21 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         }
         const { failure } = outcome
         // A run with no valid result shows the last words of the model, and
-        // the error of the SDK moves to the detail (decision D).
+        // the error of the SDK moves to the detail (decision D). A failed
+        // child keeps its full error and start facts in the detail.
         const said = failure.kind === "result" ? stream.lastText : null
+        const detail =
+          said !== null
+            ? failure.message
+            : failure.kind === "process"
+              ? (failure.detail ?? null)
+              : null
         // moveRun gives the failure message as the sentence of the run.
         await fail(
           run,
           said === null ? failure.message : clip(said, maxSaidLength),
           failedStep(failure, stream),
-          { kind: failure.kind, detail: said === null ? null : failure.message }
+          { kind: failure.kind, detail }
         )
         return
       }

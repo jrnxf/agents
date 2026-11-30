@@ -54,6 +54,8 @@ export type FakeStep =
   | { type: "mark"; label: string }
   /** Exit at once with a code, as the CLI does after an error result. */
   | { type: "exit"; code: number }
+  /** Write text to stderr, as the CLI does before it exits on a bad flag. */
+  | { type: "stderr"; text: string }
 
 export type FakeScript = {
   steps: FakeStep[]
@@ -320,6 +322,9 @@ async function play(): Promise<void> {
         break
       case "mark":
         log({ kind: "mark", label: step.label })
+        break
+      case "stderr":
+        process.stderr.write(step.text)
         break
       case "exit":
         log({ kind: "exit", code: step.code })
