@@ -17,8 +17,18 @@
 #
 # It needs the owner: a token made for this check with the lowest Workers
 # Builds permission that the dashboard offers (read, if it exists), the
-# account id, and the uuid of one build (it is in the summary of the check on
-# GitHub). The script never prints the token and prints no log line.
+# account id, and the uuid of one build. The uuid and the account id are in
+# the link of a "Workers Builds" check on GitHub:
+# dash.cloudflare.com/<account id>/workers/services/view/<worker>/production/builds/<build uuid>.
+# The script never prints the token and prints no log line.
+#
+# The token must be a user token (My Profile > API Tokens). The Builds API
+# answers "Invalid token" to an account-owned token
+# (developers.cloudflare.com/workers/ci-cd/builds/api-reference/). That page
+# names only "Workers Builds Configuration" at Edit. The permission list
+# (developers.cloudflare.com/fundamentals/api/reference/permissions/) names
+# "Workers CI Read". If the token form has no read level, the check ends
+# there: no read-only permission exists, and D4 drops the tool.
 
 set -euo pipefail
 
