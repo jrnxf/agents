@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto"
 import { z } from "zod"
 
 import { agentIdPattern } from "./define/ids"
@@ -63,6 +64,24 @@ const amount = z
   .transform(Number)
   .pipe(z.number().positive())
 
+// An env file holds one line for each value, and a PEM file has many lines. So
+// the value is the base64 of the whole file. The key signs RS256, so it must be
+// an RSA key. The error of the parser stays here, away from every log.
+const rsaPrivateKey = z.string().transform((value, ctx) => {
+  try {
+    const key = createPrivateKey(Buffer.from(value, "base64"))
+    if (key.asymmetricKeyType === "rsa") return key
+  } catch {
+    // The issue below covers a value that does not parse.
+  }
+  ctx.issues.push({
+    code: "custom",
+    message: "must be the base64 of a PEM file with an RSA private key",
+    input: value,
+  })
+  return z.NEVER
+})
+
 const schema = z.object({
   DATABASE_URL: z.url(),
   DATA_DIR: text.default("./data"),
@@ -91,6 +110,16 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: text.optional(),
   VAPID_PRIVATE_KEY: text.optional(),
   VAPID_SUBJECT: text.optional(),
+  RELAY_ACCOUNT_ID: text.optional(),
+  RELAY_QUEUE_ID: text.optional(),
+  RELAY_QUEUE_TOKEN: text.optional(),
+  RELAY_POLL_SECONDS: integer
+    .pipe(z.number().int().min(1).max(3600))
+    .default(10),
+  GITHUB_APP_ID: integer.optional(),
+  GITHUB_APP_PRIVATE_KEY: rsaPrivateKey.optional(),
+  CLOUDFLARE_BUILDS_TOKEN: text.optional(),
+  CLOUDFLARE_BUILDS_ACCOUNT_ID: text.optional(),
 })
 
 const mailVariables = [
@@ -106,6 +135,19 @@ const pushVariables = [
   "VAPID_PUBLIC_KEY",
   "VAPID_PRIVATE_KEY",
   "VAPID_SUBJECT",
+] as const
+
+const relayVariables = [
+  "RELAY_ACCOUNT_ID",
+  "RELAY_QUEUE_ID",
+  "RELAY_QUEUE_TOKEN",
+] as const
+
+const githubAppVariables = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"] as const
+
+const cloudflareBuildsVariables = [
+  "CLOUDFLARE_BUILDS_TOKEN",
+  "CLOUDFLARE_BUILDS_ACCOUNT_ID",
 ] as const
 
 // One secret per agent id: WEBHOOK_SECRET_DAILY_DIGEST belongs to the agent
@@ -130,7 +172,13 @@ export function loadConfig(source: Env) {
     }
   }
 
-  for (const group of [mailVariables, pushVariables]) {
+  for (const group of [
+    mailVariables,
+    pushVariables,
+    relayVariables,
+    githubAppVariables,
+    cloudflareBuildsVariables,
+  ]) {
     const missing = group.filter((name) => env[name] === undefined)
     if (missing.length > 0 && missing.length < group.length) {
       for (const variable of missing) {
@@ -189,6 +237,36 @@ export function loadConfig(source: Env) {
         }
       : undefined
 
+  const relay =
+    values.RELAY_ACCOUNT_ID !== undefined &&
+    values.RELAY_QUEUE_ID !== undefined &&
+    values.RELAY_QUEUE_TOKEN !== undefined
+      ? {
+          accountId: values.RELAY_ACCOUNT_ID,
+          queueId: values.RELAY_QUEUE_ID,
+          queueToken: values.RELAY_QUEUE_TOKEN,
+          pollSeconds: values.RELAY_POLL_SECONDS,
+        }
+      : undefined
+
+  const githubApp =
+    values.GITHUB_APP_ID !== undefined &&
+    values.GITHUB_APP_PRIVATE_KEY !== undefined
+      ? {
+          appId: values.GITHUB_APP_ID,
+          privateKey: values.GITHUB_APP_PRIVATE_KEY,
+        }
+      : undefined
+
+  const cloudflareBuilds =
+    values.CLOUDFLARE_BUILDS_TOKEN !== undefined &&
+    values.CLOUDFLARE_BUILDS_ACCOUNT_ID !== undefined
+      ? {
+          token: values.CLOUDFLARE_BUILDS_TOKEN,
+          accountId: values.CLOUDFLARE_BUILDS_ACCOUNT_ID,
+        }
+      : undefined
+
   return {
     databaseUrl: values.DATABASE_URL,
     dataDir: values.DATA_DIR,
@@ -203,6 +281,9 @@ export function loadConfig(source: Env) {
     apiKey: values.ANTHROPIC_API_KEY,
     mail,
     push,
+    relay,
+    githubApp,
+    cloudflareBuilds,
     webhookSecrets,
   }
 }
