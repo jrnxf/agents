@@ -598,7 +598,7 @@ D1 to D7 are the picks of the owner, made on 2026-11-30 on the review page. Each
 
 ### 13.2 Open for the owner
 
-None. The owner made the picks D1 to D7 on 2026-11-30. D4 waits for check C16, and D5 waits for check C4 of V1.
+None. The owner made the picks D1 to D7 on 2026-11-30. D4 waits for check C16. D5 passed its gate, check C4 of V1, on 2026-11-30.
 
 ## 14. Assumptions
 
@@ -632,7 +632,7 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 | W8 | A model that obeys text in a log writes a broad signature, and a later real failure stays silent as a "repeat" | A repeat is still a run in the feed with its sentence. A signature counts only with no green run after it (7.2). The owner can delete the key in the Store tab. No guarantee: the model makes the signature |
 | W9 | A burst of failures takes the 4 live run slots, and a schedule of another agent starts late | The catch-up window of a schedule covers a late start (V1 5.9). C18 gives the time of one run. If it is a problem, a limit of live runs for each agent is a later platform change |
 | W10 | A log can hold a secret that a job printed. The diagnosis can quote it, and the first 200 characters go into the notification | GitHub hides the secrets that it knows in a log. Web Push encrypts the payload. The prompt says to quote no value that looks like a credential. No guarantee |
-| W11 | Web Push on the phone of the owner is not verified: V1 check C4 never ran | C4 is the gate of D5. If it fails, Pushover is the V1 fallback (V1 R12), and the sentence then travels in clear |
+| W11 | Web Push on the phone of the owner is not verified: V1 check C4 never ran | Closed on 2026-11-30: C4 passed on an iPhone, so D5 stands. Pushover (V1 R12) stays the fallback if a later phone fails |
 | W12 | No data says how well a small model tells a flake from a new break | C18: fixture failures with a known answer, on the model of H1. If the result is poor, the model moves up one size, and the budget with it |
 | W13 | The queue gives no order (F17). A failure and a later event of the same check can be read in the wrong order | Each run reads the present state first (7.2, step 1). No rule depends on the order |
 | W14 | GitHub can remove a log before the run reads it (C12 saw no log in 2 of 2) | The tool says so, and the diagnosis works from the diff and the check (criterion 64) |
