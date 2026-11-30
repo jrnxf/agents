@@ -787,7 +787,7 @@ Gates, before any build:
 |---|---|---|---|
 | Picks | The picks of 12.2 and the corrections to section 13. Done on 2026-11-30: D1 to D8 picked, no correction | Owner | wait |
 | C8 | Run `c8-host-sandbox.sh` on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
-| Host size | The owner picked room for 4 live sandboxes on 2026-11-30 (3.1, 6.9). The configuration repository of the host grows the disk pool and the container, and adds Podman, `uidmap`, the sub-id range and linger to the host role. The owner merges and deploys it | Owner | wait |
+| Host size | The owner picked room for 4 live sandboxes on 2026-11-30 (3.1, 6.9). The configuration repository of the host grows the disk pool and the container, and adds Podman, `uidmap`, the sub-id range and linger to the host role. Done on 2026-11-30: merged and deployed, and the container reads 9 processors, 12 GiB and a 48 GiB disk, on a pool of 800 GiB | Owner | wait |
 | C5 on Linux | Run `c5-bash-sandbox.ts` on the host, for the record. Dropped by the owner on 2026-11-30 (3.1) | Owner, then Sonnet | wait + 9 |
 | C9 | Make the token and the ruleset. Run `c9-github-token.sh` | Owner | wait |
 
