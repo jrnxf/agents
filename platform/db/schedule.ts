@@ -72,10 +72,36 @@ export async function listScheduleSkips(
 }
 
 /**
- * Takes a skip for a slot that fires. Returns true when the slot was
- * skipped. The row goes with the take, so the skip counts once.
+ * Takes a skip for a slot that fires, and stores its entry with the cause
+ * "skipped" in the same statement. Returns true when the slot was skipped.
+ * The skip row goes with the take, so the skip counts once. One statement
+ * means a failed write keeps the skip for the retry of the slot.
  */
 export async function takeScheduleSkip(
+  db: Db,
+  key: ScheduleKey,
+  slot: { key: string; at: Date }
+): Promise<boolean> {
+  const rows = await db.query(
+    `WITH taken AS (
+       DELETE FROM schedule_skips
+       WHERE agent_id = $1 AND schedule_index = $2 AND slot_key = $3
+       RETURNING created_at
+     )
+     INSERT INTO missed_slots
+       (agent_id, from_at, to_at, slot_count, first_slot, last_slot, cause)
+     SELECT $1, created_at, $4, 1, $3, $3, 'skipped' FROM taken
+     RETURNING id`,
+    [key.agentId, key.index, slot.key, slot.at]
+  )
+  return rows.length > 0
+}
+
+/**
+ * Removes the skip of a slot that has not fired yet. Returns false when the
+ * slot had no skip.
+ */
+export async function removeScheduleSkip(
   db: Db,
   key: ScheduleKey,
   slotKey: string
