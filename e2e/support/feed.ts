@@ -115,6 +115,7 @@ export function history(agentId: string, nowMs: number = Date.now()): History {
     {
       id: "00000000-0000-4000-8000-00000000f001",
       agentId,
+      cause: "down",
       from: iso(nowMs - 7 * DAY - 9 * HOUR),
       to: iso(nowMs - 7 * DAY),
       slotCount: 1,

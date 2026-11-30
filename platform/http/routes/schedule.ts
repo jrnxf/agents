@@ -1,3 +1,5 @@
+import { z } from "zod"
+
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
@@ -16,7 +18,9 @@ import type {
   ScheduleRunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
-import { toApiRun } from "./runs"
+import { parseBody, readBody, toApiRun } from "./runs"
+
+const unskipBody = z.object({ slot: z.string().min(1).max(200) })
 
 function toApiSchedule(view: ScheduleView): ApiSchedule {
   const slot = (value: { at: number; key: string }) => ({
@@ -38,8 +42,9 @@ function toApiSchedule(view: ScheduleView): ApiSchedule {
 }
 
 function toApiMissed(entry: MissedView): ApiMissedSlot {
-  return entry.kind === "not_run"
-    ? {
+  switch (entry.kind) {
+    case "not_run":
+      return {
         kind: "not_run",
         agentId: entry.agentId,
         slotCount: entry.slotCount,
@@ -48,7 +53,8 @@ function toApiMissed(entry: MissedView): ApiMissedSlot {
         downFrom: entry.from.toISOString(),
         downTo: entry.to.toISOString(),
       }
-    : {
+    case "ran_late":
+      return {
         kind: "ran_late",
         agentId: entry.agentId,
         slot: entry.slot,
@@ -57,6 +63,15 @@ function toApiMissed(entry: MissedView): ApiMissedSlot {
         runNumber: entry.runNumber,
         startedAt: entry.startedAt.toISOString(),
       }
+    case "skipped":
+      return {
+        kind: "skipped",
+        agentId: entry.agentId,
+        slot: entry.slot,
+        slotAt: entry.slotAt.toISOString(),
+        skippedAt: entry.skippedAt.toISOString(),
+      }
+  }
 }
 
 function toHttpError(error: unknown): unknown {
@@ -125,6 +140,14 @@ export function scheduleRoutes(deps: {
       method: "POST",
       path: "/api/schedule/:id/skip",
       handler: act((id) => controls.skip(id)),
+    },
+    {
+      method: "DELETE",
+      path: "/api/schedule/:id/skip",
+      handler: async (context) => {
+        const { slot } = parseBody(unskipBody, await readBody(context.request))
+        return act((id) => controls.unskip(id, slot))(context)
+      },
     },
     {
       method: "POST",

@@ -79,7 +79,7 @@ describe("scheduleRows", () => {
       when: "Sat 16:55",
       skipped: true,
     })
-    expect(row?.skipNote).toBe("Skipped the slot of 16:55")
+    expect(row?.skipNote).toBe("Skipped the run of 16:55")
   })
 })
 
