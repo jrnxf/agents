@@ -26,8 +26,8 @@
 // has a limit of its own.
 
 import { readFileSync } from "node:fs"
-import { posix } from "node:path"
 
+import { inVolume, WORK } from "./paths"
 import {
   EGRESS_SOCKET,
   SandboxError,
@@ -42,7 +42,6 @@ import {
 /** The volume label that keeps the image, for a copy after the container is gone. */
 const IMAGE_LABEL = "agents.image"
 
-const WORK = "/work"
 const LOGS = `${WORK}/logs`
 
 // uid 1000 with no name from the host: by default Podman copies the name of
@@ -503,17 +502,4 @@ export function createPodmanSandbox(
       return entries
     },
   }
-}
-
-/**
- * The absolute path of a file in the volume. A relative path starts at
- * /work. A path outside /work is refused: the image is read-only, and /tmp
- * does not live past a restart.
- */
-function inVolume(path: string): string {
-  const absolute = posix.resolve(WORK, path)
-  if (!absolute.startsWith(`${WORK}/`)) {
-    throw new Error(`The path ${JSON.stringify(path)} is outside ${WORK}.`)
-  }
-  return absolute
 }

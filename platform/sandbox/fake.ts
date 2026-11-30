@@ -7,6 +7,7 @@
 // a stop of the host. A command writes no file: a test that needs one writes
 // it with writeFile.
 
+import { inVolume } from "./paths"
 import {
   SandboxError,
   type CommandStatus,
@@ -164,13 +165,16 @@ export function createFakeSandbox(
       }
     },
 
+    // Files by their absolute path, as Podman resolves them.
     async readFile(runId, path) {
-      const bytes = running(runId).files.get(path)
+      const absolute = inVolume(path)
+      const bytes = running(runId).files.get(absolute)
       return bytes && new Uint8Array(bytes)
     },
 
     async writeFile(runId, path, bytes) {
-      running(runId).files.set(path, new Uint8Array(bytes))
+      const absolute = inVolume(path)
+      running(runId).files.set(absolute, new Uint8Array(bytes))
     },
 
     async copyVolume(fromRunId, toRunId) {
