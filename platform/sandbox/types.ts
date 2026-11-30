@@ -77,7 +77,7 @@ export function sandboxName(runId: string): string {
 
 export class SandboxError extends Error {
   constructor(
-    readonly code: "no_sandbox" | "exists" | "stopped",
+    readonly code: "no_sandbox" | "exists" | "stopped" | "no_image",
     message: string
   ) {
     super(message)

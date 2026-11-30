@@ -187,6 +187,21 @@ export function createPodmanSandbox(
     return (await podman([kind, "exists", name])).exitCode === 0
   }
 
+  /**
+   * Throws when the image is not on the machine. No call pulls one, so the
+   * message gives the command that builds it (M4 7).
+   */
+  async function requireImage(runId: string, image: string) {
+    const result = await podman(["image", "exists", image])
+    if (result.exitCode === 1) {
+      throw new SandboxError(
+        "no_image",
+        `The sandbox image ${image} is not on this machine. Build it with: bun run sandbox:build`
+      )
+    }
+    if (result.exitCode !== 0) fail(runId, "image exists", result)
+  }
+
   async function running(name: string): Promise<boolean> {
     const result = await podman([
       "container",
@@ -288,6 +303,8 @@ export function createPodmanSandbox(
       if (await exists("container", name)) {
         throw new SandboxError("exists", `Run ${runId} has a sandbox.`)
       }
+      // Before the volume, so a run with no image leaves nothing behind.
+      await requireImage(runId, spec.image)
       // A volume with no container is the copy of a retry: the container
       // goes on it.
       if (!(await exists("volume", name))) {

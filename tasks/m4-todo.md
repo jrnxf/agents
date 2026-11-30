@@ -73,7 +73,7 @@ A task changes about five files at most.
   - The volume keeps its image in a label, so `copyVolume` and a `status` of a stopped run use a throwaway container on the volume.
   - The criterion-1 guard in `tests/definition.test.ts` now counts a `.sandbox.ts` file as a test.
 
-- [ ] **T03: The image and `sandbox:build`**
+- [x] **T03: The image and `sandbox:build`**
   Spec: M4 7, 8 (installed tools), 9. Model: `claude-sonnet-5-5`. Depends: T02. Minutes: 9.
   Files: `sandbox/Containerfile`, `package.json`, `docs/host.md`.
   Acceptance:
@@ -82,6 +82,14 @@ A task changes about five files at most.
   - A run fails at its start with kind `start` and the command to copy when the image is absent.
   - `docs/host.md` lists Podman, `uidmap`, the sub-id range, linger and the image build.
   Verify: `bun run sandbox:build`, then `podman image inspect` shows the label.
+  Done (2026-11-30): `bun run sandbox:build` builds `agents-sandbox:1` on the development machine in 31 s, with a size of 793 MB. `podman image inspect` shows the label `agents.tools`. `bun run test:sandbox` passes against the image, 13 tests in 10 to 15 s, and it takes no other image now.
+  - Pins: Debian `13.8-slim` by digest, the Debian package index of 2026-11-30 on `snapshot.debian.org` (git 2.47.3, ripgrep 14.1.1, `build-essential` 12.12), Bun 1.4.3 and Node 26.13.1. Bun is the version of `package.json`, so a run and the checks use the same one (1.4.5 is the latest). Node 26 is the active LTS line. The build checks both downloads against the checksums of their release pages.
+  - The build also takes the 3 Debian security updates that are newer than the base image.
+  - The label is a JSON object of each tool and its version, made from the same values as the install. A probe compares it with the versions inside a container.
+  - The caches of Bun and npm are on the volume, because the home folder is in memory.
+  - `create` fails with the code `no_image` and the command to copy, before it makes a volume. The failed run of kind `start` comes with the executor (T09), which does not call `create` yet.
+  - Two gaps outside this task: the image has no Python, which a Node package that compiles with `node-gyp` needs, and it sets no git user, which a commit in a sandbox needs.
+  - The fork loop probe of T02 left its `sleep` processes running. Its own commit fixes it.
 
 - [ ] **T04: Detached exec, the time limit, status and kill**
   Spec: M4 6.5, 6.9. Decision: D11. Criteria: 32, 39. Model: `claude-opus-5-5`. Depends: T03. Minutes: 35.
