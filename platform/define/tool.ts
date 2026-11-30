@@ -1,6 +1,7 @@
 import type { z } from "zod"
 
 import type { Json } from "../runtime/events"
+import type { CommandStatus, ExecLimits } from "../sandbox/types"
 import { assertToolName, type ToolName } from "./names"
 
 export type ToolEffect = "read" | "write"
@@ -15,6 +16,17 @@ export type ToolStore = {
   set: (key: string, value: Json) => Promise<void>
 }
 
+// The sandbox of the run (M4 6.4). The platform fixes the run, so a tool can
+// reach no other run's sandbox. The platform makes, stops and removes it.
+export type ToolSandbox = {
+  /** `workspace.limits.commandSec`: the longest time one command may take. */
+  commandSec: number
+  exec: (callId: string, command: string, limits: ExecLimits) => Promise<void>
+  status: (callId: string) => Promise<CommandStatus>
+  readFile: (path: string) => Promise<Uint8Array | undefined>
+  writeFile: (path: string, bytes: Uint8Array) => Promise<void>
+}
+
 // A later task adds the logger.
 export type ToolContext = {
   /** The number is the run number of the agent, when the caller knows it. */
@@ -22,6 +34,8 @@ export type ToolContext = {
   agent: { id: string }
   toolCall: { id: string }
   store: ToolStore
+  /** Absent for an agent with no `workspace`. */
+  sandbox?: ToolSandbox
 }
 
 export type ApprovalField = { label: string; value: string }
@@ -38,6 +52,9 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   name: string
   description: string
   effect: ToolEffect
+  // The tool works in the sandbox of the run, so only an agent with a
+  // `workspace` can take it (M4 7).
+  needsSandbox?: boolean
   input: S
   approval?: (input: z.output<S>) => ApprovalView
   // Runs after a crash for a write call that has a start record and no
@@ -68,6 +85,7 @@ export type AnyTool = Readonly<{
   name: ToolName
   description: string
   effect: ToolEffect
+  needsSandbox?: boolean
   input: z.ZodType
   approval?: (input: never) => ApprovalView
   reconcile?: (context: ToolContext & { input: never }) => unknown
