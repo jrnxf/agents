@@ -1,0 +1,206 @@
+// The token provider of the GitHub App, and the one client that reads GitHub
+// with its tokens (M2 spec 5.4). No key, no token and no signed URL goes into
+// an error, and this file writes no log line.
+
+import { sign, type KeyObject } from "node:crypto"
+
+export type GitHubApp = { appId: number; privateKey: KeyObject }
+
+export type GitHubClientOptions = {
+  /** The base URL of the API. Tests point it at a local server. */
+  apiUrl?: string
+  /** Tests inject one. */
+  now?: () => Date
+}
+
+export type GitHubClient = {
+  /**
+   * Reads `/repos/{repo}/{path}` with an installation token for that one
+   * repository. `repo` is `owner/name`. `path` has no leading slash, can hold a
+   * query, and goes out as it is: encode each value that comes from outside.
+   *
+   * It sends GET only. Any other method throws before a request leaves.
+   *
+   * It returns every status. It throws when the App has no installation on the
+   * repository, or when GitHub gives no token. It follows a redirect (a job log
+   * is on another host) with no token. That answer holds the status and, for a
+   * 2xx, the body, but no URL and no headers.
+   */
+  request: (
+    repo: string,
+    path: string,
+    init?: { method?: string }
+  ) => Promise<Response>
+}
+
+// An installation token lives one hour. The rest of the hour is the margin for
+// the call that uses it.
+const tokenKeepMs = 50 * 60 * 1000
+
+// One time limit for a call: the token, the answer and its body.
+const timeLimitMs = 60_000
+
+// The app token: a JWT that the App key signs with RS256. GitHub wants iat a
+// minute in the past, against clock drift, and exp 10 minutes ahead at most.
+function appToken({ appId, privateKey }: GitHubApp, now: Date) {
+  const seconds = Math.floor(now.getTime() / 1000)
+  const encode = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url")
+  const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({
+    iat: seconds - 60,
+    exp: seconds + 540,
+    iss: String(appId),
+  })}`
+  const signature = sign("sha256", Buffer.from(unsigned), privateKey)
+  return `${unsigned}.${signature.toString("base64url")}`
+}
+
+const headers = (credential: string) => ({
+  accept: "application/vnd.github+json",
+  authorization: `Bearer ${credential}`,
+  "x-github-api-version": "2022-11-28",
+})
+
+// One field of a JSON answer. The caller makes its own error, because the body
+// of an answer can hold a token.
+async function field(response: Response, name: string): Promise<unknown> {
+  const body: unknown = await response.json().catch(() => null)
+  return (body as Record<string, unknown> | null)?.[name]
+}
+
+// The URL of a read. It stays below the repository of the call, so a value that
+// the model chose cannot move the request. The parsed URL has resolved each `.`
+// and `..` segment, also an encoded one, so such a segment in the name or in the
+// path breaks the prefix.
+function readUrl(apiUrl: string, repo: string, path: string): URL {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    throw new Error(`"${repo}" is not a repository name (owner/name).`)
+  }
+  const root = `${apiUrl}/repos/${repo}/`
+  const url = new URL(root + path)
+  if (path.startsWith("/") || !url.href.startsWith(root)) {
+    throw new Error(
+      `The path "${path}" of ${repo} does not stay below the repository.`
+    )
+  }
+  return url
+}
+
+const downloadFailed = () =>
+  new Error("The download that GitHub redirected to failed.")
+
+// The same bytes. A read that fails gets a new error.
+function withNewError(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+      } catch {
+        controller.error(downloadFailed())
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  })
+}
+
+// The target of a redirect is a signed URL, so it is a credential too. No token
+// goes there. The URL stays in this function: the answer does not hold it, and
+// no error does (an error of `fetch` holds the URL). The answer is the status
+// and, for a 2xx, the bytes: the body of a refusal can repeat the signature.
+async function download(location: string, base: URL, signal: AbortSignal) {
+  try {
+    const { ok, status, body } = await fetch(new URL(location, base), {
+      signal,
+    })
+    if (ok && body) return new Response(withNewError(body), { status })
+    await body?.cancel()
+    return new Response(null, { status })
+  } catch {
+    throw downloadFailed()
+  }
+}
+
+export function createGitHubClient(
+  app: GitHubApp,
+  options: GitHubClientOptions = {}
+): GitHubClient {
+  const apiUrl = new URL(
+    options.apiUrl ?? "https://api.github.com"
+  ).href.replace(/\/$/, "")
+  const now = options.now ?? (() => new Date())
+
+  // One token for each repository. GitHub names are not case-sensitive.
+  const tokens = new Map<string, { token: string; until: number }>()
+
+  // The only calls with the app token, and the only POST. Nothing outside this
+  // function can reach them. Like every call with a credential, they follow no
+  // redirect.
+  async function installationToken(repo: string, signal: AbortSignal) {
+    const key = repo.toLowerCase()
+    const time = now()
+    const kept = tokens.get(key)
+    if (kept && time.getTime() < kept.until) return kept.token
+
+    const authorization = headers(appToken(app, time))
+    const found = await fetch(`${apiUrl}/repos/${repo}/installation`, {
+      headers: authorization,
+      redirect: "manual",
+      signal,
+    })
+    if (found.status === 404) {
+      throw new Error(`The GitHub App has no installation on ${repo}.`)
+    }
+    const id = await field(found, "id")
+    if (!found.ok || typeof id !== "number") {
+      throw new Error(
+        `GitHub answered ${found.status} to the installation lookup of ${repo}.`
+      )
+    }
+    const created = await fetch(
+      `${apiUrl}/app/installations/${id}/access_tokens`,
+      {
+        method: "POST",
+        headers: authorization,
+        body: JSON.stringify({ repositories: [repo.split("/")[1]] }),
+        redirect: "manual",
+        signal,
+      }
+    )
+    const token = await field(created, "token")
+    if (!created.ok || typeof token !== "string") {
+      throw new Error(
+        `GitHub answered ${created.status} to the token request for ${repo}.`
+      )
+    }
+    tokens.set(key, { token, until: time.getTime() + tokenKeepMs })
+    return token
+  }
+
+  return {
+    async request(repo, path, init = {}) {
+      // Contents: read lets the token create a commit comment, so this check is
+      // the guard of that write. It comes before every request.
+      if (init.method !== undefined && init.method !== "GET") {
+        throw new Error("The GitHub client sends GET only.")
+      }
+      const url = readUrl(apiUrl, repo, path)
+      const signal = AbortSignal.timeout(timeLimitMs)
+      const token = await installationToken(repo, signal)
+      const response = await fetch(url, {
+        method: "GET",
+        headers: headers(token),
+        redirect: "manual",
+        signal,
+      })
+      const location = response.headers.get("location")
+      if (response.status < 300 || response.status >= 400 || !location) {
+        return response
+      }
+      await response.body?.cancel()
+      return download(location, url, signal)
+    },
+  }
+}
