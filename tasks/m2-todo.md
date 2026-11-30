@@ -6,7 +6,7 @@ Each task: the test first, then the code. Each task ends with its verify command
 
 A task changes about five files at most. Task ids count from T01 in this file. A line in `tasks/log.md` names them as `M2 T01`.
 
-The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation that this list was written for, so no task changed. One pick still waits for a check: D4 waits for C16 (T09). D5 passed its gate O3 on 2026-11-30.
+The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation that this list was written for, so no task changed. D4 passed its gate C16 on 2026-11-30, so T09 runs. D5 passed its gate O3 on 2026-11-30.
 
 ## Checks
 
@@ -27,10 +27,10 @@ The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation t
   Model: `claude-sonnet-5-5` for the record. Needs the owner: the App of O2 and one installation token.
   Verify: `bash scripts/checks/m2/c15-github-credential.sh OWNER/REPO OTHER/REPO`, with the token from `scripts/checks/m2/github-app-token.sh install OWNER/REPO`. Criterion 62. It runs before T07.
   State: done on 2026-11-30. One write is open: a commit comment (F25). W7 accepts it, and T06 adds the GET-only client. Result in M2 2.1.
-- [ ] **C16: a read-only Cloudflare token and a build log (W6)**
+- [x] **C16: a read-only Cloudflare token and a build log (W6)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: a token, the account id, one build id.
   Verify: `bash scripts/checks/m2/c16-cloudflare-build-log.sh BUILD_UUID`. Its result decides pick D4 and T09.
-  State: written, not run.
+  State: done on 2026-11-30: 200, 200, 403. D4 builds the tool. A second run with `C16_PAGES=1` records how the log cursor reaches the last page. T09 waits for it.
 - [ ] **C17: the real deliveries on GitHub (W2, W3, W16)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: the App webhook of O2, and one push to a repository with a Cloudflare check.
   Verify: `bash scripts/checks/m2/c17-github-deliveries.sh app`. Part 2 of it (which events arrive, and from which app) can run before O1: GitHub records a delivery that it could not send. It runs before T11. If the App gets no `check_suite` event of Cloudflare, the fallback of M2 5.4 applies.
@@ -148,10 +148,11 @@ Gate C15 comes first, if the owner made the App. With no App yet, the tasks buil
   Verify: `bun test platform/tools/github/content.test.ts`.
 
 - [ ] **T09: `cloudflare.build_log`**
-  Spec: M2 6.3. Risk: W6. Model: `claude-sonnet-5-5`. Depends: T03, C16. Pick: D4. This task does not run if C16 finds no read-only permission.
+  Spec: M2 6.3. Risk: W6. Model: `claude-sonnet-5-5`. Depends: T03, C16 and its paging run. Pick: D4.
   Files: `platform/tools/cloudflare.ts`, `platform/tools/cloudflare.test.ts`, `tests/support/fake-cloudflare.ts`.
   Acceptance:
   - It reads one build and the end of its log, 20 000 characters, from a server on the test machine with the answer shape that C16 recorded.
+  - A log is longer than one page (C16: 87 162 characters on page 1, and a cursor). The tool follows the cursor to the last page as the paging run of C16 recorded, and keeps only the end.
   - The input is a build id only. The account comes from the config.
   Verify: `bun test platform/tools/cloudflare.test.ts`.
 
