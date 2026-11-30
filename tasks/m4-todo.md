@@ -108,6 +108,7 @@ A task changes about five files at most.
   - `CONNECT` to port 443 only, to a host on the list of the agent. The proxy resolves the name and refuses a private, loopback or link-local address. One log line for each connection.
   - Probes: no connection to the loopback of the host, to a private address, or to a public host off the list. A listed host works (30).
   Verify: `bun test platform/sandbox/egress.test.ts` and `bun run test:sandbox`.
+  - Decision record done (`docs/decisions/0002-egress-proxy.md`): Envoy wins, the only stock proxy that meets all four needs. The proxy code waits on the command wrapper task.
 
 ### Checkpoint: sandbox
 - [ ] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
