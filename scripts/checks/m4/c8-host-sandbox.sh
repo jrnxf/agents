@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check C8 (M4 spec, risks S5 to S8): can the host run the sandbox of the
-# spec? State: WAITING. It needs the host, so nobody has run it yet, and it
-# has had a syntax check only.
+# spec? State: ran on the host on 2026-11-30, every probe passed. The
+# results are in section 3.1 of the spec.
 #
 # Run it on the host, as the account of the service, with no sudo:
 #
@@ -121,7 +121,9 @@ else
 fi
 
 # The file system of the host.
-if inside "ls /srv /home 2>/dev/null | head -1" | grep -q .; then
+# With two folders, ls prints a header for each even when both are empty, so
+# count the entries alone.
+if inside "ls -A /srv /home 2>/dev/null | grep -v ':\$' | grep -v '^\$'" | grep -q .; then
   fail "the container sees no home or service folder of the host"
 else
   pass "the container sees no home or service folder of the host"
@@ -133,10 +135,14 @@ else
 fi
 
 # Memory: a command that takes more than the limit dies, and the container
-# lives.
-inside 'head -c 400m /dev/zero | tail -c 1 >/dev/null; echo "exit=$?"' \
+# lives. The shell holds 400 MiB in a variable: a pipe into `tail` streams
+# and never holds the data. A 40 MiB command must still work.
+inside 'x=$(head -c 40m /dev/zero | tr "\0" a); echo "small=${#x}"' \
   >"$work/oom.out"
+inside 'x=$(head -c 400m /dev/zero | tr "\0" a); echo "exit=0"' \
+  >>"$work/oom.out"
 if [ "$(podman inspect -f '{{.State.Running}}' "$name")" = "true" ] \
+  && grep -q "small=41943040" "$work/oom.out" \
   && ! grep -q "exit=0" "$work/oom.out"; then
   pass "a command over the memory limit dies, and the container lives ($(tr '\n' ' ' <"$work/oom.out"))"
 else
@@ -144,7 +150,9 @@ else
 fi
 
 # Processes.
-forks="$(inside 'i=0; while [ $i -lt 400 ]; do sleep 30 & i=$((i+1)); done 2>&1 | grep -c -i "fork\|resource"; pkill sleep')"
+# The image has no pkill, and its error would join the count, so the count
+# is the last line.
+forks="$(inside 'i=0; while [ $i -lt 400 ]; do sleep 30 & i=$((i+1)); done 2>&1 | grep -c -i "fork\|resource"' | tail -1)"
 [ "${forks:-0}" -gt 0 ] && pass "the process limit stops a fork loop" \
   || fail "the process limit stops a fork loop"
 
