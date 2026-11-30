@@ -106,6 +106,22 @@ describe("cloudflare.build_log", () => {
     expect(await read()).toContain("The log of this build holds no lines.")
   })
 
+  // Bug: color codes, links and cursor moves of the build reach the model and
+  // the result that the owner reads.
+  test("removes the terminal control codes of the log", async () => {
+    const { read } = setUp(
+      pagedLog([
+        [
+          "\u001b[31merror\u001b[0m: the build failed\r",
+          "\u001b]8;;https://example.com\u0007the docs\u001b]8;;\u0007",
+        ],
+        ["\u001b[2K\u001b[1Gdone"],
+      ])
+    )
+
+    expect(logOf(await read())).toBe("error: the build failed\nthe docs\ndone")
+  })
+
   // Bug: the cut sends half of a two-part character to the model.
   test("starts the cut after a whole character", async () => {
     // The cut at 20 000 characters falls between the two halves of the sign.

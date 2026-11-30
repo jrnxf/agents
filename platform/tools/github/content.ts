@@ -8,6 +8,7 @@ import { z } from "zod"
 import { loadConfig } from "../../config"
 import { defineTool } from "../../define"
 import { createGitHubClient, type GitHubClient } from "../../github/app"
+import { withoutControlCodes } from "./shared"
 
 // The limits of one call. They live here and nowhere else.
 export const contentLimits = {
@@ -55,13 +56,6 @@ function clientOf(options: GitHubContentToolOptions): () => GitHubClient {
 function refusal(status: number, what: string): Error {
   return new Error(`GitHub answered HTTP ${status} to the read of ${what}.`)
 }
-
-// The terminal control codes: an escape sequence as a whole (a title or a link,
-// a color or a cursor move, any other), then each control character but newline
-// and tab.
-const controlCodes =
-  // eslint-disable-next-line no-control-regex
-  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g
 
 // The last `max` characters. A cut between the two halves of one character
 // also drops the second half.
@@ -152,7 +146,7 @@ export function createLogReader(find?: string) {
   let rest = ""
 
   function line(text: string, ended: boolean) {
-    const clean = text.replace(controlCodes, "")
+    const clean = withoutControlCodes(text)
     if (search) search.line(clean, ended)
     else end.add(ended ? `${clean}\n` : clean)
   }
