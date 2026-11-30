@@ -390,6 +390,8 @@ describe("github.diff", () => {
     ])
     expect(result.files.map((file) => file.path)).toEqual(["src/cart.ts"])
     expect(result.note).toBeUndefined()
+    // No `per_page` and no `page`: only then is the last commit of a long range
+    // the newest one.
     expect(github.requests.at(-1)!.path).toBe(
       `/repos/${repo}/compare/${first}...${third}`
     )
