@@ -105,13 +105,15 @@ function Control({
 function ScheduleLine({ row }: { row: ScheduleRow }) {
   const navigate = useNavigate()
   const control = useScheduleControl(row.id)
-  const unskip = useScheduleUnskip(row.id)
+  // One skip toast for each row: a new skip replaces the older one.
+  const skipToastId = `skip-${row.id}`
+  const unskip = useScheduleUnskip(row.id, () => toast.close(skipToastId))
   const runNow = useScheduleRunNow(row.id)
   const busy = control.isPending || unskip.isPending || runNow.isPending
   const error = control.error ?? unskip.error ?? runNow.error
 
   // The toast catches a misclick at once. The note keeps Undo until the
-  // slot passes.
+  // slot passes. Each Undo closes the toast.
   const skipNext = () => {
     const slot = row.nextRunKey
     const when = row.when
@@ -119,6 +121,7 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
     control.mutate("skip", {
       onSuccess: () => {
         toast.add({
+          id: skipToastId,
           title: `Skipped the run of ${when}`,
           description: row.agentId,
           timeout: 8_000,
