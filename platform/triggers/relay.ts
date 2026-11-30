@@ -92,6 +92,9 @@ export const firstBackoffMs = 10_000
 export const maxBackoffMs = 5 * 60_000
 export const refusedNoticeMs = 15 * 60_000
 export const rejectedNoticeCount = 10
+// The default `max_retries` of the queue. The pull does not give the setting of
+// the queue.
+export const defaultMaxAttempts = 3
 // A bound on one call of the API, so a hung connection cannot stop the loop.
 const requestTimeoutMs = 30_000
 // The page of the Relay card.
@@ -110,6 +113,8 @@ type PulledMessage = {
   id: string
   body: unknown
   leaseId: string
+  /** How many times the queue gave the message, this time included. */
+  attempts: number
 }
 
 type Lease = { lease_id: string; delay_seconds?: number }
@@ -261,9 +266,15 @@ export function startRelayPuller(options: {
   /**
    * Resolves when the parts that the receive steps need are back, such as
    * the database. After an error the puller asks it before it pulls again, as
-   * each pull uses one attempt of each message that it gets.
+   * each pull uses one attempt of each message that it gets. When it resolves,
+   * the delay between the pulls does not grow: the error was no outage.
    */
   ready?: () => Promise<unknown>
+  /**
+   * The attempt after which the queue deletes a message. An error on that
+   * attempt sends a notification.
+   */
+  maxAttempts?: number
   /** The channel of V1 5.12. With none, a notice goes to the log only. */
   channel?: NotificationChannel
   log?: (line: string) => void
@@ -278,6 +289,7 @@ export function startRelayPuller(options: {
     relay.accountId
   )}/queues/${encodeURIComponent(relay.queueId)}/messages`
   const pollMs = relay.pollSeconds * 1000
+  const maxAttempts = options.maxAttempts ?? defaultMaxAttempts
   const stopping = new AbortController()
   const counts = createHourCounter(() => clock.now())
 
@@ -291,6 +303,8 @@ export function startRelayPuller(options: {
   }
   let rejectedInARow = 0
   let rejectedNoticeSent = false
+  // The messages that already had the notice of their last attempt.
+  const notHandled = new Set<string>()
 
   // A text from outside can hold anything: keep it short, and never the token.
   const clean = (text: string) =>
@@ -373,6 +387,7 @@ export function startRelayPuller(options: {
         id: typeof item.id === "string" ? item.id : "?",
         body: item.body,
         leaseId: item.lease_id,
+        attempts: typeof item.attempts === "number" ? item.attempts : 0,
       })
     }
     return messages
@@ -410,12 +425,20 @@ export function startRelayPuller(options: {
       try {
         outcome = await receive(delivery)
       } catch (error) {
-        // The database is down, or the service stops. The message comes
-        // again after its lease.
+        // The database is down, the service stops, or this message cannot be
+        // handled. It comes again after its lease.
         counts.add("error")
         fail(
           `The message ${message.id} could not be handled: ${errorText(error)}`
         )
+        if (message.attempts >= maxAttempts && !notHandled.has(message.id)) {
+          notHandled.add(message.id)
+          // The ids only: the text of the error can quote the body.
+          notify({
+            title: "Relay message not handled",
+            body: `The service could not handle the message ${message.id} of the agent ${clean(delivery.agentId)} on its last attempt. The queue can delete it now.`,
+          })
+        }
         return null
       }
     }
@@ -476,6 +499,10 @@ export function startRelayPuller(options: {
           backOff()
           continue
         }
+        // The service is ready, so one bad message must not hold back the
+        // others: the next error starts at the first delay again. A refused
+        // acknowledge keeps its delay.
+        if (refusals.ack === null) backoffMs = 0
       }
       probe = false
 
