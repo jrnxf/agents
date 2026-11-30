@@ -428,11 +428,18 @@ export function createEgress(options: EgressOptions): Egress {
         }
       )
       // The part after the last newline is empty, or a line that Envoy
-      // still writes.
+      // still writes. A forced stop of Envoy can cut a line, and the next
+      // start appends to it, so a line that does not parse is skipped.
       return text
         .split("\n")
         .slice(0, -1)
-        .map((line) => JSON.parse(line) as EgressLogLine)
+        .flatMap((line) => {
+          try {
+            return [JSON.parse(line) as EgressLogLine]
+          } catch {
+            return []
+          }
+        })
     },
   }
 }

@@ -7,6 +7,9 @@
 // list gets a way out".
 
 import { describe, expect, test } from "bun:test"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import ipaddr from "ipaddr.js"
 
@@ -136,4 +139,26 @@ test("an empty egress list starts no proxy and gives the sandbox no way out", as
   // of a proxy would wait for a socket that never comes, and fail.
   const egress = createEgress({ dir: "/nonexistent", binary: "true" })
   expect(await egress.start("run-1", [])).toBeUndefined()
+})
+
+// A forced stop of Envoy can cut a line, and a start after it appends to
+// the same log. The bug: "after one cut line, the log of the run can no
+// longer be read".
+test("the log skips a line that a forced stop cut, and reads the lines after it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "m4-egress-log-"))
+  try {
+    const line = (authority: string) =>
+      JSON.stringify({ method: "CONNECT", authority, code: 200 })
+    await mkdir(join(dir, "run-1"))
+    await writeFile(
+      join(dir, "run-1", "access.log"),
+      `${line("a.example.com:443")}\n{"method":"CONN${line("b.example.com:443")}\n${line("c.example.com:443")}\n{"meth`
+    )
+    const egress = createEgress({ dir, binary: "/nonexistent" })
+    expect((await egress.log("run-1")).map((entry) => entry.authority)).toEqual(
+      ["a.example.com:443", "c.example.com:443"]
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
