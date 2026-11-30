@@ -18,6 +18,8 @@ import {
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import type { Notification } from "../notify/channel"
+import { startNotifier } from "../notify/notifier"
 import type { Registry } from "../registry"
 import { isStored, type PlatformEvent } from "../runtime/events"
 import { createFakeRunner } from "../runtime/fake-runner"
@@ -89,13 +91,28 @@ const structuredAgent = defineAgent({
     foldLabel: z.string().optional(),
   }),
 })
+const notifyingAgent = defineAgent({
+  ...base,
+  id: "notifying",
+  tools: [],
+  result: z.object({
+    sentence: z.string().min(1),
+    notify: z.boolean().optional(),
+  }),
+})
 const placeholder = definePlaceholder({
   id: "later",
   description: "A placeholder.",
   order: 1,
 })
 
-const agents: Agent[] = [echo, demoAgent, plainAgent, structuredAgent]
+const agents: Agent[] = [
+  echo,
+  demoAgent,
+  plainAgent,
+  structuredAgent,
+  notifyingAgent,
+]
 const registry: Registry = {
   list: () => [...agents, placeholder],
   agents: () => agents,
@@ -264,6 +281,55 @@ describe("a finished run", () => {
     expect(run.state).toBe("succeeded")
     expect(run.foldLabel).toBe("Sea weather")
     expect(run.resultSentence).toContain("sea weather")
+  })
+
+  // The bug: a run asks to tell the owner, the executor drops the request
+  // between the result and the notifier, and no push reaches the phone.
+  test("sends the notification that its result asks for", async () => {
+    const runner = stubRunner(() => ({
+      events: (async function* () {})(),
+      outcome: Promise.resolve({
+        ...emptyOutcome(),
+        status: "finished",
+        result: {
+          type: "result",
+          status: "success",
+          subtype: "success",
+          stopReason: "end_turn",
+          terminalReason: null,
+          totalCostUsd: 0,
+          costIsEstimate: true,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            thinkingTokens: 0,
+          },
+          text: null,
+          structuredOutput: { sentence: "A check failed", notify: true },
+          errors: [],
+        },
+      }),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const executor = makeExecutor(runner)
+    const sent: Notification[] = []
+    startNotifier({
+      source: executor,
+      channel: {
+        name: "fake",
+        send: async (notification) => {
+          sent.push(notification)
+        },
+      },
+    })
+    const { run } = await finished(executor, "notifying")
+    expect(sent).toEqual([
+      { title: "Demo run", body: "A check failed", url: `/runs/${run.id}` },
+    ])
   })
 
   test("sends deltas to listeners and keeps them out of the log", async () => {

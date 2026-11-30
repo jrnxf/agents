@@ -125,7 +125,8 @@ export class RunRejectedError extends Error {
  */
 export type ExecutorNotice =
   | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
-  | { type: "state"; run: RunRecord }
+  /** `notify`: the result of a passed run asks for a notification. */
+  | { type: "state"; run: RunRecord; notify?: boolean }
   /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
   | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
 
@@ -386,9 +387,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  function notifyState(run: RunRecord): void {
+  function notifyState(run: RunRecord, notify?: boolean): void {
     for (const listener of allListeners) {
-      guarded(() => listener({ type: "state", run }))
+      guarded(() => listener({ type: "state", run, notify }))
     }
   }
 
@@ -687,14 +688,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     switch (outcome.status) {
       case "finished": {
-        await storeRunResult(db, run.id, {
+        const result = await storeRunResult(db, run.id, {
           structuredOutput: outcome.result.structuredOutput,
           text: outcome.result.text,
           schema: agent.result,
         })
         const ended = await endRun(db, run.id, "succeeded")
         for (const event of ended.events) notifyEvent(ended.run, event)
-        notifyState(ended.run)
+        notifyState(ended.run, result.notify)
         return
       }
       case "failed": {

@@ -12,7 +12,11 @@ export type AtBudget = "ask" | "queue"
 
 // The structured output of a run (spec 5.3). The run feed shows `sentence`
 // and folds passed runs that share a `foldLabel`. T13 reads this.
-export type AgentResult = { sentence: string; foldLabel?: string }
+export type AgentResult = {
+  sentence: string
+  foldLabel?: string
+  notify?: boolean
+}
 
 export type PromptContext = { now: Date; input: unknown }
 
