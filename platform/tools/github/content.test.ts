@@ -157,6 +157,27 @@ describe("github.job_log", () => {
     }
   })
 
+  // Bug: a link with a long URL, such as a signed one, lies across a split of a
+  // long line, and its URL shows as text of the log.
+  test.each([
+    ["a bell", "\u0007"],
+    ["a string end", "\u001b\\"],
+  ])("hides a link across a split that ends with %s", (_, end) => {
+    // The split falls before the link ends, also more than one time.
+    for (const before of [1_000, 1_940, 1_999]) {
+      for (const length of [100, 5_000]) {
+        const url = `https://example.com/${"u".repeat(length)}`
+        const link = `\u001b]8;;${url}${end}a link\u001b]8;;${end}`
+        const reader = createLogReader()
+        reader.write(`${"x".repeat(before)}${link} and more\nnext\n`)
+
+        expect(reader.finish().text).toBe(
+          `${"x".repeat(before)}a link and more\nnext\n`
+        )
+      }
+    }
+  })
+
   // Bug: a log with a huge line, or with a match on every line, fills the
   // memory of the service.
   test.each<[string, string, string | undefined]>([
