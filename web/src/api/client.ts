@@ -62,7 +62,9 @@ export type ApiClient = {
   delete<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T>
 }
 
-export function createClient(fetcher: typeof fetch = fetch): ApiClient {
+type Fetcher = (path: string, init: RequestInit) => Promise<Response>
+
+export function createClient(fetcher: Fetcher = fetch): ApiClient {
   async function request<T>(
     method: "GET" | "POST" | "DELETE",
     path: string,
@@ -113,4 +115,6 @@ export function createClient(fetcher: typeof fetch = fetch): ApiClient {
   }
 }
 
-export const api = createClient()
+// The global fetch is read at each call, not at import, so a test that fakes
+// it does not depend on which file imported this module first.
+export const api = createClient((input, init) => fetch(input, init))
