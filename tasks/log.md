@@ -61,3 +61,9 @@ One line for each finished task (runbook section 7).
 - Checkpoint budget: /code-review high found 10, all fixed by sonnet (12 min). check: 1228 unit, 91 e2e.
 | T41 | `sonnet` | medium | 53 | yes | none |
 - Checkpoint D: /code-review high found 10, all fixed by sonnet (45 min), plus 3 flaky tests. check: 1250 unit, 243 e2e. Criterion 23 waits for the owner.
+- M4 below. Its task ids repeat those of V1 above, so each line starts with "M4". Minutes come from the thread run times.
+| M4 T01 | `claude-opus-5-5` | high | not timed (built in the plan thread) | yes | none |
+| M4 T02 | `claude-opus-5-5` | high | 17 | yes | none |
+| M4 T03 | `claude-sonnet-5-5` | default | 15 | yes | none |
+| M4 T04 | `claude-sonnet-5-5` (the task line says `claude-opus-5-5`) | default | 35 | yes | none |
+| M4 T05, the decision record only | `claude-opus-5-5` | high | 6 | yes | none |
