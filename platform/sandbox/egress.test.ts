@@ -110,6 +110,27 @@ describe("the Envoy config of a run", () => {
   )
 })
 
+// Envoy connects to an address in a request with no DNS lookup, so the
+// address filter never sees it. A number as the last label is an IPv4
+// address in some parsers.
+test.each([
+  "10.0.0.1",
+  "169.254.169.254",
+  "127.1",
+  "2130706433",
+  "0x7f000001",
+  "::1",
+  "[::ffff:10.0.0.1]",
+])(
+  "refuses the IP address %p on an egress list, before any Podman call",
+  async (address) => {
+    const egress = createEgress({ dir: "/nonexistent", binary: "/nonexistent" })
+    await expect(egress.start("run-1", [address])).rejects.toThrow(
+      /host names only/
+    )
+  }
+)
+
 test("an empty egress list starts no proxy and gives the sandbox no way out", async () => {
   // A Podman call would fail with this binary.
   const egress = createEgress({ dir: "/nonexistent", binary: "/nonexistent" })

@@ -59,11 +59,19 @@ const HOST_NAME =
 // A run id becomes a folder name and a container name.
 const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/
 
+/**
+ * An entry of an egress list as Envoy matches it. An IP address is refused:
+ * Envoy connects to an address in a request with no DNS lookup, so the
+ * address filter never sees it. A last label that starts with a digit is an
+ * IPv4 address in some parsers (`127.1`, `0x7f000001`), and no top-level
+ * domain starts with one.
+ */
 function hostName(entry: string): string {
   const host = entry.toLowerCase()
-  if (!HOST_NAME.test(host)) {
+  const last = host.slice(host.lastIndexOf(".") + 1)
+  if (!HOST_NAME.test(host) || /^[0-9]/.test(last)) {
     throw new Error(
-      `The egress list holds ${JSON.stringify(entry)}, which is not a plain host name.`
+      `The egress list holds ${JSON.stringify(entry)}, which is not a plain host name. The list takes host names only, not IP addresses, patterns or ports.`
     )
   }
   return host
