@@ -378,8 +378,10 @@ function fitDiff(allCommits: Commit[], total: number, allFiles: File[]) {
     if (!whole) cutPatches++
   }
 
-  // GitHub lists the oldest commit first. Above its limit it leaves some out,
-  // and its last commit stays the newest one of the range.
+  // GitHub lists the oldest commit first, and 250 commits at most. With no
+  // `per_page` and no `page` in the request, its last commit is still the newest
+  // one of the range (REST docs, "Compare two commits"). With one of them, the
+  // newest commit can be on a later page.
   const cuts = [
     cutPatches && `patches cut: ${cutPatches}`,
     cutMessages && `commit messages cut: ${cutMessages}`,
