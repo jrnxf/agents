@@ -5,10 +5,9 @@
 
 import { z } from "zod"
 
-import { loadConfig } from "../../config"
 import { defineTool } from "../../define"
-import { createGitHubClient, type GitHubClient } from "../../github/app"
-import { withoutControlCodes } from "./shared"
+import type { GitHubClient } from "../../github/app"
+import { configClient, withoutControlCodes } from "./shared"
 
 // The limits of one call. They live here and nowhere else.
 export const contentLimits = {
@@ -27,20 +26,15 @@ export const contentLimits = {
 } as const
 
 export type GitHubContentToolOptions = {
-  /** Gives the client, or undefined when the GitHub App is not set. */
+  /**
+   * Gives the client, or undefined when the GitHub App is not set. Without it,
+   * the tools use the shared client of the settings.
+   */
   client?: () => GitHubClient | undefined
 }
 
-// One client for the default tools, because it holds the tokens.
-let defaultClient: GitHubClient | undefined
-
 function clientOf(options: GitHubContentToolOptions): () => GitHubClient {
-  const given =
-    options.client ??
-    (() => {
-      const app = loadConfig(process.env).githubApp
-      return app && (defaultClient ??= createGitHubClient(app))
-    })
+  const given = options.client ?? configClient
   return () => {
     const client = given()
     if (client === undefined) {
@@ -446,7 +440,7 @@ export function createDiffTool(options: GitHubContentToolOptions = {}) {
   })
 }
 
-/** The default tools. They share one client, so also its tokens. */
+/** The default tools. They use the shared client, so also its tokens. */
 export const githubContent = {
   jobLog: createJobLogTool(),
   diff: createDiffTool(),
