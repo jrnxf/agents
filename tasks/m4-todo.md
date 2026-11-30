@@ -109,7 +109,7 @@ A task changes about five files at most.
   - A status gives at most the first 128 KiB and the last 256 KiB of the log, so a flood cannot fill the memory of the service. For T17: past that size only the end of the output moves.
   - For T10: a `lost` command has no duration. Nothing records when the host stopped, so the "about N s" of M4 6.5 has no source yet.
 
-- [ ] **T05: The egress proxy**
+- [x] **T05: The egress proxy**
   Spec: M4 6.8. Decision: D13. Criterion: 30. Model: `claude-opus-5-5`. Depends: T04. Minutes: 35.
   Files: `platform/sandbox/egress.ts`, `platform/sandbox/egress.test.ts`, `platform/sandbox/podman.sandbox.ts`, `docs/decisions/0002-egress-proxy.md`.
   Acceptance:
@@ -118,6 +118,14 @@ A task changes about five files at most.
   - Probes: no connection to the loopback of the host, to a private address, or to a public host off the list. A listed host works (30).
   Verify: `bun test platform/sandbox/egress.test.ts` and `bun run test:sandbox`.
   - Decision record done (`docs/decisions/0002-egress-proxy.md`): Envoy wins, the only stock proxy that meets all four needs. The proxy code waits on the command wrapper task.
+  Done (2026-11-30): `bun test platform/sandbox/egress.test.ts` passes 6 tests. `bun run test:sandbox` passes 21 tests in 27 to 32 s. The unit tests of `bun run check` pass 1073. One browser test of the Schedule screen fails, on `build/m4` too, outside this task.
+  - Envoy runs in a rootless Podman container for each run, from the official 1.40.2 image pinned by digest, not as a host binary. The host needs no install. The container outlives a restart of the service, as the sandbox does. A start takes about 200 ms, and each proxy uses about 14.5 MB.
+  - The sandbox keeps `--network none`. It mounts the socket folder read-only, and `socat` (new in the image, pinned) relays `127.0.0.1:3128` to the socket. `HTTPS_PROXY`, `https_proxy` and `NODE_USE_ENV_PROXY=1` point at it. An empty list gives no proxy, no mount and no relay.
+  - Envoy does not turn an IPv4-mapped address into IPv4 before its filter, so the range `::ffff:0:0/96` must stay. A probe covers it.
+  - The change touches 11 files, not about 5.
+  - For T09: call `egress.start` before the sandbox create or start, `egress.stop` at a wait, and `egress.remove` after the sandbox remove. The egress folder of a run must exist before its sandbox starts again after a reboot. No task copies the proxy log lines into the transcript yet (spec 6.8).
+  - For T11: the sweeper must also remove `agents-egress-*` containers and egress folders. For T12: a retry with a copied volume needs a new proxy for the new run.
+  - A command in the sandbox runs as the same user as the relay, so it can kill the relay. That breaks egress only for its own run.
 
 ### Checkpoint: sandbox
 - [ ] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.

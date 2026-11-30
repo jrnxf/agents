@@ -67,3 +67,4 @@ One line for each finished task (runbook section 7).
 | M4 T03 | `claude-sonnet-5-5` | default | 15 | yes | none |
 | M4 T04 | `claude-sonnet-5-5` (the task line says `claude-opus-5-5`) | default | 35 | yes | none |
 | M4 T05, the decision record only | `claude-opus-5-5` | high | 6 | yes | none |
+| M4 T05, the proxy code | `claude-opus-5-5` | high | 19 | yes | none |
