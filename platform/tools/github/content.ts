@@ -84,46 +84,74 @@ function splitAt(text: string, start: number): number {
 }
 
 // Gives `add` each line that holds `find`, with the lines around it, and a
-// line "--" where lines are left out between two of them.
+// line "--" where lines are left out between two of them. A long line comes in
+// pieces and counts as one line.
 function createSearch(find: string, add: (text: string) => void) {
-  const { findContext } = contentLimits
+  const { findContext, logChars } = contentLimits
+  // A result holds the end of a line at most. Two more characters than a
+  // result, so the result of a longer line says that it is cut.
+  const newLine = () => createEnd(logChars + 2)
   // The lines before a match that may follow.
   const before: string[] = []
+  // The open line, while no match makes it go out.
+  let open = newLine()
+  // The open line goes to `add`, piece by piece.
+  let giving = false
+  // The open line holds the text.
+  let matched = false
   // The lines that still go out after the last match.
   let after = 0
   let found = false
   let skipped = false
-  // The end of a piece of a split line, so a match can lie across the split.
+  // The end of the earlier pieces of the open line, so a match can lie across
+  // a split.
   let carry = ""
 
-  function give(text: string) {
+  // Starts the next line of the result.
+  function start(text: string) {
     add(`${!found ? "" : skipped ? "\n--\n" : "\n"}${text}`)
     found = true
     skipped = false
   }
 
   return {
-    line(text: string, ended: boolean) {
-      const joined = carry + text
+    line(piece: string, ended: boolean) {
+      const joined = carry + piece
       carry = ended
         ? ""
         : joined.slice(Math.max(0, joined.length - find.length + 1))
-      if (joined.includes(find)) {
-        for (const earlier of before.splice(0)) give(earlier)
-        give(text)
+      const match = joined.includes(find)
+      matched ||= match
+      if (giving) {
+        add(piece)
+      } else if (match || after > 0) {
+        for (const earlier of before.splice(0)) start(earlier)
+        start(open.result().text + piece)
+        giving = true
+      } else {
+        open.add(piece)
+      }
+      if (!ended) return
+      if (matched) {
         after = findContext
-      } else if (after > 0) {
-        give(text)
+      } else if (giving) {
         after--
       } else {
-        before.push(text)
+        before.push(open.result().text)
         if (before.length > findContext) {
           before.shift()
           skipped = true
         }
       }
+      open = newLine()
+      giving = false
+      matched = false
     },
-    held: () => before.reduce((sum, text) => sum + text.length, carry.length),
+    held: () =>
+      before.reduce(
+        (sum, text) => sum + text.length,
+        carry.length + open.held()
+      ),
     found: () => found,
   }
 }
