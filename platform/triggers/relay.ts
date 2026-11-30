@@ -46,7 +46,7 @@ export type RelayState =
       lastHour: Record<RelayOutcome, number>
       /** The last failure, with no secret and no body. */
       lastError: { at: string; text: string } | null
-      /** The start of the refusal of the API that goes on now. */
+      /** The start of the oldest refusal of the API that goes on now. */
       refusedSince: string | null
     }
 
@@ -210,7 +210,44 @@ function createHourCounter(now: () => number) {
   }
 }
 
-class ApiRefusal extends Error {}
+type Call = "pull" | "ack"
+
+// The texts of each call. Only a refused pull points at the token: an
+// acknowledge follows a pull that the API just took.
+const callTexts: Record<
+  Call,
+  {
+    failed: string
+    refused: string
+    refusedNotice: Omit<Notification, "url">
+    worksNotice: Omit<Notification, "url">
+  }
+> = {
+  pull: {
+    failed: "The pull call failed",
+    refused: "The queue API refused the pull",
+    refusedNotice: {
+      title: "Relay pull refused",
+      body: "The queue API has refused the puller for 15 minutes. Check RELAY_QUEUE_TOKEN and the queue.",
+    },
+    worksNotice: {
+      title: "Relay pull works again",
+      body: "The queue API takes the pull again. The messages that waited start their runs now.",
+    },
+  },
+  ack: {
+    failed: "The acknowledge call failed",
+    refused: "The queue refused the acknowledge",
+    refusedNotice: {
+      title: "Relay acknowledge refused",
+      body: "No acknowledge has worked for 15 minutes. A message comes again until its last attempt, and then the queue deletes it. Check the queue.",
+    },
+    worksNotice: {
+      title: "Relay acknowledge works again",
+      body: "The queue takes the acknowledge again.",
+    },
+  },
+}
 
 export function startRelayPuller(options: {
   relay: {
@@ -246,8 +283,12 @@ export function startRelayPuller(options: {
 
   let lastGoodPullAt: number | null = null
   let lastError: { at: number; text: string } | null = null
-  let refusedSince: number | null = null
-  let refusedNoticeSent = false
+  // The refusal of each call that goes on now. It ends only when that call
+  // works again: a good pull says nothing about the acknowledge.
+  const refusals: Record<Call, { since: number; noticed: boolean } | null> = {
+    pull: null,
+    ack: null,
+  }
   let rejectedInARow = 0
   let rejectedNoticeSent = false
 
@@ -273,7 +314,7 @@ export function startRelayPuller(options: {
   }
 
   async function call(
-    action: "pull" | "ack",
+    action: Call,
     payload: unknown,
     signal: AbortSignal
   ): Promise<unknown> {
@@ -292,7 +333,9 @@ export function startRelayPuller(options: {
         ]),
       })
     } catch (error) {
-      throw new ApiRefusal(`The ${action} call failed: ${errorText(error)}`)
+      throw new Error(`${callTexts[action].failed}: ${errorText(error)}`, {
+        cause: error,
+      })
     }
     const data: unknown = await response.json().catch(() => null)
     if (!response.ok || !isRecord(data) || data.success !== true) {
@@ -301,8 +344,8 @@ export function startRelayPuller(options: {
       const detail = isRecord(first)
         ? ` (code ${String(first.code)}: ${String(first.message)})`
         : ""
-      throw new ApiRefusal(
-        `The queue API refused the ${action}: HTTP ${response.status}${detail}.`
+      throw new Error(
+        `${callTexts[action].refused}: HTTP ${response.status}${detail}.`
       )
     }
     return data.result
@@ -319,7 +362,7 @@ export function startRelayPuller(options: {
         ? result.messages
         : null
     if (list === null) {
-      throw new ApiRefusal("The pull gave no list of messages.")
+      throw new Error("The pull gave no list of messages.")
     }
     const messages: PulledMessage[] = []
     for (const item of list) {
@@ -393,28 +436,23 @@ export function startRelayPuller(options: {
     }
   }
 
-  function apiRefused(error: ApiRefusal) {
-    fail(error.message)
-    refusedSince ??= clock.now()
-    if (!refusedNoticeSent && clock.now() - refusedSince >= refusedNoticeMs) {
-      refusedNoticeSent = true
-      notify({
-        title: "Relay pull refused",
-        body: `The queue API has refused the puller for 15 minutes. Check RELAY_QUEUE_TOKEN and the queue. ${clean(error.message)}`,
-      })
+  function callRefused(action: Call, error: unknown) {
+    const message = errorText(error)
+    fail(message)
+    const refusal = (refusals[action] ??= {
+      since: clock.now(),
+      noticed: false,
+    })
+    if (!refusal.noticed && clock.now() - refusal.since >= refusedNoticeMs) {
+      refusal.noticed = true
+      const { title, body } = callTexts[action].refusedNotice
+      notify({ title, body: `${body} ${clean(message)}` })
     }
   }
 
-  function apiWorks() {
-    lastGoodPullAt = clock.now()
-    refusedSince = null
-    if (refusedNoticeSent) {
-      refusedNoticeSent = false
-      notify({
-        title: "Relay pull works again",
-        body: "The queue API takes the pull again. The messages that waited start their runs now.",
-      })
-    }
+  function callWorks(action: Call) {
+    if (refusals[action]?.noticed) notify(callTexts[action].worksNotice)
+    refusals[action] = null
   }
 
   async function loop() {
@@ -446,12 +484,12 @@ export function startRelayPuller(options: {
         batch = await pull()
       } catch (error) {
         if (stopping.signal.aborted) break
-        apiRefused(
-          error instanceof ApiRefusal ? error : new ApiRefusal(errorText(error))
-        )
+        callRefused("pull", error)
         backOff()
         continue
       }
+      lastGoodPullAt = clock.now()
+      callWorks("pull")
 
       // Each message of the batch is handled, also when a stop comes: the
       // batch ends, and the rest stays in the queue.
@@ -467,19 +505,15 @@ export function startRelayPuller(options: {
       if (acks.length > 0 || retries.length > 0) {
         try {
           await call("ack", { acks, retries }, new AbortController().signal)
+          callWorks("ack")
         } catch (error) {
           // The messages come again after their lease. A started run then
           // gets the outcome `repeat`.
-          apiRefused(
-            error instanceof ApiRefusal
-              ? error
-              : new ApiRefusal(errorText(error))
-          )
+          callRefused("ack", error)
           backOff()
           continue
         }
       }
-      apiWorks()
 
       if (probe) {
         backOff()
@@ -499,6 +533,9 @@ export function startRelayPuller(options: {
     state() {
       const iso = (time: number | null) =>
         time === null ? null : new Date(time).toISOString()
+      const refused = Object.values(refusals).flatMap((refusal) =>
+        refusal === null ? [] : [refusal.since]
+      )
       return {
         status: "on",
         lastGoodPullAt: iso(lastGoodPullAt),
@@ -510,7 +547,7 @@ export function startRelayPuller(options: {
                 at: new Date(lastError.at).toISOString(),
                 text: lastError.text,
               },
-        refusedSince: iso(refusedSince),
+        refusedSince: iso(refused.length === 0 ? null : Math.min(...refused)),
       }
     },
     async stop() {

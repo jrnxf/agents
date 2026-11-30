@@ -454,6 +454,48 @@ describe("the puller", () => {
     expect(seen).not.toContain(token)
   })
 
+  test("an acknowledge refused for 15 minutes sends a notice about the acknowledge, and the good pulls still show", async () => {
+    // Bug: the pull works and the acknowledge fails. The time of the last good
+    // pull stays old, and a "pull refused" notice blames the token.
+    const harness = startHarness((queue) => {
+      queue.sendRelay(relayMessage())
+      queue.refuseAcks(500)
+    })
+    const start = harness.clock.now()
+
+    // A new message comes in each turn, so empty pulls and pulls with messages
+    // both happen.
+    let turn = 0
+    await wakeUntil(harness, () => {
+      if (harness.clock.now() - start >= 2 * refusedNoticeMs) return true
+      if (turn++ % 2 === 0) harness.queue.sendRelay(relayMessage())
+      return false
+    })
+
+    expect(harness.sent).toHaveLength(1)
+    expect(harness.sent[0]?.body).toContain("The queue refused the acknowledge")
+    expect(harness.sent[0]?.body).not.toContain("RELAY_QUEUE_TOKEN")
+    const refused = harness.puller.state()
+    if (refused.status !== "on") throw new Error(refused.status)
+    expect(refused.lastError?.text).toContain(
+      "The queue refused the acknowledge"
+    )
+    expect(refused.lastGoodPullAt).toBe(
+      new Date(harness.clock.now()).toISOString()
+    )
+    expect(refused.refusedSince).not.toBeNull()
+
+    harness.queue.refuseAcks(null)
+    await wakeUntil(harness, () => {
+      if (harness.sent.length === 2) return true
+      harness.queue.sendRelay(relayMessage())
+      return false
+    })
+    expect(harness.sent[1]?.body).toContain("acknowledge")
+    const works = harness.puller.state()
+    expect(works.status === "on" && works.refusedSince).toBeNull()
+  })
+
   test("10 rejected messages in a row send one notification, and one more when a message is taken again", async () => {
     // Bug: the webhook secret changed on one side only, and every event is
     // rejected with no sound (the secret copies risk).
