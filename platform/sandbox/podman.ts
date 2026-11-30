@@ -39,7 +39,11 @@ import {
   type SandboxSpec,
 } from "./types"
 
-/** The volume label that keeps the image, for a copy after the container is gone. */
+/**
+ * The volume label that keeps the image, for a container on the volume after
+ * the container of the run is gone. A volume label cannot change, so on a
+ * copied volume it names the image of the source run.
+ */
 const IMAGE_LABEL = "agents.image"
 
 const LOGS = `${WORK}/logs`
@@ -97,6 +101,8 @@ cat > "$tmp"
 mv -fT -- "$tmp" "$1"`
 
 type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
+
+type Container = { pid: number; image: string }
 
 export type PodmanSandboxOptions = {
   /** The Podman binary. Default: `podman` on PATH. */
@@ -164,22 +170,28 @@ export function createPodmanSandbox(
   }
 
   /**
-   * The id that the host gives process 1 of the container of a run: 0 when
-   * the container is stopped, and undefined when there is none.
+   * The container of a run, or undefined when there is none. `pid` is the id
+   * that the host gives its process 1, and 0 when it is stopped. `image` is
+   * the id of its image, which stays on the machine while the container
+   * lives.
    */
-  async function hostPid(runId: string): Promise<number | undefined> {
+  async function inspect(runId: string): Promise<Container | undefined> {
     const result = await podman([
       "container",
       "inspect",
       "--format",
-      "{{.State.Pid}}",
+      "{{.State.Pid}} {{.Image}}",
       sandboxName(runId),
     ])
     if (result.exitCode !== 0) {
       if (/no such container/i.test(result.stderr)) return undefined
       fail(runId, "inspect", result)
     }
-    return Number(new TextDecoder().decode(result.stdout).trim())
+    const [pid, image] = new TextDecoder()
+      .decode(result.stdout)
+      .trim()
+      .split(" ")
+    return { pid: Number(pid), image: image ?? "" }
   }
 
   async function volumeImage(runId: string): Promise<string> {
@@ -220,19 +232,27 @@ export function createPodmanSandbox(
   }
 
   /**
-   * Runs a script in a throwaway container on the volume of a run. With the
-   * host id of a live container of the run, it also sees its processes. The
-   * path of the namespace, unlike `--pid=container:`, never starts a stopped
-   * container.
+   * The image for a throwaway container of a run: the image of its container,
+   * else the label of its volume. The label of a copied volume names the
+   * image of the source run, which may be gone.
    */
-  async function onVolume(
-    runId: string,
+  async function runImage(runId: string, container?: Container) {
+    return container?.image || (await volumeImage(runId))
+  }
+
+  /**
+   * Runs a script in a throwaway container of an image, on the volumes of
+   * the mounts. With the host id of a live container of a run, it also sees
+   * its processes. The path of the namespace, unlike `--pid=container:`,
+   * never starts a stopped container.
+   */
+  function onVolume(
+    image: string,
     mounts: string[],
     script: string,
     args: string[],
     join?: number
   ): Promise<Result> {
-    const image = await volumeImage(runId)
     return podman([
       "run",
       "--rm",
@@ -355,18 +375,19 @@ export function createPodmanSandbox(
 
     async status(runId, callId) {
       const args = wrapperArgs("status", record(callId))
-      if (await hostPid(runId)) {
+      if ((await inspect(runId))?.pid) {
         const result = await inside(runId, WRAPPER, args)
         if (result.exitCode === 0) return parseStatus(result.stdout)
       }
       // The container does not run, or no exec starts in it. The volume
       // holds the record. With no live container, no command of it runs.
+      const container = await inspect(runId)
       const result = await onVolume(
-        runId,
+        await runImage(runId, container),
         [`${sandboxName(runId)}:${WORK}:ro`],
         WRAPPER,
         args,
-        await hostPid(runId)
+        container?.pid
       )
       if (result.exitCode !== 0) fail(runId, "status", result)
       return parseStatus(result.stdout)
@@ -377,11 +398,11 @@ export function createPodmanSandbox(
         callId === undefined
           ? wrapperArgs("kill-all", LOGS)
           : wrapperArgs("kill", record(callId))
-      const pid = await hostPid(runId)
-      if (pid === undefined) {
+      const container = await inspect(runId)
+      if (container === undefined) {
         throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
       }
-      if (pid === 0) {
+      if (container.pid === 0) {
         throw new SandboxError(
           "stopped",
           `The sandbox of run ${runId} is stopped.`
@@ -389,11 +410,11 @@ export function createPodmanSandbox(
       }
       // Always from a second container, so it works at the process limit.
       const result = await onVolume(
-        runId,
+        container.image,
         [`${sandboxName(runId)}:${WORK}:ro`],
         WRAPPER,
         args,
-        pid
+        container.pid
       )
       if (result.exitCode !== 0) fail(runId, "kill", result)
     },
@@ -413,7 +434,9 @@ export function createPodmanSandbox(
     async copyVolume(fromRunId, toRunId) {
       const from = sandboxName(fromRunId)
       const to = sandboxName(toRunId)
-      const image = await volumeImage(fromRunId)
+      // The container of a failed run is gone (M4 6.6), so most copies
+      // read the label.
+      const image = await runImage(fromRunId, await inspect(fromRunId))
       if (await exists("volume", to)) {
         throw new SandboxError("exists", `Run ${toRunId} has a sandbox.`)
       }
@@ -427,7 +450,7 @@ export function createPodmanSandbox(
       // The new volume is empty, so Podman gives it to the user of the
       // container at the first mount.
       const result = await onVolume(
-        fromRunId,
+        image,
         [`${from}:/from:ro`, `${to}:${WORK}`],
         `cp -a /from/. ${WORK}/`,
         []

@@ -99,6 +99,47 @@ test(
   TIMEOUT_MS
 )
 
+// A retry can run on another image than the run it copies, and the old image
+// can leave the machine. The bug: "after the old image is gone, a cancel or a
+// status of the retry fails".
+test(
+  "a sandbox on a copied volume works when the image of the source run is gone",
+  async () => {
+    const old = `agents-sandbox:test-${randomUUID()}`
+    const from = testRunId()
+    const to = testRunId()
+    const copy = testRunId()
+    expect(Bun.spawnSync(["podman", "tag", image, old]).exitCode).toBe(0)
+    try {
+      await sandbox.create(from, { ...spec, image: old })
+      await sandbox.copyVolume(from, to)
+      await sandbox.remove(from)
+      expect(Bun.spawnSync(["podman", "untag", image, old]).exitCode).toBe(0)
+
+      await sandbox.create(to, spec)
+      await sandbox.exec(to, "call_a", "sleep 300", { timeoutSeconds: 600 })
+      await sandbox.exec(to, "call_b", "sleep 300", { timeoutSeconds: 600 })
+      await sandbox.kill(to, "call_a")
+      expect(await sandbox.status(to, "call_a")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+      })
+      await sandbox.stop(to)
+      expect(await sandbox.status(to, "call_b")).toEqual({
+        state: "lost",
+        output: "",
+      })
+      await sandbox.copyVolume(to, copy)
+      await sandbox.create(copy, spec)
+      expect((await sandbox.status(copy, "call_a")).state).toBe("ended")
+    } finally {
+      Bun.spawnSync(["podman", "untag", image, old])
+      for (const runId of [from, to, copy]) await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
 describe("the Podman sandbox seen from inside", () => {
   const runId = testRunId()
   const canary = `M4-CANARY-${randomUUID()}`
