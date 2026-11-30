@@ -29,3 +29,54 @@ const controlCodes =
 export function withoutControlCodes(text: string): string {
   return text.replace(controlCodes, "")
 }
+
+/**
+ * The characters of one result, as the model gets it (M2 spec 6). A longer one
+ * reaches the model as nothing.
+ */
+export const resultChars = 30_000
+
+/**
+ * The first `max` characters. A cut between the two halves of one character also
+ * drops the first half.
+ */
+export function startOf(text: string, max: number): string {
+  return text.slice(0, Math.max(0, max)).replace(/[\ud800-\udbff]$/, "")
+}
+
+/**
+ * The last `max` characters. A cut between the two halves of one character also
+ * drops the second half.
+ */
+export function endOf(text: string, max: number): string {
+  if (text.length <= max) return text
+  return text.slice(text.length - max).replace(/^[\udc00-\udfff]/, "")
+}
+
+/**
+ * Cuts `text` until what `make` builds of it has a size of `room` at most. `keep`
+ * keeps one side of the text, such as `startOf` or `endOf`. JSON makes some
+ * characters of a text two characters or more. So a step drops half of the
+ * excess, and never more than it must.
+ */
+export function cutToFit<T>(
+  text: string,
+  {
+    keep,
+    make,
+    size,
+    room = resultChars,
+  }: {
+    keep: (text: string, max: number) => string
+    make: (part: string) => T
+    size: (made: T) => number
+    room?: number
+  }
+): T {
+  for (;;) {
+    const made = make(text)
+    const over = size(made) - room
+    if (over <= 0 || text === "") return made
+    text = keep(text, text.length - Math.ceil(over / 2))
+  }
+}
