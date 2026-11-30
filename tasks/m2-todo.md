@@ -83,7 +83,7 @@ These need an account, a DNS record or the host. No agent does them.
   Verify: `bun test platform/config.test.ts`.
   State: code done on 2026-11-30. The `.env.example` lines wait for the owner: the settings of the owner close that file to agents.
 
-- [ ] **The puller task**
+- [x] **The puller task**
   Spec: 5.2, 8. Criteria: 54 to 58. Risks: the silent puller risk, the message order risk, the secret copies risk. Model: `claude-opus-5-5`, high (an error here loses an event or starts a run two times, and the queue API is not tested). Depends: the receive steps task, the config task.
   Files: `platform/triggers/relay.ts`, `platform/triggers/relay.test.ts`, `tests/support/fake-queue.ts`, `platform/main.ts`, `platform/main.test.ts`.
   Acceptance:
@@ -109,7 +109,7 @@ These need an account, a DNS record or the host. No agent does them.
 
 The GitHub credential check comes first, if the owner made the App. With no App yet, the tasks build against the fake GitHub server, and the GitHub credential check runs before the host trial.
 
-- [ ] **The App token task: the GitHub App token provider**
+- [x] **The App token task: the GitHub App token provider**
   Spec: 5.4. Criteria: 62, 63. Model: `claude-sonnet-5-5`. Depends: the config task.
   Files: `platform/github/app.ts`, `platform/github/app.test.ts`, `tests/support/fake-github.ts`.
   Acceptance:
@@ -149,7 +149,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - The URL of the log download is in no result.
   Verify: `bun test platform/tools/github/content.test.ts`.
 
-- [ ] **The Cloudflare build log task: `cloudflare.build_log`**
+- [x] **The Cloudflare build log task: `cloudflare.build_log`**
   Spec: 6.3. Risk: the Cloudflare token risk. Model: `claude-sonnet-5-5`. Depends: the config task, the Cloudflare log check. Pick: the Cloudflare tool decision.
   Files: `platform/tools/cloudflare.ts`, `platform/tools/cloudflare.test.ts`, `tests/support/fake-cloudflare.ts`.
   Acceptance:
