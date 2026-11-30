@@ -156,15 +156,22 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       const loop = await runToEnd(
         sandbox,
         runId,
-        // At the limit no fork works, so the loop ends its whole process
-        // group with the kill built into the shell.
-        "i=0; while [ $i -lt 200 ]; do sleep 300 & i=$((i+1)); done; kill -s TERM 0"
+        // At the limit a fork fails and the shell exits. The trap then ends
+        // the whole process group with the kill built into the shell, else
+        // the sleeps stay and no later command can fork.
+        "trap 'kill -s TERM 0' EXIT; i=0; while [ $i -lt 200 ]; do sleep 300 & i=$((i+1)); done"
       )
       expect(loop.state).toBe("ended")
       if (loop.state !== "ended") return
       expect(loop.output).toMatch(/fork|resource temporarily unavailable/i)
 
-      const after = await runToEnd(sandbox, runId, "echo alive")
+      // 20 processes at once fit under the limit only when no sleep of the
+      // loop is left.
+      const after = await runToEnd(
+        sandbox,
+        runId,
+        "i=0; while [ $i -lt 20 ]; do sleep 0.2 & i=$((i+1)); done; wait; echo alive"
+      )
       expect(after).toEqual({ state: "ended", exitCode: 0, output: "alive\n" })
     },
     TIMEOUT_MS
