@@ -53,7 +53,7 @@ These need an account, a DNS record or the host. No agent does them.
 
 ## trigger
 
-- [ ] **The receive steps task: the shared receive steps, `eventHeader` and `select`**
+- [x] **The receive steps task: the shared receive steps, `eventHeader` and `select`**
   Spec: 5.2, 5.3. Criteria: 59, 60. Model: `claude-sonnet-5-5`. Depends: none.
   Files: `platform/define/triggers.ts`, `platform/triggers/webhook.ts`, `platform/http/routes/hooks.ts`, `platform/triggers/webhook.test.ts`, `tests/fixtures/agents/select-agent.ts`.
   Acceptance:
@@ -63,7 +63,7 @@ These need an account, a DNS record or the host. No agent does them.
   - Every test of `webhook.test.ts` still passes with no change to its assertions.
   Verify: `bun test platform/triggers/webhook.test.ts`.
 
-- [ ] **The relay Worker task**
+- [x] **The relay Worker task**
   Spec: 4.3. Criteria: 50, 53. Model: `claude-sonnet-5-5`. Depends: none. Pick: the relay decision.
   Files: `relay/src/index.ts`, `relay/src/index.test.ts`, `relay/wrangler.jsonc`, `platform/tsconfig.json`, `eslint.config.js`.
   Acceptance:
@@ -73,7 +73,7 @@ These need an account, a DNS record or the host. No agent does them.
   - `bun run check` runs the tests and the typecheck of `relay/`.
   Verify: `bun test relay`.
 
-- [ ] **The config task: config for the relay, the GitHub App and the Cloudflare token**
+- [x] **The config task: config for the relay, the GitHub App and the Cloudflare token**
   Spec: 5.7. Model: `claude-sonnet-5-5`. Depends: none.
   Files: `platform/config.ts`, `platform/config.test.ts`, `.env.example`.
   Acceptance:
@@ -81,6 +81,7 @@ These need an account, a DNS record or the host. No agent does them.
   - `RELAY_POLL_SECONDS` is a whole number from 1 to 3600, default 10.
   - A bad value fails at start with the name of the variable and never its value. `.env.example` holds the names and no values.
   Verify: `bun test platform/config.test.ts`.
+  State: code done on 2026-11-30. The `.env.example` lines wait for the owner: the settings of the owner close that file to agents.
 
 - [ ] **The puller task**
   Spec: 5.2, 8. Criteria: 54 to 58. Risks: the silent puller risk, the message order risk, the secret copies risk. Model: `claude-opus-5-5`, high (an error here loses an event or starts a run two times, and the queue API is not tested). Depends: the receive steps task, the config task.
@@ -93,7 +94,7 @@ These need an account, a DNS record or the host. No agent does them.
   - With no `RELAY_*` values the puller does not start.
   Verify: `bun test platform/triggers/relay.test.ts platform/main.test.ts`.
 
-- [ ] **The notify task: `notify` in the result**
+- [x] **The notify task: `notify` in the result**
   Spec: 5.5. Criterion: 66. Model: `claude-sonnet-5-5`. Depends: none. Pick: the notify decision.
   Files: `platform/define/agent.ts`, `platform/runs/lifecycle.ts`, `platform/runs/lifecycle.test.ts`, `platform/notify/notifier.ts`, `platform/notify/notifier.test.ts`.
   Acceptance:
@@ -162,7 +163,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
 
 ## event-watcher
 
-- [ ] **The fixtures task: fixture events and recordings**
+- [x] **The fixtures task: fixture events and recordings**
   Spec: 11. Model: `claude-sonnet-5-5`. Depends: none.
   Files: `tests/fixtures/github/*.json`, `tests/fixtures/sdk/event-watcher-*.jsonl`, `scripts/scrub.test.ts`.
   Acceptance:
