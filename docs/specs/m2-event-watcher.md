@@ -42,7 +42,7 @@ Each check is a script in `scripts/checks/m2/`. The results are single runs on 2
 | C12 | What does GitHub hold about a check: how many events for each commit, how large is a body, where is the log? | No. It reads with the GitHub login of the machine | Done on 3 repositories of the owner |
 | C13 | How fast does the table of delivery ids grow, and does a claim get slower? | No | Done |
 | C14 | What does the public path answer from the internet, and how long does a delivery take to become a run? | Yes: the public path and the webhook secret | Written, not run. Syntax check only |
-| C15 | What can the GitHub credential read, and what is closed to it? | Yes: the credential | Written, not run. Syntax check only |
+| C15 | What can the GitHub credential read, and what is closed to it? | Yes: the credential | Done on 2026-11-30, by the owner, with an installation token of the App |
 | C16 | Can a read-only Cloudflare token read the log of a Workers Builds build? | Yes: a token, the account id, one build id | Written, not run. Syntax check only |
 | C17 | What does GitHub record for the real deliveries, and which events arrive? | Yes: the webhook must exist | Written, not run. Syntax check only |
 | C18 | Does a small model tell a new break from a flake on fixture events, and what does one run cost? | Yes: the cost is above a few cents | Not written. It needs the tools of T07 and T08 |
@@ -61,6 +61,8 @@ Results:
   - Body size, as a lower bound: about 10.7 KB for `check_run`, 18.8 KB for `workflow_run`, and 14.7 KB for `check_suite` (7.7 KB suite, 5.8 KB repository, 1.3 KB sender).
   - A search of 5 repositories for a failed "Workers Builds" check of Cloudflare found 2. Each holds a title of 24 characters and a summary of 321 characters: a build id and a link to the Cloudflare dashboard. Its text is empty and it has no annotation. So the log is not on GitHub.
   - The log of the newest failed GitHub Actions job was not there in 2 of 2 repositories. So a tool that reads a log must give a clear "no log" result.
+- C15 (read-only calls with the App token on a private repository, no cost). The repository, a commit with its files, a compare, the workflow runs and the jobs of a run gave 2xx. The check runs gave 200. Another private repository gave 404 and the webhooks gave 403. A job log gave 404. The commit statuses gave 403: the App has no "Commit statuses" permission. A commit comment gave 201, the one write of F25. The read token could not delete it, so the owner's login deleted it.
+  - The last 30 commits of each of 2 repositories hold 0 commit statuses. The checks of the owner are check runs, so the App needs no "Commit statuses" permission.
 - C13 (no query, no cost). At 200 000 rows the table of delivery ids takes 209 bytes for each row with its index, so about 200 MiB at a million rows. One claim took 0.16 ms on an empty table and 0.08 ms at 200 000 rows. A webhook body of 18 KB as the input of a run takes 18 028 bytes in the `runs` table: 86 times the delivery row of the same event.
 
 ### 2.2 Docs
@@ -93,6 +95,7 @@ Read on 2026-11-30, by the author, from the source pages.
 | F22 | `cloudflared` "creates outbound-only connections". An ingress rule can match a path "to a regular expression". Versions 2026.10.0 and 2026.11.0 changed how a path is made normal before the match, and the docs say: "Test your path-based routing before the planned default change" | https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/. `.../do-more-with-tunnels/local-management/configuration-file/` |
 | F23 | Tailscale Funnel ends TLS on the device, and "can only use DNS names in your tailnet's domain". Its traffic "is subject to non-configurable bandwidth limits" | https://tailscale.com/kb/1223/funnel |
 | F24 | A large tool result reaches the model as nothing: check C6 of the M4 spec measured it at 126 000 characters, and the docs give 50 000 characters as the limit | `docs/specs/m4-coding-agent.md` on branch `spec/m4-coding-agent`, C6 and F13 |
+| F25 | The GitHub App permission data lists `POST /repos/{owner}/{repo}/commits/{commit_sha}/comments` (create a commit comment) under "Contents" with access `read`. It is the only call under Actions, Checks, Contents or Metadata that changes a repository with a read permission alone: a fork and a repository from a template also need Administration write. `POST /markdown` is read too, and changes nothing | `github/docs`, `src/github-apps/data/fpt-2022-11-28/server-to-server-permissions.json` (changed 2026-11-17) |
 
 Not found in any source: if an empty pull counts as an operation (F19 counts messages). If a GitHub App with read access to "Checks" gets the `check_suite` events of other apps (C17 measures it). Which Cloudflare permission is the lowest that reads a build log (C16 measures it). How often a public webhook URL of this kind gets unsigned requests.
 
@@ -217,7 +220,7 @@ Guarantees. Each one must hold when the model obeys X2.
 | G2 | Only a body with a valid signature starts a run | The relay checks it (4.3). The service checks it again with its own copy of the secret (5.2) |
 | G3 | One delivery starts one run at most, also when the queue gives it two times, GitHub redelivers it, or someone replays it | The delivery table of V1 (K2, K5). M2 never cleans it (5.6) |
 | G4 | An event of no interest starts no model call and writes no row | The filter runs before the claim and before the run (5.3) |
-| G5 | The agent can change nothing outside its own store | Its tools are reads, plus `kv.set`. The GitHub App has read permissions only (F11). The agent has no `web.fetch` (K10), so it has no way to send what it read to another host |
+| G5 | The agent can change nothing outside its own store | Its tools are reads, plus `kv.set`. The GitHub App has read permissions only (F11). Its one write, a commit comment (F25), needs a POST, and the client sends GET only (5.4). The agent has no `web.fetch` (K10), so it has no way to send what it read to another host |
 | G6 | A flood of real events cannot take more than the budget of the agent | The monthly budget with `queue` (V1 5.10) |
 | G7 | A notification of a result opens only the page of its run | The platform makes the URL. The model gives only the sentence (5.5) |
 
@@ -307,7 +310,7 @@ One GitHub App of the owner is both the sender of the webhook and the credential
 
 | Setting | Value | Evidence |
 |---|---|---|
-| Permissions | Read: Checks, Actions, Contents, Metadata. No write permission | F11, F13 |
+| Permissions | Read: Checks, Actions, Contents, Metadata. No write permission. Contents: read still allows one write, a commit comment | F11, F13, F25, C15 |
 | Events | Check suite | F9, D2 |
 | Webhook URL | The relay, `https://hooks.jrnxf.co/agents/event-watcher`, with the secret of the agent, content type JSON | 4.3, C11 (a form body gets a 415) |
 | Installed on | The repositories that the owner picks. This list is the only list of repositories that the agent can read | G5 |
@@ -317,6 +320,7 @@ The token provider is `platform/github/app.ts`.
 - The env holds `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`.
 - It signs a short app token (RS256, with `node:crypto`, no dependency), finds the installation of the repository of the call, and asks for an installation token for that one repository. It keeps a token in memory for 50 minutes. An installation token lives one hour (M4 spec, F24).
 - The token never enters the env of the `claude` child (V1 5.11).
+- Its client sends GET only. Any other method throws before the request leaves the service. So no tool can make the commit comment of F25, even by mistake (C15).
 - The App has read permissions only, so it is not the credential that M4 needs to push. M4 decides its own (M4 spec, D4).
 
 Why not a fine-grained personal token: it cannot read check runs or check suites (F11), so it cannot read the checks of Cloudflare or find their last green run. Why not a classic token: it needs the `repo` scope, which can write (F12).
@@ -505,7 +509,7 @@ M4 depends on the public path (M4 spec, section 2). This is what M2 offers.
 | I4 | `eventHeader` and `select` | The agent picks its events and makes its own small input. An issue label or a review comment is one more `select` |
 | I5 | Delivery | At least once, with no order, 64 KiB at most, 10 seconds late by default, and up to the keep time of the queue when the host was down. One delivery id starts one run |
 | I6 | What the sender sees | 202 for every signed request. It never sees if a run started |
-| I7 | The GitHub App token provider | `platform/github/app.ts`, read-only. A tool gets a token for one repository |
+| I7 | The GitHub App token provider | `platform/github/app.ts`, read-only, and its client sends GET only. A tool gets a token for one repository |
 | I8 | The read tools of 6.2 | An agent of M4 can read a suite, a log, a diff and a history from its definition file |
 | I9 | `notify` in the result | Any agent can ask for a notification at its end |
 | I10 | The rule for input | The input of a webhook run comes from outside and is not trusted. The M4 spec already treats its task text that way |
@@ -555,7 +559,7 @@ Filter:
 Tools and isolation:
 
 61. Every tool of the event watcher but `kv.set` has the effect `read`. The `tools` list of `system:init` equals the definition, and holds no `web.fetch` (V1 criterion 17 still holds).
-62. The GitHub credential cannot write and cannot read a repository where the App is not installed (C15).
+62. The GitHub credential cannot read a repository where the App is not installed. Its one write, a commit comment, is allowed by Contents: read (F25, C15). The GitHub client sends GET only, and a test proves that any other method throws before a request leaves the service.
 63. The app key, the installation token and the URL of a log download are in no event of a run and not in the env of the child.
 64. A log of 5 MB reaches the model as 20 000 characters with the cut marked. A log that GitHub removed gives a result that says so, and the run goes on.
 
@@ -628,7 +632,7 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 | W4 | A stop of the host longer than the keep time of the queue loses events. On the paid plan of D7 that is 4 days by default and 14 at most (F18) | O1 sets the keep time. `docs/host.md` gets the redelivery steps for the 3 days of F5 |
 | W5 | A flood of unsigned requests costs Worker requests. The account is on the paid plan (D7), so the daily limit of the free plan does not stop real deliveries (F20). No data says how often such a URL gets a flood, and no price of a Worker request is in this spec | The owner can set one rate limiting rule for the host name at Cloudflare, outside this repository. An allow list of GitHub addresses is not used: GitHub does not recommend it (F8), and M4 may add other senders |
 | W6 | The lowest Cloudflare permission that reads a build log is not known, and the Builds API accepts only some token kinds | C16. D4: no tool without a read-only permission |
-| W7 | The scope of the GitHub credential is not tested | C15, by the owner, before T07 |
+| W7 | The GitHub credential can create a commit comment: Contents: read allows it (F25, C15), and the agent needs Contents: read for the diff | Accepted. The model gets no built-in tool, its tools send fixed GET requests, the token never enters the `claude` child, and the client throws on any method other than GET (5.4). A leaked token could comment for at most one hour |
 | W8 | A model that obeys text in a log writes a broad signature, and a later real failure stays silent as a "repeat" | A repeat is still a run in the feed with its sentence. A signature counts only with no green run after it (7.2). The owner can delete the key in the Store tab. No guarantee: the model makes the signature |
 | W9 | A burst of failures takes the 4 live run slots, and a schedule of another agent starts late | The catch-up window of a schedule covers a late start (V1 5.9). C18 gives the time of one run. If it is a problem, a limit of live runs for each agent is a later platform change |
 | W10 | A log can hold a secret that a job printed. The diagnosis can quote it, and the first 200 characters go into the notification | GitHub hides the secrets that it knows in a log. Web Push encrypts the payload. The prompt says to quote no value that looks like a credential. No guarantee |
