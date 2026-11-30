@@ -164,6 +164,7 @@ describe("github.job_log", () => {
     ["one line with no end", "x", undefined],
     ["a match on every line", `a needle ${"x".repeat(80)}\n`, "needle"],
     ["no match", `${"x".repeat(80)}\n`, "needle"],
+    ["one line with no end and no match", "x", "needle"],
   ])("holds a bounded part of a 5 MB log of %s", (_, unit, find) => {
     const chunk = unit.repeat(Math.ceil(65_536 / unit.length))
     const reader = createLogReader(find)
@@ -208,16 +209,28 @@ describe("github.job_log", () => {
   })
 
   // Bug: a search misses the text where the reader splits a long line, or the
-  // split breaks a character of two parts.
+  // result shows one long line as several lines.
   test("finds a text across the split of a long line", async () => {
     const line = `${"x".repeat(1_999)}🚀${"y".repeat(1_995)}needle${"z".repeat(9)}`
     serveLog(() => new Response(`${line}\n`))
 
     const result = await readLog({ find: "needle" })
 
-    // The pieces of the line come as lines of the result.
-    expect((result.log as string).replaceAll("\n", "")).toBe(line)
-    expect(result.log).toContain("🚀")
+    expect(result).toEqual({ log: line })
+  })
+
+  // Bug: a long line near a match counts as several of the 5 lines around it, so
+  // lines that say what failed are left out.
+  test("counts a long line as one of the lines around a match", async () => {
+    const log = numbered
+      .with(2, "x".repeat(5_000))
+      .with(6, "a needle")
+      .with(8, "y".repeat(5_000))
+    serveLog(() => new Response(`${log.join("\n")}\n`))
+
+    const result = await readLog({ find: "needle" })
+
+    expect(result).toEqual({ log: log.slice(1, 12).join("\n") })
   })
 
   // Bug: an empty answer gives no reason, so the model takes it for an empty
