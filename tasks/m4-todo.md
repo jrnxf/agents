@@ -58,7 +58,7 @@ A task changes about five files at most.
   Verify: `bun test platform/sandbox`.
   Done: no `fake.test.ts`, because `docs/testing.md` forbids a test of a fake. T02 adds one contract suite that runs against Podman in `test:sandbox` and against the fake in `bun test`. `status` has a fourth state, `none`, for the row "no record at all" of M4 6.5. The lint rule is `no-restricted-syntax` in `eslint.config.js`.
 
-- [ ] **T02: The Podman sandbox and `test:sandbox`**
+- [x] **T02: The Podman sandbox and `test:sandbox`**
   Spec: M4 6.1, 6.2, 6.9, 10. Facts: F9, F17 to F21 (read them again first). Criteria: 29, 31. Model: `claude-opus-5-5`. Depends: T01, G2. Minutes: 35.
   Files: `platform/sandbox/podman.ts`, `platform/sandbox/podman.sandbox.ts`, `package.json`, `tests/support/sandbox.ts`.
   Acceptance:
@@ -67,6 +67,11 @@ A task changes about five files at most.
   - `bun run test:sandbox` runs the probes from inside a real container: no env of the service, no host file outside the volume, no env of the `claude` child (29). A command over the memory limit dies and the container lives. A fork loop stops at the process limit (31).
   - `test:sandbox` is not part of `bun run check`.
   Verify: `bun run test:sandbox`.
+  Done (2026-11-30): `bun run test:sandbox` passes on the development machine, 10 tests in 11 s, against `debian:13-slim`. The contract suite in `tests/support/sandbox.ts` runs against Podman there and against the fake in `platform/sandbox/contract.test.ts`. A removed `--http-proxy=false` made the env probe fail, so the probe can fail.
+  - Podman passes its own proxy variables into a container by default, and copies the name of the host account into `/etc/passwd`. `create` turns off both.
+  - `exec` already runs the command detached under `timeout`, with the record of 6.5. T04 moves the wrapper into `exec-wrapper.sh` and adds the probes 32 and 39.
+  - The volume keeps its image in a label, so `copyVolume` and a `status` of a stopped run use a throwaway container on the volume.
+  - The criterion-1 guard in `tests/definition.test.ts` now counts a `.sandbox.ts` file as a test.
 
 - [ ] **T03: The image and `sandbox:build`**
   Spec: M4 7, 8 (installed tools), 9. Model: `claude-sonnet-5-5`. Depends: T02. Minutes: 9.
