@@ -195,6 +195,13 @@ function realTemp(): string {
   }
 }
 
+// A short folder such as /tmp on Linux must not match inside an invented
+// path such as /home/user/tmp, so the folder counts only as whole path parts.
+function holdsPathPart(text: string, folder: string): boolean {
+  const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(`(?<![A-Za-z0-9_.])${escaped}(?![A-Za-z0-9_.])`).test(text)
+}
+
 export function localFacts(): LocalFacts {
   return { home: homedir(), temp: realTemp(), username: userInfo().username }
 }
@@ -222,13 +229,13 @@ export function findLeaks(
     if (pattern.test(text)) leaks.push(`path: matches ${pattern}`)
   }
   for (const literal of [local.home, local.temp]) {
-    if (literal.length > 1 && text.includes(literal)) {
+    if (literal.length > 1 && holdsPathPart(text, literal)) {
       leaks.push(`path: holds a local folder of this machine`)
     }
   }
   for (const literal of [local.home, local.temp]) {
     const encoded = encodePath(literal)
-    if (encoded.length > 1 && text.includes(encoded)) {
+    if (encoded.length > 1 && holdsPathPart(text, encoded)) {
       leaks.push(
         "path: holds the encoded form of a local folder of this machine"
       )

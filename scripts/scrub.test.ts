@@ -215,6 +215,26 @@ describe("findLeaks", () => {
     ])
   })
 
+  test("matches a local folder only as a whole path part", () => {
+    const linux = { home: "/home/jr", temp: "/tmp", username: "someone" }
+    expect(
+      findLeaks(
+        JSON.stringify({
+          socket: "/home/user/tmp/cc-socks/1.sock",
+          folder: "-home-user-tmp-record-sdk-AbC123",
+          other: "/tmpfs/x",
+        }),
+        linux
+      )
+    ).toEqual([])
+    expect(findLeaks(JSON.stringify({ k: "/tmp" }), linux)).toEqual([
+      "path: holds a local folder of this machine",
+    ])
+    expect(findLeaks(JSON.stringify({ k: "x/-tmp-run" }), linux)).toEqual([
+      "path: holds the encoded form of a local folder of this machine",
+    ])
+  })
+
   test("accepts invented values", () => {
     const text = JSON.stringify({
       cwd: "/home/user/agent",
