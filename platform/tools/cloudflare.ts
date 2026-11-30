@@ -6,7 +6,7 @@ import { z } from "zod"
 
 import { loadConfig, type Config } from "../config"
 import { defineTool } from "../define"
-import { withoutControlCodes } from "./github/shared"
+import { endOf, withoutControlCodes } from "./github/shared"
 
 // The limits of one call. They live here and nowhere else.
 export const buildLogLimits = {
@@ -57,13 +57,6 @@ function refusal(status: number): string {
     return "Cloudflare has no such build in the account of CLOUDFLARE_BUILDS_ACCOUNT_ID (HTTP 404)."
   }
   return `Cloudflare answered with HTTP ${status}.`
-}
-
-// The last `max` characters. A cut between the two halves of one character
-// also drops the second half.
-function endOf(text: string, max: number): string {
-  if (text.length <= max) return text
-  return text.slice(-max).replace(/^[\udc00-\udfff]/, "")
 }
 
 // Reads the pages of the log in order and keeps only the end, so a long log is
