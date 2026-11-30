@@ -46,7 +46,7 @@ Each check is a script in `scripts/checks/m4/`. The results are single runs on 2
 | C5 | Can a command in the SDK Bash sandbox read the environment or the files of the service, or reach the private network? | No (macOS). Yes for Linux: the host | Done on macOS. Linux not run: see the host facts below |
 | C6 | What are the limits of a defined tool: a result of 126 000 characters, a call of 150 seconds, a cancel during a call? | No | Done |
 | C7 | Can commits leave the sandbox with no code of the workspace running outside it? | No | Done |
-| C8 | Can the host run the sandbox of this spec: rootless Podman, limits, no network, a command that outlives its starter? | Yes: the host | Not run: Podman is not on the host. A read-only look found the host facts below |
+| C8 | Can the host run the sandbox of this spec: rootless Podman, limits, no network, a command that outlives its starter? | Yes: the host | Done on the host, 2026-11-30 |
 | C9 | What can the GitHub credential do, and what is closed to it? | Yes: a token and a scratch repository | Written, not run. Syntax check only |
 | C10 | Does a small model finish coding tasks with the tool set of 6.3, and how many commands does a run make? | Yes: the cost is above a few cents | Not written. It needs the tools of T07 and T08 |
 
@@ -71,10 +71,28 @@ Results:
   - An unprivileged LXC container with Debian 13. Its user namespace maps 65 536 ids, so a sub-id range for the service account must fit inside them.
   - 5 processors, a memory cap of 6 GiB, 512 MiB swap, a 16 GiB disk with 12.5 GiB free, and at most 2048 processes.
   - The service used 239 MiB, with a peak of 400 MiB in 27 hours of uptime. The whole machine used 115 MiB beside the cache.
-  - Podman, `uidmap`, bubblewrap and `socat` are not installed. Podman 5.4.2 is in the package archive. The service account has no sub-id range, does not linger, and has no stored Claude login.
+  - Podman, `uidmap`, bubblewrap and `socat` were not installed. The service account had no sub-id range, did not linger, and has no stored Claude login. For C8, the agent installed Podman 5.4.2 and `uidmap` by hand, gave the service account the sub-id range 10000 to 64999, and turned on linger. The host role does not have these steps yet.
   - `/dev/fuse` and `/dev/net/tun` do not exist. The sandbox needs neither if the kernel overlay works without root (no data yet) and the container has no network (D13).
   - The machine under the container has no free memory to give: its guests' caps already add up to more than its 31 GB. Its disk pool had 24 GB free of 750 GB on 2026-11-29.
   - So the limits of 6.9 do not fit. With 4 live agent runs of 335 MiB (K14) and the service peak, 4.3 GiB stay for sandboxes: one sandbox of 4 GiB. The disk holds one workspace of 10 GiB, and a failed run keeps its disk for 7 days.
+- C8 (no query, no cost), as the service account, with no sudo. Each probe passed after three fixes to the script, which had failed on a sound host:
+  - A rootless container started with no network, no capability, a read-only root, and limits of 256 MiB memory, 2 processors and 200 processes. The storage driver is the kernel overlay on ext4, with no FUSE. The cgroup manager is systemd, and the user manager of the account has the cpu, memory and pids controllers.
+  - The container reached no service on the loopback of the host, resolved no name, and saw no file of the host.
+  - In the container, a command of 40 MiB ran, and a command of 400 MiB was killed by the memory limit (exit 137). The container lived. A fork loop stopped at 200 processes.
+  - A command started with `podman exec -d` ended its work after its starter was killed. The container monitor is in the cgroup of the user manager, not of its starter, so a stop of the service does not kill it (D5).
+  - A tmpfs volume enforced its size. A disk volume cannot: ext4 has no project quota here, so the service measures the volume (6.9).
+  - One exec of a command took 149 ms. No KVM device, no gVisor.
+  - An image build needs `--network host`, and apt in it needs `-o APT::Sandbox::User=root`, else its download method dies (error 112). An image of Debian 13 slim with git, ripgrep, Node, `build-essential` and Bun is 645 MB, and builds in 17 s.
+- Measured on the host on 2026-11-30, a clone of this repository at the deployed commit, each step in a cgroup of its own. A peak counts the file cache, which the kernel takes back under a limit, so it is an upper bound.
+
+  | Step | Time | Memory peak |
+  |---|---|---|
+  | `bun install --frozen-lockfile` | 4 s | 1.3 GiB |
+  | `bun run typecheck` | 10 s, 31 s of processor | 1.0 GiB |
+  | `bun run lint` | 7 s | 722 MiB |
+  | `bun run build` | 2 s | 499 MiB |
+
+  The workspace grew from 8 MiB to 1.24 GiB, and the package cache took 1.28 GiB more. `bun test` failed at its start, because the host has no Postgres programs. The browser tests did not run.
 
 ### 3.2 Docs
 
@@ -765,8 +783,8 @@ Gates, before any build:
 
 | Task | What | Who | Minutes |
 |---|---|---|---|
-| Picks | The picks of 12.2 and the corrections to section 13 | Owner | wait |
-| C8 | Run `c8-host-sandbox.sh` on the host. Fix what fails. Record the facts in this spec | Owner, then Sonnet for the record | wait + 9 |
+| Picks | The picks of 12.2 and the corrections to section 13. Done on 2026-11-30: D1 to D8 picked, no correction | Owner | wait |
+| C8 | Run `c8-host-sandbox.sh` on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
 | C5 on Linux | Run `c5-bash-sandbox.ts` on the host, for the record | Owner, then Sonnet | wait + 9 |
 | C9 | Make the token and the ruleset. Run `c9-github-token.sh` | Owner | wait |
 
