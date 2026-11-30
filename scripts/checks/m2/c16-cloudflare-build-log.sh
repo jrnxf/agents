@@ -14,6 +14,7 @@
 #
 # Usage:
 #   CF_CHECK_TOKEN=... CF_ACCOUNT_ID=... bash scripts/checks/m2/c16-cloudflare-build-log.sh BUILD_UUID
+#   C16_PAGES=1 also follows the log cursor to the end and records each page.
 #
 # It needs the owner: a token made for this check with the lowest Workers
 # Builds permission that the dashboard offers (read, if it exists), the
@@ -52,4 +53,17 @@ echo "2 read the log: $(call GET "builds/$build/logs")"
 echo "  lines: $(jq '.result.lines | length' "$out" 2>/dev/null || echo "none")"
 echo "  characters: $(jq '[.result.lines[][1] | length] | add' "$out" 2>/dev/null || echo "none")"
 echo "  more pages: $(jq -r '.result.truncated // .result.cursor // "not in the answer"' "$out" 2>/dev/null)"
+echo "  cursor: $(jq -r 'if .result.cursor then "present" else "absent" end' "$out")"
+if [ "${C16_PAGES:-0}" = 1 ]; then
+  # The API reference says only "cursor-paginated". It does not say how to
+  # reach the end of a log, or what `truncated` means (spec F26). So follow
+  # the cursor and record each page, up to 50 pages.
+  page=1
+  while [ "$(jq -r '.result.cursor // empty' "$out")" != "" ] && [ "$page" -lt 50 ]; do
+    cursor="$(jq -r '.result.cursor' "$out")"
+    page=$((page + 1))
+    code="$(call GET "builds/$build/logs?cursor=$(jq -rn --arg c "$cursor" '$c|@uri')")"
+    echo "  page $page: $code, lines $(jq '.result.lines | length' "$out" 2>/dev/null || echo none), truncated $(jq -r '.result.truncated // "absent"' "$out"), cursor $(jq -r 'if .result.cursor then (if .result.cursor == $c then "same" else "new" end) else "absent" end' --arg c "$cursor" "$out")"
+  done
+fi
 echo "3 a write (must be 403): $(call PATCH "triggers/00000000-0000-0000-0000-000000000000" '{"build_command":"true"}')"
