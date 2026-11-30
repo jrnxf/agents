@@ -73,8 +73,8 @@ Results:
   - The service used 239 MiB, with a peak of 400 MiB in 27 hours of uptime. The whole machine used 115 MiB beside the cache.
   - Podman, `uidmap`, bubblewrap and `socat` were not installed. The service account had no sub-id range, did not linger, and has no stored Claude login. For C8, the agent installed Podman 5.4.2 and `uidmap` by hand, gave the service account the sub-id range 10000 to 64999, and turned on linger. The host role does not have these steps yet.
   - `/dev/fuse` and `/dev/net/tun` do not exist. The sandbox needs neither if the kernel overlay works without root (no data yet) and the container has no network (D13).
-  - The machine under the container has no free memory to give: its guests' caps already add up to more than its 31 GB. Its disk pool had 24 GB free of 750 GB on 2026-11-29.
-  - So the limits of 6.9 do not fit. With 4 live agent runs of 335 MiB (K14) and the service peak, 4.3 GiB stay for sandboxes: one sandbox of 4 GiB. The disk holds one workspace of 10 GiB, and a failed run keeps its disk for 7 days.
+  - The machine under the container, read on 2026-11-30 with no change made. Its guests' memory caps add up to 2.5 times its 31 GiB, but its real use is far lower: a 7-day peak of 12.3 GiB, against an alert at 24.9 GiB (80 %). Its disk pool is 750 GiB and holds 314 GiB of data. The disk sizes of its guests add up to 742 GiB, and the configuration of the host keeps that sum inside the pool. Its volume group has 74.5 GiB free. It has 16 processors, with a load of about 0.7.
+  - So the limits that 6.9 first proposed did not fit the container: it held one sandbox of 4 GiB and one workspace of 10 GiB. On 2026-11-30 the owner picked room for 4 live sandboxes. The new defaults of 6.9 give each sandbox 2 GiB, and the container grows to 12 GiB of memory, 9 processors and a 48 GiB disk. The disk pool first grows to 800 GiB. The configuration repository of the host makes that change, not this repository.
 - C8 (no query, no cost), as the service account, with no sudo. Each probe passed after three fixes to the script, which had failed on a sound host:
   - A rootless container started with no network, no capability, a read-only root, and limits of 256 MiB memory, 2 processors and 200 processes. The storage driver is the kernel overlay on ext4, with no FUSE. The cgroup manager is systemd, and the user manager of the account has the cpu, memory and pids controllers.
   - The container reached no service on the loopback of the host, resolved no name, and saw no file of the host.
@@ -470,20 +470,22 @@ Clone and push need no egress from the sandbox (6.7). The first list for this re
 
 ### 6.9 Limits
 
-Every value is a field of `workspace.limits` in the agent definition, with a platform default and a platform maximum. The defaults are proposals. C8 records what the host can give.
+Every value is a field of `workspace.limits` in the agent definition, with a platform default and a platform maximum. The defaults of memory, processors and disk come from the measurements on the host (3.1). The owner sized the host for 4 live sandboxes at those defaults on 2026-11-30.
 
 | Limit | Default | Enforced by | Evidence for the default |
 |---|---|---|---|
-| Memory of the sandbox | 4 GiB, no swap | cgroup (`--memory`, `--memory-swap`) | See "Memory of a test suite". F15 gives 1 GiB for the agent process, not for a build |
-| Processors | 2 | cgroup (`--cpus`). Needs the `cpu` controller for the account (F18) | No data |
+| Memory of the sandbox | 2 GiB, no swap | cgroup (`--memory`, `--memory-swap`) | The largest step measured on the host, `bun install`, peaked at 1.3 GiB with the file cache (3.1). The browser tests are not measured |
+| Processors | 2 | cgroup (`--cpus`). C8 found the `cpu` controller delegated to the account (F18) | The typecheck used 31 s of processor in 10 s, so about 3 processors at once (3.1). With 2 it runs slower, and it still ends |
 | Processes | 512 | cgroup (`--pids-limit`) | No data. The vendor example uses 600 (F9) |
-| Disk of the workspace | 10 GiB | A volume with a size limit, if the file system of the host allows one (F21). If not: the service measures the volume each minute, and fails the run above the limit | No data. F15 gives 5 GiB for an agent |
+| Disk of the workspace | 4 GiB | The service measures the volume each minute, and fails the run above the limit. A volume cannot hold its own limit: the host file system is ext4 with no project quota (C8, F21) | Install, typecheck, lint and build grew a clone of this repository to 1.24 GiB (3.1). F15 gives 5 GiB for an agent |
 | Time of one command | 120 s, and 600 s at most | The wrapper in the container (6.5), so it holds while the service is down | F14: the built-in Bash tool uses the same two values |
 | Time of the run | 60 minutes of `running` time | The executor. The run fails with a clear reason. Wait time does not count | No data. M3 names runs of 30 to 60 minutes |
 | Output of one call | 30 000 characters to the model | The tool (6.3) | C6, F13, F14 |
 | Size of a pushed bundle | 50 MB | `pr.open` (6.7) | No data |
 
-Memory of the host: the sum of the memory limits of all live sandboxes must stay under a config value, `SANDBOX_MEMORY_TOTAL_MB`. A run whose sandbox does not fit stays `queued` with that reason. The default waits for C8: `docs/host.md` plans 16 GiB with 1 GiB for each of 4 agent processes (K14), and nobody has measured the free memory of the host (V1 5.15). With a default of 4 GiB for each sandbox, the first value would allow 2 live sandboxes. That is a proposal.
+Memory of the host: the sum of the memory limits of all live sandboxes must stay under a config value, `SANDBOX_MEMORY_TOTAL_MB`. A run whose sandbox does not fit stays `queued` with that reason. The default is 8192: 4 sandboxes of 2 GiB, as the owner picked. The container has 12 GiB. The rest holds 4 agent processes of up to 335 MiB (K14), the service at its peak of 400 MiB, and about 2.3 GiB for the system and the file cache. At that load the machine under the container would use about 21 GiB at its 7-day peak, under its alert at 24.9 GiB.
+
+Disk of the host: the container has 48 GiB. 4 live workspaces at their limit take 16 GiB, the image 645 MB, and the package cache 1.28 GiB. The system and the service take 6.7 GiB today. About 23 GiB stay for the workspaces of failed runs, which the sweeper keeps for `SANDBOX_KEEP_DAYS` (6.6): about 5 at their limit.
 
 Memory of a test suite: one measurement on 2026-11-30, on the development machine, of this repository, with `/usr/bin/time -l`. That tool gives the largest single process, not the sum of the process tree.
 
@@ -492,7 +494,7 @@ Memory of a test suite: one measurement on 2026-11-30, on the development machin
 | The typecheck of `platform/` | 2 s | 654 MiB |
 | `bun test` (1 057 tests, with throwaway Postgres clusters) | 115 s | 418 MiB |
 
-Not measured: the sum of the tree, the browser tests with Chromium, an install of the dependencies, and the host. So 4 GiB is a proposal with room above the one number that exists, and criterion 48 is the first real test of it.
+Not measured here: the sum of the tree, the browser tests with Chromium, and an install of the dependencies. The measurements on the host in 3.1 count the whole tree, and they set the default of 2 GiB. Criterion 48 is the first real test of it.
 
 ### 6.10 The prompt of an agent with a workspace
 
@@ -523,7 +525,7 @@ export default defineAgent({
     repository: "owner/name",
     image: "agents-sandbox:1",
     egress: ["registry.npmjs.org"],
-    limits: { memoryMb: 4096, cpus: 2, diskGb: 10, commandSec: 600 },
+    limits: { memoryMb: 2048, cpus: 2, diskGb: 4, commandSec: 600 },
   },
   tools: [shellRun, fs.read, fs.search, fs.write, fs.edit, prOpen],
   policy: { "shell.run": "auto", "fs.write": "auto", "fs.edit": "auto" },
@@ -785,6 +787,7 @@ Gates, before any build:
 |---|---|---|---|
 | Picks | The picks of 12.2 and the corrections to section 13. Done on 2026-11-30: D1 to D8 picked, no correction | Owner | wait |
 | C8 | Run `c8-host-sandbox.sh` on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
+| Host size | The owner picked room for 4 live sandboxes on 2026-11-30 (3.1, 6.9). The configuration repository of the host grows the disk pool and the container, and adds Podman, `uidmap`, the sub-id range and linger to the host role. The owner merges and deploys it | Owner | wait |
 | C5 on Linux | Run `c5-bash-sandbox.ts` on the host, for the record. Dropped by the owner on 2026-11-30 (3.1) | Owner, then Sonnet | wait + 9 |
 | C9 | Make the token and the ruleset. Run `c9-github-token.sh` | Owner | wait |
 
