@@ -6,7 +6,7 @@ Each task: the test first, then the code. Each task ends with its verify command
 
 A task changes about five files at most. Task ids count from T01 in this file. A line in `tasks/log.md` names them as `M2 T01`.
 
-The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation that this list was written for, so no task changed. Two picks still wait for a check: D4 waits for C16 (T09), and D5 waits for O3.
+The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation that this list was written for, so no task changed. One pick still waits for a check: D4 waits for C16 (T09). D5 passed its gate O3 on 2026-11-30.
 
 ## Checks
 
@@ -47,7 +47,7 @@ These need an account, a DNS record or the host. No agent does them.
 - [x] **Picks: D1 to D7 of M2 13.2, and corrections to H1 to H11.** Made on 2026-11-30: the recommendation for D1 to D6, the paid plan for D7, no correction to H1 to H11, and yes to the parallel plan.
 - [ ] **O1: the relay at Cloudflare.** After T02. Create the queue with an HTTP pull consumer, on the paid plan of D7. Keep the default keep time of 4 days, or set up to 14 (M2 9). Deploy the Worker from `main`. Set its secret `WEBHOOK_SECRET_EVENT_WATCHER`. Give it a host name. Make an API token with Queues read and write. Put the three `RELAY_*` values in the env of the service. `docs/host.md` (T14) has the steps.
 - [ ] **O2: the GitHub App.** Create it with the settings of M2 5.4. Install it on the repositories. Put `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` in the env of the service.
-- [ ] **O3: the phone.** V1 check C4, which never ran. It is the gate of pick D5 (W11).
+- [x] **O3: the phone.** V1 check C4 passed on 2026-11-30 (see `tasks/todo.md`). D5 stands: the diagnosis reaches the owner as a push (W11).
 - [ ] **O4: criterion 67 on the host.** Break a check on a scratch repository, 3 times.
 
 ## trigger
