@@ -704,7 +704,7 @@ export function RetryCard({
               to="/agents/$agentId"
               params={{ agentId: store }}
               search={{ tab: "store" }}
-              className={buttonVariants({ variant: "outline", size: "sm" })}
+              className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
             >
               <DatabaseIcon />
               Open Store
