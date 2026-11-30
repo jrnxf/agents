@@ -3,6 +3,7 @@ import { z } from "zod"
 import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
 import type { AnyTool } from "./tool"
+import { isEgressHost } from "../sandbox/hosts"
 import type { SandboxLimits } from "../sandbox/types"
 import { schedulePeriodMs } from "../triggers/slots"
 import type { Trigger } from "./triggers"
@@ -160,6 +161,15 @@ function resolveWorkspace(
     fail(id, "workspace.repository", 'it must be "owner/name"')
   }
   assertText(id, "workspace.image", image)
+  for (const host of egress) {
+    if (!isEgressHost(host)) {
+      fail(
+        id,
+        "workspace.egress",
+        `${JSON.stringify(host)} is not a plain host name. The list takes host names only, not IP addresses, patterns or ports`
+      )
+    }
+  }
   const limits = Object.fromEntries(
     Object.entries(workspaceBounds).map(([name, bound]) => [
       name,
