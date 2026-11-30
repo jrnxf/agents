@@ -61,3 +61,10 @@ One line for each finished task (runbook section 7).
 - Checkpoint budget: /code-review high found 10, all fixed by sonnet (12 min). check: 1228 unit, 91 e2e.
 | T41 | `sonnet` | medium | 53 | yes | none |
 - Checkpoint D: /code-review high found 10, all fixed by sonnet (45 min), plus 3 flaky tests. check: 1250 unit, 243 e2e. Criterion 23 waits for the owner.
+- Event watcher build (M2), wave 1: 5 tasks at the same time, each in its own worktree. Combined check on build/m2: 1134 unit, 180 e2e.
+| M2 the relay Worker task | `claude-sonnet-5-5` | default | 16 | yes | none |
+| M2 the notify task | `claude-sonnet-5-5` | default | 17 | yes | none |
+| M2 the fixtures task | `claude-sonnet-5-5` | default | 18 | yes | none |
+| M2 the receive steps task | `claude-sonnet-5-5` | default | 19 | yes | none |
+| M2 the config task (the `.env.example` lines wait for the owner: the file is closed to agents) | `claude-sonnet-5-5` | default | 23 | yes | none |
+- M2 wave 1 note: with 5 checks at the same time (load 22 to 29 on 12 cores), 3 children saw a first check fail in database tests (initdb past the hook timeout, schedule real-queue group). Each passed on a second run with no change.
