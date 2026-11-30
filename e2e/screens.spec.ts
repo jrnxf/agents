@@ -244,16 +244,16 @@ test.describe("Schedule", () => {
     // Skip next sits in the menu. The note and the toast each take it back.
     await menu().click()
     await page.getByRole("menuitem", { name: /Skip next/ }).click()
-    await expect(line).toContainText("Skipped the run of")
+    await expect(line).toContainText("Will skip")
     await line.getByRole("button", { name: "Undo" }).click()
-    await expect(line).not.toContainText("Skipped the run of")
+    await expect(line).not.toContainText("Will skip")
     await menu().click()
     await page.getByRole("menuitem", { name: /Skip next/ }).click()
     await page
       .locator("[data-slot=toast]")
       .getByRole("button", { name: "Undo" })
       .click()
-    await expect(line).not.toContainText("Skipped the run of")
+    await expect(line).not.toContainText("Will skip")
 
     await menu().click()
     await page.getByRole("menuitem", { name: "Pause" }).click()

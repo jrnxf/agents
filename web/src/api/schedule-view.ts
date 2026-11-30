@@ -55,9 +55,7 @@ export function scheduleRows(
         nextRunKey: s.nextRun?.key ?? null,
         skipped,
         skipNote:
-          skipped && s.next
-            ? `Skipped the run of ${labelOf(s.next.at, nowMs)}`
-            : null,
+          skipped && s.next ? `Will skip ${labelOf(s.next.at, nowMs)}` : null,
         skippedSlot: skipped && s.next ? s.next.key : null,
         words: s.words,
         cron: s.cron,
