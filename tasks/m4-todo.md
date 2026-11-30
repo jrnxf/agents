@@ -114,7 +114,7 @@ A task changes about five files at most.
 
 ## workspace
 
-- [ ] **T06: `workspace`, `limits.maxMinutes`, `result.url`, `ToolContext.sandbox`, the workspace table**
+- [x] **T06: `workspace`, `limits.maxMinutes`, `result.url`, `ToolContext.sandbox`, the workspace table**
   Spec: M4 6.4, 7, 9. Model: `claude-sonnet-5-5`. Depends: T01. Minutes: 9.
   Files: `platform/define/agent.ts`, `platform/define/tool.ts`, `platform/define/agent.test.ts`, `platform/db/migrations/0019_workspaces.sql`, `platform/db/workspaces.ts`.
   Acceptance:
@@ -122,6 +122,15 @@ A task changes about five files at most.
   - Each limit has a platform default and a platform maximum (6.9). A value over the maximum fails at definition time.
   - The table holds run, state, volume, base commit, branch, keep-until.
   Verify: `bun test platform/define platform/db`.
+  Done (2026-11-30): `bun test platform/define platform/db` passes, 68 tests. `bun run check` passes, with 1069 tests and 180 browser tests.
+  - The migration is `0020_workspaces.sql`, because `0019_skipped_slots.sql` has the number 19. `platform/define/index.ts` also changed, to export the new types.
+  - A tool says that it needs a sandbox with `needsSandbox: true`. `ToolContext.sandbox` is bound to the run, and it holds `commandSec`, `exec`, `status`, `readFile` and `writeFile`.
+  - Platform maxima: memory 8192 MB, 9 processors, 512 processes, 9 GiB of disk, 600 s for a command, 60 minutes for a run. M4 6.9 states only the one for a command. The reasons are in `platform/define/agent.ts`. No data supports the one for a run.
+  - `limits.maxMinutes` is 60 by default on each agent, also with no workspace. Nothing enforces it before the executor task.
+  - The output limit and the bundle size of 6.9 have no field in `workspace.limits`.
+  - No committed test runs the queries of `platform/db/workspaces.ts`. A throwaway script ran each one against PostgreSQL.
+  - Open: `result.url` is a field of the type only. `platform/runs/lifecycle.ts` and `platform/db/runs.ts` keep the sentence and the fold label, and no later task lists them for the URL.
+  - Open: `platform/runtime/ledger.ts` builds the tool context, so it must set `sandbox`. No later task lists it.
 
 - [ ] **T07: `shell.run`**
   Spec: M4 6.3, 6.5. Decisions: D11, D14. Model: `claude-opus-5-5`. Depends: T04, T06. Minutes: 35.

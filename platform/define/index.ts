@@ -15,6 +15,9 @@ export {
   type PolicyRule,
   type Pool,
   type PromptContext,
+  type Workspace,
+  type WorkspaceDefinition,
+  type WorkspaceLimits,
 } from "./agent"
 export { fromSdkName, toSdkName, type ToolName } from "./names"
 export {
@@ -27,6 +30,7 @@ export {
   type ToolContext,
   type ToolDefinition,
   type ToolEffect,
+  type ToolSandbox,
   type ToolStore,
 } from "./tool"
 export {
