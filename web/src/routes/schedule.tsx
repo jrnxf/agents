@@ -154,15 +154,31 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
           <Mono className="mr-2">{row.agentId}</Mono>
         </span>
         <span>{row.words}</span>
-        <span className={cn(small, "font-mono")}>{row.cron}</span>
-        {row.skipNote && (
-          <span className={cn(small, "text-attn num")}>
-            {row.skipNote}
-            {row.skippedSlot && (
-              <>
-                <span aria-hidden className="mx-1.5 text-muted-foreground">
-                  ·
-                </span>
+        {/* The skip note shares the line of the cron, so a skipped row
+            stays as tall as the others. */}
+        <span className={cn(small, "flex min-w-0 items-center")}>
+          {/* On a narrow screen a skip note takes the place of the cron: the
+              words above already give the schedule. */}
+          <span
+            className={cn(
+              "shrink-0 font-mono",
+              row.skipNote && "hidden @xl/schedule:inline"
+            )}
+          >
+            {row.cron}
+          </span>
+          {row.skipNote && (
+            <>
+              <span
+                aria-hidden
+                className="mx-1.5 hidden shrink-0 @xl/schedule:inline"
+              >
+                ·
+              </span>
+              <span className="min-w-0 truncate text-attn num">
+                {row.skipNote}
+              </span>
+              {row.skippedSlot && (
                 <button
                   type="button"
                   data-act="undo-skip"
@@ -170,14 +186,14 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
                   onClick={() => {
                     if (row.skippedSlot) unskip.mutate(row.skippedSlot)
                   }}
-                  className="rounded-sm font-medium text-foreground underline decoration-foreground/30 underline-offset-2 outline-none hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                  className="ml-2 shrink-0 rounded-sm font-medium text-foreground underline decoration-foreground/30 underline-offset-2 outline-none hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                 >
                   Undo
                 </button>
-              </>
-            )}
-          </span>
-        )}
+              )}
+            </>
+          )}
+        </span>
         {error && (
           <span role="alert" className={cn(small, "text-destructive")}>
             {error.message}
