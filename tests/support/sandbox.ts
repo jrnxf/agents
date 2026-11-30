@@ -177,6 +177,23 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
+    // A write that reports success must have written the file.
+    test(
+      "a write to a path that is a folder fails and leaves the folder as it was",
+      async () => {
+        const runId = await created()
+        await sandbox.writeFile(runId, "repo/dir/a.txt", bytes("a"))
+        await expect(
+          sandbox.writeFile(runId, "repo/dir", bytes("b"))
+        ).rejects.toThrow()
+        expect(await sandbox.readFile(runId, "repo/dir")).toBeUndefined()
+        expect(await sandbox.readFile(runId, "repo/dir/a.txt")).toEqual(
+          bytes("a")
+        )
+      },
+      timeoutMs
+    )
+
     test(
       "a command ends with its exit code and output, and an unknown call has no record",
       async () => {

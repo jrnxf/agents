@@ -174,7 +174,13 @@ export function createFakeSandbox(
 
     async writeFile(runId, path, bytes) {
       const absolute = inVolume(path)
-      running(runId).files.set(absolute, new Uint8Array(bytes))
+      const run = running(runId)
+      for (const file of run.files.keys()) {
+        if (file.startsWith(`${absolute}/`)) {
+          throw new Error(`The path ${JSON.stringify(path)} is a folder.`)
+        }
+      }
+      run.files.set(absolute, new Uint8Array(bytes))
     },
 
     async copyVolume(fromRunId, toRunId) {
