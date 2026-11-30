@@ -7,6 +7,7 @@ import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, toViewAgent } from "@/api/view"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
+import { Toaster } from "@/components/ui/toast"
 import { CommandMenu } from "@/components/command-menu"
 import { menuChord, screens } from "@/components/nav"
 import { NotificationsButton } from "@/components/notifications-button"
@@ -285,11 +286,13 @@ function ShellBody() {
 export function Shell() {
   return (
     <div className="h-dvh text-sm">
-      <StartDialogProvider>
-        <LiveRunsProvider>
-          <ShellBody />
-        </LiveRunsProvider>
-      </StartDialogProvider>
+      <Toaster>
+        <StartDialogProvider>
+          <LiveRunsProvider>
+            <ShellBody />
+          </LiveRunsProvider>
+        </StartDialogProvider>
+      </Toaster>
     </div>
   )
 }

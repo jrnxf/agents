@@ -55,6 +55,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
 const missed: ApiMissedSlots = {
   id: "m1",
   agentId: "echo",
+  cause: "down",
   from: iso(at(25, 22, 10)),
   to: iso(at(26, 9, 2)),
   slotCount: 1,

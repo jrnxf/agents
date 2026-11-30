@@ -13,6 +13,7 @@ import {
   LayersIcon,
   PowerOffIcon,
   RotateCcwIcon,
+  SkipForwardIcon,
 } from "lucide-react"
 import type {
   ApiFeedCounts,
@@ -582,12 +583,20 @@ function Entry({
       return (
         <Row
           data-feed-missed={item.key}
+          data-cause={item.cause}
           time={item.time}
           node={
-            <PowerOffIcon
-              aria-hidden
-              className="size-4 text-muted-foreground"
-            />
+            item.cause === "skipped" ? (
+              <SkipForwardIcon
+                aria-hidden
+                className="size-4 text-muted-foreground"
+              />
+            ) : (
+              <PowerOffIcon
+                aria-hidden
+                className="size-4 text-muted-foreground"
+              />
+            )
           }
         >
           <div

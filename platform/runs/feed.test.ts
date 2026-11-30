@@ -65,6 +65,7 @@ function missed(to: string, slotCount = 2): ApiMissedSlots {
   return {
     id: `missed-${to}`,
     agentId: "digest",
+    cause: "down",
     from: "2026-06-09T10:00:00.000Z",
     to,
     slotCount,

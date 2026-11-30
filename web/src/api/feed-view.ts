@@ -18,6 +18,7 @@ import {
   formatCost,
   localDay,
   localTime,
+  startedLabel,
   toViewRun,
   type Run,
 } from "./view"
@@ -53,7 +54,13 @@ export type FeedItem =
       dur: string
       cost: string
     })
-  | (Placed & { kind: "missed"; title: string; reason: string })
+  | (Placed & {
+      kind: "missed"
+      /** "skipped" when the owner skipped the slot. */
+      cause: "down" | "skipped"
+      title: string
+      reason: string
+    })
 
 /**
  * The entries of the loaded pages, newest first. Each page is in order. The
@@ -132,17 +139,33 @@ function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
       ]
     }
     case "missed": {
-      // The entry sits at the start of the service that found the slots.
+      // The entry sits at the start of the service that found the slots. A
+      // skipped slot sits at the time of the slot.
       const found = new Date(entry.missed.to)
       const count = entry.missed.slotCount
+      const place = {
+        kind: "missed" as const,
+        key: `missed-${entry.missed.id}`,
+        agent: entry.missed.agentId,
+        day: localDay(found),
+        time: localTime(found),
+        at: found.getTime(),
+      }
+      if (entry.missed.cause === "skipped") {
+        const set = new Date(entry.missed.from)
+        return [
+          {
+            ...place,
+            cause: "skipped",
+            title: "Skipped by you",
+            reason: `Skip set ${startedLabel(localDay(set), localTime(set), localDay(found))} on the Schedule screen.`,
+          },
+        ]
+      }
       return [
         {
-          kind: "missed",
-          key: `missed-${entry.missed.id}`,
-          agent: entry.missed.agentId,
-          day: localDay(found),
-          time: localTime(found),
-          at: found.getTime(),
+          ...place,
+          cause: "down",
           title:
             count === 1
               ? "No run. The schedule was missed"
