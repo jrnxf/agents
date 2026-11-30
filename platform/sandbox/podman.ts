@@ -87,10 +87,14 @@ function wrapperArgs(action: string, ...args: string[]): string[] {
 const READ_SCRIPT = `[ -f "$1" ] || exit 44
 exec cat -- "$1"`
 
+// `mv -T`, so a folder at the path fails the write: plain `mv` would move
+// the file into the folder and succeed.
 const WRITE_SCRIPT = `set -eu
 mkdir -p -- "$(dirname -- "$1")"
-cat > "$1.tmp.$$"
-mv -f -- "$1.tmp.$$" "$1"`
+tmp="$1.tmp.$$"
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp"
+mv -fT -- "$tmp" "$1"`
 
 type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
 
