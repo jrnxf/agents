@@ -223,9 +223,14 @@ export type AnswerApprovalResponse = { approval: ApiApproval; run: ApiRun }
 export type ApiMissedSlots = {
   id: string
   agentId: string
-  // ISO 8601, in UTC. The last heartbeat before the stop.
+  // "down": the service was down past the window. "skipped": the owner
+  // skipped the slot on the Schedule screen.
+  cause: "down" | "skipped"
+  // ISO 8601, in UTC. The last heartbeat before the stop. For a skipped
+  // slot, the time the owner set the skip.
   from: string
-  // ISO 8601, in UTC. The start of the service that found the slots.
+  // ISO 8601, in UTC. The start of the service that found the slots. For a
+  // skipped slot, the time of the slot.
   to: string
   slotCount: number
   // Local slot keys of the first and the last missed slot, such as
@@ -556,6 +561,15 @@ export type ApiMissedSlot =
       runNumber: number
       startedAt: string
     }
+  | {
+      // A slot that the owner skipped. It made no run.
+      kind: "skipped"
+      agentId: string
+      slot: string
+      slotAt: string
+      // The time the owner set the skip.
+      skippedAt: string
+    }
 
 export type ApiUnscheduled = {
   agentId: string
@@ -571,7 +585,12 @@ export type ScheduleResponse = {
   missed: ApiMissedSlot[]
 }
 
-// POST /api/schedule/:id/pause, /resume and /skip.
+// POST /api/schedule/:id/pause, /resume and /skip, and DELETE
+// /api/schedule/:id/skip, which takes back the skip of one slot.
+export type UnskipRequest = {
+  // The local slot key, such as "2026-12-01T07:00[Etc/UTC]".
+  slot: string
+}
 export type ScheduleControlResponse = { schedule: ApiSchedule }
 
 // POST /api/schedule/:id/run: the run has the trigger `schedule` with the

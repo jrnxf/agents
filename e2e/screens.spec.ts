@@ -165,9 +165,14 @@ async function serveSchedule(
   await page.route(
     /\/api\/schedule\/[^/]+\/(pause|resume|skip|run)$/,
     (route) => {
-      const [, id, action] = new URL(route.request().url()).pathname.match(
+      const [, id, path] = new URL(route.request().url()).pathname.match(
         /schedule\/([^/]+)\/(\w+)$/
       ) as [string, string, string]
+      // DELETE on /skip takes the skip back.
+      const action =
+        route.request().method() === "DELETE" && path === "skip"
+          ? "unskip"
+          : path
       calls.push(`${action} ${id}`)
       const index = state.schedules.findIndex((s) => s.id === id)
       const current = state.schedules[index] as ApiSchedule
@@ -180,8 +185,8 @@ async function serveSchedule(
       const paused =
         action === "pause" ? true : action === "resume" ? false : current.paused
       const next =
-        action === "skip" && current.next
-          ? { ...current.next, skipped: true }
+        (action === "skip" || action === "unskip") && current.next
+          ? { ...current.next, skipped: action === "skip" }
           : current.next
       const updated: ApiSchedule = {
         ...current,
@@ -205,7 +210,7 @@ function schedulePage(page: Page) {
 }
 
 test.describe("Schedule", () => {
-  test("pause, resume, skip and run now call the service, and a webhook agent has no Run now", async ({
+  test("pause, resume, skip, undo and run now call the service, and a webhook agent has no Run now", async ({
     page,
   }) => {
     const calls = await serveSchedule(page, {
@@ -233,18 +238,37 @@ test.describe("Schedule", () => {
 
     const line = row("fixture-agent-s0")
 
-    await line.getByRole("button", { name: "Skip next" }).click()
-    await expect(line).toContainText("Skipped the slot of")
-    await line.getByRole("button", { name: "Pause" }).click()
+    const menu = () =>
+      line.getByRole("button", { name: "More actions for fixture-agent" })
+
+    // Skip next sits in the menu. The note and the toast each take it back.
+    await menu().click()
+    await page.getByRole("menuitem", { name: /Skip next/ }).click()
+    await expect(line).toContainText("Will skip")
+    await line.getByRole("button", { name: "Undo" }).click()
+    await expect(line).not.toContainText("Will skip")
+    await menu().click()
+    await page.getByRole("menuitem", { name: /Skip next/ }).click()
+    await page
+      .locator("[data-slot=toast]")
+      .getByRole("button", { name: "Undo" })
+      .click()
+    await expect(line).not.toContainText("Will skip")
+
+    await menu().click()
+    await page.getByRole("menuitem", { name: "Pause" }).click()
     await expect(line).toContainText("Paused")
-    await expect(line.getByRole("button", { name: "Skip next" })).toBeDisabled()
+    await expect(menu()).toHaveCount(0)
     await line.getByRole("button", { name: "Resume" }).click()
-    await expect(line.getByRole("button", { name: "Pause" })).toBeVisible()
+    await expect(menu()).toBeVisible()
     await line.getByRole("button", { name: "Run now" }).click()
     await expect
       .poll(() => calls)
       .toEqual([
         "skip fixture-agent-s0",
+        "unskip fixture-agent-s0",
+        "skip fixture-agent-s0",
+        "unskip fixture-agent-s0",
         "pause fixture-agent-s0",
         "resume fixture-agent-s0",
         "run fixture-agent-s0",
