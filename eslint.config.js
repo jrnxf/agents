@@ -31,6 +31,25 @@ export default tseslint.config(
     },
   },
   {
+    // Only the Podman sandbox starts Podman (M4 6.2), so no other module can
+    // start a container without the boundary of M4 6.1.
+    files: ["**/*.ts"],
+    ignores: ["platform/sandbox/podman*"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "Literal[value=/^podman(\\s|$)/]",
+          message: "Start Podman only in platform/sandbox/podman*.",
+        },
+        {
+          selector: "TemplateElement[value.raw=/^podman(\\s|$)/]",
+          message: "Start Podman only in platform/sandbox/podman*.",
+        },
+      ],
+    },
+  },
+  {
     files: ["web/**/*.{ts,tsx}"],
     extends: [reactHooks.configs.flat.recommended, reactRefresh.configs.vite],
     languageOptions: { globals: globals.browser },
