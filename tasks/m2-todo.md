@@ -159,7 +159,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   Verify: `bun test platform/tools/cloudflare.test.ts`.
 
 ### Checkpoint: github
-- [ ] `bun run check` passes. `/code-review` on the module diff, findings fixed.
+- [x] `bun run check` passes. `/code-review` on the module diff, findings fixed.
 
 ## event-watcher
 
