@@ -25,10 +25,11 @@
 # The token must be a user token (My Profile > API Tokens). The Builds API
 # answers "Invalid token" to an account-owned token
 # (developers.cloudflare.com/workers/ci-cd/builds/api-reference/). That page
-# names only "Workers Builds Configuration" at Edit. The permission list
-# (developers.cloudflare.com/fundamentals/api/reference/permissions/) names
-# "Workers CI Read". If the token form has no read level, the check ends
-# there: no read-only permission exists, and D4 drops the tool.
+# names only "Workers Builds Configuration" at Edit. The API reference
+# (developers.cloudflare.com/api/resources/workers_builds/) accepts
+# "Workers CI Read" for steps 1 and 2, and only "Workers CI Write" for step 3
+# (spec F26). If the token form has no read level, the check ends there: no
+# read-only permission exists, and D4 drops the tool.
 
 set -euo pipefail
 
