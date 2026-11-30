@@ -31,7 +31,7 @@ M4 gives the platform one new capability: a sandbox with a workspace for each ru
 
 M4 does not spec M2 or M3. Two points of this spec are written so that M2 can join with no change: the task text is treated as not trusted (section 4), and the branch name comes from the run, not from the trigger (6.7).
 
-The fixed order of `SPEC.md` section 2 (M2, M3, M4) is a decision of section 3 there. A build of M4 before M2 changes that decision, so the owner must say so. This spec does not change it.
+The fixed order of `SPEC.md` section 2 (M2, M3, M4) was a decision of section 3 there. On 2026-11-30 the owner picked D8 option 2: M4 is built next, before M2 and M3. `SPEC.md` section 2 now says so.
 
 ## 3. Evidence
 
@@ -43,10 +43,10 @@ Each check is a script in `scripts/checks/m4/`. The results are single runs on 2
 
 | Check | Question | Needs the owner | State |
 |---|---|---|---|
-| C5 | Can a command in the SDK Bash sandbox read the environment or the files of the service, or reach the private network? | No (macOS). Yes for Linux: the host | Done on macOS. Linux waits |
+| C5 | Can a command in the SDK Bash sandbox read the environment or the files of the service, or reach the private network? | No (macOS). Yes for Linux: the host | Done on macOS. Linux not run: see the host facts below |
 | C6 | What are the limits of a defined tool: a result of 126 000 characters, a call of 150 seconds, a cancel during a call? | No | Done |
 | C7 | Can commits leave the sandbox with no code of the workspace running outside it? | No | Done |
-| C8 | Can the host run the sandbox of this spec: rootless Podman, limits, no network, a command that outlives its starter? | Yes: the host | Written, not run. Syntax check only |
+| C8 | Can the host run the sandbox of this spec: rootless Podman, limits, no network, a command that outlives its starter? | Yes: the host | Not run: Podman is not on the host. A read-only look found the host facts below |
 | C9 | What can the GitHub credential do, and what is closed to it? | Yes: a token and a scratch repository | Written, not run. Syntax check only |
 | C10 | Does a small model finish coding tasks with the tool set of 6.3, and how many commands does a run make? | Yes: the cost is above a few cents | Not written. It needs the tools of T07 and T08 |
 
@@ -67,6 +67,14 @@ Results:
   - A bundle file made in the workspace, then fetched into a bare repository of the service with `transfer.fsckObjects`, carried the commit and no config and no hook. The service pushed the branch from its bare repository. No program of the workspace ran outside it. 6 of 6 assertions passed.
   - A bundle with no shared history failed the ancestor test.
 - One measurement outside the checks is in 6.9, under "Memory of a test suite".
+- The host, read on 2026-11-30 with no change made. It is not the machine that `docs/host.md` plans: Postgres has a machine of its own, and the service machine is smaller.
+  - An unprivileged LXC container with Debian 13. Its user namespace maps 65 536 ids, so a sub-id range for the service account must fit inside them.
+  - 5 processors, a memory cap of 6 GiB, 512 MiB swap, a 16 GiB disk with 12.5 GiB free, and at most 2048 processes.
+  - The service used 239 MiB, with a peak of 400 MiB in 27 hours of uptime. The whole machine used 115 MiB beside the cache.
+  - Podman, `uidmap`, bubblewrap and `socat` are not installed. Podman 5.4.2 is in the package archive. The service account has no sub-id range, does not linger, and has no stored Claude login.
+  - `/dev/fuse` and `/dev/net/tun` do not exist. The sandbox needs neither if the kernel overlay works without root (no data yet) and the container has no network (D13).
+  - The machine under the container has no free memory to give: its guests' caps already add up to more than its 31 GB. Its disk pool had 24 GB free of 750 GB on 2026-11-29.
+  - So the limits of 6.9 do not fit. With 4 live agent runs of 335 MiB (K14) and the service peak, 4.3 GiB stay for sandboxes: one sandbox of 4 GiB. The disk holds one workspace of 10 GiB, and a failed run keeps its disk for 7 days.
 
 ### 3.2 Docs
 
@@ -672,11 +680,11 @@ Each is open to the owner's correction.
 | D17 | The engine is rootless Podman, not Docker | F10, F16 |
 | D18 | The UI picks a result block from a format field of the tool definition, never from a tool name or an agent id | V1 section 1, success point 2 |
 
-### 12.2 Open for the owner
+### 12.2 Picked by the owner
 
 One pick for each. The rally page shows them. The recommendation is first.
 
-The mock review ended on 2026-11-30 with no answer to D1 to D8, so all eight stay open. Its UI picks are in section 8.
+On 2026-11-30 the owner took the recommendation for each of D1 to D7, and picked 2 for D8: build M4 next. The table keeps the options and the evidence. The UI picks of the mock review are in section 8.
 
 | # | Question | Options | Recommendation and its evidence |
 |---|---|---|---|
@@ -686,8 +694,8 @@ The mock review ended on 2026-11-30 with no answer to D1 to D8, so all eight sta
 | D4 | The GitHub credential | 1: a fine-grained personal token for the one repository. 2: a GitHub App, and the service makes a token for each run | 1 to start. It is one secret, and it can name one repository (F23). 2 gives a token that lives one hour (F24) and its own name on the pull request, and needs an App, a private key and a token call in the service. C9 runs with either. No data says that the life of the token matters when the token never enters the sandbox (G3) |
 | D5 | A command that still runs when the service comes back | 1: wait for it, to its time limit. 2: kill it and tell the model | 1. A deploy would else kill a test suite at each merge. It needs the container to live through a stop of the service, which C8 tests (S7). If C8 fails and the owner does not want the host fix, 2 is the fallback, and the table of 6.5 already covers it |
 | D6 | The file tools | 1: build `fs.read`, `fs.search`, `fs.write`, `fs.edit`. 2: `shell.run` only | 1. An edit tool fails loudly, and its diff is what the transcript shows. No data on model quality for either (S10, C10) |
-| D7 | The UI exceptions | 1: all of E1 to E5. 2: E1 and E2 only. 3: none in M4 | 1. With 3 the run works and shows plain text (K13). On 2026-11-30 the owner kept each of E1 to E5 in the mock review (section 8), which matches 1. The box for D7 itself is still open |
-| D8 | The order of the milestones | 1: keep M2, M3, M4. 2: build M4 next | No recommendation. M4 works with manual runs (section 2). The order is a decision of V1 section 3 |
+| D7 | The UI exceptions | 1: all of E1 to E5. 2: E1 and E2 only. 3: none in M4 | 1. With 3 the run works and shows plain text (K13). The mock review kept each of E1 to E5 (section 8) |
+| D8 | The order of the milestones | 1: keep M2, M3, M4. 2: build M4 next | No recommendation. M4 works with manual runs (section 2). The order is a decision of V1 section 3. The owner picked 2 |
 
 ## 13. Assumptions
 
