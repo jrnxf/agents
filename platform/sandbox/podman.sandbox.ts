@@ -1,13 +1,13 @@
 // The Podman sandbox against a real container: the contract that the fake
-// also meets, and the probes of M4 criteria 29 and 31 from inside the
-// container. Run it with `bun run test:sandbox`. It is not part of
+// also meets, the probes of M4 criteria 29 and 31 from inside the container,
+// and the tools of the image (M4 7). Run it with `bun run test:sandbox`. It is not part of
 // `bun run check`, because a machine may have no Podman (M4 10).
 //
 // The bug these probes catch: "a command of an agent reads a secret of the
 // service", or takes the memory or the processes of the host.
 //
-// It needs rootless Podman and the image below on the machine. It pulls
-// nothing: SANDBOX_TEST_IMAGE names another local image.
+// It needs rootless Podman and the image of `bun run sandbox:build` on the
+// machine. It pulls nothing.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
@@ -21,10 +21,10 @@ import {
   testRunId,
 } from "../../tests/support/sandbox"
 import { createPodmanSandbox } from "./podman"
-import type { SandboxSpec } from "./types"
+import { SandboxError, type SandboxSpec } from "./types"
 
-const image =
-  process.env.SANDBOX_TEST_IMAGE ?? "docker.io/library/debian:13-slim"
+// The name that `bun run sandbox:build` gives the image.
+const image = "agents-sandbox:1"
 
 const spec: SandboxSpec = {
   image,
@@ -38,12 +38,37 @@ beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
   if (found.exitCode !== 0) {
     throw new Error(
-      `The image ${image} is not on this machine. Pull it with: podman pull ${image}`
+      `The image ${image} is not on this machine. Build it with: bun run sandbox:build`
     )
   }
 })
 
 sandboxContract({ name: "podman", sandbox, spec, timeoutMs: TIMEOUT_MS })
+
+// A run turns this error into a failed start, so it must name the fix (M4 7).
+test(
+  "create with an absent image fails with the command that builds it, and leaves nothing",
+  async () => {
+    const runId = testRunId()
+    const error = await sandbox
+      .create(runId, { ...spec, image: "agents-sandbox:absent" })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught
+      )
+    try {
+      expect(error).toBeInstanceOf(SandboxError)
+      expect(error).toMatchObject({ code: "no_image" })
+      expect((error as SandboxError).message).toContain("bun run sandbox:build")
+      expect(
+        (await sandbox.list()).filter((entry) => entry.runId === runId)
+      ).toEqual([])
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
 
 describe("the Podman sandbox seen from inside", () => {
   const runId = testRunId()
@@ -173,6 +198,63 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
         "i=0; while [ $i -lt 20 ]; do sleep 0.2 & i=$((i+1)); done; wait; echo alive"
       )
       expect(after).toEqual({ state: "ended", exitCode: 0, output: "alive\n" })
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "the image label lists each tool at the version that runs in the sandbox",
+    async () => {
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `set -e
+cd /work
+printf '#include <stdio.h>\\nint main(void) { puts("built"); return 0; }\\n' > a.c
+cc a.c -o a && ./a
+git init -q repo && rg --version > /dev/null
+for p in git ripgrep build-essential; do
+  echo "$p $(dpkg-query -W -f='\${Version}' "$p")"
+done
+echo "bun $(bun --version)"
+echo "node $(node --version | tr -d v)"`
+      )
+      expect(status).toMatchObject({ state: "ended", exitCode: 0 })
+      if (status.state !== "ended") return
+      const [built, ...versions] = status.output.trim().split("\n")
+      expect(built).toBe("built")
+
+      const label = Bun.spawnSync([
+        "podman",
+        "image",
+        "inspect",
+        "--format",
+        '{{index .Labels "agents.tools"}}',
+        image,
+      ])
+      expect(JSON.parse(label.stdout.toString())).toEqual(
+        Object.fromEntries(versions.map((line) => line.split(" ")))
+      )
+    },
+    TIMEOUT_MS
+  )
+
+  // The home folder is in /tmp, which counts against the memory limit. An
+  // install of this repository fills 1.28 GiB of cache (M4 3.1).
+  test(
+    "bun and npm keep their caches on the volume, not in memory",
+    async () => {
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `cd /work && echo '{"name":"probe"}' > package.json &&
+bun pm cache && echo && npm config get cache`
+      )
+      expect(status).toMatchObject({ state: "ended", exitCode: 0 })
+      if (status.state !== "ended") return
+      const paths = status.output.split("\n").filter(Boolean)
+      expect(paths).toHaveLength(2)
+      for (const path of paths) expect(path).toStartWith("/work/")
     },
     TIMEOUT_MS
   )
