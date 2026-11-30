@@ -6,7 +6,7 @@ Each task: the test first, then the code. Each task ends with its verify command
 
 A task changes about five files at most. Task ids count from T01 in this file. A line in `tasks/log.md` names them as `M2 T01`.
 
-Nothing here starts before the owner's picks (M2 13.2). The list assumes the recommendation of each pick. A task that depends on a pick says so.
+The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation that this list was written for, so no task changed. Two picks still wait for a check: D4 waits for C16 (T09), and D5 waits for O3.
 
 ## Checks
 
@@ -44,8 +44,8 @@ Nothing here starts before the owner's picks (M2 13.2). The list assumes the rec
 
 These need an account, a DNS record or the host. No agent does them.
 
-- [ ] **Picks: D1 to D7 of M2 13.2, and corrections to H1 to H11**
-- [ ] **O1: the relay at Cloudflare.** After T02. Create the queue with an HTTP pull consumer. Deploy the Worker from `main`. Set its secret `WEBHOOK_SECRET_EVENT_WATCHER`. Give it a host name. Make an API token with Queues read and write. Put the three `RELAY_*` values in the env of the service. `docs/host.md` (T14) has the steps.
+- [x] **Picks: D1 to D7 of M2 13.2, and corrections to H1 to H11.** Made on 2026-11-30: the recommendation for D1 to D6, the paid plan for D7, no correction to H1 to H11, and yes to the parallel plan.
+- [ ] **O1: the relay at Cloudflare.** After T02. Create the queue with an HTTP pull consumer, on the paid plan of D7. Keep the default keep time of 4 days, or set up to 14 (M2 9). Deploy the Worker from `main`. Set its secret `WEBHOOK_SECRET_EVENT_WATCHER`. Give it a host name. Make an API token with Queues read and write. Put the three `RELAY_*` values in the env of the service. `docs/host.md` (T14) has the steps.
 - [ ] **O2: the GitHub App.** Create it with the settings of M2 5.4. Install it on the repositories. Put `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` in the env of the service.
 - [ ] **O3: the phone.** V1 check C4, which never ran. It is the gate of pick D5 (W11).
 - [ ] **O4: criterion 67 on the host.** Break a check on a scratch repository, 3 times.
@@ -221,7 +221,7 @@ T02 --> O1 --> C14                   +--> T13 (C18)
 
 ## Parallel plan
 
-The V1 plan ran one child at a time (runbook section 5). This plan runs several children in one wave. That changes a rule of the runbook, so the owner must say yes to it.
+The V1 plan ran one child at a time (runbook section 5). This plan runs several children in one wave. The owner said yes to it on 2026-11-30, and runbook section 5 now allows it for a task list with an approved parallel plan.
 
 Two tasks are in one wave only when they change no common file and depend on no unfinished task. The file lists above were written for that: `platform/config.ts` is changed only by T03, `platform/define/triggers.ts` only by T01, `platform/define/agent.ts` only by T05, `platform/tools/index.ts` only by T11, `platform/main.ts` only by T04, and each of T06, T07 and T08 has its own fake server file.
 
@@ -268,6 +268,6 @@ The sizes come from `tasks/log.md`: Sonnet 5.5 had a mean of 9 minutes for a tas
 
 The parallel plan saves 78 minutes, about a third. The gain is small because the chain T03, T06, T07, T11 and the three reviews run one after the other in both plans.
 
-Not counted in either total: the waits for the owner (the picks, O1 to O4, the go for C18, the mock of T12), the records of C14 to C17 (4 Sonnet records, about 9 minutes each), and the 3 tries of criterion 67 on the host. Without pick D4, take 9 minutes from the serial total. Without pick D6, take 23 from the serial total and 6 from the total in waves: wave 4 then holds only the review, which takes 22 minutes with no merge.
+Not counted in either total: the waits for the owner (the picks, O1 to O4, the go for C18, the mock of T12), the records of C14 to C17 (4 Sonnet records, about 9 minutes each), and the 3 tries of criterion 67 on the host. If C16 finds no read-only permission, T09 does not run (D4): take 9 minutes from the serial total. The total in waves stays the same, because T04 is the longest part of wave 2.
 
 No data gives the token use of these tasks.

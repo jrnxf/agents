@@ -1,6 +1,6 @@
 # Spec: M2 - the event watcher
 
-Status: draft for the owner's review. Nothing in it is built.
+Status: the owner made the picks D1 to D7 on 2026-11-30 (section 13.1). Nothing in it is built.
 Date: 2026-11-30
 
 This is the delta spec for milestone M2 of `SPEC.md` (section 2). It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.9" means section 5.9 of `SPEC.md`.
@@ -123,7 +123,7 @@ The owner proposed six steps. Each one was tested against the evidence.
 |---|---|---|---|
 | 1 | A check fails. GitHub sends a `check_run` or `workflow_run` event | Changed. One commit gave 25 check runs, so 50 `check_run` events, and 3 finished check suites (C12). `workflow_run` does not cover the checks of Cloudflare | The event is `check_suite` with action `completed` (F9, D2) |
 | 2 | The platform verifies the signature and the delivery id, and starts one run | Holds, with two additions: the path from the internet (section 4), and a filter before the run (5.3). Without the filter, every passed check gets a 400 and shows as a failed delivery on GitHub (C11, F3) | Sections 4 and 5 |
-| 3 | The agent reads the failed job log and the diff through GitHub read tools | Holds for GitHub Actions. A fine-grained personal token cannot read check runs (F11). The log of a Cloudflare build is at Cloudflare (C12). A log can be gone (C12) | A GitHub App gives the token (D3). One Cloudflare tool is a pick (D4). Section 6 |
+| 3 | The agent reads the failed job log and the diff through GitHub read tools | Holds for GitHub Actions. A fine-grained personal token cannot read check runs (F11). The log of a Cloudflare build is at Cloudflare (C12). A log can be gone (C12) | A GitHub App gives the token (D3). One Cloudflare tool comes only if C16 finds a read-only permission (D4). Section 6 |
 | 4 | It compares with the last green run of the same check | Holds. For a check of another app it needs the "Checks" permission (F11) | `github.history` (6.2) |
 | 5 | It stores a failure signature in its store, so a repeat ends early | Holds, with one rule: a stored signature counts only when no green run came after it. Without that rule, a failure that was fixed and came back would stay silent | 7.2 |
 | 6 | It sends the owner a short diagnosis | Changed. A run that succeeds sends no push today (K7). `mail.send` has the shape of the digest (K9) | A result can ask for a notification (5.5, D5) |
@@ -151,7 +151,7 @@ Hosted relay services (smee.io, Hookdeck) were not compared further. They are op
 
 ### 4.2 Decision D1: the relay and the queue
 
-Option A is the recommendation, and the owner decides (section 13).
+The owner picked option A on 2026-11-30 (section 13.1). The reasons:
 
 - Security. It is the only webhook option where no request from the internet reaches the service. In B and D the border between the internet and a UI with no login is a path rule. Evidence: V1 A7, K1, F22.
 - Robustness. It is the only webhook option that keeps events while the host is down, with no extra job and no GitHub token that can write webhooks. Evidence: F4, F5, F14, F18.
@@ -223,7 +223,7 @@ Guarantees. Each one must hold when the model obeys X2.
 
 What stays possible. Each has a risk id in section 15.
 
-- A flood of unsigned requests can use up the daily request limit of the Worker on the free plan (F20). Real deliveries then fail until midnight UTC (W5).
+- A flood of unsigned requests costs Worker requests. The account is on the paid plan (D7), so the daily request limit of the free plan does not apply (F20), and real deliveries still pass. No price of a Worker request is in this spec (W5).
 - A model that obeys X2 can write a wrong diagnosis, or a wrong signature into the store, so that a later repeat stays silent (W8).
 - A burst of real failures fills the queue of runs. The limit of 4 live runs is for all agents (K12), so the digest can start late (W9).
 - The diagnosis can quote a secret that a log printed. It goes into the transcript, and its first 200 characters into the notification (W10).
@@ -353,7 +353,7 @@ M2 does not clean the table.
 | `RELAY_ACCOUNT_ID`, `RELAY_QUEUE_ID`, `RELAY_QUEUE_TOKEN` | The queue of the relay and the token that can pull it. All three or none |
 | `RELAY_POLL_SECONDS` | Default 10 |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The App of 5.4. Both or none |
-| `CLOUDFLARE_BUILDS_TOKEN`, `CLOUDFLARE_BUILDS_ACCOUNT_ID` | Only with pick D4 |
+| `CLOUDFLARE_BUILDS_TOKEN`, `CLOUDFLARE_BUILDS_ACCOUNT_ID` | Only when C16 finds a read-only permission (D4) |
 | `WEBHOOK_SECRET_EVENT_WATCHER` | Exists in V1 (K11). The same value is a secret of the Worker |
 
 A run of an agent whose tool needs a credential that is absent fails at its start with the name of the variable, as a run with no Claude credential does today (V1 5.8, kind `start`).
@@ -374,7 +374,7 @@ All are defined tools with effect `read`, the rule `auto`, and `returnErrors: tr
 | `github.job_log` | `repo`, `jobId`, optional `find` | The end of the log of the job, 20 000 characters. With `find`: the lines that hold that text, each with 5 lines around it. `{ "log": null }` with the reason when GitHub has no log (C12) | `actions/jobs/{id}/logs` (F13) | Actions |
 | `github.diff` | `repo`, `head`, optional `base` | With `base`: the commits between the two, and the changed files with their patch. Without: the one commit | `compare/{base}...{head}`, `commits/{ref}` | Contents |
 | `github.history` | `repo`, `branch`, and `workflowId` or `app` with `checkName` | The last 10 results of the same workflow or the same check on that branch: commit, conclusion, time. It names the last green commit, or says that there is none in the 10 | `actions/workflows/{id}/runs`, `commits`, `commits/{ref}/check-runs` | Actions, Checks, Contents |
-| `cloudflare.build_log` (pick D4) | `buildId` | The state of the build and the end of its log, 20 000 characters | `builds/builds/{uuid}`, `.../logs` | C16 decides |
+| `cloudflare.build_log` (D4, after C16) | `buildId` | The state of the build and the end of its log, 20 000 characters | `builds/builds/{uuid}`, `.../logs` | C16 decides |
 
 Rules:
 
@@ -388,7 +388,7 @@ Rules:
 
 A failed Workers Builds check holds a build id and no log (C12). The owner deploys with Workers Builds, and each of the 5 repositories of that search has the check. Without the tool, the diagnosis of such a failure can only say which commit failed and give the link.
 
-The recommendation is conditional. Build the tool if C16 shows that a token with a read-only permission can read a build log. If the lowest token that works can also change a build trigger, do not build it in M2: such a token could change what a deploy runs, and it would sit in the env of a service that reads untrusted text. No source gives the lowest permission (section 2.2).
+The owner picked the conditional option on 2026-11-30. Build the tool if C16 shows that a token with a read-only permission can read a build log. If the lowest token that works can also change a build trigger, do not build it in M2: such a token could change what a deploy runs, and it would sit in the env of a service that reads untrusted text. No source gives the lowest permission (section 2.2).
 
 ## 7. The agent
 
@@ -470,7 +470,7 @@ Runs of the feed fold by label (V1 section 7), so a row of repeats is one line.
 | The host, for less than the keep time of the queue | The messages wait. At its start the service reads them, oldest first as far as the queue keeps an order (F17), and starts the runs. Step 1 of 7.2 ends a run early when the check is green by now | Late notifications, each for a failure that still stands |
 | The host, for longer | The queue deletes the old messages (F18). GitHub shows them as delivered | Nothing. The owner can redeliver from the page of the App for 3 days (F5). `docs/host.md` gets the steps |
 | The database, while the service runs | The puller does not acknowledge, and backs off (5.2) | The runs start when the database is back |
-| The relay, or the Worker is over its daily limit (F20) | GitHub records a failed delivery. It does not send again (F4) | A red delivery on the page of the App. The owner can redeliver for 3 days |
+| The relay | GitHub records a failed delivery. It does not send again (F4) | A red delivery on the page of the App. The owner can redeliver for 3 days |
 | The pull token ended | The puller backs off. After 15 minutes the owner gets one notification (5.2) | The notification |
 | The GitHub token cannot be made | The read tools return an error to the model. The run ends with what it has | A diagnosis that says what it could not read |
 
@@ -481,9 +481,9 @@ M2 has no drop by age: an old event still starts a run, and the run checks the p
 | Limit | Value | Enforced by | Evidence |
 |---|---|---|---|
 | Body of a delivery | 64 KiB | The relay, and the V1 route | K2. C12: 18.8 KB was the largest |
-| Requests to the relay | 100 000 each day on the free plan | Cloudflare | F20. W5 |
-| Queue operations | 3 for each message. 10 000 each day on the free plan | Cloudflare | F19. C12: 3 suites for each commit, so 9 operations for each commit |
-| Keep time of a message | 24 hours on the free plan. 4 days by default on the paid plan | Cloudflare | F18. The owner says which plan the account has (section 13) |
+| Requests to the relay | No daily limit on the paid plan of the account (D7). The free plan stops at 100 000 each day | Cloudflare | F20. W5 |
+| Queue operations | 3 for each message. 1 000 000 each month on the paid plan, then 0.40 USD for each million | Cloudflare | F19. C12: 3 suites for each commit, so 9 operations for each commit |
+| Keep time of a message | 4 days by default on the paid plan, 14 days at most. O1 sets it | Cloudflare | F18. D7: the account is on the paid plan. No data says that the owner needs more than the default |
 | Pulls | 30 in 5 minutes at the default delay | The puller | F21: the limit is 1 200 |
 | Live runs | 4, for all agents | The executor | K12. W9 |
 | Cost of the agent | 10 USD each month, then new runs wait and the owner gets a notification | V1 5.10 | H2. No data gives the cost of one run. C18 measures it. V1 check C2 saw 0.0001 to 0.0086 USD for short runs on the same model |
@@ -516,7 +516,7 @@ M4 depends on the public path (M4 spec, section 2). This is what M2 offers.
 |---|---|---|
 | Unit | `bun test` | `failedSuite` on fixture events. The relay handler with a queue in memory: each row of 4.3. The app token: the signed claim, the cache, the one-repository scope. Each read tool against a GitHub server on the test machine: the cut, the missing log, the redirect, a repository with no installation. The `notify` rule of the notifier |
 | Integration | `bun test` with Postgres and the fake runner | The receive steps through the route and through the puller, with a queue API server on the test machine: each outcome of 5.2, a message that comes two times, a stop in the middle of a batch, the back-off, the notification after 15 minutes. A whole run of the event watcher from a fixture event to a push at a push endpoint on the test machine |
-| Browser | none | M2 changes no screen, unless the owner picks the Relay card (D6). Then the screen tests of V1 cover the new card |
+| Browser | The screen tests of V1 | The Relay card of D6 is the only screen change of M2. The screen, keyboard, accessibility and no-blue tests of V1 cover it |
 | Live | `bun run test:live event-watcher` | One run on the real model against the GitHub server on the test machine, with a fixture of a real-shaped failure. It checks that the result has a sentence, a known fold label and a signature in the store |
 | Manual | C14, C17, and criterion 67 | The real path from GitHub to the phone |
 
@@ -571,12 +571,19 @@ Engineering:
 
 ## 13. Decisions
 
-### 13.1 Made by this spec
+### 13.1 Made
 
-Each is open to the owner's correction.
+D1 to D7 are the picks of the owner, made on 2026-11-30 on the review page. Each took the recommendation of the draft, and D7 is a fact about the account. D8 to D18 were made by this spec, and each is open to the owner's correction.
 
 | # | Decision | Evidence |
 |---|---|---|
+| D1 | The public path is a relay Worker and a Cloudflare queue with an HTTP pull (option A). Not a tunnel, a poll of GitHub, or a mesh VPN ingress | Section 4. It is the only webhook option with no route from the internet to a UI with no login (V1 A7, F22), and the only one that keeps events while the host is down (F4, F18). It reverses nothing in V1 section 3 |
+| D2 | `check_suite` with action `completed` starts a run. Not `workflow_run` or `check_run` | C12: 3 suites against 25 check runs on one commit, and it covers the checks of Cloudflare. `workflow_run` misses them. Open point: W3, measured by C17 |
+| D3 | One read-only GitHub App is the sender of the webhook and the credential of the read tools. Not a fine-grained personal token | F11: a fine-grained token cannot read check runs. One App is one webhook and one secret for every repository, and its token lives one hour (5.4) |
+| D4 | `cloudflare.build_log` is built only if C16 finds a read-only permission that reads a build log. Else it is not in M2 | C12: the log is not on GitHub. No source gives the lowest permission (2.2). A token that can change a build trigger does not belong beside untrusted text (X2) |
+| D5 | The diagnosis reaches the owner as a push, from `notify` in the result. No mail tool | 5.5. One generic field, with no new write tool (G5). A mail tool cannot say if a mail went out after a crash (K9). Gate: V1 check C4 (W11). If it fails, the owner picks again |
+| D6 | The Machine screen gets a Relay card: last pull, messages by outcome, last error. The owner picks it from a mock before the build | W1. A puller that stops is silent for 15 minutes, and the queue is the one part of M2 that the UI cannot see. No data says how often a pull fails |
+| D7 | The relay account is on the Workers paid plan | The owner. So a message keeps 4 days by default and 14 at most, and no daily request limit applies (F18, F20) |
 | D8 | The filter is a `select` function of the trigger, not the input schema and not the relay | C11 (a schema reject is a 400), F7, K3 |
 | D9 | The input of a run is what `select` returns | C13, K4 |
 | D10 | The route and the puller share one function for the receive steps, and the service checks the signature again | G2, K2 |
@@ -591,21 +598,11 @@ Each is open to the owner's correction.
 
 ### 13.2 Open for the owner
 
-One pick for each. The rally page shows them. The recommendation is first.
-
-| # | Question | Options | Recommendation and its evidence |
-|---|---|---|---|
-| D1 | The public path | A: relay and queue. B: tunnel to a hooks-only listener. C: poll GitHub, no public path. D: mesh VPN ingress | A. Section 4: it is the only webhook option with no route from the internet to a UI with no login (V1 A7, F22), and the only one that keeps events while the host is down (F4, F18). It reverses nothing in V1 section 3 |
-| D2 | Which event starts a run | 1: `check_suite` completed. 2: `workflow_run` and `check_run`. 3: `workflow_run` only | 1. C12: 3 suites against 25 check runs on one commit, and it covers Cloudflare. Option 3 misses the Cloudflare checks. Open point: W3 |
-| D3 | The GitHub credential and sender | 1: a GitHub App, read-only. 2: a fine-grained personal token, and a webhook on each repository | 1. A fine-grained token cannot read check runs (F11). One App is one webhook and one secret for every repository, and its token lives one hour. Option 2 works for GitHub Actions only |
-| D4 | The Cloudflare build log tool | 1: build it if C16 finds a read-only permission. 2: build it with any token that works. 3: not in M2 | 1. C12: the log is not on GitHub. No source gives the lowest permission. A token that can change a build trigger does not belong beside untrusted text |
-| D5 | How the diagnosis reaches the owner | 1: a push from `notify` in the result, and the full text in the run. 2: a mail from a new mail tool. 3: both | 1. It is one generic field, with no new write tool. A mail tool cannot say if a mail went out after a crash, so it asks the owner (K9). Open point: the phone check C4 of V1 never ran (W11). If the owner has no working push, 2 is the choice |
-| D6 | A Relay card on the Machine screen: last pull, backlog, last error | 1: yes, from a mock. 2: no, the notification of 5.2 is enough | 1. A puller that stops is silent for 15 minutes, and the queue is the one part of M2 that the UI cannot see. It is the only UI change of M2. No data says how often a pull fails |
-| D7 | The Cloudflare plan of the relay account | Free: 24 hours of keep time. Paid: 4 to 14 days | No recommendation. It is a fact that only the owner knows. On the free plan, criterion 55 holds for 24 hours (F18) |
+None. The owner made the picks D1 to D7 on 2026-11-30. D4 waits for check C16, and D5 waits for check C4 of V1.
 
 ## 14. Assumptions
 
-Correct any of these. Each one is a guess of the author, not a decision.
+Each one is a guess of the author, not a decision. The owner sent no correction on 2026-11-30, so each stands until a check or the owner changes it.
 
 | # | Assumption |
 |---|---|
@@ -628,9 +625,9 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | W1 | The puller can stop without a sound: a token that ended, a queue that was removed, a change of the queue API | The notification after 15 minutes (5.2). The Relay card (D6). An integration test of each refusal |
 | W2 | GitHub shows 202 for every signed event, so its delivery page cannot show that the host missed one | The log line of each outcome (5.2). C17 compares the deliveries with the runs once. The keep time of the queue is the real limit (W4) |
 | W3 | Nobody knows if a GitHub App gets the `check_suite` events of another app. If it does not, the Cloudflare checks send no event | C17, before T11. The fallback is a repository webhook on each repository (5.4) |
-| W4 | The keep time of the queue is 24 hours on the free plan (F18). A stop of the host over a weekend loses events | Pick D7. `docs/host.md` gets the redelivery steps for the 3 days of F5 |
-| W5 | A flood of unsigned requests uses up the 100 000 daily requests of the free plan (F20). No data says how often such a URL gets a flood | The owner can set one rate limiting rule for the host name at Cloudflare, outside this repository. An allow list of GitHub addresses is not used: GitHub does not recommend it (F8), and M4 may add other senders. On the paid plan the limit is gone |
-| W6 | The lowest Cloudflare permission that reads a build log is not known, and the Builds API accepts only some token kinds | C16. Pick D4 |
+| W4 | A stop of the host longer than the keep time of the queue loses events. On the paid plan of D7 that is 4 days by default and 14 at most (F18) | O1 sets the keep time. `docs/host.md` gets the redelivery steps for the 3 days of F5 |
+| W5 | A flood of unsigned requests costs Worker requests. The account is on the paid plan (D7), so the daily limit of the free plan does not stop real deliveries (F20). No data says how often such a URL gets a flood, and no price of a Worker request is in this spec | The owner can set one rate limiting rule for the host name at Cloudflare, outside this repository. An allow list of GitHub addresses is not used: GitHub does not recommend it (F8), and M4 may add other senders |
+| W6 | The lowest Cloudflare permission that reads a build log is not known, and the Builds API accepts only some token kinds | C16. D4: no tool without a read-only permission |
 | W7 | The scope of the GitHub credential is not tested | C15, by the owner, before T07 |
 | W8 | A model that obeys text in a log writes a broad signature, and a later real failure stays silent as a "repeat" | A repeat is still a run in the feed with its sentence. A signature counts only with no green run after it (7.2). The owner can delete the key in the Store tab. No guarantee: the model makes the signature |
 | W9 | A burst of failures takes the 4 live run slots, and a schedule of another agent starts late | The catch-up window of a schedule covers a late start (V1 5.9). C18 gives the time of one run. If it is a problem, a limit of live runs for each agent is a later platform change |
