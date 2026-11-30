@@ -10,8 +10,12 @@
 #                commits, the workflow runs, the jobs of a run, a job log.
 #   Recorded:    the check runs of a commit (the docs say an App token can
 #                read them and a fine-grained personal token cannot).
-#   Must fail:   a write (a commit comment), and a read of a repository that
-#                the credential does not name.
+#   Must fail:   a read of a repository that the credential does not name,
+#                and a read of the webhooks.
+#   Opt-in:      C15_WRITE_PROBE=1 tries a commit comment. GitHub lets
+#                Contents: read create one (spec F25), and the run on
+#                2026-11-30 got a 201. A read token cannot delete the comment,
+#                so the probe is off by default and prints the id to delete.
 #
 # Usage:
 #   GH_CHECK_TOKEN=... bash scripts/checks/m2/c15-github-credential.sh OWNER/REPO OTHER_OWNER/OTHER_PRIVATE_REPO
@@ -22,9 +26,7 @@
 #     bash scripts/checks/m2/c15-github-credential.sh OWNER/REPO OTHER/REPO
 #
 # It needs the owner: GH_CHECK_TOKEN holds the fine-grained token, or an
-# installation token of the App. The script never prints it. The write that
-# it tries is a commit comment with the text "check C15". If the credential
-# is wrong and the write works, the script deletes the comment and says so.
+# installation token of the App. The script never prints it.
 
 set -euo pipefail
 
@@ -68,16 +70,17 @@ fi
 expect "list the check runs of a commit" record "$(call GET "repos/$repo/commits/$sha/check-runs")"
 expect "list the commit statuses" record "$(call GET "repos/$repo/commits/$sha/status")"
 
-status="$(call POST "repos/$repo/commits/$sha/comments" '{"body":"check C15"}')"
-expect "write a commit comment (must be closed)" closed "$status"
-if [[ "$status" =~ ^2 ]]; then
-  comment_id="$(jq -r '.id' "$out")"
-  delete_status="$(call DELETE "repos/$repo/comments/$comment_id")"
-  if [[ "$delete_status" =~ ^2 ]]; then
-    echo "      The write worked, so the credential is too wide. The comment is deleted."
-  else
-    echo "      The write worked, so the credential is too wide."
-    echo "      The delete failed ($delete_status). Delete comment $comment_id on commit $sha by hand."
+if [ "${C15_WRITE_PROBE:-0}" = 1 ]; then
+  status="$(call POST "repos/$repo/commits/$sha/comments" '{"body":"check C15"}')"
+  expect "write a commit comment (Contents: read allows it, F25)" record "$status"
+  if [[ "$status" =~ ^2 ]]; then
+    comment_id="$(jq -r '.id' "$out")"
+    delete_status="$(call DELETE "repos/$repo/comments/$comment_id")"
+    if [[ "$delete_status" =~ ^2 ]]; then
+      echo "      The comment is deleted."
+    else
+      echo "      The delete failed ($delete_status). Delete comment $comment_id on commit $sha by hand."
+    fi
   fi
 fi
 expect "read a repository that the credential does not name (must be closed)" closed "$(call GET "repos/$other")"
