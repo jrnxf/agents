@@ -68,7 +68,7 @@ Nothing is committed before this gate.
 
 For each task, in the order of `tasks/todo.md`:
 
-1. Start one child agent with the model of the task. Run one child at a time.
+1. Start one child agent with the model of the task. Run one child at a time, unless the task list has a parallel plan that the owner approved. Then follow its waves and its rules. `tasks/m2-todo.md` has one, approved on 2026-11-30.
 2. The brief for the child holds: the task text, the spec sections to read, the files, the verify command, and the boundaries of spec section 14. The child follows `incremental-implementation` and `test-driven-development`: the failing test first, then the code.
 3. When the child is done, verify the work yourself. Run the verify command of the task and `bun run check`. Read the diff. Do not accept a report alone.
 4. If the verification passes, make one commit for the task on the build branch and mark the task done. If it fails, send the failure back, with the rule of section 2.
