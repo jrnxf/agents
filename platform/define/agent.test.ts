@@ -102,6 +102,15 @@ describe("defineAgent", () => {
       ["maxTurns", { limits: { maxTurns: 0 } }],
       ["limits.maxMinutes", { limits: { maxTurns: 1, maxMinutes: 0 } }],
       ["workspace.repository", { workspace: { repository: "project" } }],
+      [
+        "workspace.egress",
+        {
+          workspace: {
+            repository: "example/project",
+            egress: ["169.254.169.254"],
+          },
+        },
+      ],
       ["usdPerMonth", { budget: { usdPerMonth: 0, atBudget: "queue" } }],
       ["atBudget", { budget: { usdPerMonth: 10, atBudget: "stop" } }],
     ]
