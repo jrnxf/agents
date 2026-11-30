@@ -72,8 +72,13 @@ status="$(call POST "repos/$repo/commits/$sha/comments" '{"body":"check C15"}')"
 expect "write a commit comment (must be closed)" closed "$status"
 if [[ "$status" =~ ^2 ]]; then
   comment_id="$(jq -r '.id' "$out")"
-  call DELETE "repos/$repo/comments/$comment_id" >/dev/null
-  echo "      The write worked, so the credential is too wide. The comment is deleted."
+  delete_status="$(call DELETE "repos/$repo/comments/$comment_id")"
+  if [[ "$delete_status" =~ ^2 ]]; then
+    echo "      The write worked, so the credential is too wide. The comment is deleted."
+  else
+    echo "      The write worked, so the credential is too wide."
+    echo "      The delete failed ($delete_status). Delete comment $comment_id on commit $sha by hand."
+  fi
 fi
 expect "read a repository that the credential does not name (must be closed)" closed "$(call GET "repos/$other")"
 expect "list the webhooks of the repository (must be closed)" closed "$(call GET "repos/$repo/hooks")"
