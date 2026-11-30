@@ -1,0 +1,63 @@
+"use client"
+
+import * as React from "react"
+import { Toast as ToastPrimitive } from "@base-ui/react/toast"
+import { XIcon } from "lucide-react"
+import { cn } from "cn"
+
+import { buttonVariants } from "@/components/ui/button"
+
+/**
+ * The one toast manager of the app. Code outside React (a mutation callback)
+ * adds a toast with `toast.add`, and `Toaster` shows it.
+ */
+export const toast = ToastPrimitive.createToastManager()
+
+function ToastList() {
+  const { toasts } = ToastPrimitive.useToastManager()
+  return toasts.map((item) => (
+    <ToastPrimitive.Root
+      key={item.id}
+      toast={item}
+      data-slot="toast"
+      className={cn(
+        "pointer-events-auto flex w-full items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 text-[0.8125rem] leading-5 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden",
+        "transition-[opacity,translate] duration-150 data-ending-style:translate-y-2 data-ending-style:opacity-0 data-starting-style:translate-y-2 data-starting-style:opacity-0",
+        "data-limited:hidden"
+      )}
+    >
+      <ToastPrimitive.Content className="min-w-0 flex-1">
+        <ToastPrimitive.Title className="truncate font-medium num" />
+        <ToastPrimitive.Description className="text-xs text-muted-foreground" />
+      </ToastPrimitive.Content>
+      {item.actionProps && (
+        <ToastPrimitive.Action
+          className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+        />
+      )}
+      <ToastPrimitive.Close
+        aria-label="Close"
+        className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }))}
+      >
+        <XIcon />
+      </ToastPrimitive.Close>
+    </ToastPrimitive.Root>
+  ))
+}
+
+/** The toasts, at the bottom right on a wide screen and the bottom on a phone. */
+export function Toaster({ children }: { children?: React.ReactNode }) {
+  return (
+    <ToastPrimitive.Provider toastManager={toast} limit={3}>
+      {children}
+      <ToastPrimitive.Portal>
+        <ToastPrimitive.Viewport
+          data-slot="toast-viewport"
+          className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:w-88"
+        >
+          <ToastList />
+        </ToastPrimitive.Viewport>
+      </ToastPrimitive.Portal>
+    </ToastPrimitive.Provider>
+  )
+}
