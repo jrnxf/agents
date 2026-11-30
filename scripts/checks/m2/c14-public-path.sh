@@ -12,10 +12,10 @@
 #      host must start one run, not two.
 #
 # Then it asks every other path for an answer. Each must be 404: nothing but
-# POST /hooks/<agent> is reachable from outside.
+# POST /agents/<agent> is reachable from outside.
 #
 # Usage:
-#   HOOK_SECRET=... bash scripts/checks/m2/c14-public-path.sh https://PUBLIC-HOST/hooks/AGENT
+#   HOOK_SECRET=... bash scripts/checks/m2/c14-public-path.sh https://PUBLIC-HOST/agents/AGENT
 #
 # It needs the owner: the public path must exist, and HOOK_SECRET must hold
 # the webhook secret of the agent. The script never prints the secret. Run it
@@ -25,7 +25,7 @@
 
 set -euo pipefail
 
-url="${1:?usage: c14-public-path.sh https://PUBLIC-HOST/hooks/AGENT}"
+url="${1:?usage: c14-public-path.sh https://PUBLIC-HOST/agents/AGENT}"
 : "${HOOK_SECRET:?set HOOK_SECRET to the webhook secret of the agent}"
 origin="$(printf '%s' "$url" | sed -E 's#(https?://[^/]+).*#\1#')"
 delivery="check-c14-$(date +%s)"
@@ -60,7 +60,7 @@ post "5 the same delivery again" "$body" -H "x-github-delivery: $delivery-4" \
 
 echo
 echo "Paths that must not be reachable (each must be 404):"
-for path in / /api/agents /api/runs /api/events /hooks /index.html; do
+for path in / /api/agents /api/runs /api/events /hooks /hooks/event-watcher /agents /index.html; do
   curl -sS -o /dev/null -m 20 -w "GET $path: %{http_code}\n" "$origin$path"
 done
 curl -sS -o /dev/null -m 20 -w "POST /api/runs: %{http_code}\n" -X POST \
