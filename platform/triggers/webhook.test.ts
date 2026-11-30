@@ -73,7 +73,8 @@ const anyBody = defineAgent({
   title: () => "Any",
   prompt: () => "Any.",
 })
-// A filter with no event header, which fails on a body that asks for it.
+// A filter with no event header, which fails on a body that asks for it. Its
+// error quotes the body.
 const noEventHeader = defineAgent({
   id: "no-event-header",
   description: "A webhook agent with a filter and no event header.",
@@ -84,7 +85,7 @@ const noEventHeader = defineAgent({
     webhook({
       select: ({ event, body }) => {
         if ((body as { fail?: boolean }).fail) {
-          throw new Error("The filter broke on purpose.")
+          throw new TypeError(`The filter broke on ${JSON.stringify(body)}`)
         }
         return { event }
       },
@@ -335,19 +336,24 @@ describe("receiveDelivery", () => {
   // Bug: a fault in the filter of an agent starts a run, claims the delivery
   // id so a redelivery starts nothing, or fails as an error that the puller
   // takes again for ever.
-  test("a select that throws rejects the delivery, logs the error and writes no row", async () => {
+  // Bug: the error of a filter quotes the body, and the body goes into the
+  // service log.
+  test("a select that throws rejects the delivery, logs the error name with no body content and writes no row", async () => {
     const runs = await runCount("no-event-header")
     const rows = await deliveryRows("no-event-header")
     const logged: string[] = []
     const outcome = await receive(
       "no-event-header",
-      JSON.stringify({ fail: true }),
+      JSON.stringify({ fail: true, note: "private-note-value" }),
       { "x-delivery-id": "d-throws" },
       { log: (message) => logged.push(message) }
     )
     expect(outcome.kind).toBe("rejected")
     expect(logged).toHaveLength(1)
-    expect(logged[0]).toContain("The filter broke on purpose.")
+    expect(logged[0]).toContain("no-event-header")
+    expect(logged[0]).toContain("d-throws")
+    expect(logged[0]).toContain("TypeError")
+    expect(logged[0]).not.toContain("private-note-value")
     expect(await runCount("no-event-header")).toBe(runs)
     expect(await deliveryRows("no-event-header")).toBe(rows)
   })

@@ -262,8 +262,12 @@ export async function receiveDelivery(
     try {
       input = trigger.select({ event, body, receivedAt })
     } catch (error) {
+      // The message of the error can quote the body, so the line takes the
+      // name only.
+      const name =
+        error instanceof Error ? error.name : "a value that is not an Error"
       log(
-        `The select of the agent ${agentId} failed on the delivery ${deliveryId}: ${errorText(error)}`
+        `The select of the agent ${agentId} failed on the delivery ${deliveryId}: ${name}`
       )
       return {
         kind: "rejected",
