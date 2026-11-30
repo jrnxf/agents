@@ -54,8 +54,14 @@ case "$mode" in
     }
     if [ "${1:-}" = "--redeliver" ]; then
       id="${2:?give the delivery id}"
-      curl -sS -m 30 -o /dev/null -X POST "https://api.github.com/app/hook/deliveries/$id/attempts" \
-        -H "authorization: Bearer $jwt" -H 'accept: application/vnd.github+json'
+      code="$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST "https://api.github.com/app/hook/deliveries/$id/attempts" \
+        -H "authorization: Bearer $jwt" \
+        -H 'accept: application/vnd.github+json' \
+        -H 'x-github-api-version: 2022-11-28')"
+      if [ "$code" != 202 ]; then
+        echo "GitHub did not accept the redelivery of $id: HTTP $code" >&2
+        exit 1
+      fi
       echo "asked GitHub to send delivery $id again"
       sleep 5
     fi
@@ -92,8 +98,10 @@ jq -r 'group_by(.event + " " + (.action // "-"))[] | "  \(.[0].event) \(.[0].act
 echo "== deliveries by repository id and event"
 jq -r 'group_by((.repository_id | tostring) + " " + .event)[] | "  \(.[0].repository_id) \(.[0].event): \(length)"' <<<"$deliveries"
 echo "== the app behind each check_suite delivery, newest 30 (W3: is Cloudflare in it?)"
+echo "   count, app, action, conclusion, repository, branch, commit"
 for id in $(jq -r '[.[] | select(.event == "check_suite")] | sort_by(.delivered_at) | reverse | .[:30][] | .id' <<<"$deliveries"); do
-  one "$id" | jq -r '.request.payload | "\(.check_suite.app.slug // "-") \(.action) \(.check_suite.conclusion // "-")"'
+  one "$id" | jq -r '.request.payload // {} |
+    "\(.check_suite.app.slug // "-") \(.action // "-") \(.check_suite.conclusion // "-") \(.repository.full_name // "-") \(.check_suite.head_branch // "-") \((.check_suite.head_sha // "-")[:7])"'
 done | sort | uniq -c | sed 's/^/  /'
 echo "== deliveries that GitHub sent more than once (same guid)"
 jq -r 'group_by(.guid)[] | select(length > 1) | "  \(.[0].guid): \(length) attempts, redelivery \(map(.redelivery) | any)"' <<<"$deliveries"
