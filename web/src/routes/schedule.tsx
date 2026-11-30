@@ -111,20 +111,27 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
   const error = control.error ?? unskip.error ?? runNow.error
 
   // The toast catches a misclick at once. The note keeps Undo until the
-  // slot passes.
+  // slot passes. An undo from either place closes the toast, so no stale
+  // Undo stays on the screen.
+  const skipToast = React.useRef<string | null>(null)
+  const undoSkip = (slot: string) => {
+    if (skipToast.current !== null) toast.close(skipToast.current)
+    skipToast.current = null
+    unskip.mutate(slot)
+  }
   const skipNext = () => {
     const slot = row.nextRunKey
     const when = row.when
     if (slot === null) return
     control.mutate("skip", {
       onSuccess: () => {
-        toast.add({
+        skipToast.current = toast.add({
           title: `Skipped the run of ${when}`,
           description: row.agentId,
           timeout: 8_000,
           actionProps: {
             children: "Undo",
-            onClick: () => unskip.mutate(slot),
+            onClick: () => undoSkip(slot),
           },
         })
       },
@@ -184,7 +191,7 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
                   data-act="undo-skip"
                   disabled={busy}
                   onClick={() => {
-                    if (row.skippedSlot) unskip.mutate(row.skippedSlot)
+                    if (row.skippedSlot) undoSkip(row.skippedSlot)
                   }}
                   className="ml-2 shrink-0 rounded-sm font-medium text-foreground underline decoration-foreground/30 underline-offset-2 outline-none hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                 >

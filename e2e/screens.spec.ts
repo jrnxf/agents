@@ -247,6 +247,10 @@ test.describe("Schedule", () => {
     await expect(line).toContainText("Will skip")
     await line.getByRole("button", { name: "Undo" }).click()
     await expect(line).not.toContainText("Will skip")
+    // The undo also closes the toast, so no stale Undo stays on the screen.
+    await expect(page.locator("[data-slot=toast]")).toHaveCount(0, {
+      timeout: 2_000,
+    })
     await menu().click()
     await page.getByRole("menuitem", { name: /Skip next/ }).click()
     await page
