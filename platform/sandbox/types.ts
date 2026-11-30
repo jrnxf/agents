@@ -25,11 +25,19 @@ export type ExecLimits = {
  * The state of one command, read from its record under /work/logs/<callId>
  * (M4 6.5). `lost` means a record with no exit code and no process: the host
  * stopped, or the container was killed. `none` means no record at all: the
- * command never started.
+ * command never started. `timedOut` says that the command was killed at its
+ * time limit. The output is the log of the command, with its middle cut when
+ * it is longer than a status gives.
  */
 export type CommandStatus =
   | { state: "running"; output: string }
-  | { state: "ended"; exitCode: number; output: string }
+  | {
+      state: "ended"
+      exitCode: number
+      timedOut: boolean
+      durationMs: number
+      output: string
+    }
   | { state: "lost"; output: string }
   | { state: "none" }
 

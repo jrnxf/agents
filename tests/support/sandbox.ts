@@ -28,10 +28,11 @@ export const CONTRACT_COMMANDS = {
     output: "one\ntwo",
   },
   runs: { command: "sleep 300" },
+  slow: { command: "echo started; sleep 300", output: "started\n" },
 } as const
 
 /** The script that makes the fake play CONTRACT_COMMANDS. */
-export const contractScript: FakeScript = ({ command }) => {
+export const contractScript: FakeScript = ({ command, limits }) => {
   if (command === CONTRACT_COMMANDS.ends.command) {
     return {
       exitCode: CONTRACT_COMMANDS.ends.exitCode,
@@ -39,6 +40,14 @@ export const contractScript: FakeScript = ({ command }) => {
     }
   }
   if (command === CONTRACT_COMMANDS.runs.command) return { state: "running" }
+  if (command === CONTRACT_COMMANDS.slow.command) {
+    return {
+      exitCode: 137,
+      output: CONTRACT_COMMANDS.slow.output,
+      timedOut: true,
+      durationMs: limits.timeoutSeconds * 1000,
+    }
+  }
   throw new Error(`The contract has no result for ${command}.`)
 }
 
@@ -101,6 +110,15 @@ async function rejectsWith(
 
 const bytes = (text: string) => new TextEncoder().encode(text)
 
+/** The end of a command that something killed before its time limit. */
+const KILLED = {
+  state: "ended" as const,
+  exitCode: 137,
+  timedOut: false,
+  durationMs: expect.any(Number),
+  output: "",
+}
+
 export function sandboxContract(target: ContractTarget) {
   const { sandbox, spec, timeoutMs } = target
   const made: string[] = []
@@ -142,11 +160,33 @@ export function sandboxContract(target: ContractTarget) {
         expect(await waitForEnd(sandbox, runId, "call_ends")).toEqual({
           state: "ended",
           exitCode,
+          timedOut: false,
+          durationMs: expect.any(Number),
           output,
         })
         expect(await sandbox.status(runId, "call_never")).toEqual({
           state: "none",
         })
+      },
+      timeoutMs
+    )
+
+    test(
+      "a command over its time limit ends as a result that says so, with its output so far",
+      async () => {
+        const runId = await created()
+        const { command, output } = CONTRACT_COMMANDS.slow
+        await sandbox.exec(runId, "call_slow", command, { timeoutSeconds: 1 })
+        const status = await waitForEnd(sandbox, runId, "call_slow")
+        expect(status).toEqual({
+          state: "ended",
+          exitCode: 137,
+          timedOut: true,
+          durationMs: expect.any(Number),
+          output,
+        })
+        if (status.state !== "ended") return
+        expect(status.durationMs).toBeGreaterThanOrEqual(1000)
       },
       timeoutMs
     )
@@ -160,19 +200,11 @@ export function sandboxContract(target: ContractTarget) {
           await sandbox.exec(runId, callId, command, LIMITS)
         }
         await sandbox.kill(runId, "call_a")
-        expect(await sandbox.status(runId, "call_a")).toEqual({
-          state: "ended",
-          exitCode: 137,
-          output: "",
-        })
+        expect(await sandbox.status(runId, "call_a")).toEqual(KILLED)
         expect((await sandbox.status(runId, "call_b")).state).toBe("running")
         await sandbox.kill(runId)
         for (const callId of ["call_b", "call_c"]) {
-          expect(await sandbox.status(runId, callId)).toEqual({
-            state: "ended",
-            exitCode: 137,
-            output: "",
-          })
+          expect(await sandbox.status(runId, callId)).toEqual(KILLED)
         }
       },
       timeoutMs

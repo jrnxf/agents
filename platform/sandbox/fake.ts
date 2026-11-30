@@ -16,8 +16,11 @@ import {
   type SandboxSpec,
 } from "./types"
 
+/** How a command ended. Default: before its limit, at once. */
+type FakeEnd = { timedOut?: boolean; durationMs?: number }
+
 export type FakeCommandResult =
-  | { exitCode: number; output?: string }
+  | ({ exitCode: number; output?: string } & FakeEnd)
   | { state: "running"; output?: string }
   | { state: "lost"; output?: string }
 
@@ -30,7 +33,13 @@ export type FakeScript = (call: {
 
 export type FakeSandbox = Sandbox & {
   /** Ends a running command with an exit code and more output. */
-  finish(runId: string, callId: string, exitCode: number, output?: string): void
+  finish(
+    runId: string,
+    callId: string,
+    exitCode: number,
+    output?: string,
+    end?: FakeEnd
+  ): void
   /** Marks a command lost, as when the host stopped during it. */
   lose(runId: string, callId: string): void
   /** Every command of a run, in the order of exec. */
@@ -46,6 +55,14 @@ type FakeRun = {
 }
 
 const endAtOnce: FakeScript = () => ({ exitCode: 0 })
+
+function ended(
+  exitCode: number,
+  output: string,
+  { timedOut = false, durationMs = 0 }: FakeEnd = {}
+): CommandStatus {
+  return { state: "ended", exitCode, timedOut, durationMs, output }
+}
 
 export function createFakeSandbox(
   options: { script?: FakeScript; now?: () => Date } = {}
@@ -128,7 +145,7 @@ export function createFakeSandbox(
       const output = result.output ?? ""
       const status: CommandStatus =
         "exitCode" in result
-          ? { state: "ended", exitCode: result.exitCode, output }
+          ? ended(result.exitCode, output, result)
           : { state: result.state, output }
       run.calls.set(callId, { command, status })
     },
@@ -143,11 +160,7 @@ export function createFakeSandbox(
         if (callId !== undefined && id !== callId) continue
         if (call.status.state !== "running") continue
         // The wrapper writes the exit code of a killed command: 128 + SIGKILL.
-        call.status = {
-          state: "ended",
-          exitCode: 137,
-          output: call.status.output,
-        }
+        call.status = ended(137, call.status.output)
       }
     },
 
@@ -192,16 +205,12 @@ export function createFakeSandbox(
       return entries
     },
 
-    finish(runId, callId, exitCode, output = "") {
+    finish(runId, callId, exitCode, output = "", end) {
       const call = volume(runId).calls.get(callId)
       if (call?.status.state !== "running") {
         throw new Error(`Command ${callId} of run ${runId} is not running.`)
       }
-      call.status = {
-        state: "ended",
-        exitCode,
-        output: call.status.output + output,
-      }
+      call.status = ended(exitCode, call.status.output + output, end)
     },
 
     lose(runId, callId) {
