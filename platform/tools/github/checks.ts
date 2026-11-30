@@ -166,8 +166,28 @@ async function read<S extends z.ZodType>(
   return answer.data
 }
 
-const failed = (conclusion: string | null | undefined) =>
-  conclusion === "failure" || conclusion === "timed_out"
+type Ended = { conclusion?: string | null }
+
+// The place of an entry in a list: first one that failed, then a cancelled one,
+// which is often only the effect of a failure, then each other one.
+function failRank({ conclusion }: Ended): 0 | 1 | 2 {
+  switch (conclusion) {
+    case "failure":
+    case "timed_out":
+    case "startup_failure":
+    case "action_required":
+      return 0
+    case "cancelled":
+      return 1
+    default:
+      return 2
+  }
+}
+
+const failed = (entry: Ended) => failRank(entry) < 2
+
+const failedFirst = <T extends Ended>(entries: T[]) =>
+  entries.toSorted((a, b) => failRank(a) - failRank(b))
 
 // The first `max` characters. A cut between the two halves of one character
 // also drops the first half.
@@ -221,15 +241,11 @@ async function workflowRunOf(
     workflowId: run.workflow_id,
     name: run.name ?? null,
     note: unread(jobs.length, total_count, "jobs"),
-    failedJobs: jobs
-      .filter((job) => failed(job.conclusion))
-      .map((job) => ({
-        id: job.id,
-        name: job.name,
-        failedSteps: (job.steps ?? [])
-          .filter((step) => failed(step.conclusion))
-          .map((step) => step.name),
-      })),
+    failedJobs: failedFirst(jobs.filter(failed)).map((job) => ({
+      id: job.id,
+      name: job.name,
+      failedSteps: (job.steps ?? []).filter(failed).map((step) => step.name),
+    })),
   }
 }
 
@@ -389,9 +405,7 @@ export function createCheckTools(options: CheckToolOptions = {}) {
       const app = found.app?.slug ?? null
       // The failed checks come first and the check runs come last, so a cut
       // result keeps what the diagnosis needs.
-      const checkRuns = runs.check_runs.toSorted(
-        (a, b) => Number(failed(b.conclusion)) - Number(failed(a.conclusion))
-      )
+      const checkRuns = failedFirst(runs.check_runs)
       return resultText({
         app,
         branch: found.head_branch,

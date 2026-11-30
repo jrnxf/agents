@@ -171,6 +171,49 @@ describe("github.suite", () => {
     expect(first.title).toBe(`${"t".repeat(1_998)}…`)
     expect(first.summary).toBe(`${"s".repeat(1_999)}…`)
   })
+
+  // Bug: a job that was cancelled, that did not start or that waits for a
+  // person reads as one that passed, so a failed suite names no failed job. Or
+  // the jobs that a failure cancelled come first and push it out of a cut.
+  test("puts the jobs that did not pass first, the cancelled ones after the failed ones", async () => {
+    addCheckRoutes(github)
+    // One job, with one step, for each conclusion.
+    const jobs = [
+      "success",
+      "cancelled",
+      "startup_failure",
+      "action_required",
+      "failure",
+    ].map((conclusion, at) => ({
+      id: at + 1,
+      name: conclusion,
+      conclusion,
+      steps: [{ name: `step of ${conclusion}`, conclusion }],
+    }))
+    github.route("check-suites/:id/check-runs", () =>
+      Response.json({ total_count: jobs.length, check_runs: jobs })
+    )
+    github.route("actions/runs/:id/jobs", () =>
+      Response.json({ total_count: jobs.length, jobs })
+    )
+
+    const result = (await resultOf("suite", {
+      repo: checkRepo,
+      suiteId: 900000001,
+    })) as {
+      checkRuns: { name: string }[]
+      workflowRun: { failedJobs: { name: string; failedSteps: string[] }[] }
+    }
+
+    const order = ["startup_failure", "action_required", "failure", "cancelled"]
+    expect(result.checkRuns.map((run) => run.name)).toEqual([
+      ...order,
+      "success",
+    ])
+    expect(result.workflowRun.failedJobs).toMatchObject(
+      order.map((name) => ({ name, failedSteps: [`step of ${name}`] }))
+    )
+  })
 })
 
 // A workflow run of the branch, as GitHub lists it.
