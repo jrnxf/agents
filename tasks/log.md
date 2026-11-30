@@ -68,3 +68,8 @@ One line for each finished task (runbook section 7).
 | M2 the receive steps task | `claude-sonnet-5-5` | default | 19 | yes | none |
 | M2 the config task (the `.env.example` lines wait for the owner: the file is closed to agents) | `claude-sonnet-5-5` | default | 23 | yes | none |
 - M2 wave 1 note: with 5 checks at the same time (load 22 to 29 on 12 cores), 3 children saw a first check fail in database tests (initdb past the hook timeout, schedule real-queue group). Each passed on a second run with no change.
+- Event watcher build (M2), wave 2: 3 tasks at the same time. Combined check on build/m2: 1164 unit, 180 e2e.
+| M2 the puller task | `claude-opus-5-5` | high | 20 | yes | none |
+| M2 the App token task | `claude-sonnet-5-5` | default | 14 | yes | none |
+| M2 the Cloudflare build log task | `claude-sonnet-5-5` | default | 12 | yes | none |
+- M2 wave 2 note: the puller adds a database probe before the next pull after an error, because a doubling back-off alone used about 6 attempts in a 10-minute outage and the queue drops a message after 3. A missing tool credential does not fail a run at its start yet (spec 5.7): the agent task takes it.
