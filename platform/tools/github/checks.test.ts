@@ -304,21 +304,29 @@ describe("github.history of a check of another app", () => {
     })
   })
 
-  // A branch of `count` commits, newest first, where `checksOf` gives the
-  // check runs of the commit at a place in that list.
-  function branchOf(
-    count: number,
-    checksOf: (at: number) => { app: string; conclusion: string | null }[]
-  ) {
-    github.route("commits", ({ query }) =>
-      Response.json(
-        Array.from({ length: count }, (_, at) => ({ sha: `commit-${at}` }))
+  type Check = { app: string; conclusion: string | null }
+
+  // The commits that a branch reaches, newest first, as GitHub lists them. Each
+  // has the ids of its parents, the first parent first.
+  function serveCommits(commits: [id: string, ...parents: string[]][]) {
+    github.route("commits", ({ query }) => {
+      const from = commits.findIndex(([id]) => id === query.get("sha"))
+      return Response.json(
+        commits
+          .slice(Math.max(0, from))
           // GitHub gives one page.
           .slice(0, Number(query.get("per_page")))
+          .map(([id, ...parents]) => ({
+            sha: id,
+            parents: parents.map((parent) => ({ sha: parent })),
+          }))
       )
-    )
+    })
+  }
+
+  function serveChecks(checksOf: (commit: string) => Check[]) {
     github.route("commits/:ref/check-runs", ({ params }) => {
-      const checks = checksOf(Number(params.ref!.replace("commit-", "")))
+      const checks = checksOf(params.ref!)
       return Response.json({
         total_count: checks.length,
         check_runs: checks.map(({ app: slug, conclusion }) => ({
@@ -329,6 +337,17 @@ describe("github.history of a check of another app", () => {
         })),
       })
     })
+  }
+
+  // A branch of `count` commits in one line, newest first, where `checksOf`
+  // gives the check runs of the commit at a place in that list.
+  function branchOf(count: number, checksOf: (at: number) => Check[]) {
+    serveCommits(
+      Array.from({ length: count }, (_, at) =>
+        at + 1 < count ? [`commit-${at}`, `commit-${at + 1}`] : [`commit-${at}`]
+      )
+    )
+    serveChecks((commit) => checksOf(Number(commit.replace("commit-", ""))))
   }
 
   const input = {
@@ -386,6 +405,62 @@ describe("github.history of a check of another app", () => {
     expect(
       github.requests.filter((one) => one.path.includes("/check-runs"))
     ).toHaveLength(30)
+  })
+
+  // The conclusion of the check on each commit that has one.
+  function checked(conclusions: Record<string, string>) {
+    serveChecks((commit) => {
+      const conclusion = conclusions[commit]
+      return conclusion ? [{ app: "example-ci", conclusion }] : []
+    })
+  }
+
+  // Bug: a commit of a feature branch that a merge brought in, with a green
+  // preview check, is named as the last green commit of the branch, which
+  // never built it.
+  test("follows only the first parent of a merge", async () => {
+    serveCommits([
+      ["merge", "main-2", "feature-2"],
+      ["feature-2", "feature-1"],
+      ["feature-1", "main-1"],
+      ["main-2", "main-1"],
+      ["main-1"],
+    ])
+    checked({
+      merge: "failure",
+      "feature-2": "success",
+      "feature-1": "success",
+      "main-2": "failure",
+      "main-1": "success",
+    })
+
+    expect(await resultOf("history", input)).toMatchObject({
+      results: [
+        { commit: "merge" },
+        { commit: "main-2" },
+        { commit: "main-1" },
+      ],
+      lastGreen: "main-1",
+    })
+  })
+
+  // Bug: a merge of a long branch fills the page with its commits, so the
+  // history ends at the merge and finds no green commit.
+  test("goes on past a merge of more commits than one page holds", async () => {
+    serveCommits([
+      ["merge", "main-1", "feature-0"],
+      ...Array.from({ length: 120 }, (_, at): [string, string] => [
+        `feature-${at}`,
+        at + 1 < 120 ? `feature-${at + 1}` : "main-1",
+      ]),
+      ["main-1"],
+    ])
+    checked({ merge: "failure", "main-1": "success" })
+
+    expect(await resultOf("history", input)).toMatchObject({
+      results: [{ commit: "merge" }, { commit: "main-1" }],
+      lastGreen: "main-1",
+    })
   })
 
   // Bug: a call that names no workflow and no whole check reads something else,

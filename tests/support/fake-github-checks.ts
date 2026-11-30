@@ -193,10 +193,18 @@ export function addCheckRoutes(
     )
   })
 
-  // The commits of a branch. An unknown branch is not found.
+  // The commits of a branch, each with its parent. An unknown branch is not
+  // found.
   github.route("commits", ({ query }) =>
     (query.get("sha") ?? "main") === "main"
-      ? Response.json(history.map(({ commit }) => ({ sha: sha(commit) })))
+      ? Response.json(
+          history.map(({ commit }, at) => ({
+            sha: sha(commit),
+            parents: history
+              .slice(at + 1, at + 2)
+              .map((parent) => ({ sha: sha(parent.commit) })),
+          }))
+        )
       : notFound()
   )
 
