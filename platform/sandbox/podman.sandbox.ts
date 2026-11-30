@@ -1,15 +1,27 @@
 // The Podman sandbox against a real container: the contract that the fake
 // also meets, the probes of M4 criteria 29 and 31 from inside the container,
-// and the tools of the image (M4 7). Run it with `bun run test:sandbox`. It is not part of
-// `bun run check`, because a machine may have no Podman (M4 10).
+// the tools of the image (M4 7), and the probes of one command: its record,
+// its time limit and its end (M4 6.5, criteria 32, 35 and 39). Run it with
+// `bun run test:sandbox`. It is not part of `bun run check`, because a
+// machine may have no Podman (M4 10).
 //
-// The bug these probes catch: "a command of an agent reads a secret of the
-// service", or takes the memory or the processes of the host.
+// The bugs these probes catch: "a command of an agent reads a secret of the
+// service", or takes the memory or the processes of the host; "a deploy
+// kills the test run of an agent"; "a cancelled or timed out command still
+// runs".
 //
 // It needs rootless Podman and the image of `bun run sandbox:build` on the
 // machine. It pulls nothing.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -19,7 +31,9 @@ import {
   runToEnd,
   sandboxContract,
   testRunId,
+  waitForEnd,
 } from "../../tests/support/sandbox"
+import { until } from "../../tests/support/service-process"
 import { createPodmanSandbox } from "./podman"
 import { SandboxError, type SandboxSpec } from "./types"
 
@@ -161,6 +175,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       expect(big.state).toBe("ended")
       if (big.state !== "ended") return
       expect(big.exitCode).not.toBe(0)
+      expect(big.timedOut).toBe(false)
       expect(big.output).not.toContain("kept=")
 
       const small = await runToEnd(
@@ -197,7 +212,11 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
         runId,
         "i=0; while [ $i -lt 20 ]; do sleep 0.2 & i=$((i+1)); done; wait; echo alive"
       )
-      expect(after).toEqual({ state: "ended", exitCode: 0, output: "alive\n" })
+      expect(after).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: "alive\n",
+      })
     },
     TIMEOUT_MS
   )
@@ -255,6 +274,192 @@ bun pm cache && echo && npm config get cache`
       const paths = status.output.split("\n").filter(Boolean)
       expect(paths).toHaveLength(2)
       for (const path of paths) expect(path).toStartWith("/work/")
+    },
+    TIMEOUT_MS
+  )
+})
+
+/** The probe sleeps that run in a sandbox: each `sleep 3NN`, sorted. */
+async function sleeps(runId: string): Promise<string[]> {
+  const status = await runToEnd(
+    sandbox,
+    runId,
+    "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f; echo; done 2> /dev/null"
+  )
+  if (status.state !== "ended") throw new Error(`The list is ${status.state}.`)
+  return status.output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^sleep 3\d\d$/.test(line))
+    .sort()
+}
+
+// Fills the process limit and holds it. Each subshell exits at the first fork
+// that fails, and its sleeps stay. The rounds take the slots that free up as
+// the exec of this command ends, and the last sleep takes the one left over.
+const FILL =
+  "for round in 1 2 3 4 5; do ( while :; do sleep 300 & done ) 2> /dev/null; sleep 0.2; done; sleep 301 & echo full; exec sleep 302"
+
+describe("a command in the Podman sandbox", () => {
+  let runId = ""
+
+  beforeEach(async () => {
+    runId = testRunId()
+    await sandbox.create(runId, spec)
+  }, TIMEOUT_MS)
+
+  afterEach(async () => {
+    await sandbox.remove(runId)
+  }, TIMEOUT_MS)
+
+  test(
+    "goes on after the process that started it was killed, and its time limit holds with nobody there (32, 39)",
+    async () => {
+      // A stand-in for the service. It starts two commands, follows one, and
+      // then dies with every process of its group.
+      const run = JSON.stringify(runId)
+      const starter = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { createPodmanSandbox } from ${JSON.stringify(join(import.meta.dir, "podman.ts"))}
+const sandbox = createPodmanSandbox()
+await sandbox.exec(${run}, "call_works", "until [ -e /work/go ]; do sleep 0.1; done; echo done", { timeoutSeconds: 60 })
+await sandbox.exec(${run}, "call_slow", "echo started; sleep 300", { timeoutSeconds: 3 })
+console.log("both started")
+for (;;) {
+  await sandbox.status(${run}, "call_works")
+  await Bun.sleep(50)
+}`,
+        ],
+        { stdin: "ignore", stdout: "pipe", stderr: "inherit", detached: true }
+      )
+      try {
+        const said = await starter.stdout.getReader().read()
+        expect(new TextDecoder().decode(said.value)).toContain("both started")
+      } finally {
+        process.kill(-starter.pid, "SIGKILL")
+        await starter.exited
+      }
+      expect(starter.signalCode).toBe("SIGKILL")
+
+      expect(await waitForEnd(sandbox, runId, "call_slow")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+        timedOut: true,
+        output: "started\n",
+      })
+      expect((await sandbox.status(runId, "call_works")).state).toBe("running")
+      await sandbox.writeFile(runId, "go", new Uint8Array())
+      expect(await waitForEnd(sandbox, runId, "call_works")).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        timedOut: false,
+        output: "done\n",
+      })
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "leaves no process at its time limit, also none in a process group of its own (32)",
+    async () => {
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          "timeout 100 sleep 311 & echo started; sleep 312",
+          1
+        )
+      ).toMatchObject({
+        state: "ended",
+        timedOut: true,
+        output: "started\n",
+      })
+      expect(await sleeps(runId)).toEqual([])
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "dies whole at a kill, and a kill of the run also ends what left its session (35)",
+    async () => {
+      // A shell whose child is killed first must not go on to its next command.
+      await sandbox.exec(
+        runId,
+        "call_kill",
+        "timeout 100 sleep 313 & setsid sleep 314 & sleep 315; echo went on",
+        { timeoutSeconds: 600 }
+      )
+      await until("3 sleeps", async () =>
+        (await sleeps(runId)).length === 3 ? true : null
+      )
+      await sandbox.kill(runId, "call_kill")
+      expect(await sandbox.status(runId, "call_kill")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+        timedOut: false,
+        output: "",
+      })
+      expect(await sleeps(runId)).toEqual(["sleep 314"])
+      await sandbox.kill(runId)
+      expect(await sleeps(runId)).toEqual([])
+    },
+    TIMEOUT_MS
+  )
+
+  // At the limit no exec starts, so a status or a cancel must find another way.
+  test(
+    "that fills the process limit still has a status, and a kill ends it (31, 35)",
+    async () => {
+      await sandbox.exec(runId, "call_full", FILL, { timeoutSeconds: 600 })
+      await until("full sandbox", async () => {
+        const status = await sandbox.status(runId, "call_full")
+        return status.state === "running" && status.output === "full\n"
+          ? true
+          : null
+      })
+      // A script in the sandbox can start no process of its own, so the next
+      // calls prove the other way in.
+      expect(
+        await sandbox.writeFile(runId, "full.txt", new Uint8Array()).then(
+          () => "written",
+          () => "no process"
+        )
+      ).toBe("no process")
+      expect(await sandbox.status(runId, "call_full")).toEqual({
+        state: "running",
+        output: "full\n",
+      })
+
+      await sandbox.kill(runId, "call_full")
+      expect(await sandbox.status(runId, "call_full")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+      })
+      expect(await sleeps(runId)).toEqual([])
+    },
+    TIMEOUT_MS
+  )
+
+  // The service keeps a status in memory, so a log of any size must not fill it.
+  test(
+    "that floods its output gives the start and the end of it, and the log keeps all",
+    async () => {
+      await sandbox.exec(
+        runId,
+        "call_flood",
+        "echo first; head -c 5000000 /dev/zero | tr '\\0' a; echo; echo last",
+        { timeoutSeconds: 60 }
+      )
+      const status = await waitForEnd(sandbox, runId, "call_flood")
+      if (status.state !== "ended") throw new Error(`It is ${status.state}.`)
+      expect(status.output.length).toBeLessThan(400_000)
+      expect(status.output).toStartWith("first\naaa")
+      expect(status.output).toEndWith("aaa\nlast\n")
+      expect(status.output).toContain("/work/logs/call_flood/output")
+      const log = await sandbox.readFile(runId, "logs/call_flood/output")
+      expect(log?.length).toBe(5_000_012)
     },
     TIMEOUT_MS
   )

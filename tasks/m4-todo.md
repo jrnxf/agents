@@ -91,7 +91,7 @@ A task changes about five files at most.
   - Two gaps outside this task: the image has no Python, which a Node package that compiles with `node-gyp` needs, and it sets no git user, which a commit in a sandbox needs.
   - The fork loop probe of T02 left its `sleep` processes running. Its own commit fixes it.
 
-- [ ] **T04: Detached exec, the time limit, status and kill**
+- [x] **T04: Detached exec, the time limit, status and kill**
   Spec: M4 6.5, 6.9. Decision: D11. Criteria: 32, 39. Model: `claude-opus-5-5`. Depends: T03. Minutes: 35.
   Files: `platform/sandbox/podman.ts`, `platform/sandbox/exec-wrapper.sh`, `platform/sandbox/podman.sandbox.ts`, `platform/sandbox/fake.ts`.
   Acceptance:
@@ -99,6 +99,14 @@ A task changes about five files at most.
   - `status` reads those files: running, ended with a code, or lost. `kill` stops one command, or every command of the run.
   - Probes: a command over its limit ends as a result that says so (32). A command ends its work after its starter process was killed (39, C8).
   Verify: `bun run test:sandbox` and `bun test platform/sandbox`.
+  Done (2026-11-30): `bun run test:sandbox` passes on the development machine, 19 tests in 23 to 25 s, 6 rounds in a row. `bun test platform/sandbox` passes 7 tests.
+  - `exec-wrapper.sh` writes and reads the record. `podman.ts` gives its text to `sh -c`, so a change needs no image build.
+  - An ended command now gives `timedOut` and `durationMs`. A command is timed out when its code is 137 and the clock is past the limit, because a memory kill and an owner kill also give 137.
+  - A wrapper leads its own session, so a kill and the time limit also end a process under a nested `timeout`. A kill stops every process before it kills the first one: without that, a killed shell ran its next command and ended with code 0.
+  - A process that calls `setsid` survives the kill of its command. The kill of every command ends it.
+  - At the process limit no script in the sandbox can start a process. A kill, and a status that an exec cannot give, run in a second container that joins the processes by the path of the namespace. `--pid=container:` was not usable, because it starts a stopped container. A new `exec` still fails at the limit.
+  - A status gives at most the first 128 KiB and the last 256 KiB of the log, so a flood cannot fill the memory of the service. For T17: past that size only the end of the output moves.
+  - For T10: a `lost` command has no duration. Nothing records when the host stopped, so the "about N s" of M4 6.5 has no source yet.
 
 - [ ] **T05: The egress proxy**
   Spec: M4 6.8. Decision: D13. Criterion: 30. Model: `claude-opus-5-5`. Depends: T04. Minutes: 35.

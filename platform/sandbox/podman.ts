@@ -8,11 +8,17 @@
 // no proxy setting.
 //
 // Bytes move in and out through standard input and output of an exec, never
-// through a host path. A command runs detached in the container, with a
-// record under /work/logs/<callId>: its output, the process id of its
-// wrapper, and at the end its exit code. So a command does not belong to
-// the service process (M4 6.5).
+// through a host path. A command runs detached in the container, under the
+// wrapper in exec-wrapper.sh, which keeps its record under
+// /work/logs/<callId>. So a command does not belong to the service process
+// (M4 6.5).
+//
+// At the process limit of a run an exec does not start, or its script can
+// start no process. So a kill, and a status that the exec cannot give, run
+// the wrapper in a second container that joins the processes of the run and
+// has a limit of its own.
 
+import { readFileSync } from "node:fs"
 import { posix } from "node:path"
 
 import {
@@ -54,77 +60,15 @@ const ISOLATION = [
 // A call id becomes a folder name in the container.
 const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
 
-// Starts one command detached and returns when its record is complete. The
-// wrapper runs in its own session, so the exec ends at once and the command
-// goes on. `timeout` puts the command in its own process group, which `kill`
-// stops as a whole. The wrapper writes the exit code last, through a rename,
-// so a reader never sees half of it. The start time of the wrapper tells a
-// live process from a new one with the same id after a restart.
-const EXEC_SCRIPT = `
-set -eu
-d="$1"
-mkdir -p "$d"
-rm -f "$d/exit" "$d/cmd.pid"
-: > "$d/output"
-setsid sh -c '
-  d="$1"
-  timeout -s KILL "$2" sh -c "$3" > "$d/output" 2>&1 < /dev/null &
-  echo "$!" > "$d/cmd.pid"
-  wait "$!" && code=0 || code=$?
-  echo "$code" > "$d/exit.tmp"
-  mv "$d/exit.tmp" "$d/exit"
-' sh "$d" "$2" "$3" > /dev/null 2>&1 < /dev/null &
-echo "$!" > "$d/pid"
-cut -d' ' -f22 "/proc/$!/stat" > "$d/start" 2> /dev/null || :
-i=0
-while [ ! -s "$d/cmd.pid" ] && [ ! -e "$d/exit" ] && [ "$i" -lt 1000 ]; do
-  sleep 0.01
-  i=$((i + 1))
-done
-`
+const WRAPPER = readFileSync(
+  new URL("exec-wrapper.sh", import.meta.url),
+  "utf8"
+)
 
-// A shell function: is the wrapper of the record in $1 alive?
-const ALIVE = `
-alive() {
-  [ -s "$1/pid" ] && [ -s "$1/start" ] || return 1
-  p=$(cat "$1/pid")
-  [ -r "/proc/$p/stat" ] || return 1
-  [ "$(cut -d' ' -f22 "/proc/$p/stat" 2> /dev/null)" = "$(cat "$1/start")" ]
+/** The arguments of one action of the wrapper (exec-wrapper.sh). */
+function wrapperArgs(action: string, ...args: string[]): string[] {
+  return [WRAPPER, action, ...args]
 }
-`
-
-// Prints one line with the state, then the output.
-const STATUS_SCRIPT = `${ALIVE}
-d="$1"
-if [ ! -d "$d" ]; then echo none; exit 0; fi
-if [ -s "$d/exit" ]; then echo "ended $(cat "$d/exit")"
-elif alive "$d"; then echo running
-else echo lost
-fi
-cat "$d/output" 2> /dev/null || :
-`
-
-// Stops the command of each record in the arguments, or of every record
-// with no argument. Then it waits for each exit code, so a status after a
-// kill reads the end.
-const KILL_SCRIPT = `${ALIVE}
-[ "$#" -gt 0 ] || set -- ${LOGS}/*
-killed=""
-for d in "$@"; do
-  [ -d "$d" ] || continue
-  [ -e "$d/exit" ] && continue
-  alive "$d" || continue
-  kill -s KILL -- "-$(cat "$d/cmd.pid")" 2> /dev/null || :
-  killed="$killed $d"
-done
-for d in $killed; do
-  i=0
-  while [ ! -e "$d/exit" ] && [ "$i" -lt 500 ]; do
-    sleep 0.01
-    i=$((i + 1))
-  done
-done
-`
 
 // Exit 44: no such file.
 const READ_SCRIPT = `[ -f "$1" ] || exit 44
@@ -202,17 +146,23 @@ export function createPodmanSandbox(
     if (result.exitCode !== 0) fail(runId, "image exists", result)
   }
 
-  async function running(name: string): Promise<boolean> {
+  /**
+   * The id that the host gives process 1 of the container of a run: 0 when
+   * the container is stopped, and undefined when there is none.
+   */
+  async function hostPid(runId: string): Promise<number | undefined> {
     const result = await podman([
       "container",
       "inspect",
       "--format",
-      "{{.State.Running}}",
-      name,
+      "{{.State.Pid}}",
+      sandboxName(runId),
     ])
-    return result.exitCode === 0 && result.stdout.length > 0
-      ? new TextDecoder().decode(result.stdout).trim() === "true"
-      : false
+    if (result.exitCode !== 0) {
+      if (/no such container/i.test(result.stderr)) return undefined
+      fail(runId, "inspect", result)
+    }
+    return Number(new TextDecoder().decode(result.stdout).trim())
   }
 
   async function volumeImage(runId: string): Promise<string> {
@@ -253,20 +203,27 @@ export function createPodmanSandbox(
   }
 
   /**
-   * Runs a script in a throwaway container on the volume of a run, for a
-   * read when the container of the run is not running, and for a copy.
+   * Runs a script in a throwaway container on the volume of a run. With the
+   * host id of a live container of the run, it also sees its processes. The
+   * path of the namespace, unlike `--pid=container:`, never starts a stopped
+   * container.
    */
   async function onVolume(
     runId: string,
     mounts: string[],
     script: string,
-    args: string[]
+    args: string[],
+    join?: number
   ): Promise<Result> {
     const image = await volumeImage(runId)
     return podman([
       "run",
       "--rm",
       ...ISOLATION,
+      // A process of the run could act through this one, so it has limits.
+      ...(join
+        ? [`--pid=ns:/proc/${join}/ns/pid`, "--pids-limit=64", "--memory=256m"]
+        : []),
       ...mounts.flatMap((mount) => ["--volume", mount]),
       image,
       "sh",
@@ -292,8 +249,16 @@ export function createPodmanSandbox(
     if (head === "none") return { state: "none" }
     if (head === "running") return { state: "running", output }
     if (head === "lost") return { state: "lost", output }
-    const ended = /^ended (\d+)$/.exec(head)
-    if (ended) return { state: "ended", exitCode: Number(ended[1]), output }
+    const ended = /^ended (\d+) ([01]) (\d+)$/.exec(head)
+    if (ended) {
+      return {
+        state: "ended",
+        exitCode: Number(ended[1]),
+        timedOut: ended[2] === "1",
+        durationMs: Number(ended[3]),
+        output,
+      }
+    }
     throw new Error(`The status script printed ${JSON.stringify(head)}.`)
   }
 
@@ -346,36 +311,62 @@ export function createPodmanSandbox(
     },
 
     async exec(runId, callId, command, limits) {
-      const result = await inside(runId, EXEC_SCRIPT, [
-        record(callId),
-        String(limits.timeoutSeconds),
-        command,
-      ])
+      const result = await inside(
+        runId,
+        WRAPPER,
+        wrapperArgs(
+          "start",
+          record(callId),
+          // The shell counts in whole seconds, and 0 would mean no limit.
+          String(Math.max(1, Math.ceil(limits.timeoutSeconds))),
+          command
+        )
+      )
       if (result.exitCode !== 0) fail(runId, "exec", result)
     },
 
     async status(runId, callId) {
-      const name = sandboxName(runId)
-      const dir = record(callId)
-      if (await running(name)) {
-        const result = await inside(runId, STATUS_SCRIPT, [dir])
+      const args = wrapperArgs("status", record(callId))
+      if (await hostPid(runId)) {
+        const result = await inside(runId, WRAPPER, args)
         if (result.exitCode === 0) return parseStatus(result.stdout)
       }
-      // No live container: the volume holds the record, and no command of
-      // it runs.
+      // The container does not run, or no exec starts in it. The volume
+      // holds the record. With no live container, no command of it runs.
       const result = await onVolume(
         runId,
-        [`${name}:${WORK}:ro`],
-        STATUS_SCRIPT,
-        [dir]
+        [`${sandboxName(runId)}:${WORK}:ro`],
+        WRAPPER,
+        args,
+        await hostPid(runId)
       )
       if (result.exitCode !== 0) fail(runId, "status", result)
       return parseStatus(result.stdout)
     },
 
     async kill(runId, callId) {
-      const dirs = callId === undefined ? [] : [record(callId)]
-      const result = await inside(runId, KILL_SCRIPT, dirs)
+      const args =
+        callId === undefined
+          ? wrapperArgs("kill-all", LOGS)
+          : wrapperArgs("kill", record(callId))
+      const pid = await hostPid(runId)
+      if (pid === undefined) {
+        throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
+      }
+      if (pid === 0) {
+        throw new SandboxError(
+          "stopped",
+          `The sandbox of run ${runId} is stopped.`
+        )
+      }
+      // Always from a second container, so it works at the process limit.
+      const result = await onVolume(
+        runId,
+        [`${sandboxName(runId)}:${WORK}:ro`],
+        WRAPPER,
+        args,
+        pid
+      )
       if (result.exitCode !== 0) fail(runId, "kill", result)
     },
 
