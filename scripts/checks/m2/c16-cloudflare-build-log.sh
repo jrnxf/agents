@@ -55,15 +55,16 @@ echo "  characters: $(jq '[.result.lines[][1] | length] | add' "$out" 2>/dev/nul
 echo "  more pages: $(jq -r '.result.truncated // .result.cursor // "not in the answer"' "$out" 2>/dev/null)"
 echo "  cursor: $(jq -r 'if .result.cursor then "present" else "absent" end' "$out")"
 if [ "${C16_PAGES:-0}" = 1 ]; then
-  # The API reference says only "cursor-paginated". It does not say how to
-  # reach the end of a log, or what `truncated` means (spec F26). So follow
-  # the cursor and record each page, up to 50 pages.
+  # The API reference says only "cursor-paginated" (spec F26). The run of
+  # 2026-11-30 showed the rule: `truncated` is true while more lines wait,
+  # and the cursor never goes away (the next page is empty, with the same
+  # cursor). So follow the cursor while `truncated` is true, up to 50 pages.
   page=1
-  while [ "$(jq -r '.result.cursor // empty' "$out")" != "" ] && [ "$page" -lt 50 ]; do
+  while [ "$(jq -r '.result.truncated // false' "$out")" = true ] && [ "$page" -lt 50 ]; do
     cursor="$(jq -r '.result.cursor' "$out")"
     page=$((page + 1))
     code="$(call GET "builds/$build/logs?cursor=$(jq -rn --arg c "$cursor" '$c|@uri')")"
-    echo "  page $page: $code, lines $(jq '.result.lines | length' "$out" 2>/dev/null || echo none), truncated $(jq -r '.result.truncated // "absent"' "$out"), cursor $(jq -r 'if .result.cursor then (if .result.cursor == $c then "same" else "new" end) else "absent" end' --arg c "$cursor" "$out")"
+    echo "  page $page: $code, lines $(jq '.result.lines | length' "$out" 2>/dev/null || echo none), truncated $(jq -r '.result.truncated | if . == null then "absent" else tostring end' "$out"), cursor $(jq -r 'if .result.cursor then (if .result.cursor == $c then "same" else "new" end) else "absent" end' --arg c "$cursor" "$out")"
   done
 fi
 echo "3 a write (must be 403): $(call PATCH "triggers/00000000-0000-0000-0000-000000000000" '{"build_command":"true"}')"

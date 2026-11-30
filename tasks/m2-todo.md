@@ -30,7 +30,7 @@ The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation t
 - [x] **C16: a read-only Cloudflare token and a build log (W6)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: a token, the account id, one build id.
   Verify: `bash scripts/checks/m2/c16-cloudflare-build-log.sh BUILD_UUID`. Its result decides pick D4 and T09.
-  State: done on 2026-11-30: 200, 200, 403. D4 builds the tool. A second run with `C16_PAGES=1` records how the log cursor reaches the last page. T09 waits for it.
+  State: done on 2026-11-30: 200, 200, 403. D4 builds the tool. The paging run: the end of a log is the first page where `truncated` is not true. The token form names the permission "Workers Builds Configuration", Read.
 - [ ] **C17: the real deliveries on GitHub (W2, W3, W16)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: the App webhook of O2, and one push to a repository with a Cloudflare check.
   Verify: `bash scripts/checks/m2/c17-github-deliveries.sh app`. Part 2 of it (which events arrive, and from which app) can run before O1: GitHub records a delivery that it could not send. It runs before T11. If the App gets no `check_suite` event of Cloudflare, the fallback of M2 5.4 applies.
@@ -45,7 +45,7 @@ The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation t
 These need an account, a DNS record or the host. No agent does them.
 
 - [x] **Picks: D1 to D7 of M2 13.2, and corrections to H1 to H11.** Made on 2026-11-30: the recommendation for D1 to D6, the paid plan for D7, no correction to H1 to H11, and yes to the parallel plan.
-- [ ] **O1: the relay at Cloudflare.** After T02. Create the queue with an HTTP pull consumer, on the paid plan of D7. Keep the default keep time of 4 days, or set up to 14 (M2 9). Deploy the Worker from `main`. Set its secret `WEBHOOK_SECRET_EVENT_WATCHER`. Give it a host name. Make an API token with Queues read and write. Put the three `RELAY_*` values in the env of the service. `docs/host.md` (T14) has the steps.
+- [ ] **O1: the relay at Cloudflare.** After T02. Create the queue with an HTTP pull consumer, on the paid plan of D7. Keep the default keep time of 4 days, or set up to 14 (M2 9). Deploy the Worker from `main`. Set its secret `WEBHOOK_SECRET_EVENT_WATCHER`. Give it a host name. Make an API token with Queues read and write. Make a user token (My Profile, API Tokens) with one permission, Account, "Workers Builds Configuration", Read, for `CLOUDFLARE_BUILDS_TOKEN`. Put the three `RELAY_*` values in the env of the service. `docs/host.md` (T14) has the steps.
 - [ ] **O2: the GitHub App.** Create it with the settings of M2 5.4. Install it on the repositories. Put `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` in the env of the service.
   State: the App exists (id 5995920) and is installed on two repositories. The env of the service waits.
 - [x] **O3: the phone.** V1 check C4 passed on 2026-11-30 (see `tasks/todo.md`). D5 stands: the diagnosis reaches the owner as a push (W11).
@@ -148,11 +148,11 @@ Gate C15 comes first, if the owner made the App. With no App yet, the tasks buil
   Verify: `bun test platform/tools/github/content.test.ts`.
 
 - [ ] **T09: `cloudflare.build_log`**
-  Spec: M2 6.3. Risk: W6. Model: `claude-sonnet-5-5`. Depends: T03, C16 and its paging run. Pick: D4.
+  Spec: M2 6.3. Risk: W6. Model: `claude-sonnet-5-5`. Depends: T03, C16. Pick: D4.
   Files: `platform/tools/cloudflare.ts`, `platform/tools/cloudflare.test.ts`, `tests/support/fake-cloudflare.ts`.
   Acceptance:
   - It reads one build and the end of its log, 20 000 characters, from a server on the test machine with the answer shape that C16 recorded.
-  - A log is longer than one page (C16: 87 162 characters on page 1, and a cursor). The tool follows the cursor to the last page as the paging run of C16 recorded, and keeps only the end.
+  - A log is longer than one page (C16: 1 027 lines and 87 162 characters on page 1). The tool passes `result.cursor` back as `?cursor=` while `result.truncated` is true, and keeps only the end. The cursor never goes away: after the last page, a page comes back empty with the same cursor (C16). So the loop also stops on an empty page or a repeated cursor, and after 20 pages at most, with a line that names the stop.
   - The input is a build id only. The account comes from the config.
   Verify: `bun test platform/tools/cloudflare.test.ts`.
 
