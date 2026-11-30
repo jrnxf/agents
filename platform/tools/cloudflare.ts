@@ -6,6 +6,7 @@ import { z } from "zod"
 
 import { loadConfig, type Config } from "../config"
 import { defineTool } from "../define"
+import { withoutControlCodes } from "./github/shared"
 
 // The limits of one call. They live here and nowhere else.
 export const buildLogLimits = {
@@ -82,7 +83,9 @@ async function readLogEnd(get: Get, path: string) {
       cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`
     const { result } = await get(`${path}/logs${query}`, logAnswer)
     if (result.lines.length > 0) {
-      const text = result.lines.map(([, line]) => line).join("\n")
+      const text = result.lines
+        .map(([, line]) => withoutControlCodes(line))
+        .join("\n")
       const all = first ? text : `${end}\n${text}`
       first = false
       cut ||= all.length > buildLogLimits.logChars
