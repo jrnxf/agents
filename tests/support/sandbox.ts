@@ -151,6 +151,32 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
+    // A tool can name a file by its path under /work or by a path relative
+    // to it. Both must reach the same file.
+    test(
+      "a path under /work and the same path relative to /work name one file, and a path outside /work fails",
+      async () => {
+        const runId = await created()
+        await sandbox.writeFile(runId, "/work/repo/same.txt", bytes("one"))
+        expect(await sandbox.readFile(runId, "repo/same.txt")).toEqual(
+          bytes("one")
+        )
+        await sandbox.writeFile(runId, "repo/./x/../same.txt", bytes("two"))
+        expect(await sandbox.readFile(runId, "/work/repo/same.txt")).toEqual(
+          bytes("two")
+        )
+        for (const outside of ["/tmp/a.txt", "../a.txt", "/work"]) {
+          await expect(
+            sandbox.writeFile(runId, outside, bytes("x"))
+          ).rejects.toThrow(/outside/)
+          await expect(sandbox.readFile(runId, outside)).rejects.toThrow(
+            /outside/
+          )
+        }
+      },
+      timeoutMs
+    )
+
     test(
       "a command ends with its exit code and output, and an unknown call has no record",
       async () => {
