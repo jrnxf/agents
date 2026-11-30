@@ -156,6 +156,7 @@ export function createGitHubClient(
       signal,
     })
     if (found.status === 404) {
+      await found.body?.cancel()
       throw new Error(`The GitHub App has no installation on ${repo}.`)
     }
     const id = await field(found, "id")
