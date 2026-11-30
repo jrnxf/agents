@@ -103,7 +103,7 @@ These need an account, a DNS record or the host. No agent does them.
   Verify: `bun test platform/notify platform/runs/lifecycle.test.ts`.
 
 ### Checkpoint: trigger
-- [ ] `bun run check` passes. `/code-review` on the module diff, findings fixed.
+- [x] `bun run check` passes. `/code-review` on the module diff, findings fixed.
 
 ## github
 
@@ -129,7 +129,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
     ```
   Verify: `bun test platform/github`.
 
-- [ ] **The check tools task: `github.suite` and `github.history`**
+- [x] **The check tools task: `github.suite` and `github.history`**
   Spec: 6.2. Criteria: 61, 62. Model: `claude-sonnet-5-5`. Depends: the App token task.
   Files: `platform/tools/github/checks.ts`, `platform/tools/github/checks.test.ts`, `tests/support/fake-github-checks.ts`.
   Acceptance:
@@ -139,7 +139,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - A result over 30 000 characters is cut with a line that names the cut.
   Verify: `bun test platform/tools/github/checks.test.ts`.
 
-- [ ] **The log and diff tools task: `github.job_log` and `github.diff`**
+- [x] **The log and diff tools task: `github.job_log` and `github.diff`**
   Spec: 6.2. Criteria: 63, 64. Risk: the removed log risk. Model: `claude-sonnet-5-5`. Depends: the App token task.
   Files: `platform/tools/github/content.ts`, `platform/tools/github/content.test.ts`, `tests/support/fake-github-content.ts`.
   Acceptance:

@@ -73,3 +73,10 @@ One line for each finished task (runbook section 7).
 | M2 the App token task | `claude-sonnet-5-5` | default | 14 | yes | none |
 | M2 the Cloudflare build log task | `claude-sonnet-5-5` | default | 12 | yes | none |
 - M2 wave 2 note: the puller adds a database probe before the next pull after an error, because a doubling back-off alone used about 6 attempts in a 10-minute outage and the queue drops a message after 3. A missing tool credential does not fail a run at its start yet (spec 5.7): the agent task takes it.
+- Event watcher build (M2), wave 3: 2 tasks at the same time, then the trigger review fixes. Combined check on build/m2: 1221 unit, 180 e2e.
+| M2 the check tools task | `claude-sonnet-5-5` | default | 10 | yes | none |
+| M2 the log and diff tools task | `claude-sonnet-5-5` | default | 14 | yes | none |
+| M2 the trigger review fixes | `claude-sonnet-5-5` | default | 17 | yes | none |
+- M2 trigger checkpoint: `/code-review` found 8 issues. 6 are fixed. The fixed header names of the relay go to the agent task and the operator notes. An unauthorized rejection is acknowledged and lost, as spec 5.2 says.
+- M2 spec drift from the review fixes, for the spec edits: a busy retry waits for the claim expiry plus 30 s (330 s, not 5 s), the puller delay doubles only after a failed probe or a refused API call, a message that fails on its last attempt sends one notice, a refused acknowledge has its own notices, and the select failure log has the error name only.
+- M2 open from the review fixes: the receive error log and `lastError` can still quote the body, a busy answer on the last attempt is lost with no notice, and the Cloudflare pages disagree on when a pull consumer deletes a message (a live check settles it).
