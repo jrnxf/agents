@@ -225,6 +225,14 @@ describe("loadConfig", () => {
     expect(error.message).not.toContain("Iv1.example")
   })
 
+  // Bug: a placeholder id of 0 passes the start, and each read tool fails in
+  // the middle of a run.
+  test("a GitHub App id of 0 fails by name", () => {
+    expect(
+      failure({ ...base, ...githubApp, GITHUB_APP_ID: "0" }).variables
+    ).toEqual(["GITHUB_APP_ID"])
+  })
+
   // Bug: one of the two App values is missing, the service starts, and each
   // read tool fails in the middle of a run.
   test("a half-set GitHub App group names the missing variable", () => {

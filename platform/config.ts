@@ -116,7 +116,7 @@ const schema = z.object({
   RELAY_POLL_SECONDS: integer
     .pipe(z.number().int().min(1).max(3600))
     .default(10),
-  GITHUB_APP_ID: integer.optional(),
+  GITHUB_APP_ID: integer.pipe(z.number().int().positive()).optional(),
   GITHUB_APP_PRIVATE_KEY: rsaPrivateKey.optional(),
   CLOUDFLARE_BUILDS_TOKEN: text.optional(),
   CLOUDFLARE_BUILDS_ACCOUNT_ID: text.optional(),
