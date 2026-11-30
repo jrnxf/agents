@@ -4,9 +4,9 @@
 
 import { z } from "zod"
 
-import { loadConfig } from "../../config"
 import { defineTool } from "../../define"
-import { createGitHubClient, type GitHubClient } from "../../github/app"
+import type { GitHubClient } from "../../github/app"
+import { configClient } from "./shared"
 
 // The limits of one call. They live here and nowhere else.
 export const checkLimits = {
@@ -28,21 +28,10 @@ export const checkLimits = {
 
 export type CheckToolOptions = {
   /**
-   * Gives the client, or undefined when the App is not set up. Pass one client
-   * to all GitHub tools: its token cache is inside.
+   * Gives the client, or undefined when the App is not set up. Without it, the
+   * tools use the shared client of the settings.
    */
   client?: () => GitHubClient | undefined
-}
-
-// One client for the life of the process.
-function configClient(): () => GitHubClient | undefined {
-  let client: GitHubClient | undefined
-  return () => {
-    if (client) return client
-    const app = loadConfig(process.env).githubApp
-    client = app && createGitHubClient(app)
-    return client
-  }
 }
 
 // The parts of the answers that the tools read.
@@ -368,7 +357,7 @@ function history(results: HistoryResult[], looked?: number) {
 }
 
 export function createCheckTools(options: CheckToolOptions = {}) {
-  const getClient = options.client ?? configClient()
+  const getClient = options.client ?? configClient
 
   function client(): GitHubClient {
     const found = getClient()
