@@ -43,7 +43,7 @@ A task changes about five files at most.
 
 ## sandbox
 
-- [ ] **T01: The `Sandbox` interface and the fake sandbox**
+- [x] **T01: The `Sandbox` interface and the fake sandbox**
   Spec: M4 6.2, 10. Model: `claude-opus-5-5`. Depends: G3. Minutes: 23.
   Files: `platform/sandbox/types.ts`, `platform/sandbox/fake.ts`, `platform/sandbox/fake.test.ts`, `platform/sandbox/index.ts`.
   Acceptance:
@@ -51,6 +51,7 @@ A task changes about five files at most.
   - The fake keeps files in memory, plays scripted command results, and can play each state of `status`: running, ended, lost.
   - No other module starts Podman. A lint rule or a test fails on a `podman` call outside `platform/sandbox/podman*`.
   Verify: `bun test platform/sandbox`.
+  Done: no `fake.test.ts`, because `docs/testing.md` forbids a test of a fake. T02 adds one contract suite that runs against Podman in `test:sandbox` and against the fake in `bun test`. `status` has a fourth state, `none`, for the row "no record at all" of M4 6.5. The lint rule is `no-restricted-syntax` in `eslint.config.js`.
 
 - [ ] **T02: The Podman sandbox and `test:sandbox`**
   Spec: M4 6.1, 6.2, 6.9, 10. Facts: F9, F17 to F21 (read them again first). Criteria: 29, 31. Model: `claude-opus-5-5`. Depends: T01, G2. Minutes: 35.
