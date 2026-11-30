@@ -12,6 +12,7 @@ import {
   listLateScheduleRuns,
   listPausedSchedules,
   listScheduleSkips,
+  removeScheduleSkip,
   setSchedulePaused,
 } from "../db/schedule"
 import type { RunRecord } from "../db/runs"
@@ -69,6 +70,15 @@ export type MissedView =
       runNumber: number
       startedAt: Date
     }
+  | {
+      /** A slot that the owner skipped. It made no run. */
+      kind: "skipped"
+      agentId: string
+      slot: string
+      slotAt: Date
+      /** The time the owner set the skip. */
+      skippedAt: Date
+    }
 
 export type UnscheduledView = {
   agentId: string
@@ -84,9 +94,11 @@ export type ScheduleOverview = {
   missed: MissedView[]
 }
 
+export type ScheduleControlErrorReason = "not_found" | "no_slot" | "no_skip"
+
 export class ScheduleControlError extends Error {
-  readonly reason: "not_found" | "no_slot"
-  constructor(reason: "not_found" | "no_slot", message: string) {
+  readonly reason: ScheduleControlErrorReason
+  constructor(reason: ScheduleControlErrorReason, message: string) {
     super(message)
     this.name = "ScheduleControlError"
     this.reason = reason
@@ -134,6 +146,8 @@ export type ScheduleControls = {
   resume(id: string): Promise<ScheduleView>
   /** Skips the next slot that makes a run. */
   skip(id: string): Promise<ScheduleView>
+  /** Takes back the skip of a slot that has not fired yet. */
+  unskip(id: string, slotKey: string): Promise<ScheduleView>
   /** Starts a run now. A paused schedule can run now. */
   runNow(id: string): Promise<RunRecord>
 }
@@ -226,6 +240,16 @@ export function createScheduleControls(deps: {
       for (const agentId of agentIds) {
         for (const entry of await listMissedSlots(deps.db, agentId)) {
           if (entry.to < since) continue
+          if (entry.cause === "skipped") {
+            missed.push({
+              kind: "skipped",
+              agentId,
+              slot: entry.firstSlot,
+              slotAt: entry.to,
+              skippedAt: entry.from,
+            })
+            continue
+          }
           missed.push({
             kind: "not_run",
             agentId,
@@ -249,10 +273,16 @@ export function createScheduleControls(deps: {
           startedAt: run.startedAt,
         })
       }
-      const when = (entry: MissedView) =>
-        entry.kind === "not_run"
-          ? entry.to.getTime()
-          : entry.startedAt.getTime()
+      const when = (entry: MissedView) => {
+        switch (entry.kind) {
+          case "not_run":
+            return entry.to.getTime()
+          case "ran_late":
+            return entry.startedAt.getTime()
+          case "skipped":
+            return entry.slotAt.getTime()
+        }
+      }
       missed.sort((a, b) => when(b) - when(a))
 
       return {
@@ -299,6 +329,17 @@ export function createScheduleControls(deps: {
         )
       }
       await addScheduleSkip(deps.db, item, slot.key)
+      return viewById(id)
+    },
+
+    async unskip(id, slotKey) {
+      const item = find(id)
+      if (!(await removeScheduleSkip(deps.db, item, slotKey))) {
+        throw new ScheduleControlError(
+          "no_skip",
+          "This slot has no skip to take back. It may have passed."
+        )
+      }
       return viewById(id)
     },
 

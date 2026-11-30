@@ -80,6 +80,7 @@ function toApiMissed(entry: MissedSlots): ApiMissedSlots {
   return {
     id: entry.id,
     agentId: entry.agentId,
+    cause: entry.cause,
     from: entry.from.toISOString(),
     to: entry.to.toISOString(),
     slotCount: entry.slotCount,

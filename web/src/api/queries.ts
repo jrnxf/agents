@@ -20,6 +20,7 @@ import type {
   AnswerApprovalResponse,
   MachineResponse,
   ScheduleControlResponse,
+  UnskipRequest,
   ScheduleRunResponse,
   CancelRunResponse,
   AgentResponse,
@@ -320,6 +321,24 @@ export function useScheduleControl(scheduleId: string) {
     mutationFn: (action: "pause" | "resume" | "skip") =>
       api.post<ScheduleControlResponse>(
         `/api/schedule/${encodeURIComponent(scheduleId)}/${action}`
+      ),
+    onSettled: () => {
+      void refresh(client, keys.schedule)
+    },
+  })
+}
+
+/**
+ * Takes back the skip of one slot. The answer is the schedule as it is now,
+ * so the list loads again.
+ */
+export function useScheduleUnskip(scheduleId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (slot: string) =>
+      api.delete<ScheduleControlResponse>(
+        `/api/schedule/${encodeURIComponent(scheduleId)}/skip`,
+        { slot } satisfies UnskipRequest
       ),
     onSettled: () => {
       void refresh(client, keys.schedule)
