@@ -16,6 +16,11 @@
 # Usage:
 #   GH_CHECK_TOKEN=... bash scripts/checks/m2/c15-github-credential.sh OWNER/REPO OTHER_OWNER/OTHER_PRIVATE_REPO
 #
+# With the App of spec 5.4, github-app-token.sh mints the installation token:
+#   GH_CHECK_TOKEN="$(GITHUB_APP_ID=... GITHUB_APP_KEY_FILE=path/to/key.pem \
+#     bash scripts/checks/m2/github-app-token.sh install OWNER/REPO)" \
+#     bash scripts/checks/m2/c15-github-credential.sh OWNER/REPO OTHER/REPO
+#
 # It needs the owner: GH_CHECK_TOKEN holds the fine-grained token, or an
 # installation token of the App. The script never prints it. The write that
 # it tries is a commit comment with the text "check C15". If the credential

@@ -25,7 +25,7 @@ The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation t
   State: written, not run.
 - [ ] **C15: the scope of the GitHub credential (W7)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: the App of O2 and one installation token.
-  Verify: `bash scripts/checks/m2/c15-github-credential.sh OWNER/REPO OTHER/REPO`. Criterion 62. It runs before T07.
+  Verify: `bash scripts/checks/m2/c15-github-credential.sh OWNER/REPO OTHER/REPO`, with the token from `scripts/checks/m2/github-app-token.sh install OWNER/REPO`. Criterion 62. It runs before T07.
   State: written, not run.
 - [ ] **C16: a read-only Cloudflare token and a build log (W6)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: a token, the account id, one build id.
@@ -33,7 +33,7 @@ The owner made the picks on 2026-11-30 (M2 13.1). Each took the recommendation t
   State: written, not run.
 - [ ] **C17: the real deliveries on GitHub (W2, W3, W16)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: the App webhook of O2, and one push to a repository with a Cloudflare check.
-  Verify: `bash scripts/checks/m2/c17-github-deliveries.sh OWNER/REPO HOOK_ID`. It runs before T11. If the App gets no `check_suite` event of Cloudflare, the fallback of M2 5.4 applies.
+  Verify: `bash scripts/checks/m2/c17-github-deliveries.sh app`. Part 2 of it (which events arrive, and from which app) can run before O1: GitHub records a delivery that it could not send. It runs before T11. If the App gets no `check_suite` event of Cloudflare, the fallback of M2 5.4 applies.
   State: written, not run.
 - [ ] **C18: a small model on fixture failures (W12, H1, H2)**
   Model: `claude-sonnet-5-5`. Needs the owner: the go for its cost.
