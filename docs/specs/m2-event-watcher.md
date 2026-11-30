@@ -44,7 +44,7 @@ Each check is a script in `scripts/checks/m2/`. The results are single runs on 2
 | C14 | What does the public path answer from the internet, and how long does a delivery take to become a run? | Yes: the public path and the webhook secret | Written, not run. Syntax check only |
 | C15 | What can the GitHub credential read, and what is closed to it? | Yes: the credential | Done on 2026-11-30, by the owner, with an installation token of the App |
 | C16 | Can a read-only Cloudflare token read the log of a Workers Builds build? | Yes: a token, the account id, one build id | Done on 2026-11-30, by the owner, with a user token at "Workers Builds Configuration" Read |
-| C17 | What does GitHub record for the real deliveries, and which events arrive? | Yes: the webhook must exist | Written, not run. Syntax check only |
+| C17 | What does GitHub record for the real deliveries, and which events arrive? | Yes: the webhook must exist | Part 2 done on 2026-11-30, by the owner, with an app token of the App. Parts 1 and 3 wait for O1 |
 | C18 | Does a small model tell a new break from a flake on fixture events, and what does one run cost? | Yes: the cost is above a few cents | Not written. It needs the tools of T07 and T08 |
 
 Results:
@@ -62,9 +62,16 @@ Results:
   - A search of 5 repositories for a failed "Workers Builds" check of Cloudflare found 2. Each holds a title of 24 characters and a summary of 321 characters: a build id and a link to the Cloudflare dashboard. Its text is empty and it has no annotation. So the log is not on GitHub.
   - The log of the newest failed GitHub Actions job was not there in 2 of 2 repositories. So a tool that reads a log must give a clear "no log" result.
 - C15 (read-only calls with the App token on a private repository, no cost). The repository, a commit with its files, a compare, the workflow runs and the jobs of a run gave 2xx. The check runs gave 200. Another private repository gave 404 and the webhooks gave 403. A job log gave 404. The commit statuses gave 403: the App has no "Commit statuses" permission. A commit comment gave 201, the one write of F25. The read token could not delete it, so the owner's login deleted it.
+  - The 404 of the other private repository comes from the token, not from the install list: `github-app-token.sh` asks for a token for one repository, as the token provider of 5.4 does. The App is installed on all repositories of the owner (C17).
   - The last 30 commits of each of 2 repositories hold 0 commit statuses. The checks of the owner are check runs, so the App needs no "Commit statuses" permission.
 - C16 (read-only calls with a user token at a read level, no cost). One build of a Worker: the build gave 200, its log gave 200, and a change of a trigger gave 403. The first page of the log held 1 027 lines and 87 162 characters, with `truncated` true and a cursor. So a read-only token reads a build log and cannot change what a deploy runs. One log page is already over the 30 000 characters of one tool result (F24), and the docs do not say how to reach the last page (F26). A second run followed the cursor: page 2 held 675 lines with `truncated` not true and a new cursor. Pages 3 to 50 held 0 lines with the same cursor. So a log of 1 702 lines took 2 pages, the cursor never goes away, and the end is the first page where `truncated` is not true.
   - The token form had no "Workers CI". The owner picked "Workers Builds Configuration" at Read. The API reference does not use that name (F26), but the reads worked and the write got 403, so it acts as a read level that the reads accept.
+- C17 part 2 (read-only calls with an app token, no cost). The relay was not live, so GitHub could not send any delivery, but it recorded each one. From 17:39 to 20:37 UTC it recorded 9 deliveries, each "failed to connect to host" (code 502) in 0.06 s: 1 `ping`, 1 `installation` with action `created`, and 7 `check_suite` with action `completed`.
+  - 5 of the 7 suites are of the app `cloudflare-workers-and-pages`, on 2 repositories. 2 are of GitHub Actions, on 2 other repositories. So the App gets the `check_suite` events of another app (W3), and the App webhook stays the sender.
+  - One of the 5 is a probe: one new file on a scratch branch of une.haus. Its check "Workers Builds: unehaus" started at 20:32:23 UTC and passed, and its delivery is in the record. The branch was deleted after the run.
+  - No `requested` or `rerequested` action arrived. Each commit of une.haus also has a suite of Vercel that stays queued with no check run. Vercel sent no event.
+  - The events came from 4 repositories, because the owner installed the App on all repositories (5.4).
+  - Not measured yet: the status of a delivery once the relay is live (part 1, W2), a redelivery (part 3), and a re-run of a failed check (W16). They wait for O1.
 - C13 (no query, no cost). At 200 000 rows the table of delivery ids takes 209 bytes for each row with its index, so about 200 MiB at a million rows. One claim took 0.16 ms on an empty table and 0.08 ms at 200 000 rows. A webhook body of 18 KB as the input of a run takes 18 028 bytes in the `runs` table: 86 times the delivery row of the same event.
 
 ### 2.2 Docs
@@ -100,7 +107,7 @@ Read on 2026-11-30, by the author, from the source pages.
 | F25 | The GitHub App permission data lists `POST /repos/{owner}/{repo}/commits/{commit_sha}/comments` (create a commit comment) under "Contents" with access `read`. It is the only call under Actions, Checks, Contents or Metadata that changes a repository with a read permission alone: a fork and a repository from a template also need Administration write. `POST /markdown` is read too, and changes nothing | `github/docs`, `src/github-apps/data/fpt-2022-11-28/server-to-server-permissions.json` (changed 2026-11-17) |
 | F26 | The Cloudflare API reference lists the "Accepted Permissions (at least one required)" of each Builds call. Get a build and get its logs: "Workers Metadata Read-Only", "Workers CI Write", "Workers CI Read". Update a trigger: "Workers CI Write" only. The Builds guide says the API "requires requests to act on behalf of a Cloudflare user", and an account-owned token gets "Invalid token" | https://developers.cloudflare.com/api/resources/workers_builds/ (the get, logs and trigger update methods). https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/ |
 
-Not found in any source: if an empty pull counts as an operation (F19 counts messages). If a GitHub App with read access to "Checks" gets the `check_suite` events of other apps (C17 measures it). How often a public webhook URL of this kind gets unsigned requests.
+Not found in any source: if an empty pull counts as an operation (F19 counts messages). If a GitHub App with read access to "Checks" gets the `check_suite` events of other apps (C17 measured it: it does). How often a public webhook URL of this kind gets unsigned requests.
 
 ### 2.3 Code
 
@@ -316,7 +323,7 @@ One GitHub App of the owner is both the sender of the webhook and the credential
 | Permissions | Read: Checks, Actions, Contents, Metadata. No write permission. Contents: read still allows one write, a commit comment | F11, F13, F25, C15 |
 | Events | Check suite | F9, D2 |
 | Webhook URL | The relay, `https://hooks.jrnxf.co/agents/event-watcher`, with the secret of the agent, content type JSON | 4.3, C11 (a form body gets a 415) |
-| Installed on | The repositories that the owner picks. This list is the only list of repositories that the agent can read | G5 |
+| Installed on | All repositories of the owner (owner pick, 2026-11-30), also a new one. So the agent can read every repository of the owner, and the check suites of all of them reach the relay. `select` drops each suite that passed. Each installation token covers the one repository of its call | G5, C17 |
 
 The token provider is `platform/github/app.ts`.
 
@@ -328,7 +335,7 @@ The token provider is `platform/github/app.ts`.
 
 Why not a fine-grained personal token: it cannot read check runs or check suites (F11), so it cannot read the checks of Cloudflare or find their last green run. Why not a classic token: it needs the `repo` scope, which can write (F12).
 
-Not known: if the App gets the `check_suite` events of other apps, such as Cloudflare (section 2.2). C17 measures it. If it does not, a repository webhook on each repository sends the events to the same URL with the same secret, and the App stays as the credential. Nothing else in this spec changes.
+The App gets the `check_suite` events of other apps, such as Cloudflare: C17 recorded 5 of them on 2 repositories (2.1). So no repository webhook is needed.
 
 ### 5.5 A notification for a result
 
@@ -585,7 +592,7 @@ D1 to D7 are the picks of the owner, made on 2026-11-30 on the review page. Each
 | # | Decision | Evidence |
 |---|---|---|
 | D1 | The public path is a relay Worker and a Cloudflare queue with an HTTP pull (option A). Not a tunnel, a poll of GitHub, or a mesh VPN ingress | Section 4. It is the only webhook option with no route from the internet to a UI with no login (V1 A7, F22), and the only one that keeps events while the host is down (F4, F18). It reverses nothing in V1 section 3 |
-| D2 | `check_suite` with action `completed` starts a run. Not `workflow_run` or `check_run` | C12: 3 suites against 25 check runs on one commit, and it covers the checks of Cloudflare. `workflow_run` misses them. Open point: W3, measured by C17 |
+| D2 | `check_suite` with action `completed` starts a run. Not `workflow_run` or `check_run` | C12: 3 suites against 25 check runs on one commit, and it covers the checks of Cloudflare. `workflow_run` misses them. C17: the App gets the suites of Cloudflare (W3) |
 | D3 | One read-only GitHub App is the sender of the webhook and the credential of the read tools. Not a fine-grained personal token | F11: a fine-grained token cannot read check runs. One App is one webhook and one secret for every repository, and its token lives one hour (5.4) |
 | D4 | `cloudflare.build_log` is built only if C16 finds a read-only permission that reads a build log. Else it is not in M2. C16 found one on 2026-11-30, so the tool is in M2 | C12: the log is not on GitHub. The API reference accepts "Workers CI Read" for the reads (F26), and C16 measures it. A token that can change a build trigger does not belong beside untrusted text (X2) |
 | D5 | The diagnosis reaches the owner as a push, from `notify` in the result. No mail tool | 5.5. One generic field, with no new write tool (G5). A mail tool cannot say if a mail went out after a crash (K9). Gate: V1 check C4 (W11). If it fails, the owner picks again |
@@ -631,7 +638,7 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 |---|---|---|
 | W1 | The puller can stop without a sound: a token that ended, a queue that was removed, a change of the queue API | The notification after 15 minutes (5.2). The Relay card (D6). An integration test of each refusal |
 | W2 | GitHub shows 202 for every signed event, so its delivery page cannot show that the host missed one | The log line of each outcome (5.2). C17 compares the deliveries with the runs once. The keep time of the queue is the real limit (W4) |
-| W3 | Nobody knows if a GitHub App gets the `check_suite` events of another app. If it does not, the Cloudflare checks send no event | C17, before T11. The fallback is a repository webhook on each repository (5.4) |
+| W3 | Nobody knows if a GitHub App gets the `check_suite` events of another app. If it does not, the Cloudflare checks send no event | Closed by C17 on 2026-11-30: the App got 5 `completed` suites of Cloudflare. No fallback is needed |
 | W4 | A stop of the host longer than the keep time of the queue loses events. On the paid plan of D7 that is 4 days by default and 14 at most (F18) | O1 sets the keep time. `docs/host.md` gets the redelivery steps for the 3 days of F5 |
 | W5 | A flood of unsigned requests costs Worker requests. The account is on the paid plan (D7), so the daily limit of the free plan does not stop real deliveries (F20). No data says how often such a URL gets a flood, and no price of a Worker request is in this spec | The owner can set one rate limiting rule for the host name at Cloudflare, outside this repository. An allow list of GitHub addresses is not used: GitHub does not recommend it (F8), and M4 may add other senders |
 | W6 | A Cloudflare token beside untrusted text could change what a deploy runs | Closed on 2026-11-30: C16 read a build and its log with a user token at a read level, and a change of a trigger got 403 |
@@ -644,7 +651,7 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 | W13 | The queue gives no order (F17). A failure and a later event of the same check can be read in the wrong order | Each run reads the present state first (7.2, step 1). No rule depends on the order |
 | W14 | GitHub can remove a log before the run reads it (C12 saw no log in 2 of 2) | The tool says so, and the diagnosis works from the diff and the check (criterion 64) |
 | W15 | The webhook secret has two copies, on the host and at Cloudflare. A change of one without the other stops every run | The relay then puts messages in the queue that the service rejects. The service counts rejected messages, and 10 in a row send the notification of 5.2 |
-| W16 | `check_suite` may not fire for every re-run of a failed job. No source was found | C17 lists the events by action. A missed re-run means a missed "fixed" or a missed repeat, not a missed first failure |
+| W16 | `check_suite` may not fire for every re-run of a failed job. No source was found | C17 lists the events by action. Part 2 saw no re-run, so W16 stays open until O1. A missed re-run means a missed "fixed" or a missed repeat, not a missed first failure |
 
 ## 16. Out of scope
 
