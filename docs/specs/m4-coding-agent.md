@@ -43,7 +43,7 @@ Each check is a script in `scripts/checks/m4/`. The results are single runs on 2
 
 | Check | Question | Needs the owner | State |
 |---|---|---|---|
-| C5 | Can a command in the SDK Bash sandbox read the environment or the files of the service, or reach the private network? | No (macOS). Yes for Linux: the host | Done on macOS. Linux not run: see the host facts below |
+| C5 | Can a command in the SDK Bash sandbox read the environment or the files of the service, or reach the private network? | No (macOS). Yes for Linux: the host | Done on macOS. Linux dropped by the owner on 2026-11-30: design A (D1) has no built-in tool (D9), so it never uses the SDK sandbox |
 | C6 | What are the limits of a defined tool: a result of 126 000 characters, a call of 150 seconds, a cancel during a call? | No | Done |
 | C7 | Can commits leave the sandbox with no code of the workspace running outside it? | No | Done |
 | C8 | Can the host run the sandbox of this spec: rootless Podman, limits, no network, a command that outlives its starter? | Yes: the host | Done on the host, 2026-11-30 |
@@ -785,7 +785,7 @@ Gates, before any build:
 |---|---|---|---|
 | Picks | The picks of 12.2 and the corrections to section 13. Done on 2026-11-30: D1 to D8 picked, no correction | Owner | wait |
 | C8 | Run `c8-host-sandbox.sh` on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
-| C5 on Linux | Run `c5-bash-sandbox.ts` on the host, for the record | Owner, then Sonnet | wait + 9 |
+| C5 on Linux | Run `c5-bash-sandbox.ts` on the host, for the record. Dropped by the owner on 2026-11-30 (3.1) | Owner, then Sonnet | wait + 9 |
 | C9 | Make the token and the ruleset. Run `c9-github-token.sh` | Owner | wait |
 
 Module `sandbox`:
