@@ -24,7 +24,7 @@ import {
   test,
 } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -38,12 +38,13 @@ import { until } from "../../tests/support/service-process"
 import { isBlockedAddress } from "../tools/address-guard"
 import {
   createEgress,
+  EGRESS_PREFIX,
   ENVOY_IMAGE,
   type Egress,
   type EgressLogLine,
 } from "./egress"
 import { createPodmanSandbox } from "./podman"
-import { SandboxError, type SandboxSpec } from "./types"
+import { EGRESS_SOCKET, SandboxError, type SandboxSpec } from "./types"
 
 // The name that `bun run sandbox:build` gives the image.
 const image = "agents-sandbox:1"
@@ -449,6 +450,35 @@ done`
     TIMEOUT_MS
   )
 })
+
+// A run whose agent lost its list must not keep the way out of its last start.
+test(
+  "an egress start with an empty list stops the proxy of the run and removes its socket",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "m4-egress-"))
+    const egress = createEgress({ dir })
+    const runId = testRunId()
+    try {
+      const way = await egress.start(runId, ["registry.npmjs.org"])
+      const socket = join(way!.socketDir, EGRESS_SOCKET)
+      expect((await stat(socket)).isSocket()).toBe(true)
+
+      expect(await egress.start(runId, [])).toBeUndefined()
+      const proxy = Bun.spawnSync([
+        "podman",
+        "container",
+        "exists",
+        `${EGRESS_PREFIX}${runId}`,
+      ])
+      expect(proxy.exitCode).toBe(1)
+      expect(await stat(socket).catch(() => undefined)).toBeUndefined()
+    } finally {
+      await egress.remove(runId)
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TIMEOUT_MS
+)
 
 /** The probe sleeps that run in a sandbox: each `sleep 3NN`, sorted. */
 async function sleeps(runId: string): Promise<string[]> {

@@ -254,8 +254,9 @@ export type EgressOptions = {
 export interface Egress {
   /**
    * Starts the proxy of a run, and returns the way out for its sandbox. An
-   * empty list starts nothing and returns undefined: that sandbox has no
-   * egress. A proxy that runs with the same list goes on.
+   * empty list stops a proxy of an earlier start, starts nothing and returns
+   * undefined: that sandbox has no egress. A proxy that runs with the same
+   * list goes on.
    */
   start(
     runId: string,
@@ -343,7 +344,12 @@ export function createEgress(options: EgressOptions): Egress {
   return {
     async start(runId, hosts) {
       const dir = folder(runId)
-      if (hosts.length === 0) return undefined
+      if (hosts.length === 0) {
+        // A proxy of an earlier start with a list must not stay the way out.
+        await removeContainer(runId)
+        await rm(join(dir, SOCKET_DIR, EGRESS_SOCKET), { force: true })
+        return undefined
+      }
       const config = `${JSON.stringify(envoyConfig(hosts), null, 2)}\n`
       const socketDir = join(dir, SOCKET_DIR)
       const socket = join(socketDir, EGRESS_SOCKET)
