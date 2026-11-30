@@ -26,7 +26,7 @@ import {
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { claimDelivery } from "../db/triggers"
+import { claimDelivery, deliveryClaimExpiryMs } from "../db/triggers"
 import type { Notification } from "../notify/channel"
 import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
@@ -189,7 +189,7 @@ async function wakeUntil(
 }
 
 describe("the puller", () => {
-  test("each outcome gets its action: a busy delivery comes again in 5 s, the others are acknowledged", async () => {
+  test("each outcome gets its action: a busy delivery comes again after the claim expiry, the others are acknowledged", async () => {
     // Bug: a busy delivery is acknowledged and its event is lost, or a
     // rejected message is left in the queue and comes again for ever.
     const started = relayMessage()
@@ -236,9 +236,12 @@ describe("the puller", () => {
       expect(acked(id)).toBe(true)
     }
     expect(acked(ids.busy![0]!)).toBe(false)
-    expect(harness.queue.retries).toEqual([
-      { id: ids.busy![0]!, delaySeconds: 5 },
+    expect(harness.queue.retries.map((retry) => retry.id)).toEqual([
+      ids.busy![0]!,
     ])
+    expect(harness.queue.retries[0]?.delaySeconds).toBeGreaterThan(
+      deliveryClaimExpiryMs / 1000
+    )
     expect(await runsOf(started.headers["x-delivery-id"]!)).toBe(1)
     // One log line for each rejected message, with its reason and no body.
     const rejectedLines = harness.log.filter((line) =>
@@ -292,6 +295,44 @@ describe("the puller", () => {
 
     expect(harness.queue.messages()[0]?.attempts).toBe(2)
     expect(await runsOf(message.headers["x-delivery-id"]!)).toBe(1)
+  })
+
+  test("a delivery with a stuck claim starts its run when it comes again", async () => {
+    // Bug: a crash after the claim leaves a claim with no run. The busy
+    // retries come before the claim ends, use up the attempts, and the queue
+    // deletes the delivery.
+    const message = relayMessage()
+    const deliveryId = message.headers["x-delivery-id"]!
+    const clock = createTestClock()
+    await claimDelivery(db, "webhook-agent", deliveryId)
+    const claimedAt = clock.now()
+    const receive = realReceive()
+    const harness = startHarness((queue) => queue.sendRelay(message), {
+      clock,
+      receive: async (delivery) => {
+        // The database keeps its own time. The claim gets the age that it has
+        // on the clock of the queue.
+        await db.query(
+          `UPDATE webhook_deliveries
+           SET claimed_at = now() - make_interval(secs => $2)
+           WHERE delivery_id = $1 AND run_id IS NULL`,
+          [deliveryId, (clock.now() - claimedAt) / 1000]
+        )
+        return receive(delivery)
+      },
+    })
+
+    await wakeUntil(harness, () => {
+      const [view] = harness.queue.messages()
+      return view!.acked || view!.dropped
+    })
+
+    expect(harness.queue.messages()[0]).toMatchObject({
+      acked: true,
+      dropped: false,
+      attempts: 2,
+    })
+    expect(await runsOf(deliveryId)).toBe(1)
   })
 
   test("a stop in the middle of a batch ends the batch and leaves the rest in the queue", async () => {
