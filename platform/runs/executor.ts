@@ -386,6 +386,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
   const queue: string[] = []
   const active = new Map<string, Promise<void>>()
+  // For each promise of `active`: true when its claim held the run, so it
+  // started no process.
+  const claimHeld = new WeakMap<Promise<void>, () => boolean>()
   const runListeners = new Map<string, Set<(event: PlatformEvent) => void>>()
   const allListeners = new Set<(notice: ExecutorNotice) => void>()
   const idleWaiters: (() => void)[] = []
@@ -628,6 +631,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           settleIdle()
         })
       active.set(id, done)
+      claimHeld.set(done, () => held)
     }
   }
 
@@ -1582,7 +1586,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       await done
       // A claim that held the run started no process: the run leaves the
       // held runs, and the caller ends it.
-      return !drop(runId)
+      if (claimHeld.get(done)?.() === true) {
+        drop(runId)
+        return false
+      }
+      // A resume that was asked for during the stream put the run back in
+      // the queue. The stream ended at this interrupt, so that resume has
+      // nothing to go on with.
+      drop(runId)
+      return true
     },
 
     dequeue: drop,
