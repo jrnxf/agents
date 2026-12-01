@@ -174,7 +174,7 @@ A task changes about five files at most.
   - For the recovery task: `reconcile` throws when the sandbox fails, so `interrupted.ts` gives "unknown" and the run waits for the owner. M4 6.5 says a shell command never makes a run wait. Its wait also starts at the recovery, because the status gives no start time.
   - For the live output task: the tool sends no live output yet, and a terminal block must read the code and the duration from the first line.
 
-- [ ] **T08: `fs.read`, `fs.search`, `fs.write`, `fs.edit`**
+- [x] **T08: `fs.read`, `fs.search`, `fs.write`, `fs.edit`**
   Spec: M4 6.3, 6.5. Decision: D6. Model: `claude-sonnet-5-5`. Depends: T07. Minutes: 18.
   Files: `platform/tools/fs.ts`, `platform/tools/fs.test.ts`, `platform/tools/diff.ts`, `platform/tools/index.ts`.
   Acceptance:
@@ -182,6 +182,16 @@ A task changes about five files at most.
   - The string work runs in the service. Bytes move only through `Sandbox.readFile` and `writeFile`.
   - The reconciles of 6.5: `fs.write` compares the file with the input. `fs.edit` looks for the new and the old string.
   Verify: `bun test platform/tools/fs.test.ts`.
+  Done (2026-12-01): the verify command passes, 30 tests. Typecheck, lint, the format check, 1134 unit tests and 29 sandbox tests pass.
+  - A new `ToolError` marks what the model can put right, such as a wrong path or a text that is not in the file. The model gets it as an error result, and the run goes on. A failure of the sandbox still fails the call.
+  - A relative path starts at `/work/repo`. A write keeps the mode of the old file, follows a link only inside `/work`, and gives `bad_path` for a folder or a path below a file.
+  - `fs.read` and `fs.edit` take no file over 10 MiB, and refuse a file that is not UTF-8 text. The error sends the model to `shell.run`. No data supports the 10 MiB.
+  - `fs.search` runs ripgrep in the container with a 60 s limit. It skips `.git`, follows `.gitignore`, and skips `node_modules` in a name search.
+  - A diff over 30 000 characters goes in full to `/work/logs/<call id>/diff`. The `diff` library computes it, with a 1 s limit.
+  - The edit reconcile does not count the old text where it is part of the new text, else an edit that adds a line would run twice. An edit whose old and new text cannot be told apart fails at once. This refines M4 6.5, and the owner must confirm it.
+  - Also fixed, in its own commit: a memory kill left an empty file `oom` in the service folder, because conmon writes it into the folder that Podman starts in.
+  - For the executor task: nothing locks a file against two parallel writes, and the ledger migration comment is stale.
+  - For the recovery task: an edit reconcile that throws makes the run wait for the owner, as for `shell.run`.
 
 - [ ] **C10: the tool set on small coding tasks (S10)**
   Spec: M4 3.1, 14 S10. Model: `claude-sonnet-5-5`. Depends: T08, T04. Needs the owner: the go for the cost. Minutes: 10 + wait.

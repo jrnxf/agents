@@ -71,4 +71,5 @@ One line for each finished task (runbook section 7).
 | M4 the Schedule toast fix, outside the task list | `claude-sonnet-5-5` | medium | about 7 | yes | none |
 | M4 checkpoint: sandbox, the review fixes | `claude-opus-5-5` | high | about 15 | yes | none |
 | M4 T06 | `claude-sonnet-5-5` | default | 12 | yes | none |
-| M4 T07 | `claude-opus-5-5` | high | about 20 | yes | none |
+| M4 T07 | `claude-opus-5-5` | high | about 15 | yes | none |
+| M4 T08 | `claude-sonnet-5-5` | default | about 40 | yes | none |
