@@ -224,11 +224,11 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - Step 1 of spec 7.2 calls a failure "fixed since" only when the head commit is green. A green commit above the failing one, with a head that still runs, gives a "new failure" push for a failure that is fixed.
   - `failedSuite` drops the conclusions `startup_failure` and `action_required` (spec 7.1, the conclusions assumption). A broken workflow file then gives no run.
   - The puller writes the error text of a failed receive into `lastError` and the log (`platform/triggers/relay.ts`, the catch in `handle`). No path found puts body text in it, but nothing stops one.
-- [ ] Open from the operator notes task (2026-12-01):
+- [x] Open from the operator notes task (2026-12-01):
   - Fixed: spec section 8 and the long stop risk in section 15 now say what `docs/host.md` and `SPEC.md` say. GitHub redelivers for only 3 days, and the queue keeps a message for 4 days by default. So with a keep time of 3 days or more, no redelivery brings back a message that the queue deleted by age.
   - Fixed: `scripts/checks/m2/c14-public-path.sh` now expects 404 on the route of the relay, and 404, 521, 522 or 523 outside it. All of criterion 52 stays a manual check, step 4 of "The public path check" in `docs/release.md`. The script and `docs/criteria.md` say so.
   - Fixed: `scripts/checks/m2/c17-github-deliveries.sh` now prints each delivery with the numeric id that its `--redeliver` option needs. It stops with a jq that rounds a large id.
-  - The delivery page risk (spec section 15) claims a log line for each outcome. The code logs only rejected messages and failures.
+  - Fixed: the receive steps now write one log line for each outcome, with the agent id, the delivery id and the outcome only. This makes true what the delivery page risk (spec section 15) says.
   - Fixed: `SPEC.md` section 5.12 now says iPhone push was verified on 2026-11-30.
 - [ ] The public path check and the delivery check ran, and their results are in spec section 2.1.
 - [ ] The owner ran the host trial (criterion 67).

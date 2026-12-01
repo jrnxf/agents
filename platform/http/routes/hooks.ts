@@ -43,6 +43,7 @@ export function hookRoutes(deps: {
   db: Db
   executor: Executor
   webhookSecrets: Readonly<Record<string, string>>
+  log?: (message: string) => void
 }): Route[] {
   return [
     {

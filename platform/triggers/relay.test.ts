@@ -140,7 +140,7 @@ function realReceive(over: { db?: Db; log?: (line: string) => void } = {}) {
         db: over.db ?? db,
         executor,
         webhookSecrets: secrets,
-        log: over.log,
+        log: over.log ?? (() => undefined),
       },
       delivery
     )
@@ -194,28 +194,28 @@ describe("the puller", () => {
   test("each outcome gets its action: a busy delivery comes again after the claim expiry, the others are acknowledged", async () => {
     // Bug: a busy delivery is acknowledged and its event is lost, or a
     // rejected message is left in the queue and comes again for ever.
+    // Bug: GitHub shows a delivery as sent, and no log line on the host says
+    // what became of it (M2 spec, risk W2).
+    const marker = "a-field-that-no-log-may-hold"
     const started = relayMessage()
-    const busyId = `busy-${randomUUID()}`
+    const ignored = relayMessage({
+      agentId: "select-agent",
+      event: "push",
+      body: JSON.stringify({ action: "completed" }),
+    })
+    const wrongKey = relayMessage({
+      key: "a-wrong-secret",
+      body: JSON.stringify({ event: marker }),
+    })
+    const busyId = `held-${randomUUID()}`
     await claimDelivery(db, "webhook-agent", busyId)
     const ids: Record<string, string[]> = {}
-    const marker = "a-field-that-no-log-may-hold"
     const harness = startHarness((queue) => {
       ids.started = queue.sendRelay(started)
       ids.repeat = queue.sendRelay(started)
-      ids.ignored = queue.sendRelay(
-        relayMessage({
-          agentId: "select-agent",
-          event: "push",
-          body: JSON.stringify({ action: "completed" }),
-        })
-      )
+      ids.ignored = queue.sendRelay(ignored)
       ids.rejected = [
-        ...queue.sendRelay(
-          relayMessage({
-            key: "a-wrong-secret",
-            body: JSON.stringify({ event: marker }),
-          })
-        ),
+        ...queue.sendRelay(wrongKey),
         queue.sendRaw("not a relay message"),
         // `new Headers()` throws on a value with a line break.
         ...queue.sendRelay(
@@ -247,13 +247,25 @@ describe("the puller", () => {
     expect(await runsOf(started.headers["x-delivery-id"]!)).toBe(1)
     // One log line for each rejected message, with its reason and no body.
     const rejectedLines = harness.log.filter((line) =>
-      line.includes("rejected")
+      line.includes("was rejected")
     )
     expect(rejectedLines).toHaveLength(3)
     expect(rejectedLines.some((line) => line.includes("unauthorized"))).toBe(
       true
     )
+    // One line for each delivery that reached the receive steps: the agent,
+    // the delivery id and the outcome.
+    const lines = (...parts: string[]) =>
+      harness.log.filter((line) => parts.every((part) => line.includes(part)))
+    const idOf = (message: typeof started) => message.headers["x-delivery-id"]!
+    expect(lines("webhook-agent", idOf(started), "started")).toHaveLength(1)
+    expect(lines("webhook-agent", idOf(started), "repeat")).toHaveLength(1)
+    expect(lines("select-agent", idOf(ignored), "ignored")).toHaveLength(1)
+    expect(lines("webhook-agent", idOf(wrongKey), "rejected")).toHaveLength(1)
+    expect(lines("webhook-agent", busyId, "busy")).toHaveLength(1)
+    // No body and no signature.
     expect(harness.log.join("\n")).not.toContain(marker)
+    expect(harness.log.join("\n")).not.toContain("sha256=")
     const state = harness.puller.state()
     expect(state.status === "on" && state.lastHour).toEqual({
       started: 1,

@@ -145,7 +145,7 @@ beforeAll(async () => {
   })
   server = startServer({
     config: { ...config, webhookSecrets: secrets },
-    deps: { registry, db, executor },
+    deps: { registry, db, executor, log: () => undefined },
     staticDir: "/nonexistent",
     port: 0,
   })
@@ -226,7 +226,7 @@ function receive(
       db: over.db ?? db,
       executor,
       webhookSecrets: secrets,
-      log: over.log,
+      log: over.log ?? (() => undefined),
     },
     {
       agentId,
@@ -349,11 +349,15 @@ describe("receiveDelivery", () => {
       { log: (message) => logged.push(message) }
     )
     expect(outcome.kind).toBe("rejected")
-    expect(logged).toHaveLength(1)
-    expect(logged[0]).toContain("no-event-header")
-    expect(logged[0]).toContain("d-throws")
+    // The line of the failed filter, then the line of the outcome.
+    expect(logged).toHaveLength(2)
     expect(logged[0]).toContain("TypeError")
-    expect(logged[0]).not.toContain("private-note-value")
+    expect(logged[1]).toContain("rejected")
+    for (const line of logged) {
+      expect(line).toContain("no-event-header")
+      expect(line).toContain("d-throws")
+      expect(line).not.toContain("private-note-value")
+    }
     expect(await runCount("no-event-header")).toBe(runs)
     expect(await deliveryRows("no-event-header")).toBe(rows)
   })
@@ -366,14 +370,38 @@ describe("receiveDelivery", () => {
       query: (() =>
         Promise.reject(new Error("The database is down."))) as Db["query"],
     }
+    const logged: string[] = []
     await expect(
       receive(
         "select-agent",
         failedCheck,
         { "x-delivery-id": "d-down", "x-github-event": "check_suite" },
-        { db: down }
+        { db: down, log: (message) => logged.push(message) }
       )
     ).rejects.toThrow("The database is down.")
+    // The line says that it failed. It leaves out the text of the error.
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain("select-agent")
+    expect(logged[0]).toContain("d-down")
+    expect(logged[0]).toContain("error")
+    expect(logged[0]).not.toContain("The database is down.")
+  })
+
+  // Bug: a sender with no secret writes a delivery id that reads in the
+  // journal as the line of a run that started.
+  test("the log leaves out a delivery id that could pass as more of the line", async () => {
+    const logged: string[] = []
+    const forged = "d-1, outcome started"
+    await receive(
+      "webhook-agent",
+      "{}",
+      { "x-delivery-id": forged, "x-signature-256": "sha256=00" },
+      { log: (message) => logged.push(message) }
+    )
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain("rejected")
+    expect(logged[0]).not.toContain(forged)
+    expect(logged[0]).not.toContain("started")
   })
 })
 
@@ -553,7 +581,7 @@ describe("POST /hooks/:agent", () => {
     await closed.close()
     const stopping = startServer({
       config: { ...config, webhookSecrets: secrets },
-      deps: { registry, db, executor: closed },
+      deps: { registry, db, executor: closed, log: () => undefined },
       staticDir: "/nonexistent",
       port: 0,
     })

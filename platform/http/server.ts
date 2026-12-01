@@ -37,6 +37,9 @@ export type ServerDeps = {
   // The state of the puller of the relay, for the machine screen. With none,
   // the relay is off.
   relay?: () => ApiRelay
+  // The log of the receive steps of the webhook route. With none, they write
+  // to the console.
+  log?: (message: string) => void
 }
 
 export type ServerOptions = {
