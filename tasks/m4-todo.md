@@ -309,12 +309,23 @@ A task changes about five files at most.
   - The tests use a local bare repository as "GitHub".
   Verify: `bun test platform/repo`.
 
-- [ ] **T14: Async approval views with context**
+- [x] **T14: Async approval views with context**
   Spec: M4 6.4. Model: `claude-sonnet-5-5`. Depends: T06. Minutes: 9.
   Files: `platform/define/tool.ts`, `platform/runs/approvals.ts`, `platform/runs/approvals.test.ts`.
   Acceptance:
   - `approval(input, context)` may be async and may read the sandbox. A view that throws fails the call, not the service.
   Verify: `bun test platform/runs/approvals.test.ts`.
+  Done (2026-12-01): the verify command passes, 3 tests. The typecheck, the lint and the format check pass, with 1171 tests and 180 browser tests. The browser tests ran with 2 workers.
+  - The view runs when the platform decides on the call. So a view that throws denies that one call with the reason, opens no card, and the run goes on. A build of the views at the end of the stream lost: a failed call then needs an answer before the owner sees it, and a resume of its own.
+  - The view is not built again after the answer.
+  - A call gets the plain view only when its tool has no view or its input is not valid. A new approval with no built view throws.
+  - At a recovery, a view that throws fails the interrupted call. The message says that it is not known if the call took effect. A tool with `returnErrors: false` then fails the run. A plain rerun card lost: it shows the words of the model, and an approval runs a write that the owner did not see. A stop during the view stops the recovery.
+  - `platform/runs/executor.ts` and `platform/runs/interrupted.ts` changed too, outside the file list, to give the view its sandbox. No Podman code changed.
+  - The live run test of the plan ceiling in `platform/budget/enforce.test.ts` failed on the base commit too, because its recorded plan window reset at 14:00 UTC on 2026-12-01. It now sets its own clock, in its own commit.
+  - Open: with 4 workers and a machine load up to 67, two full browser runs failed on `e2e/steer.spec.ts`. The test passes alone, on this branch and on the base commit.
+  - Open, not checked: the SDK gives a hook a time limit, and the service sets none. No test ran a slow view with the real SDK.
+  - Open: another call of the same turn can change the workspace after the view.
+  - For the pull request task: a view that runs a command in the sandbox needs a call id other than the tool call id.
 
 - [ ] **T15: `pr.open`**
   Spec: M4 6.7, 6.5. Facts: F22 to F26 (read them again first). Criteria: 34, 41, 43. Model: `claude-opus-5-5`. Depends: T13, T14, C9. Minutes: 35.
