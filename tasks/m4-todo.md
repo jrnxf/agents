@@ -2,7 +2,7 @@
 
 Plan: `tasks/plan.md`, section "M4". Spec: `docs/specs/m4-coding-agent.md` ("M4 6.5" means section 6.5 of it). Runbook: `tasks/coordinator.md`.
 
-Each task: the test first, then the code. Each task ends with its verify command and `bun run check`. A task that touches Podman also ends with `bun run test:sandbox`. "Criteria" are the success criteria of M4 section 11. Models and effort come from runbook section 2. Sonnet 5.5 runs at its default effort. Opus 5.5 and Fable 5.2 run at high. Minutes are agent wall-clock minutes from M4 section 16.
+Each task: the test first, then the code. Each task ends with its verify command and `bun run check`. A task that touches Podman also ends with `bun run test:sandbox`. "Criteria" are the success criteria of M4 section 11. Models and effort come from runbook section 2. Sonnet 5.5 runs at its default effort. Opus 5.5 runs at high. Fable 5.2 runs at medium, never high (owner, 2026-12-01). Minutes are agent wall-clock minutes from M4 section 16.
 
 A task changes about five files at most.
 
@@ -139,16 +139,25 @@ A task changes about five files at most.
 
 ## workspace
 
-- [ ] **T06: `workspace`, `limits.maxMinutes`, `result.url`, `ToolContext.sandbox`, the workspace table**
+- [x] **T06: `workspace`, `limits.maxMinutes`, `result.url`, `ToolContext.sandbox`, the workspace table**
   Spec: M4 6.4, 7, 9. Model: `claude-sonnet-5-5`. Depends: T01. Minutes: 9.
-  Files: `platform/define/agent.ts`, `platform/define/tool.ts`, `platform/define/agent.test.ts`, `platform/db/migrations/0019_workspaces.sql`, `platform/db/workspaces.ts`.
+  Files: `platform/define/agent.ts`, `platform/define/tool.ts`, `platform/define/agent.test.ts`, `platform/db/migrations/0020_workspaces.sql`, `platform/db/workspaces.ts`.
   Acceptance:
   - `workspace` is optional. A tool that needs a sandbox, in an agent with no `workspace`, fails at definition time.
   - Each limit has a platform default and a platform maximum (6.9). A value over the maximum fails at definition time.
   - The table holds run, state, volume, base commit, branch, keep-until.
   Verify: `bun test platform/define platform/db`.
+  Done (2026-11-30): `bun test platform/define platform/db` passes, 68 tests. `bun run check` passes, with 1069 tests and 180 browser tests.
+  - The migration is `0020_workspaces.sql`, because `0019_skipped_slots.sql` has the number 19. `platform/define/index.ts` also changed, to export the new types.
+  - A tool says that it needs a sandbox with `needsSandbox: true`. `ToolContext.sandbox` is bound to the run, and it holds `commandSec`, `exec`, `status`, `readFile` and `writeFile`.
+  - Platform maxima: memory 8192 MB, 9 processors, 512 processes, 9 GiB of disk, 600 s for a command, 60 minutes for a run. M4 6.9 states only the one for a command. The reasons are in `platform/define/agent.ts`. No data supports the one for a run.
+  - `limits.maxMinutes` is 60 by default on each agent, also with no workspace. Nothing enforces it before the executor task.
+  - The output limit and the bundle size of 6.9 have no field in `workspace.limits`.
+  - No committed test runs the queries of `platform/db/workspaces.ts`. A throwaway script ran each one against PostgreSQL.
+  - Open: `result.url` is a field of the type only. `platform/runs/lifecycle.ts` and `platform/db/runs.ts` keep the sentence and the fold label, and no later task lists them for the URL.
+  - Open: `platform/runtime/ledger.ts` builds the tool context, so it must set `sandbox`. No later task lists it.
 
-- [ ] **T07: `shell.run`**
+- [x] **T07: `shell.run`**
   Spec: M4 6.3, 6.5. Decisions: D11, D14. Model: `claude-opus-5-5`. Depends: T04, T06. Minutes: 35.
   Files: `platform/tools/shell.ts`, `platform/tools/shell.test.ts`, `platform/tools/output.ts`, `platform/tools/output.test.ts`, `platform/tools/index.ts`.
   Acceptance:
@@ -156,8 +165,16 @@ A task changes about five files at most.
   - The result is cut at 30 000 characters: the first 10 000 and the last 20 000, with a line that names the cut and the log file. Terminal control codes are removed.
   - `reconcile` answers each row of the table in 6.5, against the fake sandbox.
   Verify: `bun test platform/tools/shell.test.ts platform/tools/output.test.ts`.
+  Done (2026-12-01): the verify command passes, 15 tests. `bun run check` passes, with 1102 tests and 180 browser tests.
+  - The result is plain text: a first line says how the command ended, then the clean, cut output. An object would reach the model as JSON with escaped newlines.
+  - The tool runs `cd /work/repo || exit` before the command, because the sandbox starts commands in `/work`. A missing clone fails the command, not the call.
+  - A time limit above `commandSec` is cut to it. A command that still runs 30 s past its limit fails the call. No data supports the 30 s.
+  - A `lost` command says that the host or its container stopped, with no time, because nothing records it.
+  - For the executor task: `createToolCaller` still does not set `ctx.sandbox`.
+  - For the recovery task: `reconcile` throws when the sandbox fails, so `interrupted.ts` gives "unknown" and the run waits for the owner. M4 6.5 says a shell command never makes a run wait. Its wait also starts at the recovery, because the status gives no start time.
+  - For the live output task: the tool sends no live output yet, and a terminal block must read the code and the duration from the first line.
 
-- [ ] **T08: `fs.read`, `fs.search`, `fs.write`, `fs.edit`**
+- [x] **T08: `fs.read`, `fs.search`, `fs.write`, `fs.edit`**
   Spec: M4 6.3, 6.5. Decision: D6. Model: `claude-sonnet-5-5`. Depends: T07. Minutes: 18.
   Files: `platform/tools/fs.ts`, `platform/tools/fs.test.ts`, `platform/tools/diff.ts`, `platform/tools/index.ts`.
   Acceptance:
@@ -165,6 +182,16 @@ A task changes about five files at most.
   - The string work runs in the service. Bytes move only through `Sandbox.readFile` and `writeFile`.
   - The reconciles of 6.5: `fs.write` compares the file with the input. `fs.edit` looks for the new and the old string.
   Verify: `bun test platform/tools/fs.test.ts`.
+  Done (2026-12-01): the verify command passes, 30 tests. Typecheck, lint, the format check, 1134 unit tests and 29 sandbox tests pass.
+  - A new `ToolError` marks what the model can put right, such as a wrong path or a text that is not in the file. The model gets it as an error result, and the run goes on. A failure of the sandbox still fails the call.
+  - A relative path starts at `/work/repo`. A write keeps the mode of the old file, follows a link only inside `/work`, and gives `bad_path` for a folder or a path below a file.
+  - `fs.read` and `fs.edit` take no file over 10 MiB, and refuse a file that is not UTF-8 text. The error sends the model to `shell.run`. No data supports the 10 MiB.
+  - `fs.search` runs ripgrep in the container with a 60 s limit. It skips `.git`, follows `.gitignore`, and skips `node_modules` in a name search.
+  - A diff over 30 000 characters goes in full to `/work/logs/<call id>/diff`. The `diff` library computes it, with a 1 s limit.
+  - The edit reconcile does not count the old text where it is part of the new text, else an edit that adds a line would run twice. An edit whose old and new text cannot be told apart fails at once. This refines M4 6.5, and the owner must confirm it.
+  - Also fixed, in its own commit: a memory kill left an empty file `oom` in the service folder, because conmon writes it into the folder that Podman starts in.
+  - For the executor task: nothing locks a file against two parallel writes, and the ledger migration comment is stale.
+  - For the recovery task: an edit reconcile that throws makes the run wait for the owner, as for `shell.run`.
 
 - [ ] **C10: the tool set on small coding tasks (S10)**
   Spec: M4 3.1, 14 S10. Model: `claude-sonnet-5-5`. Depends: T08, T04. Needs the owner: the go for the cost. Minutes: 10 + wait.
@@ -173,7 +200,7 @@ A task changes about five files at most.
   - The result gives, for each task: done or not, the number of commands, the cost.
   Verify: the report of the script. Result in M4 3.1. A poor result moves the tool names and input shapes toward the built-in ones first.
 
-- [ ] **T09: The workspace in the executor**
+- [x] **T09: The workspace in the executor**
   Spec: M4 6.4, 6.6, 6.9. Decision: D15. Criteria: 35, 44. Model: `claude-opus-5-5`. Depends: T06, T07. Minutes: 35.
   Files: `platform/runs/workspace.ts`, `platform/runs/workspace.test.ts`, `platform/runs/executor.ts`, `platform/controls/cancel.ts`.
   Acceptance:
@@ -181,8 +208,20 @@ A task changes about five files at most.
   - The run time limit counts `running` time only, and fails the run with a clear reason.
   - Cancel calls `Sandbox.kill(run)`, then interrupts the run. The run ends in 5 seconds or less and the command is dead (35).
   Verify: `bun test platform/runs/workspace.test.ts platform/controls`.
+  Done (2026-12-01): the verify command passes, 64 tests. `bun run check` passes, with 1142 tests and 180 browser tests. `bun run test:sandbox` passes, 30 tests.
+  - A new `Sandbox.removeContainer` deletes the container and keeps the volume, so a failed or cancelled run frees its memory at once (6.6). The contract test runs it on both sandboxes.
+  - The executor binds the sandbox to the run and passes it through the runner to `createToolCaller`, which sets `ctx.sandbox`. The command limit is `workspace.limits.commandSec`.
+  - The workspace row tells the first stream from a later one. With no row, the executor makes the volume. With a row, it starts the container, and makes it again when it is gone.
+  - The proxy starts before the sandbox. A wait stops both. Each end removes the proxy, so its access log goes too.
+  - The running time is the new column `runs.running_ms` (migration `0021_running_time.sql`), the sum of each stream from its start to its end. A wait adds nothing. A run past its limit fails with kind `platform` at its last step. A cancel wins over the time limit.
+  - The kill of a cancel is in `executor.interrupt`, not in `platform/controls/cancel.ts`: the cancel already calls it, and the stop for a deploy does not. A command that starts between the kill and the interrupt dies when the container goes.
+  - A missing image fails the run with kind `start` and the build command in the reason. A service with no sandbox fails such a run the same way.
+  - For the recovery task: `interrupted.ts` gives the reruns with no reconcile against the sandbox. The running time of a stream that a crash cut off is lost. A resume whose volume is gone gets a new, empty volume with no word to the model.
+  - For the sweeper task: the keep time is the constant 7 days in `platform/runs/workspace.ts`, until `SANDBOX_KEEP_DAYS` replaces it. The sweeper must also remove `agents-egress-*` containers and the live rows of ended runs.
+  - For the retry task: a retry starts with a new time budget and a new proxy.
+  - Open: nothing locks a file against two parallel writes. The ledger migration comment is still stale.
 
-- [ ] **T10: Recovery with a workspace**
+- [x] **T10: Recovery with a workspace**
   Spec: M4 6.5. Criteria: 37, 38, 39. Model: `claude-opus-5-5`. Depends: T08, T09. Minutes: 35.
   Files: `platform/runs/interrupted.ts`, `platform/runs/recovery.ts`, `platform/runs/recovery-workspace.test.ts`.
   Acceptance:
@@ -190,8 +229,19 @@ A task changes about five files at most.
   - The first message of a recovered stream has the workspace line.
   - The reconcile note says "The tool checked. Its result: ...".
   Verify: `bun test platform/runs`.
+  Done (2026-12-01): the verify command passes, 100 tests. `bun run check` passes, with 1151 tests and 180 browser tests. No Podman code changed, so `bun run test:sandbox` did not run.
+  - The executor settles the interrupted calls of a resume after the sandbox starts, not in the claim. Claims run one at a time, and a reconcile can wait for a command up to its limit. The wait counts as running time.
+  - The reconciles and the reruns get the sandbox of the run in the tool context.
+  - A reconcile that cannot read its record in the sandbox throws the new `ReconcileError`. The call fails with source `reconcile`, and the run fails with no owner wait, as the handler would. Every other throw still means "not known" and asks the owner, such as an `fs.edit` whose file has neither text.
+  - A stop for a deploy aborts the wait of a reconcile through `ctx.signal`. The call stays `started`, the command runs on, and the next start checks it again (39).
+  - A stream that a crash cut off: the new column `runs.running_since` (migration `0022_running_since.sql`) marks its start. The recovery adds the time from it to the last event of the run. The time that the service was down does not count.
+  - A resume whose volume is gone gets a line that says the workspace is new, in place of the workspace line. The check reads `Sandbox.list()`, only when the container is gone.
+  - Open: a killed command has no duration. The table of 6.5 says "killed after about N s", and no record gives N. The model gets the text with no time.
+  - Open: a recovered run that fails at its time limit, or at the open of its workspace, keeps its open calls `started`. Before this task the claim settled them first.
+  - Open, not checked: a live call of `shell.run` gets no abort signal at a stop for a deploy, so the stop may wait for its command.
+  - For the sweeper task, the retry task and the lock per file: this task changed nothing.
 
-- [ ] **T11: The memory total, the queue and the sweeper**
+- [x] **T11: The memory total, the queue and the sweeper**
   Spec: M4 6.6, 6.9. Criteria: 45, 46. Model: `claude-sonnet-5-5`. Depends: T09. Minutes: 18.
   Files: `platform/sandbox/sweeper.ts`, `platform/sandbox/sweeper.test.ts`, `platform/runs/lifecycle.ts`, `platform/config.ts`.
   Acceptance:
@@ -199,17 +249,54 @@ A task changes about five files at most.
   - A run that does not fit under the memory total, or below the free disk, stays `queued` with that reason (46).
   - The sweeper runs at start and each hour. It removes volumes past the keep time and orphans with the prefix (45). The service measures each live volume each minute and fails a run over its disk limit.
   Verify: `bun test platform/sandbox/sweeper.test.ts platform/runs`.
+  Done (2026-12-01): the verify command passes, 116 tests. `bun run check` passes, with 1168 tests and 180 browser tests. `bun run test:sandbox` passes, 32 tests.
+  - `platform/runs/admission.ts` holds the memory total and the free disk. A run with a workspace takes its memory from its claim to the end of its stream, so a waiting run holds none. `lifecycle.ts` did not change, because a hold is not a state move.
+  - The runs that wait for memory go on in their order. No later run with a workspace passes the first of them, so small runs do not starve a big one. A run that needs more than the total blocks no run, and its reason says so.
+  - The free disk check applies to new runs only, as a resume and a recovery have their volume. When the read of the free disk fails, the run starts, so its real error shows.
+  - `SANDBOX_MIN_FREE_DISK_GB` has the default 4, because the default disk limit of a workspace is 4 GiB. The spec gives no default, and no other data backs this one. The three defaults are in `platform/sandbox/defaults.ts`.
+  - The hold reason is in memory, as the hold is, so there is no migration. The runs API gives it as the reason of a queued run.
+  - The executor measures the volume of each running run at the start of its stream and then each minute. It does not measure a waiting run, whose container is stopped. A volume above its limit kills the commands, fails the run with kind `platform` and keeps the volume.
+  - The new `Sandbox.volumeBytes` uses `podman unshare du`. The account reads all files of the volume there, so the agent cannot hide a part of it.
+  - The sweeper (`platform/sandbox/sweeper.ts`) runs at the start, after the queue lock and the recovery, and then each hour. It ends the live rows of ended runs, removes kept volumes past their time, and removes orphan containers, volumes, proxies and egress folders. `SANDBOX_KEEP_DAYS` replaces `defaultKeepDays`.
+  - A service with no workspace agent and no workspace row makes no Podman call in a sweep.
+  - The sweeper removes each unknown `agents-run-` and `agents-egress-` resource of the account. So only one service with one database can use Podman in one account. `docs/host.md` says this, with the three settings.
+  - A cancel failed with "did not settle" when it came while a slot checked a recovery that then waited. `interrupt` now returns false for a held run, and a test covers it.
+  - For the retry task: create the run row before `copyVolume`, and insert its workspace row at the copy. The sweeper removes a volume with no run row, and the volume of an ended run with no workspace row. A retry from the failed step of a run that passed its disk limit hits the limit again.
+  - Open: a held resume or recovery shows no reason in the feed. Only a queued run does.
+  - Open, not checked: a first hold sends no state notice, so the web app may show the default queued reason until its next refresh.
+  - Open: the container of a held recovery may still run, and the memory total does not count it.
+  - Open: a volume can pass its limit for up to one minute.
+  - Open: `.env.example` has no lines for the three settings. The owner adds them.
 
-- [ ] **T12: Retry from the failed step with a copied volume**
+- [x] **T12: Retry from the failed step with a copied volume**
   Spec: M4 6.5 (Retry). Model: `claude-opus-5-5`. Depends: T09, T02. Minutes: 23.
   Files: `platform/controls/retry.ts`, `platform/controls/retry.test.ts`, `platform/sandbox/podman.ts`, `platform/sandbox/podman.sandbox.ts`.
   Acceptance:
   - Retry from the failed step copies the volume. The failed run and its workspace do not change.
   - When the volume is gone, only the retry from the start is offered. That retry makes a new clone.
   Verify: `bun test platform/controls/retry.test.ts` and `bun run test:sandbox`.
+  Done (2026-12-01): `bun test platform/controls/retry.test.ts` passes, 17 tests. `bun run test:sandbox` passes, 34 tests. In `bun run check`, the typecheck, the lint, the format check and 180 browser tests pass. `bun run test` has 1172 passes and 1 fail, see the last open item. The task took 18 minutes.
+  - The executor makes the copy, at the first open of the workspace of the retry, not the retrier. The run row is there and `running`, and `workspaces.open` inserts the workspace row before `copyVolume`. So the sweeper never sees the copy as an orphan, and a copy does not race the claim. A test names the sweep during the copy.
+  - The workspace row of the retry takes the base commit of the failed run. The retry has its own container, egress proxy and branch, by its own run id. A test checks the proxy and the branch.
+  - `copyVolume` takes the image of the new run, in the interface, in Podman and in the fake. The label of the copy names that image, as the image of the failed run can be gone. A Podman test untags the old image before the copy.
+  - Podman now checks that the source volume exists, because a mount of a missing volume makes an empty one. A contract test covers it.
+  - When the workspace row is `removed` or the volume is not in Podman, a step retry is a conflict (409) that names the retry from the start. That retry makes a new volume and a new clone.
+  - Disk limit: the retrier measures the volume of the failed run against the disk limit of the agent now. When the volume is over it, a step retry is a conflict that says to retry from the start or raise `workspace.limits.diskGb`. Reason: spec 6.9 fails a run above its limit, and the disk watch measures at the start of the stream, so the copy would fail at once. A check by failure kind was the other choice. It lost, because a disk failure has kind `platform` and the check would block the retry after the owner raises the limit.
+  - No migration.
+  - Open: the web still shows "Retry from step" for a run whose volume is gone or over its limit. The API answers 409 with the reason, and the pinned bar shows it. A real offer needs a workspace field in `ApiRun`, which T21 can add.
+  - Open: a crash between the workspace row and the copy, or a copy cut off in the middle, lets the recovery start on an empty or partial volume. The model gets no word of it.
+  - Open: the volume of the failed run can pass its keep time while the retry waits in the queue. The retry then fails with kind `start` and a message that says to retry from the start.
+  - Open: a step retry gives the model no line about the state of its workspace.
+  - Open, not from this task: the test "a live plan-pool run at the ceiling stops at its next step and asks" in `platform/budget/enforce.test.ts` fails on the base commit too. The 7-day window in 18 fixtures under `tests/fixtures/sdk/` has `resetsAt` 1796133600, which passed on 2026-12-01 at 14:00 UTC. So the sample is old and the run does not reach the ceiling.
 
 ### Checkpoint: workspace
-- [ ] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+- [x] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+  Result (2026-12-01): main merged in with no conflict. The review found 10 problems. 8 are fixed, 1 needs no change, and 1 stays as the owner accepted it. 1179 unit tests, 180 browser tests and 34 sandbox tests pass.
+  - A cancel no longer answers 409 after it worked. A retry copy that a crash cut off is made again, or the retry fails.
+  - The sweeper removes only the sandboxes and proxies with the instance label of its own service (`SANDBOX_INSTANCE`, default a hash of the database host, port and name). Unlabelled ones from before stay, and need a removal by hand on the host.
+  - The time limit also stops a recovery that waits for an interrupted command. The kill and the interrupt of a passed limit end before the stream of the run ends.
+  - A run that needs more memory than `SANDBOX_MEMORY_TOTAL_MB` fails at its start. The config refuses values under the minimums. A Podman error at the retry check gives a 503.
+  - New migration `0023_workspace_copy`. Kept as the owner accepted it: the 60-minute run limit for all agents (spec 6.9).
 
 ## repo
 

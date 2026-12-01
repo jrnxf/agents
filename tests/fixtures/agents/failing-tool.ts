@@ -14,7 +14,7 @@ export const failOn: { note: string | null } = { note: "groceries" }
 // fails at step 4, and steps 1 to 3 are the ones that a retry reuses. A fork
 // then plays echo-read.jsonl, which reads groceries and ends with a text. Its
 // init tools are only this read tool, so the fake runner's check passes.
-const readNote = defineTool({
+export const readNote = defineTool({
   name: "demo.read_note",
   description: "Read a note by its name. A read can fail.",
   effect: "read",

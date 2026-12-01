@@ -78,18 +78,79 @@ export interface Sandbox {
   status(runId: string, callId: string): Promise<CommandStatus>
   /** Stops one command, or with no callId every command of the run. */
   kill(runId: string, callId?: string): Promise<void>
-  /** The bytes of a file in the volume, or undefined when it does not exist. */
-  readFile(runId: string, path: string): Promise<Uint8Array | undefined>
+  /**
+   * The bytes of a file in the volume, or undefined when it does not exist. A
+   * file over `maxBytes` is a `too_large` error, and the service takes no more
+   * of it than that.
+   */
+  readFile(
+    runId: string,
+    path: string,
+    maxBytes?: number
+  ): Promise<Uint8Array | undefined>
+  /**
+   * Replaces a file, and makes its folders. The file keeps its mode, and a
+   * symbolic link stays one: the write goes to the file that it names. A path
+   * that cannot hold a file is a `bad_path` error.
+   */
   writeFile(runId: string, path: string, bytes: Uint8Array): Promise<void>
-  /** Copies the volume of one run into a new run, for a retry (M4 6.5). */
-  copyVolume(fromRunId: string, toRunId: string): Promise<void>
+  /**
+   * Copies the volume of one run into a new volume for another run, for a
+   * retry from the failed step (M4 6.5). The copy runs on `image`, the image
+   * of the new run, as the image of the old run may be gone. A source with
+   * no volume is a `no_sandbox` error, and a target with one is `exists`.
+   */
+  copyVolume(fromRunId: string, toRunId: string, image: string): Promise<void>
+  /**
+   * Deletes the container and keeps the volume, for a run that failed or was
+   * cancelled (M4 6.6). Every command of the run ends. Nothing to delete is
+   * not an error.
+   */
+  removeContainer(runId: string): Promise<void>
   /** Deletes the container and the volume. Nothing to delete is not an error. */
   remove(runId: string): Promise<void>
+  /** Each container and volume of this service instance, for the sweeper. */
   list(): Promise<SandboxEntry[]>
+  /**
+   * The bytes that the volume of a run holds on the disk, for its disk limit
+   * (M4 6.9). The volume needs no container.
+   */
+  volumeBytes(runId: string): Promise<number>
+  /** The free bytes of the disk that holds the volumes. */
+  freeDiskBytes(): Promise<number>
 }
 
 /** The prefix that the sweeper finds orphans by (M4 6.6). */
 export const SANDBOX_PREFIX = "agents-run-"
+
+/**
+ * The label that names the service instance of each container, volume and
+ * egress proxy. Two services can share one Podman account, and the sweeper of
+ * one must not take the sandboxes of the other for orphans. A list shows only
+ * the objects with the label of its own instance, so an object with no such
+ * label is never removed as an orphan.
+ */
+export const INSTANCE_LABEL = "agents.instance"
+
+const INSTANCE = /^[a-z0-9][a-z0-9_.-]{0,62}$/
+
+/** Throws for an instance that is not a plain label value. */
+export function checkInstance(instance: string): string {
+  if (!INSTANCE.test(instance)) {
+    throw new Error(
+      `The sandbox instance ${JSON.stringify(instance)} is not valid: use 1 to 63 lower case letters, digits, '.', '_' or '-'.`
+    )
+  }
+  return instance
+}
+
+/** True when the labels of a listed object name `instance`. */
+export function hasInstance(
+  labels: Record<string, string> | null | undefined,
+  instance: string
+): boolean {
+  return labels?.[INSTANCE_LABEL] === instance
+}
 
 /** The name of the container and of the volume of a run. */
 export function sandboxName(runId: string): string {
@@ -98,10 +159,32 @@ export function sandboxName(runId: string): string {
 
 export class SandboxError extends Error {
   constructor(
-    readonly code: "no_sandbox" | "exists" | "stopped" | "no_image",
+    readonly code:
+      | "no_sandbox"
+      | "exists"
+      | "stopped"
+      | "no_image"
+      | "bad_path"
+      | "too_large",
     message: string
   ) {
     super(message)
     this.name = "SandboxError"
   }
+}
+
+/** The error of a write to a path that cannot hold a file. */
+export function badPath(path: string): SandboxError {
+  return new SandboxError(
+    "bad_path",
+    `Cannot write ${JSON.stringify(path)}: it is a folder, a part of it is a file, or it is a link that leaves /work.`
+  )
+}
+
+/** The error of a read of a file over the size that the caller takes. */
+export function tooLarge(path: string, maxBytes: number): SandboxError {
+  return new SandboxError(
+    "too_large",
+    `${JSON.stringify(path)} is larger than ${maxBytes} bytes.`
+  )
 }

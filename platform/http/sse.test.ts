@@ -60,6 +60,7 @@ function createHub() {
     subscribe: unused,
     interrupt: unused,
     dequeue: unused,
+    holdReason: unused,
     settleCancelled: unused,
     steer: unused,
     removeSteer: unused,

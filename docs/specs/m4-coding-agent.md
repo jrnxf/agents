@@ -303,7 +303,7 @@ One small interface in `platform/sandbox/`. Only this module starts Podman.
 | `readFile`, `writeFile` | Move bytes in and out, through standard input and output of an exec. Never a host path |
 | `copyVolume(from, to)` | For a retry from the failed step (6.5) |
 | `remove(run)` | Delete the container and the volume |
-| `list()` | Every container and volume with the prefix, for the sweeper |
+| `list()` | Every container and volume with the prefix and the `agents.instance` label of this service, for the sweeper |
 
 Two implementations: `podman`, and `fake`, which keeps files in memory and plays scripted command results. The fake is what makes every test below the container level free (section 10).
 
@@ -410,7 +410,7 @@ One wording fix in the platform: the note for a call that a `reconcile` settled 
 The sweeper runs at the start of the service and once each hour. It removes:
 
 - The volume of a run that ended and is past the keep time.
-- Every container and volume with the prefix `agents-run-` that has no run row, or whose run ended. These are orphans of a crash.
+- Every container and volume with the prefix `agents-run-` and the `agents.instance` label of this service that has no run row, or whose run ended. These are orphans of a crash. An object with another label or with no label belongs to another service, and the sweeper leaves it.
 
 The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7.
 
@@ -483,7 +483,7 @@ Every value is a field of `workspace.limits` in the agent definition, with a pla
 | Output of one call | 30 000 characters to the model | The tool (6.3) | C6, F13, F14 |
 | Size of a pushed bundle | 50 MB | `pr.open` (6.7) | No data |
 
-Memory of the host: the sum of the memory limits of all live sandboxes must stay under a config value, `SANDBOX_MEMORY_TOTAL_MB`. A run whose sandbox does not fit stays `queued` with that reason. The default is 8192: 4 sandboxes of 2 GiB, as the owner picked. The container has 12 GiB. The rest holds 4 agent processes of up to 335 MiB (K14), the service at its peak of 400 MiB, and about 2.3 GiB for the system and the file cache. At that load the machine under the container would use about 21 GiB at its 7-day peak, under its alert at 24.9 GiB.
+Memory of the host: the sum of the memory limits of all live sandboxes must stay under a config value, `SANDBOX_MEMORY_TOTAL_MB`. A run whose sandbox does not fit stays `queued` with that reason. A run whose sandbox needs more than the total fails at its start, with the memory of the agent and the total in its message. The default is 8192: 4 sandboxes of 2 GiB, as the owner picked. The container has 12 GiB. The rest holds 4 agent processes of up to 335 MiB (K14), the service at its peak of 400 MiB, and about 2.3 GiB for the system and the file cache. At that load the machine under the container would use about 21 GiB at its 7-day peak, under its alert at 24.9 GiB.
 
 Disk of the host: the container has 48 GiB. 4 live workspaces at their limit take 16 GiB, the image 645 MB, and the package cache 1.28 GiB. The system and the service take 6.7 GiB today. About 23 GiB stay for the workspaces of failed runs, which the sweeper keeps for `SANDBOX_KEEP_DAYS` (6.6): about 5 at their limit.
 

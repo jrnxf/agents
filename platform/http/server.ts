@@ -6,6 +6,7 @@ import type { Registry } from "@/platform/registry"
 
 import type { Db } from "../db/pool"
 import type { Executor } from "../runs/executor"
+import type { Sandbox } from "../sandbox"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
 import { checkRequest, guardPolicy } from "./guards"
@@ -31,6 +32,9 @@ export type ServerDeps = {
   registry: Registry
   db: Db
   executor: Executor
+  // The sandboxes of the runs (M4 6.2), for the retry of a run with a
+  // workspace. With none, such a retry can only start again.
+  sandbox?: Sandbox
   // The version of the service, for the machine screen. Null if unknown.
   version?: string | null
 }

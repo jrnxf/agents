@@ -12,6 +12,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 
+import type { ToolSandbox } from "../../platform/define"
 import {
   SandboxError,
   type CommandStatus,
@@ -57,6 +58,27 @@ export type ContractTarget = {
   spec: SandboxSpec
   /** The time limit of one test. Podman needs seconds, the fake none. */
   timeoutMs: number
+}
+
+/** The sandbox of one run, as the platform binds it for a tool. */
+export function toolSandbox(
+  sandbox: Sandbox,
+  runId: string,
+  commandSec: number
+): ToolSandbox {
+  return {
+    commandSec,
+    exec: (callId, command, limits) =>
+      sandbox.exec(runId, callId, command, limits),
+    status: (callId) => sandbox.status(runId, callId),
+    readFile: (path, maxBytes) => sandbox.readFile(runId, path, maxBytes),
+    writeFile: (path, bytes) => sandbox.writeFile(runId, path, bytes),
+  }
+}
+
+/** A service instance of a test, which no real service uses. */
+export function testInstance(): string {
+  return `test-${randomUUID().slice(0, 8)}`
 }
 
 /** A run id that a person can tell apart from a real one. */
@@ -135,6 +157,31 @@ export function sandboxContract(target: ContractTarget) {
   })
 
   describe(`the ${target.name} sandbox`, () => {
+    // The disk limit of a workspace is a measure of its volume, and a new
+    // run needs free disk (M4 6.9). A measure that misses files lets one run
+    // fill the disk.
+    test(
+      "a volume measures at least the bytes of its files, also with no container",
+      async () => {
+        const runId = await created()
+        const before = await sandbox.volumeBytes(runId)
+        // Random bytes, which no file system can store in less space.
+        const data = new Uint8Array(1 << 20)
+        for (let at = 0; at < data.length; at += 1 << 16) {
+          crypto.getRandomValues(data.subarray(at, at + (1 << 16)))
+        }
+        await sandbox.writeFile(runId, "repo/big.bin", data)
+        await sandbox.removeContainer(runId)
+        expect(await sandbox.volumeBytes(runId)).toBeGreaterThanOrEqual(
+          before + data.length
+        )
+        expect(await sandbox.freeDiskBytes()).toBeGreaterThan(0)
+        await sandbox.remove(runId)
+        await rejectsWith(sandbox.volumeBytes(runId), "no_sandbox")
+      },
+      timeoutMs
+    )
+
     test(
       "a file goes in and comes out with the same bytes, and a write replaces it",
       async () => {
@@ -177,16 +224,41 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
-    // A write that reports success must have written the file.
+    // The file tools keep a huge file out of the memory of the service with
+    // this limit, so both sandboxes must hold it.
     test(
-      "a write to a path that is a folder fails and leaves the folder as it was",
+      "a read with a size limit gives a file up to that size, and fails with too_large above it",
+      async () => {
+        const runId = await created()
+        await sandbox.writeFile(runId, "repo/four.txt", bytes("four"))
+        expect(await sandbox.readFile(runId, "repo/four.txt", 4)).toEqual(
+          bytes("four")
+        )
+        await rejectsWith(
+          sandbox.readFile(runId, "repo/four.txt", 3),
+          "too_large"
+        )
+        expect(
+          await sandbox.readFile(runId, "repo/none.txt", 3)
+        ).toBeUndefined()
+      },
+      timeoutMs
+    )
+
+    // A write that reports success must have written the file. The file
+    // tools give this error to the model, so both sandboxes use its code.
+    test(
+      "a write to a folder, or below a file, fails with bad_path and changes nothing",
       async () => {
         const runId = await created()
         await sandbox.writeFile(runId, "repo/dir/a.txt", bytes("a"))
-        await expect(
-          sandbox.writeFile(runId, "repo/dir", bytes("b"))
-        ).rejects.toThrow()
-        expect(await sandbox.readFile(runId, "repo/dir")).toBeUndefined()
+        for (const path of ["repo/dir", "repo/dir/a.txt/b.txt"]) {
+          await rejectsWith(
+            sandbox.writeFile(runId, path, bytes("b")),
+            "bad_path"
+          )
+          expect(await sandbox.readFile(runId, path)).toBeUndefined()
+        }
         expect(await sandbox.readFile(runId, "repo/dir/a.txt")).toEqual(
           bytes("a")
         )
@@ -283,6 +355,43 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
+    // A failed run keeps its volume for a retry and loses its container
+    // (M4 6.6).
+    test(
+      "a removal of the container keeps the volume and loses a running command, and a copy of that volume has the files",
+      async () => {
+        const runId = await created()
+        await sandbox.writeFile(runId, "repo/kept.txt", bytes("kept"))
+        await sandbox.exec(
+          runId,
+          "call_runs",
+          CONTRACT_COMMANDS.runs.command,
+          LIMITS
+        )
+        await sandbox.removeContainer(runId)
+        await sandbox.removeContainer(runId)
+        expect(
+          (await sandbox.list())
+            .filter((entry) => entry.runId === runId)
+            .map((entry) => entry.kind)
+        ).toEqual(["volume"])
+        expect(await sandbox.status(runId, "call_runs")).toEqual({
+          state: "lost",
+          output: "",
+        })
+        await rejectsWith(sandbox.start(runId), "no_sandbox")
+
+        const to = testRunId()
+        made.push(to)
+        await sandbox.copyVolume(runId, to, spec.image)
+        await sandbox.create(to, spec)
+        expect(await sandbox.readFile(to, "repo/kept.txt")).toEqual(
+          bytes("kept")
+        )
+      },
+      timeoutMs
+    )
+
     test(
       "a copy of the volume has the files and the records, and a change to it leaves the source as it was",
       async () => {
@@ -298,8 +407,8 @@ export function sandboxContract(target: ContractTarget) {
 
         const to = testRunId()
         made.push(to)
-        await sandbox.copyVolume(from, to)
-        await rejectsWith(sandbox.copyVolume(from, to), "exists")
+        await sandbox.copyVolume(from, to, spec.image)
+        await rejectsWith(sandbox.copyVolume(from, to, spec.image), "exists")
         await sandbox.create(to, spec)
         expect(await sandbox.readFile(to, "repo/a.txt")).toEqual(bytes("from"))
         expect((await sandbox.status(to, "call_ends")).state).toBe("ended")
@@ -308,6 +417,27 @@ export function sandboxContract(target: ContractTarget) {
         expect(await sandbox.readFile(from, "repo/a.txt")).toEqual(
           bytes("from")
         )
+      },
+      timeoutMs
+    )
+
+    // Bug: a retry of a run whose volume is gone starts on an empty
+    // workspace with no error.
+    test(
+      "a copy from a run with no volume fails and makes no volume",
+      async () => {
+        const from = testRunId()
+        const to = testRunId()
+        made.push(from, to)
+        await rejectsWith(
+          sandbox.copyVolume(from, to, spec.image),
+          "no_sandbox"
+        )
+        expect(
+          (await sandbox.list()).filter(
+            (entry) => entry.runId === from || entry.runId === to
+          )
+        ).toEqual([])
       },
       timeoutMs
     )
@@ -326,7 +456,7 @@ export function sandboxContract(target: ContractTarget) {
 
         const to = testRunId()
         made.push(to)
-        await sandbox.copyVolume(from, to)
+        await sandbox.copyVolume(from, to, spec.image)
         await sandbox.create(to, spec)
         expect(await sandbox.status(to, "call_runs")).toEqual({
           state: "lost",

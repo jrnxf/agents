@@ -9,7 +9,14 @@
 
 import { z } from "zod"
 
-import type { Agent, AnyTool, ToolContext, ToolStore } from "../define"
+import {
+  ToolError,
+  type Agent,
+  type AnyTool,
+  type ToolContext,
+  type ToolSandbox,
+  type ToolStore,
+} from "../define"
 import { memoryStore } from "../tools/kv"
 import {
   beginToolCall,
@@ -223,6 +230,15 @@ export async function runHandler(
       error: null,
     }
   } catch (error) {
+    if (error instanceof ToolError) {
+      return {
+        state: "done",
+        source: "handler",
+        output: error.message,
+        isError: true,
+        error: null,
+      }
+    }
     const message = shortMessage(error)
     return {
       state: "failed",
@@ -256,6 +272,11 @@ export type ToolCallerInput = {
    * runners.
    */
   store?: ToolStore
+  /**
+   * The sandbox of the run, bound to it (M4 6.4). The executor passes it for
+   * an agent with a workspace. A handler gets it as `context.sandbox`.
+   */
+  sandbox?: ToolSandbox
 }
 
 export type ToolCallInput = {
@@ -340,6 +361,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       agent: { id: agent.id },
       toolCall: { id: call.toolUseId },
       store,
+      ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
     }
     const end = await runHandler(call.tool, call.parsed, context)
     let finished: ToolCallRecord | null
