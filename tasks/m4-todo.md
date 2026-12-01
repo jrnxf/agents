@@ -18,18 +18,24 @@ A task changes about five files at most.
   Done on 2026-11-30: 9 processors, 12 GiB, a 48 GiB disk.
 - [x] **C5 on Linux**
   Dropped by the owner on 2026-11-30.
-- [ ] **G1: Podman on the development machine**
+- [x] **G1: Podman on the development machine**
   Who: the owner, in the configuration repository of the machines. Model: none. Blocks: T02, T03, T04, T05, T12, C10.
   Acceptance:
   - The machine has Podman and `uidmap`, a sub-id range for the build account inside the 65 536 ids that the container maps, and linger for the account. Today the range is `100000:65536`, outside the map.
   - The steps match those of the host role.
   Verify: the change is merged and deployed.
-- [ ] **G2: C8 on the development machine**
+  Result (2026-11-30): Podman 5.4.2, `newuidmap` and `newgidmap`, the sub-id range `31000:34534` (inside the map of 65 536 ids), and linger on. The sandbox check of this machine and the Podman sandbox, image and command wrapper tasks ran on it.
+- [x] **G2: C8 on the development machine**
   Who: this coordinator. Model: `claude-sonnet-5-5` for the record. Depends: G1. Minutes: 9.
   Acceptance:
   - `scripts/checks/m4/c8-host-sandbox.sh` passes every probe as the build account, with no sudo.
   - The plan records the facts that differ from the host: storage driver, cgroup controllers, the time of one exec.
   Verify: the report of the script.
+  Result (2026-11-30): Podman 5.4.2, crun 1.21, cgroup v2 with the systemd manager, rootless. The script took 57 s. Every probe passed except the cgroup probe:
+  - Same as the host: the overlay storage driver, the cpu, memory and pids controllers, and the run of one exec in 129 ms.
+  - Different: the container storage is on ext4 in an unprivileged LXC, with a sub-uid range of 34534 ids. The root of a container maps to host uid 31999.
+  - The cgroup probe failed: the container monitor stays in the cgroup of its starter. Here the starter is an agent session inside the user manager of the account. On the host the starter was a login session outside the user manager, and the probe passed. So rootless Podman seems to keep the monitor in a cgroup that the account owns. No source confirms this rule yet. Two runs match it. The probe matters only to the service, so it does not block `test:sandbox`. The service is a system unit (`docs/host.md`), and no probe has run from one, so the M4 checkpoint now checks S7 on the host.
+  - The machine has no `/dev/net/tun`, so the default rootless network (pasta) fails. `--network none` works, and so does `--network host`. The image task builds the image with `--network host` here.
 - [x] **G3: the development machine runs `bun run check`**
   Who: the owner gave the go for each install. Model: none. Blocks: every task.
   Result (2026-11-30): Bun 1.4.4, PostgreSQL 17.10 (`initdb`, `pg_ctl`), `bun install` done, Chromium for Playwright 1.65.1 installed. Typecheck, lint, 1058 unit tests and 180 browser tests pass.
@@ -43,7 +49,7 @@ A task changes about five files at most.
 
 ## sandbox
 
-- [ ] **T01: The `Sandbox` interface and the fake sandbox**
+- [x] **T01: The `Sandbox` interface and the fake sandbox**
   Spec: M4 6.2, 10. Model: `claude-opus-5-5`. Depends: G3. Minutes: 23.
   Files: `platform/sandbox/types.ts`, `platform/sandbox/fake.ts`, `platform/sandbox/fake.test.ts`, `platform/sandbox/index.ts`.
   Acceptance:
@@ -51,8 +57,9 @@ A task changes about five files at most.
   - The fake keeps files in memory, plays scripted command results, and can play each state of `status`: running, ended, lost.
   - No other module starts Podman. A lint rule or a test fails on a `podman` call outside `platform/sandbox/podman*`.
   Verify: `bun test platform/sandbox`.
+  Done: no `fake.test.ts`, because `docs/testing.md` forbids a test of a fake. T02 adds one contract suite that runs against Podman in `test:sandbox` and against the fake in `bun test`. `status` has a fourth state, `none`, for the row "no record at all" of M4 6.5. The lint rule is `no-restricted-syntax` in `eslint.config.js`.
 
-- [ ] **T02: The Podman sandbox and `test:sandbox`**
+- [x] **T02: The Podman sandbox and `test:sandbox`**
   Spec: M4 6.1, 6.2, 6.9, 10. Facts: F9, F17 to F21 (read them again first). Criteria: 29, 31. Model: `claude-opus-5-5`. Depends: T01, G2. Minutes: 35.
   Files: `platform/sandbox/podman.ts`, `platform/sandbox/podman.sandbox.ts`, `package.json`, `tests/support/sandbox.ts`.
   Acceptance:
@@ -61,8 +68,13 @@ A task changes about five files at most.
   - `bun run test:sandbox` runs the probes from inside a real container: no env of the service, no host file outside the volume, no env of the `claude` child (29). A command over the memory limit dies and the container lives. A fork loop stops at the process limit (31).
   - `test:sandbox` is not part of `bun run check`.
   Verify: `bun run test:sandbox`.
+  Done (2026-11-30): `bun run test:sandbox` passes on the development machine, 10 tests in 11 s, against `debian:13-slim`. The contract suite in `tests/support/sandbox.ts` runs against Podman there and against the fake in `platform/sandbox/contract.test.ts`. A removed `--http-proxy=false` made the env probe fail, so the probe can fail.
+  - Podman passes its own proxy variables into a container by default, and copies the name of the host account into `/etc/passwd`. `create` turns off both.
+  - `exec` already runs the command detached under `timeout`, with the record of 6.5. T04 moves the wrapper into `exec-wrapper.sh` and adds the probes 32 and 39.
+  - The volume keeps its image in a label, so `copyVolume` and a `status` of a stopped run use a throwaway container on the volume.
+  - The criterion-1 guard in `tests/definition.test.ts` now counts a `.sandbox.ts` file as a test.
 
-- [ ] **T03: The image and `sandbox:build`**
+- [x] **T03: The image and `sandbox:build`**
   Spec: M4 7, 8 (installed tools), 9. Model: `claude-sonnet-5-5`. Depends: T02. Minutes: 9.
   Files: `sandbox/Containerfile`, `package.json`, `docs/host.md`.
   Acceptance:
@@ -71,8 +83,16 @@ A task changes about five files at most.
   - A run fails at its start with kind `start` and the command to copy when the image is absent.
   - `docs/host.md` lists Podman, `uidmap`, the sub-id range, linger and the image build.
   Verify: `bun run sandbox:build`, then `podman image inspect` shows the label.
+  Done (2026-11-30): `bun run sandbox:build` builds `agents-sandbox:1` on the development machine in 31 s, with a size of 793 MB. `podman image inspect` shows the label `agents.tools`. `bun run test:sandbox` passes against the image, 13 tests in 10 to 15 s, and it takes no other image now.
+  - Pins: Debian `13.8-slim` by digest, the Debian package index of 2026-11-30 on `snapshot.debian.org` (git 2.47.3, ripgrep 14.1.1, `build-essential` 12.12), Bun 1.4.3 and Node 26.13.1. Bun is the version of `package.json`, so a run and the checks use the same one (1.4.5 is the latest). Node 26 is the active LTS line. The build checks both downloads against the checksums of their release pages.
+  - The build also takes the 3 Debian security updates that are newer than the base image.
+  - The label is a JSON object of each tool and its version, made from the same values as the install. A probe compares it with the versions inside a container.
+  - The caches of Bun and npm are on the volume, because the home folder is in memory.
+  - `create` fails with the code `no_image` and the command to copy, before it makes a volume. The failed run of kind `start` comes with the executor (T09), which does not call `create` yet.
+  - Two gaps outside this task: the image has no Python, which a Node package that compiles with `node-gyp` needs, and it sets no git user, which a commit in a sandbox needs.
+  - The fork loop probe of T02 left its `sleep` processes running. Its own commit fixes it.
 
-- [ ] **T04: Detached exec, the time limit, status and kill**
+- [x] **T04: Detached exec, the time limit, status and kill**
   Spec: M4 6.5, 6.9. Decision: D11. Criteria: 32, 39. Model: `claude-opus-5-5`. Depends: T03. Minutes: 35.
   Files: `platform/sandbox/podman.ts`, `platform/sandbox/exec-wrapper.sh`, `platform/sandbox/podman.sandbox.ts`, `platform/sandbox/fake.ts`.
   Acceptance:
@@ -80,8 +100,16 @@ A task changes about five files at most.
   - `status` reads those files: running, ended with a code, or lost. `kill` stops one command, or every command of the run.
   - Probes: a command over its limit ends as a result that says so (32). A command ends its work after its starter process was killed (39, C8).
   Verify: `bun run test:sandbox` and `bun test platform/sandbox`.
+  Done (2026-11-30): `bun run test:sandbox` passes on the development machine, 19 tests in 23 to 25 s, 6 rounds in a row. `bun test platform/sandbox` passes 7 tests.
+  - `exec-wrapper.sh` writes and reads the record. `podman.ts` gives its text to `sh -c`, so a change needs no image build.
+  - An ended command now gives `timedOut` and `durationMs`. A command is timed out when its code is 137 and the clock is past the limit, because a memory kill and an owner kill also give 137.
+  - A wrapper leads its own session, so a kill and the time limit also end a process under a nested `timeout`. A kill stops every process before it kills the first one: without that, a killed shell ran its next command and ended with code 0.
+  - A process that calls `setsid` survives the kill of its command. The kill of every command ends it.
+  - At the process limit no script in the sandbox can start a process. A kill, and a status that an exec cannot give, run in a second container that joins the processes by the path of the namespace. `--pid=container:` was not usable, because it starts a stopped container. A new `exec` still fails at the limit.
+  - A status gives at most the first 128 KiB and the last 256 KiB of the log, so a flood cannot fill the memory of the service. For the live output task: past that size only the end of the output moves.
+  - For the recovery task: a `lost` command has no duration. Nothing records when the host stopped, so the "about N s" of M4 6.5 has no source yet.
 
-- [ ] **T05: The egress proxy**
+- [x] **T05: The egress proxy**
   Spec: M4 6.8. Decision: D13. Criterion: 30. Model: `claude-opus-5-5`. Depends: T04. Minutes: 35.
   Files: `platform/sandbox/egress.ts`, `platform/sandbox/egress.test.ts`, `platform/sandbox/podman.sandbox.ts`, `docs/decisions/0002-egress-proxy.md`.
   Acceptance:
@@ -89,9 +117,25 @@ A task changes about five files at most.
   - `CONNECT` to port 443 only, to a host on the list of the agent. The proxy resolves the name and refuses a private, loopback or link-local address. One log line for each connection.
   - Probes: no connection to the loopback of the host, to a private address, or to a public host off the list. A listed host works (30).
   Verify: `bun test platform/sandbox/egress.test.ts` and `bun run test:sandbox`.
+  - Decision record done (`docs/decisions/0002-egress-proxy.md`): Envoy wins, the only stock proxy that meets all four needs. The proxy code waits on the command wrapper task.
+  Done (2026-11-30): `bun test platform/sandbox/egress.test.ts` passes 6 tests. `bun run test:sandbox` passes 21 tests in 27 to 32 s. The unit tests of `bun run check` pass 1073. One browser test of the Schedule screen fails, on `build/m4` too, outside this task.
+  - Envoy runs in a rootless Podman container for each run, from the official 1.40.2 image pinned by digest, not as a host binary. The host needs no install. The container outlives a restart of the service, as the sandbox does. A start takes about 200 ms, and each proxy uses about 14.5 MB.
+  - The sandbox keeps `--network none`. It mounts the socket folder read-only, and `socat` (new in the image, pinned) relays `127.0.0.1:3128` to the socket. `HTTPS_PROXY`, `https_proxy` and `NODE_USE_ENV_PROXY=1` point at it. An empty list gives no proxy, no mount and no relay.
+  - Envoy does not turn an IPv4-mapped address into IPv4 before its filter, so the range `::ffff:0:0/96` must stay. A probe covers it.
+  - The change touches 11 files, not about 5.
+  - For T09: call `egress.start` before the sandbox create or start, `egress.stop` at a wait, and `egress.remove` after the sandbox remove. The egress folder of a run must exist before its sandbox starts again after a reboot. No task copies the proxy log lines into the transcript yet (spec 6.8).
+  - For T11: the sweeper must also remove `agents-egress-*` containers and egress folders. For T12: a retry with a copied volume needs a new proxy for the new run.
+  - A command in the sandbox runs as the same user as the relay, so it can kill the relay. That breaks egress only for its own run.
 
 ### Checkpoint: sandbox
-- [ ] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+- [x] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+  Result (2026-11-30): the review found 10 problems, all fixed. 1084 unit tests, 180 browser tests and 26 sandbox tests pass.
+  - The egress list refuses IP addresses, and an empty list stops the proxy of an earlier start. A damaged line of the proxy log is skipped.
+  - The fake resolves paths under `/work` as Podman does, and a fake copy gets its own command records, with each running command lost.
+  - A write to a folder fails. The throwaway containers start from the image of the run's container.
+  - For the retry task: a copy from a run whose container is gone still uses the volume label. If that image is gone, the copy fails. Closing this needs an image argument on `copyVolume`.
+  - The host doc asks to check that no account has an id in the sub-id range of the service account.
+  - A browser test of the Schedule screen failed on two skip toasts. The toast of a skip now closes when the skip is taken back. That fix has its own commit.
 
 ## workspace
 
@@ -292,4 +336,5 @@ A task changes about five files at most.
 
 ### Checkpoint: M4 complete
 - [ ] `bun run check` and `bun run test:sandbox` pass with no warning (49). `/code-review` on the module diff, findings fixed. Minutes: 22.
+- [ ] On the host, after the owner deploys from `main`: a restart of `agents.service` during a long command leaves the container and the command alive (S7, 39). If it kills them, `docs/host.md` gets the extra step of M4 6.5.
 - [ ] On the host, after the owner deploys from `main`: 3 of 3 runs of a small task to a pull request whose checks pass (48).
