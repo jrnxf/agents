@@ -79,3 +79,4 @@ One line for each finished task (runbook section 7).
 | M4 T12 | `claude-opus-5-5` | high | 18 | yes | none |
 | M4 workspace checkpoint: the review findings are fixed | `claude-opus-5-5` | high | about 35 | yes | none |
 | M4 T14 | `claude-sonnet-5-5` | default | about 22 | yes | none |
+| M4 T13 | `claude-sonnet-5-5` | default | about 36 | yes | none |
