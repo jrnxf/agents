@@ -140,6 +140,7 @@ async function crashedRun(
     sandbox,
     now: () => new Date(),
     log: () => undefined,
+    keepDays: 7,
   })
   const opened = await workspaces.open(run, coder)
   if (opened === undefined) throw new Error("The agent has no workspace.")

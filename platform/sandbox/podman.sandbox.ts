@@ -8,11 +8,13 @@
 // The bugs these probes catch: "a command of an agent reads a secret of the
 // service", reaches a service of the host or of the private network, or
 // takes the memory or the processes of the host; "a deploy kills the test
-// run of an agent"; "a cancelled or timed out command still runs".
+// run of an agent"; "a cancelled or timed out command still runs"; "a
+// container, a volume or a proxy that no run owns stays for ever" (45).
 //
 // It needs rootless Podman, the image of `bun run sandbox:build` and the
 // Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
-// probes need HTTPS to the npm registry.
+// probes need HTTPS to the npm registry. The probe of the sweeper starts a
+// Postgres, as the unit tests do.
 
 import {
   afterAll,
@@ -29,6 +31,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+} from "../../tests/support/postgres"
+import {
   runToEnd,
   sandboxContract,
   testRunId,
@@ -36,6 +42,8 @@ import {
   waitForEnd,
 } from "../../tests/support/sandbox"
 import { until } from "../../tests/support/service-process"
+import { migrate } from "../db/migrate"
+import { createDb } from "../db/pool"
 import { ToolError, type ToolContext } from "../define"
 import { isBlockedAddress } from "../tools/address-guard"
 import { createFsTools } from "../tools/fs"
@@ -48,6 +56,7 @@ import {
   type EgressLogLine,
 } from "./egress"
 import { createPodmanSandbox } from "./podman"
+import { sweep } from "./sweeper"
 import { EGRESS_SOCKET, SandboxError, type SandboxSpec } from "./types"
 
 // The name that `bun run sandbox:build` gives the image.
@@ -652,6 +661,58 @@ test(
     }
   },
   TIMEOUT_MS
+)
+
+test(
+  "the sweeper removes the container, the volume and the proxy of a run with no row (45)",
+  async () => {
+    const postgres = await startPostgres()
+    await migrate(postgres.url)
+    const db = createDb(postgres.url)
+    const dir = await mkdtemp(join(tmpdir(), "m4-sweeper-"))
+    const egress = createEgress({ dir })
+    const runId = testRunId()
+    // The sweep sees only this run: the machine can hold the sandboxes of
+    // other tests, which have no row in this database either.
+    const own = {
+      ...sandbox,
+      list: async () =>
+        (await sandbox.list()).filter((entry) => entry.runId === runId),
+    }
+    const ownEgress: Egress = {
+      ...egress,
+      list: async () => (await egress.list()).filter((id) => id === runId),
+    }
+    try {
+      const way = await egress.start(runId, ["registry.npmjs.org"])
+      await sandbox.create(runId, { ...spec, egress: way })
+      expect(await ownEgress.list()).toEqual([runId])
+      const logs: string[] = []
+
+      await sweep({
+        db,
+        sandbox: own,
+        egress: ownEgress,
+        keepDays: 7,
+        hasWorkspaceAgent: () => true,
+        log: (message) => logs.push(message),
+      })
+
+      expect(logs).toEqual([
+        `The sweeper removed the sandbox of the run ${runId}.`,
+      ])
+      expect(await own.list()).toEqual([])
+      expect(await ownEgress.list()).toEqual([])
+      expect(await stat(way!.socketDir).catch(() => undefined)).toBeUndefined()
+    } finally {
+      await sandbox.remove(runId)
+      await egress.remove(runId)
+      await rm(dir, { recursive: true, force: true })
+      await db.close()
+      await postgres.stop()
+    }
+  },
+  POSTGRES_START_TIMEOUT_MS + TIMEOUT_MS
 )
 
 /** The probe sleeps that run in a sandbox: each `sleep 3NN`, sorted. */

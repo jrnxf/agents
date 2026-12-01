@@ -1,0 +1,124 @@
+// The room for a run with a workspace (M4 6.9, criterion 46). Its sandbox
+// takes the memory of its agent from the total of all sandboxes, from the
+// start of a stream to its end. A new run also needs free disk. A run with no
+// room is held: it keeps its state and has a reason.
+//
+// The runs that wait for memory go on in their order. No later run with a
+// workspace passes the first of them, so small runs do not starve a big one.
+// A run that needs more than the total waits for nothing that can happen, so
+// it blocks no other run.
+
+import type { Agent } from "../define"
+import type { Sandbox } from "../sandbox"
+
+const GIB = 1024 ** 3
+
+/** `disk` frees up outside the service, so the caller checks again later. */
+export type AdmissionAnswer = "go" | "memory" | "disk"
+
+export type Admission = {
+  /** Takes the room for one stream of a run, or says what it waits for. */
+  admit(
+    runId: string,
+    agent: Agent,
+    /** True for the first stream of a run, which makes a new volume. */
+    options: { newStart: boolean }
+  ): Promise<AdmissionAnswer>
+  /** Gives back the memory of a run, or its place in the wait for memory. */
+  release(runId: string): void
+  /** Why a run is held, or undefined. */
+  reason(runId: string): string | undefined
+}
+
+export type AdmissionDeps = {
+  /** With none, no run is held: a run with a workspace fails at its start. */
+  sandbox?: Sandbox
+  /** `config.sandbox.memoryTotalMb`. */
+  memoryTotalMb: number
+  /** `config.sandbox.minFreeDiskGb`. */
+  minFreeDiskGb: number
+  /**
+   * Memory became free, or another run is now first in the wait for it: a
+   * held run can have room.
+   */
+  onRoom: () => void
+  log: (message: string) => void
+}
+
+export function createAdmission(deps: AdmissionDeps): Admission {
+  const { sandbox, memoryTotalMb, minFreeDiskGb, onRoom, log } = deps
+  // The memory of each run that has a stream, in MB.
+  const reserved = new Map<string, number>()
+  // The runs that wait for memory, in the order of their first try.
+  const waiting = new Set<string>()
+  const reasons = new Map<string, string>()
+
+  function hold(runId: string, reason: string): void {
+    reasons.set(runId, reason)
+  }
+
+  /** The free bytes when they are below the limit, else null. */
+  async function lowDisk(from: Sandbox): Promise<number | null> {
+    if (minFreeDiskGb === 0) return null
+    try {
+      const free = await from.freeDiskBytes()
+      return free < minFreeDiskGb * GIB ? free : null
+    } catch (error) {
+      // A host with no working Podman: the run starts, and its start fails
+      // with the real error. A hold would hide it.
+      const text = error instanceof Error ? error.message : String(error)
+      log(`The free disk could not be read: ${text.split("\n")[0]}`)
+      return null
+    }
+  }
+
+  return {
+    async admit(runId, agent, { newStart }) {
+      const need = agent.workspace?.limits.memoryMb
+      if (need === undefined || sandbox === undefined) return "go"
+      if (newStart) {
+        const free = await lowDisk(sandbox)
+        if (free !== null) {
+          const gb = (free / GIB).toFixed(1)
+          hold(
+            runId,
+            `Waits for free disk. The container storage has ${gb} GB free, and a new workspace needs ${minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`
+          )
+          // A resume needs no free disk, so it must not stay behind this run.
+          if (waiting.delete(runId)) onRoom()
+          return "disk"
+        }
+      }
+      const total = `the total for all sandboxes (SANDBOX_MEMORY_TOTAL_MB) is ${memoryTotalMb} MB`
+      if (need > memoryTotalMb) {
+        hold(runId, `Cannot start: its sandbox needs ${need} MB, and ${total}.`)
+        return "memory"
+      }
+      let used = 0
+      for (const mb of reserved.values()) used += mb
+      const [first] = waiting
+      const behind = first !== undefined && first !== runId
+      if (behind || used + need > memoryTotalMb) {
+        waiting.add(runId)
+        hold(
+          runId,
+          `Waits for sandbox memory. It needs ${need} MB, and ${total}.`
+        )
+        return "memory"
+      }
+      reasons.delete(runId)
+      reserved.set(runId, need)
+      // The next run in the wait can fit beside this one.
+      if (waiting.delete(runId)) onRoom()
+      return "go"
+    },
+
+    release(runId) {
+      reasons.delete(runId)
+      const held = reserved.delete(runId)
+      if (waiting.delete(runId) || held) onRoom()
+    },
+
+    reason: (runId) => reasons.get(runId),
+  }
+}

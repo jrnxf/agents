@@ -28,6 +28,7 @@
 import { readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 
+import { readDisk } from "../disk"
 import { inVolume, WORK } from "./paths"
 import {
   badPath,
@@ -513,6 +514,38 @@ export function createPodmanSandbox(
       if (await exists("volume", name)) {
         await ok(runId, ["volume", "rm", "--force", name])
       }
+    },
+
+    // The agent owns the files, and it can close a folder to the account of
+    // the service. In the user namespace of Podman, the account reads all of
+    // them, so the agent cannot hide a part of its volume.
+    async volumeBytes(runId) {
+      const found = await ok(runId, [
+        "volume",
+        "inspect",
+        "--format={{.Mountpoint}}",
+        sandboxName(runId),
+      ])
+      const mountpoint = new TextDecoder().decode(found.stdout).trim()
+      const used = await podman(["unshare", "du", "-sk", "--", mountpoint])
+      // A file that goes during the walk makes du exit 1, and its total still
+      // counts all the rest.
+      const kib = /^(\d+)\s/.exec(new TextDecoder().decode(used.stdout))?.[1]
+      if (kib === undefined) fail(runId, "unshare du", used)
+      return Number(kib) * 1024
+    },
+
+    async freeDiskBytes() {
+      const result = await podman(["info", "--format={{.Store.VolumePath}}"])
+      const path = new TextDecoder().decode(result.stdout).trim()
+      const disk =
+        result.exitCode === 0 && path !== "" ? await readDisk(path) : null
+      if (disk === null) {
+        throw new Error(
+          `The free disk of the container storage could not be read: ${result.stderr.trim()}`
+        )
+      }
+      return disk.freeBytes
     },
 
     async list() {

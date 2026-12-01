@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { agentIdPattern } from "./define/ids"
+import { sandboxDefaults } from "./sandbox/defaults"
 
 export type Env = Record<string, string | undefined>
 
@@ -80,6 +81,17 @@ const schema = z.object({
   AGENT_PLAN_USD_PER_WEEK: amount.optional(),
   // The cap of all API-pool agents for each calendar month in UTC.
   API_CREDIT_MONTHLY_USD: amount.default(100),
+  // The sandboxes of the runs of agents with a workspace (M4 6.6, 6.9).
+  SANDBOX_MEMORY_TOTAL_MB: integer
+    .pipe(z.number().int().min(1))
+    .default(sandboxDefaults.memoryTotalMb),
+  // The maximum keeps the end of the keep time a valid date.
+  SANDBOX_KEEP_DAYS: integer
+    .pipe(z.number().int().max(3650))
+    .default(sandboxDefaults.keepDays),
+  SANDBOX_MIN_FREE_DISK_GB: integer
+    .pipe(z.number().int())
+    .default(sandboxDefaults.minFreeDiskGb),
   CLAUDE_CODE_OAUTH_TOKEN: text.optional(),
   ANTHROPIC_API_KEY: text.optional(),
   SMTP_HOST: text.optional(),
@@ -199,6 +211,11 @@ export function loadConfig(source: Env) {
     planCeiling: values.PLAN_CEILING,
     agentPlanUsdPerWeek: values.AGENT_PLAN_USD_PER_WEEK,
     apiCreditMonthlyUsd: values.API_CREDIT_MONTHLY_USD,
+    sandbox: {
+      memoryTotalMb: values.SANDBOX_MEMORY_TOTAL_MB,
+      keepDays: values.SANDBOX_KEEP_DAYS,
+      minFreeDiskGb: values.SANDBOX_MIN_FREE_DISK_GB,
+    },
     planToken: values.CLAUDE_CODE_OAUTH_TOKEN,
     apiKey: values.ANTHROPIC_API_KEY,
     mail,

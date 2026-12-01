@@ -170,6 +170,16 @@ The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, 
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. `bun run test:sandbox` needs HTTPS to `registry.npmjs.org`.
 
+The env file can set three limits of the sandboxes. Each has a default.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. |
+| `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of a failed or cancelled run stays. |
+| `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run needs. 0 turns the check off. |
+
+The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy of the account, with the prefix `agents-run-` or `agents-egress-`, that its database does not know. So only one service, with one database, can use Podman in this account.
+
 A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
 The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.

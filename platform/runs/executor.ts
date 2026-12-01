@@ -38,7 +38,8 @@
 // sandbox of a run at its first stream, stops it at a wait, starts it at a
 // resume and removes it at the end. A cancel kills its commands before the
 // interrupt (D15). The time limit of a run counts its `running` time only
-// (M4 6.9).
+// (M4 6.9). A run with a workspace takes a slot only when its sandbox has
+// room (admission.ts), and it fails when its volume passes the disk limit.
 
 import { randomUUID } from "node:crypto"
 
@@ -82,6 +83,7 @@ import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
 import { createLedger } from "../runtime/ledger"
 import type { Egress, Sandbox } from "../sandbox"
+import { sandboxDefaults } from "../sandbox/defaults"
 import {
   isStored,
   type Json,
@@ -98,12 +100,14 @@ import type {
   Runner,
   SteerRemoval,
 } from "../runtime/runner"
+import { createAdmission } from "./admission"
 import {
   answeredPrompt,
   approvalDecider,
   newApprovals,
   savedMapperState,
 } from "./approvals"
+import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
   interruptedCallNotes,
   runReruns,
@@ -231,11 +235,22 @@ export type Executor = {
   /**
    * Stops the process of a run that this executor runs, and resolves when
    * the run has ended. False when it has no such run, as a `waiting` run or
-   * a run in `running` that waits in the queue for its recovery.
+   * a run in `running` that waits in the queue for its recovery. False also
+   * when a slot checked the run and then held it: the run is then out of the
+   * queue.
    */
   interrupt(runId: string): Promise<boolean>
-  /** Takes a run out of the queue. False when it is not in the queue. */
+  /**
+   * Takes a run out of the queue, or out of the runs that are held. False
+   * when it is in neither.
+   */
   dequeue(runId: string): boolean
+  /**
+   * Why a run waits for the room of its sandbox (M4 6.9): the memory total,
+   * or the free disk. Undefined for a run that does not. The reason is in
+   * memory only, as the hold is.
+   */
+  holdReason(runId: string): string | undefined
   /**
    * Ends a run as cancelled with the end marker, and tells the listeners.
    * Throws InvalidRunMoveError when the run has ended already.
@@ -296,6 +311,16 @@ export type ExecutorDeps = {
   sandbox?: Sandbox
   /** The egress proxies of those sandboxes (M4 6.8). */
   egress?: Egress
+  /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
+  sandboxLimits?: {
+    memoryTotalMb?: number
+    minFreeDiskGb?: number
+    keepDays?: number
+    /** The time between two measures of a volume. Default 1 minute. */
+    diskCheckMs?: number
+    /** The wait before a run that waits for disk is checked again. Default 1 minute. */
+    diskRecheckMs?: number
+  }
   now?: () => Date
   log?: (message: string) => void
 }
@@ -305,6 +330,16 @@ export function timeLimitMessage(maxMinutes: number): string {
   const unit = maxMinutes === 1 ? "minute" : "minutes"
   return `The run passed its time limit of ${maxMinutes} ${unit} of running time.`
 }
+
+/** The failure of a run at the disk limit of its workspace (M4 6.9). */
+export function diskLimitMessage(diskGb: number): string {
+  return `The workspace passed its disk limit of ${diskGb} GB.`
+}
+
+/** The wait before a run that waits for disk is checked again. */
+const diskRecheckMs = 60_000
+
+const GIB = 1024 ** 3
 
 function describeError(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
@@ -377,23 +412,39 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // Aborts at suspend(): a reconcile that waits for a command stops its
   // wait, and the command goes on (M4 6.5).
   const suspended = new AbortController()
+  const limits = { ...sandboxDefaults, ...deps.sandboxLimits }
   const workspaces = createWorkspaces({
     db,
     sandbox: deps.sandbox,
     egress: deps.egress,
     now: clock,
     log,
+    keepDays: limits.keepDays,
+  })
+  // Counts the times that room became free. A claim that held its run while
+  // this changed checks the run again.
+  let freed = 0
+  const admission = createAdmission({
+    sandbox: deps.sandbox,
+    memoryTotalMb: limits.memoryTotalMb,
+    minFreeDiskGb: limits.minFreeDiskGb,
+    onRoom() {
+      freed++
+      unpark()
+    },
+    log,
   })
   // The live runs whose sandbox runs, for the kill of a cancel.
   const sandboxed = new Set<string>()
-  // The runs that passed their time limit. Their interrupt is a failure.
-  const timedOut = new Set<string>()
+  // The runs that passed their time limit or their disk limit, with the
+  // message of their failure. Their interrupt is a failure.
+  const breached = new Map<string, string>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
   let claimTail: Promise<unknown> = Promise.resolve()
-  // The queued runs that the budget holds, in queue order. They are not in
-  // the queue, so they take no slot.
+  // The runs that the budget or the room of their sandbox holds, in queue
+  // order. They are not in the queue, so they take no slot.
   const parked: string[] = []
   let recheckTimer: ReturnType<typeof setTimeout> | null = null
   let recheckAt: number | null = null
@@ -464,6 +515,27 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
+  // Takes a run out of the queue or out of the held runs. False when it was
+  // in neither.
+  function drop(runId: string): boolean {
+    const index = queue.indexOf(runId)
+    if (index !== -1) {
+      queue.splice(index, 1)
+    } else {
+      const held = parked.indexOf(runId)
+      if (held === -1) return false
+      parked.splice(held, 1)
+    }
+    if (!active.has(runId)) {
+      resuming.delete(runId)
+      recovering.delete(runId)
+    }
+    // A run that waited for memory can have blocked the ones behind it.
+    admission.release(runId)
+    settleIdle()
+    return true
+  }
+
   // The held runs go back to the front of the queue, in their order, and
   // the claim checks each again.
   function unpark(): void {
@@ -509,15 +581,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         id,
         new Promise<void>((resolve) => starting.set(id, resolve))
       )
-      const claimed = claimTail.then(() => claim(id))
+      // The count of releases before the claim of this run.
+      let seen = freed
+      const claimed = claimTail.then(() => {
+        seen = freed
+        return claim(id)
+      })
       claimTail = claimed
+      let held = false
       const done = claimed
         .then(async (work) => {
-          if (work === null) return
+          if (work === "held") held = true
+          if (work === null || work === "held") return
           await execute(work)
-          // The end of a run can free the budget of a held run: a new
-          // period, or a ceiling sample that fell. A claim that parked a run
-          // returns null, so this does not loop.
+          // The end of a run frees the memory of its sandbox. It can also
+          // free the budget of a held run: a new period, or a ceiling sample
+          // that fell. A claim that held a run does not come here, so this
+          // does not loop.
+          admission.release(id)
           unpark()
         })
         .finally(() => {
@@ -526,11 +607,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           startGate.delete(id)
           active.delete(id)
           stopRequested.delete(id)
-          resuming.delete(id)
-          recovering.delete(id)
-          if (resumeAfter.delete(id) && !closed) {
-            resuming.add(id)
-            queue.push(id)
+          if (held) {
+            // The run keeps its flags: it is still a resume or a recovery.
+            // The claim covers a resume that was asked for meanwhile.
+            resumeAfter.delete(id)
+            parked.push(id)
+            // Room that became free during the claim must not be missed.
+            if (freed !== seen) unpark()
+          } else {
+            resuming.delete(id)
+            recovering.delete(id)
+            // A claim that failed can have taken room.
+            admission.release(id)
+            if (resumeAfter.delete(id) && !closed) {
+              resuming.add(id)
+              queue.push(id)
+            }
           }
           pump()
           settleIdle()
@@ -807,24 +899,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await workspaces.pause(run.id, agent)
         return
       }
-      case "interrupted":
+      case "interrupted": {
         // The stop for a deploy cut the stream off. The run stays in
         // `running`, and the next start recovers it. A cancel wins.
         if (staysRunning) {
           log(`The run ${run.id} stays running for the next start.`)
           return
         }
-        // The timer of the time limit interrupted the stream. A cancel wins.
-        if (timedOut.has(run.id) && !stopRequested.has(run.id)) {
-          await fail(
-            run,
-            timeLimitMessage(agent.limits.maxMinutes),
-            stream.lastStep
-          )
+        // A limit of the run interrupted the stream. A cancel wins.
+        const limit = breached.get(run.id)
+        if (limit !== undefined && !stopRequested.has(run.id)) {
+          await fail(run, limit, stream.lastStep)
           return
         }
         await settleCancelled(run.id, "running")
         return
+      }
     }
   }
 
@@ -849,6 +939,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const marker = await appendCancelMarker(db, runId, from)
     notifyEvent(cancelled, marker)
     notifyState(cancelled)
+    // The canceller ends a waiting run that is held for room: it takes its
+    // place in no queue after this.
+    if (!active.has(runId)) drop(runId)
     await workspaces.end(runId, "cancelled")
     return cancelled
   }
@@ -985,13 +1078,40 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
+  // True when the run waits for the room of its sandbox. A run that is gone,
+  // or that left the state, waits for nothing.
+  async function heldForRoom(
+    runId: string,
+    expected: "queued" | "running" | "waiting"
+  ): Promise<boolean> {
+    const run = await getRun(db, runId)
+    const agent =
+      run?.state === expected ? registry.getAgent(run.agentId) : undefined
+    if (agent === undefined) {
+      admission.release(runId)
+      return false
+    }
+    const answer = await admission.admit(runId, agent, {
+      newStart: expected === "queued",
+    })
+    if (answer === "disk") {
+      const waitMs = limits.diskRecheckMs ?? diskRecheckMs
+      scheduleRecheck(new Date(clock().getTime() + waitMs))
+    }
+    return answer !== "go"
+  }
+
   // Moves a queued run, or a waiting run for its resume, to running. Never
   // throws. The pump claims one run at a time, so the runs start in the
   // order of the queue, also when two slots free up together. A run that
-  // cannot start is failed or left, and the result is null.
-  async function claim(runId: string): Promise<Claimed | null> {
+  // cannot start is failed or left, and the result is null. A run that the
+  // budget or the room holds keeps its state, and the result is "held".
+  async function claim(runId: string): Promise<Claimed | "held" | null> {
     try {
-      if (recovering.has(runId)) return await claimRecovered(runId)
+      if (recovering.has(runId)) {
+        if (await heldForRoom(runId, "running")) return "held"
+        return await claimRecovered(runId)
+      }
       const isResume = resuming.has(runId)
       // The owner denied a budget approval: the run stops instead.
       if (isResume && enforcer !== null && (await budgetDenied(db, runId))) {
@@ -1010,10 +1130,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           if (queued !== null && queued.state === "queued" && agent) {
             const check = await enforcer.checkStart(queued, agent)
             if (check.kind === "hold") {
-              parked.push(runId)
+              // A run that the budget holds blocks no run that waits for
+              // memory.
+              admission.release(runId)
               if (check.notice !== null) notifyBudget(queued, check.notice)
               scheduleRecheck(check.recheckAt)
-              return null
+              return "held"
             }
           }
         } catch (error) {
@@ -1023,12 +1145,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           log(
             `The budget of the run ${runId} could not be read: ${describeError(error)}`
           )
-          parked.push(runId)
+          admission.release(runId)
           scheduleRecheck(
             new Date(clock().getTime() + (deps.budget?.retryMs ?? 5000))
           )
-          return null
+          return "held"
         }
+      }
+      if (await heldForRoom(runId, isResume ? "waiting" : "queued")) {
+        return "held"
       }
       let run: RunRecord
       try {
@@ -1086,6 +1211,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // time limit (M4 6.9). A clock that a test sets must not move them.
     let began: number | null = null
     let timeLimit: ReturnType<typeof setTimeout> | null = null
+    let disk: DiskWatch | null = null
+    // A limit stops the run one time: its commands first, then its stream.
+    const breach = (message: string) => {
+      if (breached.has(runId)) return
+      breached.set(runId, message)
+      void (async () => {
+        await workspaces.kill(runId)
+        await handles
+          .get(runId)
+          ?.interrupt()
+          .catch(() => undefined)
+      })()
+    }
     try {
       let resume = claimed
       // The stop for a deploy came during the claim. The run stays in
@@ -1119,6 +1257,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       if (sandbox !== undefined) sandboxed.add(runId)
+      const diskGb = entry.workspace?.limits.diskGb
+      if (diskGb !== undefined && deps.sandbox !== undefined) {
+        disk = watchDisk({
+          sandbox: deps.sandbox,
+          runId,
+          limitBytes: diskGb * GIB,
+          intervalMs: limits.diskCheckMs ?? DISK_CHECK_MS,
+          log,
+          onOver: () => breach(diskLimitMessage(diskGb)),
+        })
+      }
       // A resume of this run, not a fork: the calls that a crash
       // interrupted settle, get their reruns, and the model gets their
       // results.
@@ -1144,9 +1293,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           scope
         )
         if (reran.failure !== null) {
+          // A limit that killed the command of the rerun is the real reason.
           await fail(
             run,
-            `The rerun of an interrupted call failed: ${reran.failure}`,
+            breached.get(runId) ??
+              `The rerun of an interrupted call failed: ${reran.failure}`,
             null
           )
           return
@@ -1180,6 +1331,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       // The stop came while the reruns or the notes ran.
       if (suspending) return
+      // A limit passed before the stream: the run has no handle to stop.
+      const early = breached.get(runId)
+      if (early !== undefined) {
+        await fail(run, early, null)
+        return
+      }
       const decide = approvalDecider(db, entry, run.id)
       budget = enforcer?.openStream(run, entry, decide) ?? null
       const stream: StreamState = {
@@ -1213,19 +1370,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       handles.set(runId, handle)
       starting.get(runId)?.()
-      const stopAtLimit = handle
       timeLimit = setTimeout(
-        () => {
-          timedOut.add(runId)
-          void (async () => {
-            await workspaces.kill(runId)
-            await stopAtLimit.interrupt().catch(() => undefined)
-          })()
-        },
+        () => breach(timeLimitMessage(entry.limits.maxMinutes)),
         Math.max(0, limitMs - usedMs - (performance.now() - began))
       )
       timeLimit.unref?.()
-      if (stopRequested.has(runId)) {
+      // A limit that passed while the runner made the handle did not stop it.
+      if (stopRequested.has(runId) || breached.has(runId)) {
         await handle.interrupt().catch(() => undefined)
       } else if (suspending) {
         await handle.interrupt({ now: true }).catch(() => undefined)
@@ -1257,7 +1408,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       budget?.close()
       handles.delete(runId)
       if (timeLimit !== null) clearTimeout(timeLimit)
-      timedOut.delete(runId)
+      disk?.stop()
+      breached.delete(runId)
       sandboxed.delete(runId)
       if (began !== null) {
         const ms = performance.now() - began
@@ -1272,8 +1424,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
   function resumeRun(runId: string): void {
     if (closed) return
-    // A resume in the queue covers this one.
-    if (queue.includes(runId)) return
+    // A resume in the queue, or one that is held, covers this one.
+    if (queue.includes(runId) || parked.includes(runId)) return
     if (active.has(runId)) {
       resumeAfter.add(runId)
       return
@@ -1420,21 +1572,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         ?.interrupt()
         .catch(() => undefined)
       await done
-      return true
+      // A claim that held the run started no process: the run leaves the
+      // held runs, and the caller ends it.
+      return !drop(runId)
     },
 
-    dequeue(runId) {
-      const index = queue.indexOf(runId)
-      if (index !== -1) {
-        queue.splice(index, 1)
-      } else {
-        const held = parked.indexOf(runId)
-        if (held === -1) return false
-        parked.splice(held, 1)
-      }
-      settleIdle()
-      return true
-    },
+    dequeue: drop,
+
+    holdReason: (runId) => admission.reason(runId),
 
     settleCancelled,
 
@@ -1442,8 +1587,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
     liveSpend: enforcer?.liveSpend ?? noLiveSpend,
 
-    // A held run waits for its budget, not for a slot, so idle() does not
-    // wait for it.
+    // A held run waits for its budget or for room, not for a slot, so idle()
+    // does not wait for it.
     async idle() {
       await tail
       if (active.size === 0 && queue.length === 0) return

@@ -105,6 +105,13 @@ export interface Sandbox {
   /** Deletes the container and the volume. Nothing to delete is not an error. */
   remove(runId: string): Promise<void>
   list(): Promise<SandboxEntry[]>
+  /**
+   * The bytes that the volume of a run holds on the disk, for its disk limit
+   * (M4 6.9). The volume needs no container.
+   */
+  volumeBytes(runId: string): Promise<number>
+  /** The free bytes of the disk that holds the volumes. */
+  freeDiskBytes(): Promise<number>
 }
 
 /** The prefix that the sweeper finds orphans by (M4 6.6). */
