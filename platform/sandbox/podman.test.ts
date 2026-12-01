@@ -38,7 +38,7 @@ test("a read for a screen fails in its time and leaves no process", async () => 
   const sandbox = createPodmanSandbox({
     instance: "test",
     binary: hung.binary,
-    readLimits: { imageToolsMs: 500, storageMs: 500 },
+    readLimits: { imageToolsMs: 500, storageMs: 500, freeDiskMs: 500 },
   })
 
   await Promise.all([
