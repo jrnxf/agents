@@ -14,6 +14,7 @@ import {
   type Agent,
   type AnyTool,
   type ToolContext,
+  type ToolSandbox,
   type ToolStore,
 } from "../define"
 import { memoryStore } from "../tools/kv"
@@ -271,6 +272,11 @@ export type ToolCallerInput = {
    * runners.
    */
   store?: ToolStore
+  /**
+   * The sandbox of the run, bound to it (M4 6.4). The executor passes it for
+   * an agent with a workspace. A handler gets it as `context.sandbox`.
+   */
+  sandbox?: ToolSandbox
 }
 
 export type ToolCallInput = {
@@ -355,6 +361,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       agent: { id: agent.id },
       toolCall: { id: call.toolUseId },
       store,
+      ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
     }
     const end = await runHandler(call.tool, call.parsed, context)
     let finished: ToolCallRecord | null

@@ -319,6 +319,19 @@ export function createPodmanSandbox(
     throw new Error(`The status script printed ${JSON.stringify(head)}.`)
   }
 
+  // Kills each process of the container at once: a run that ended needs no
+  // clean stop.
+  async function removeContainer(runId: string) {
+    const result = await podman([
+      "rm",
+      "--force",
+      "--ignore",
+      "--time=0",
+      sandboxName(runId),
+    ])
+    if (result.exitCode !== 0) fail(runId, "rm", result)
+  }
+
   return {
     async create(runId, spec: SandboxSpec) {
       const name = sandboxName(runId)
@@ -492,16 +505,11 @@ export function createPodmanSandbox(
       }
     },
 
+    removeContainer,
+
     async remove(runId) {
       const name = sandboxName(runId)
-      const container = await podman([
-        "rm",
-        "--force",
-        "--ignore",
-        "--time=0",
-        name,
-      ])
-      if (container.exitCode !== 0) fail(runId, "rm", container)
+      await removeContainer(runId)
       if (await exists("volume", name)) {
         await ok(runId, ["volume", "rm", "--force", name])
       }

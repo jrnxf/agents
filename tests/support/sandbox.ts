@@ -325,6 +325,43 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
+    // A failed run keeps its volume for a retry and loses its container
+    // (M4 6.6).
+    test(
+      "a removal of the container keeps the volume and loses a running command, and a copy of that volume has the files",
+      async () => {
+        const runId = await created()
+        await sandbox.writeFile(runId, "repo/kept.txt", bytes("kept"))
+        await sandbox.exec(
+          runId,
+          "call_runs",
+          CONTRACT_COMMANDS.runs.command,
+          LIMITS
+        )
+        await sandbox.removeContainer(runId)
+        await sandbox.removeContainer(runId)
+        expect(
+          (await sandbox.list())
+            .filter((entry) => entry.runId === runId)
+            .map((entry) => entry.kind)
+        ).toEqual(["volume"])
+        expect(await sandbox.status(runId, "call_runs")).toEqual({
+          state: "lost",
+          output: "",
+        })
+        await rejectsWith(sandbox.start(runId), "no_sandbox")
+
+        const to = testRunId()
+        made.push(to)
+        await sandbox.copyVolume(runId, to)
+        await sandbox.create(to, spec)
+        expect(await sandbox.readFile(to, "repo/kept.txt")).toEqual(
+          bytes("kept")
+        )
+      },
+      timeoutMs
+    )
+
     test(
       "a copy of the volume has the files and the records, and a change to it leaves the source as it was",
       async () => {

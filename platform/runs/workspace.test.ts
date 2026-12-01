@@ -1,0 +1,465 @@
+// The workspace of a run in the executor (M4 6.4, 6.6, 6.9): the sandbox is
+// made at the start, stopped at a wait, started at a resume, and removed at
+// the end. A cancel kills the commands first. The run fails at its time limit.
+//
+// The runs play recordings on the fake runner, and the sandbox is the fake.
+// The tests assert what the Sandbox and the Egress boundaries saw, the run
+// rows and the workspace rows.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { z } from "zod"
+
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  type Agent,
+  type ToolContext,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
+
+import { listApprovals } from "../db/approvals"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { getRun } from "../db/runs"
+import { getWorkspace } from "../db/workspaces"
+import { createApprovals } from "../controls/approvals"
+import { createCanceller } from "../controls/cancel"
+import type { Registry } from "../registry"
+import { createFakeRunner } from "../runtime/fake-runner"
+import {
+  createFakeSandbox,
+  SandboxError,
+  type Egress,
+  type FakeScript,
+  type Sandbox,
+} from "../sandbox"
+import { createExecutor, type Executor } from "./executor"
+
+let postgres: TestPostgres
+let db: Db
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await db.close()
+  await postgres.stop()
+})
+
+const workspace = {
+  repository: "example/repo",
+  egress: ["registry.npmjs.org"],
+  limits: { commandSec: 90 },
+} as const
+
+const base = {
+  description: "An agent for the workspace tests.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual()],
+  title: () => "Workspace run",
+  prompt: () => "Do the work.",
+  workspace,
+} as const
+
+// Runs `cat <name>` in the sandbox of the run and returns its output. The
+// echo-read recording calls it once.
+const readNote = defineTool({
+  name: "demo.read_note",
+  description: "Read a note from the workspace.",
+  effect: "read",
+  needsSandbox: true,
+  input: z.object({ name: z.string() }),
+  handler: async (input, context: ToolContext) => {
+    const sandbox = context.sandbox
+    if (sandbox === undefined) throw new Error("The tool has no sandbox.")
+    await sandbox.exec(context.toolCall.id, `cat ${input.name}`, {
+      timeoutSeconds: sandbox.commandSec,
+    })
+    for (;;) {
+      const status = await sandbox.status(context.toolCall.id)
+      if (status.state === "ended") return status.output
+      if (status.state !== "running") return `The command is ${status.state}.`
+      await Bun.sleep(10)
+    }
+  },
+})
+
+const demoTool = (name: string, effect: "read" | "write") =>
+  defineTool({
+    name,
+    description: `The ${name} tool.`,
+    effect,
+    input: z.object({ name: z.string() }),
+    handler: async () => "done",
+  })
+
+// defer-allow and error-max-turns call these four tools.
+const demoTools = [
+  demoTool("demo.add_event", "write"),
+  demoTool("demo.read_note", "read"),
+  demoTool("demo.save_note", "write"),
+  demoTool("demo.send_mail", "write"),
+]
+
+const reader = defineAgent({
+  ...base,
+  id: "ws-reader",
+  tools: [readNote],
+  limits: { maxTurns: 4 },
+})
+const asker = defineAgent({
+  ...base,
+  id: "ws-asker",
+  tools: demoTools,
+  limits: { maxTurns: 6, maxMinutes: 1 },
+})
+const failer = defineAgent({
+  ...base,
+  id: "ws-failer",
+  tools: demoTools,
+  limits: { maxTurns: 6 },
+})
+const plain = defineAgent({
+  ...base,
+  id: "ws-none",
+  workspace: undefined,
+  tools: demoTools,
+  limits: { maxTurns: 6 },
+})
+
+const agents: Agent[] = [reader, asker, failer, plain]
+const registry: Registry = {
+  list: () => agents,
+  agents: () => agents,
+  get: (id) => agents.find((agent) => agent.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
+}
+
+const recordings = (agent: Agent) => {
+  switch (agent.id) {
+    case "ws-reader":
+      return { start: "echo-read" }
+    case "ws-failer":
+    case "ws-none":
+      return { start: "error-max-turns" }
+    default:
+      return {
+        start: "defer-allow.start",
+        resumes: ["defer-allow.resume"],
+      }
+  }
+}
+
+type Call = { method: string; runId: string }
+
+// The fake sandbox, with a log of each lifecycle call of the executor.
+function spySandbox(script?: FakeScript) {
+  const fake = createFakeSandbox({ script })
+  const calls: Call[] = []
+  const lifecycle = [
+    "create",
+    "start",
+    "stop",
+    "kill",
+    "removeContainer",
+    "remove",
+  ] as const
+  const sandbox: Sandbox = { ...fake }
+  for (const method of lifecycle) {
+    const real = fake[method].bind(fake) as (
+      runId: string,
+      ...rest: unknown[]
+    ) => Promise<void>
+    Object.assign(sandbox, {
+      [method]: (runId: string, ...rest: unknown[]) => {
+        calls.push({ method, runId })
+        return real(runId, ...rest)
+      },
+    })
+  }
+  return { fake, sandbox, calls }
+}
+
+// An egress that starts no proxy, with a log of each call.
+function spyEgress() {
+  const calls: (Call & { hosts?: readonly string[] })[] = []
+  const egress: Egress = {
+    async start(runId, hosts) {
+      calls.push({ method: "start", runId, hosts })
+      return hosts.length === 0 ? undefined : { socketDir: `/proxy/${runId}` }
+    },
+    async stop(runId) {
+      calls.push({ method: "stop", runId })
+    },
+    async remove(runId) {
+      calls.push({ method: "remove", runId })
+    },
+    async log() {
+      return []
+    },
+  }
+  return { egress, calls }
+}
+
+function setup(
+  options: { script?: FakeScript; delayMs?: number; sandbox?: Sandbox } = {}
+) {
+  const spy = spySandbox(options.script)
+  const egress = spyEgress()
+  let now = new Date("2026-12-01T10:00:00Z")
+  const executor = createExecutor({
+    db,
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    now: () => now,
+    sandbox: options.sandbox ?? spy.sandbox,
+    egress: egress.egress,
+    runner: createFakeRunner({
+      recordings,
+      delayMs: options.delayMs ?? 0,
+      runTools: true,
+    }),
+  })
+  return {
+    ...spy,
+    egressCalls: egress.calls,
+    executor,
+    setNow: (date: Date) => {
+      now = date
+    },
+  }
+}
+
+const trigger = { kind: "manual" } as const
+
+async function finished(executor: Executor, agentId: string) {
+  const run = await executor.submit({ agentId, trigger })
+  await executor.idle()
+  const ended = await getRun(db, run.id)
+  if (ended === null) throw new Error("The run is gone.")
+  return ended
+}
+
+async function waitFor(check: () => Promise<boolean>, what: string) {
+  const deadline = Date.now() + 10_000
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${what}`)
+    await Bun.sleep(10)
+  }
+}
+
+const own = (runId: string) => (call: Call) => call.runId === runId
+const methods = (calls: Call[], runId: string) =>
+  calls.filter(own(runId)).map((call) => call.method)
+
+describe("the workspace of a run", () => {
+  // Bug: a tool of a workspace agent gets no sandbox, or runs in the sandbox
+  // of another run, or the sandbox outlives a run that succeeded.
+  test("is made at the start, holds the commands of its tools, and goes at a success", async () => {
+    const commands: { runId: string; command: string; sec: number }[] = []
+    const { executor, fake, calls, egressCalls } = setup({
+      script: ({ runId, command, limits }) => {
+        commands.push({ runId, command, sec: limits.timeoutSeconds })
+        return { exitCode: 0, output: "milk" }
+      },
+    })
+
+    const run = await finished(executor, "ws-reader")
+
+    expect(run.state).toBe("succeeded")
+    expect(commands).toEqual([
+      { runId: run.id, command: "cat groceries", sec: 90 },
+    ])
+    expect(methods(calls, run.id)).toEqual(["create", "remove"])
+    // The proxy starts before the sandbox and goes after it.
+    expect(egressCalls.filter(own(run.id))).toEqual([
+      { method: "start", runId: run.id, hosts: ["registry.npmjs.org"] },
+      { method: "remove", runId: run.id },
+    ])
+    expect(await fake.list()).toEqual([])
+    expect(await getWorkspace(db, run.id)).toMatchObject({
+      state: "removed",
+      branch: `agent/ws-reader/${run.number}`,
+    })
+  })
+
+  // Bug: a waiting run keeps a running container (criterion 44), or the
+  // resume goes on in a stopped one.
+  test("stops while the run waits and starts again at the resume", async () => {
+    const { executor, fake, calls, egressCalls } = setup()
+    const submitted = await executor.submit({ agentId: "ws-asker", trigger })
+    await executor.idle()
+
+    const waiting = await getRun(db, submitted.id)
+    expect(waiting?.state).toBe("waiting")
+    expect(fake.state(submitted.id)).toBe("stopped")
+    expect(methods(egressCalls, submitted.id)).toEqual(["start", "stop"])
+
+    const [approval] = await listApprovals(db, submitted.id)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    await waitFor(
+      async () => (await getRun(db, submitted.id))?.state === "succeeded",
+      "the resumed run to succeed"
+    )
+    await executor.idle()
+
+    expect(methods(calls, submitted.id)).toEqual([
+      "create",
+      "stop",
+      "start",
+      "remove",
+    ])
+    expect(methods(egressCalls, submitted.id)).toEqual([
+      "start",
+      "stop",
+      "start",
+      "remove",
+    ])
+  })
+
+  // Bug: a failed run loses the volume that a retry and the owner need, or
+  // keeps a container that holds memory.
+  test("keeps its volume and loses its container when the run fails", async () => {
+    const { executor, fake, setNow } = setup()
+    const now = new Date("2026-12-02T08:00:00Z")
+    setNow(now)
+
+    const run = await finished(executor, "ws-failer")
+
+    expect(run.state).toBe("failed")
+    expect(
+      (await fake.list())
+        .filter((entry) => entry.runId === run.id)
+        .map((entry) => entry.kind)
+    ).toEqual(["volume"])
+    expect(await getWorkspace(db, run.id)).toMatchObject({
+      state: "kept",
+      keepUntil: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+    })
+  })
+
+  // Bug: a missing image leaves the run running with no sandbox, or fails it
+  // with no word on what to do.
+  test("fails the run at the start when the image is not on the machine", async () => {
+    const { fake } = spySandbox()
+    const noImage: Sandbox = {
+      ...fake,
+      create: async () => {
+        throw new SandboxError(
+          "no_image",
+          "The sandbox image agents-sandbox:1 is not on this machine. Build it with: bun run sandbox:build"
+        )
+      },
+    }
+    const { executor } = setup({ sandbox: noImage })
+
+    const run = await finished(executor, "ws-reader")
+
+    expect(run).toMatchObject({
+      state: "failed",
+      failureKind: "start",
+      failedStep: null,
+    })
+    expect(run.failureMessage).toContain("bun run sandbox:build")
+  })
+
+  // Bug: an agent with no workspace starts a sandbox or a proxy.
+  test("is not made for an agent with no workspace", async () => {
+    const { executor, calls, egressCalls } = setup()
+
+    const run = await finished(executor, "ws-none")
+
+    expect(run.state).toBe("failed")
+    expect(calls.filter(own(run.id))).toEqual([])
+    expect(egressCalls.filter(own(run.id))).toEqual([])
+  })
+})
+
+describe("a cancel of a run with a workspace", () => {
+  // Bug: a cancel during a long command hangs until the command ends, or
+  // leaves the command alive (criterion 35).
+  test("ends the run in 5 s or less and kills the command", async () => {
+    const started: string[] = []
+    const { executor, fake } = setup({
+      script: ({ callId }) => {
+        started.push(callId)
+        return { state: "running" }
+      },
+    })
+    const run = await executor.submit({ agentId: "ws-reader", trigger })
+    await waitFor(async () => started.length === 1, "the command to start")
+    const [callId] = started
+    if (callId === undefined) throw new Error("No command started.")
+
+    const begin = Date.now()
+    const cancelled = await createCanceller({ db, executor }).cancel(run.id)
+    const tookMs = Date.now() - begin
+
+    expect(cancelled.state).toBe("cancelled")
+    expect(tookMs).toBeLessThanOrEqual(5000)
+    // Killed, not lost when the container went.
+    expect(await fake.status(run.id, callId)).toMatchObject({
+      state: "ended",
+      exitCode: 137,
+    })
+    expect(fake.state(run.id)).toBe("removed")
+  })
+})
+
+describe("the time limit of a run", () => {
+  // Bug: a run goes on past its time limit, or the time of a wait counts
+  // against it.
+  test("fails the run when its running time passes the limit", async () => {
+    const { executor, fake } = setup({ delayMs: 50 })
+    const submitted = await executor.submit({ agentId: "ws-asker", trigger })
+    await executor.idle()
+    const waiting = await getRun(db, submitted.id)
+    expect(waiting?.state).toBe("waiting")
+
+    // The first stream counted its time, and the wait counts none.
+    const [{ running_ms: used } = { running_ms: -1 }] = await db.query<{
+      running_ms: string
+    }>("SELECT running_ms FROM runs WHERE id = $1", [submitted.id])
+    expect(Number(used)).toBeGreaterThan(0)
+    expect(Number(used)).toBeLessThan(60_000)
+
+    // 200 ms are left of the minute. The resume takes longer.
+    await db.query("UPDATE runs SET running_ms = $2 WHERE id = $1", [
+      submitted.id,
+      59_800,
+    ])
+    const [approval] = await listApprovals(db, submitted.id)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    await waitFor(
+      async () => (await getRun(db, submitted.id))?.state === "failed",
+      "the run to fail"
+    )
+    await executor.idle()
+
+    const run = await getRun(db, submitted.id)
+    expect(run).toMatchObject({
+      failureKind: "platform",
+      failureMessage:
+        "The run passed its time limit of 1 minute of running time.",
+    })
+    expect(fake.state(submitted.id)).toBe("removed")
+  })
+})
