@@ -19,7 +19,12 @@ import { join } from "node:path"
 import type { Agent } from "../define"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
-import { createToolCaller, memoryLedger, prepareCall } from "./ledger"
+import {
+  createToolCaller,
+  failedText,
+  memoryLedger,
+  prepareCall,
+} from "./ledger"
 import { createEventMapper, type EventMapper } from "./map-events"
 import { agentToolName, policyDecision, toJsonObject } from "./policy"
 import {
@@ -83,9 +88,6 @@ export type FakeRunnerDeps = {
    */
   runTools?: boolean
 }
-
-// The text of wrap-tools for a call that failed the run.
-const failedToolText = "The tool call failed, and the run stops."
 
 export const defaultFixtureDir = join(
   import.meta.dir,
@@ -171,7 +173,7 @@ function failedResult(message: SdkMessage): SdkMessage {
           ? {
               ...part,
               is_error: true,
-              content: [{ type: "text", text: failedToolText }],
+              content: [{ type: "text", text: failedText }],
             }
           : part
       ),
