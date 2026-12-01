@@ -14,9 +14,15 @@ import {
   manual,
   type AgentDefinition,
 } from "@/platform/define"
+import { toolSandbox } from "../../tests/support/sandbox"
+import {
+  createWorkspaceSandbox,
+  workspaceAgent,
+} from "../../tests/fixtures/workspace-repo"
 
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createFakeRunner, type FakeRunnerDeps } from "./fake-runner"
+import { memoryLedger, type ToolLedger } from "./ledger"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
   RunNotLiveError,
@@ -523,6 +529,58 @@ describe("FakeRunner", () => {
       if (event.type === "run.start") void handle.interrupt()
     })
     expect(outcome.status).toBe("interrupted")
+  })
+
+  // Bug: a tool changes its input, and a run plays the recorded success of a
+  // workspace recording while no handler ran.
+  test("each call of the workspace recordings runs its handler on the sandbox", async () => {
+    const ends: string[] = []
+    const memory = memoryLedger()
+    const ledger: ToolLedger = {
+      ...memory,
+      finish: async (...args) => {
+        const call = await memory.finish(...args)
+        const result = call?.isError ? "an error" : "a result"
+        ends.push(`${call?.toolName} ${call?.state} with ${result}`)
+        return call
+      },
+    }
+    const play = async (recording: string) => {
+      const run = { id: `run-${recording}` }
+      const sandbox = await createWorkspaceSandbox(run.id)
+      const { outcome } = await drain(
+        runner({ recordings: recording, runTools: true }).start({
+          agent: workspaceAgent,
+          run,
+          context,
+          ledger,
+          sandbox: toolSandbox(sandbox, run.id, 120),
+        })
+      )
+      expect(outcome.status).toBe("finished")
+      const file = async (path: string) =>
+        new TextDecoder().decode(await sandbox.readFile(run.id, path))
+      return { commands: sandbox.commands(run.id), file }
+    }
+
+    const shell = await play("workspace-shell")
+    expect(shell.commands).toEqual([
+      "cd /work/repo || exit\nls -1 src",
+      "cd /work/repo || exit\nbun test",
+    ])
+    const files = await play("workspace-files")
+    expect(await files.file("repo/src/greet.ts")).toContain("Hi, ${name}.")
+    expect(await files.file("repo/NOTES.md")).toBe("The greeting is Hi.")
+    expect(ends).toEqual(
+      [
+        "shell.run",
+        "shell.run",
+        "fs.search",
+        "fs.read",
+        "fs.edit",
+        "fs.write",
+      ].map((tool) => `${tool} done with a result`)
+    )
   })
 
   test("the module loads no part of the Agent SDK", () => {
