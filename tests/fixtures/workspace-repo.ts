@@ -1,8 +1,13 @@
 // The agent and the fake repository behind the workspace-*.jsonl recordings.
 // The record script (scripts/record-sdk.ts) and the replay test share them,
-// so a replay gives each call the sandbox that the model saw.
+// so a replay gives each call the sandbox that the model saw. The fixture
+// agent of the fake service (agents/workspace-agent.ts) builds on them too.
 
-import { defineAgent, manual } from "../../platform/define"
+import {
+  defineAgent,
+  manual,
+  type AgentDefinition,
+} from "../../platform/define"
 import {
   createFakeSandbox,
   type FakeCommandResult,
@@ -11,7 +16,7 @@ import {
 import { fs, shellRun } from "../../platform/tools"
 
 // The write tools run with no approval, so no input holds a `reason` field.
-export const workspaceAgent = defineAgent({
+export const workspaceDefinition = {
   id: "workspace-agent",
   description: "An agent for the workspace recordings",
   model: "claude-haiku-5-5",
@@ -24,9 +29,12 @@ export const workspaceAgent = defineAgent({
   workspace: { repository: "example/harbor" },
   title: () => "Workspace",
   prompt: () => "Work on the greeting.",
-})
+} satisfies AgentDefinition
 
-const files: Record<string, string> = {
+export const workspaceAgent = defineAgent(workspaceDefinition)
+
+/** The files of the repository, by their path in the workspace. */
+export const workspaceFiles: Record<string, string> = {
   "repo/src/greet.ts": `export function greet(name: string): string {
   return \`Hello, \${name}.\`
 }
@@ -76,7 +84,8 @@ src/greet.ts:1:export function greet(name: string): string {
 src/index.ts:1:export * from "./greet"
 `
 
-function answer(command: string): FakeCommandResult {
+/** What a command of the recordings does in this repository. */
+export function answerWorkspaceCommand(command: string): FakeCommandResult {
   // Each command of a tool starts with the line that enters the clone.
   const body = command.slice(command.indexOf("\n") + 1)
   if (body.startsWith("rg ") && body.includes("--regexp='greet'")) {
@@ -90,13 +99,13 @@ export async function createWorkspaceSandbox(
   runId: string
 ): Promise<FakeSandbox> {
   const sandbox = createFakeSandbox({
-    script: ({ command }) => answer(command),
+    script: ({ command }) => answerWorkspaceCommand(command),
   })
   await sandbox.create(runId, {
     image: "agents-sandbox:1",
     limits: { memoryMb: 2048, cpus: 2, pids: 512, diskMb: 4096 },
   })
-  for (const [path, content] of Object.entries(files)) {
+  for (const [path, content] of Object.entries(workspaceFiles)) {
     await sandbox.writeFile(runId, path, new TextEncoder().encode(content))
   }
   return sandbox
