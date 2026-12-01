@@ -208,8 +208,22 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - `SPEC.md` gets the edits of spec section 17.
   Verify: `bun run check` with no warning.
 
+- [ ] **The credential start task: a run fails at its start when a tool has no credential**
+  Spec: 5.7. Model: `claude-sonnet-5-5`. Depends: the agent task. Found by the review of `event-watcher`: no task owned this rule.
+  Today a tool with no credential returns an error with the variable name to the model, and the run goes on. The event watcher then ends with "The log is gone" and sends a push that does not name the cause.
+  Files: `platform/define/tool.ts`, `platform/runs/executor.ts`, `platform/tools/github/shared.ts` (or `checks.ts` and `content.ts`), `platform/tools/cloudflare.ts`, one test.
+  Acceptance:
+  - A tool can say which variables it needs and whether they are set. The executor asks each tool of the agent before it starts or resumes a run. A missing one fails the run with kind `start` and the variable name, and no model call.
+  - Decide first, with the owner: does a missing Cloudflare token fail every run of the event watcher, also a GitHub Actions failure that never reads a build? Spec 5.7 says yes. A softer rule fails only on the GitHub App, which every run needs.
+  Verify: `bun test platform/runs tests/event-watcher.test.ts`.
+
 ### Checkpoint: event-watcher
 - [ ] `bun run check` passes. `bun run test:live event-watcher` passes. `/code-review` on the module diff, findings fixed.
+- [ ] Open from the review of `event-watcher` (2026-12-01), each a decision and not a fix:
+  - Two runs of the event watcher at one time can both read an empty key and both push. The store has no compare-and-set, and the executor runs the runs of one agent in parallel. A fix is a limit of one live run for each agent, a platform change.
+  - Step 1 of spec 7.2 calls a failure "fixed since" only when the head commit is green. A green commit above the failing one, with a head that still runs, gives a "new failure" push for a failure that is fixed.
+  - `failedSuite` drops the conclusions `startup_failure` and `action_required` (spec 7.1, the conclusions assumption). A broken workflow file then gives no run.
+  - The puller writes the error text of a failed receive into `lastError` and the log (`platform/triggers/relay.ts`, the catch in `handle`). No path found puts body text in it, but nothing stops one.
 - [ ] The public path check and the delivery check ran, and their results are in spec section 2.1.
 - [ ] The owner ran the host trial (criterion 67).
 
