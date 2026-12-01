@@ -504,6 +504,36 @@ describe("the puller", () => {
     }
   )
 
+  test("a message that is busy on its last attempt sends one notification", async () => {
+    // Bug: a claim that a failed attempt left makes the last attempt busy, the
+    // queue deletes the message, and nobody learns that the event is lost.
+    const clock = createTestClock()
+    const queue = startFakeQueue({ clock, maxRetries: 4 })
+    let id = ""
+    const harness = startHarness(
+      () => {
+        id = queue.sendRelay(relayMessage())[0]!
+      },
+      {
+        clock,
+        queue,
+        receive: () => Promise.resolve({ kind: "busy" }),
+        ready: () => Promise.resolve(),
+      }
+    )
+    const attempts = () => harness.queue.messages()[0]!.attempts
+
+    await wakeUntil(harness, () => {
+      if (attempts() < 3) expect(harness.sent).toHaveLength(0)
+      return attempts() === 3
+    })
+    expect(harness.sent).toHaveLength(1)
+    await wakeUntil(harness, () => harness.queue.messages()[0]!.dropped)
+
+    expect(harness.sent).toHaveLength(1)
+    expect(`${harness.sent[0]?.title} ${harness.sent[0]?.body}`).toContain(id)
+  })
+
   test("a pull refused for 15 minutes sends one notification, and one more when it works again", async () => {
     // Bug: a token that ended stops the puller with no sound (the silent
     // puller risk, criterion 58).

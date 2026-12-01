@@ -415,6 +415,17 @@ export function startRelayPuller(options: {
     }
   }
 
+  /** One notice when a message that was not handled had its last attempt. */
+  function lastAttemptFailed(message: PulledMessage, agentId: string) {
+    if (message.attempts < maxAttempts || notHandled.has(message.id)) return
+    notHandled.add(message.id)
+    // The ids only: the text of an error can quote the body.
+    notify({
+      title: "Relay message not handled",
+      body: `The service could not handle the message ${message.id} of the agent ${clean(agentId)} on its last attempt. The queue can delete it now.`,
+    })
+  }
+
   /** Handles one message. Returns its lease action, or null for no action. */
   async function handle(message: PulledMessage): Promise<Lease | null> {
     const delivery = parseRelayMessage(message.body)
@@ -431,20 +442,16 @@ export function startRelayPuller(options: {
         fail(
           `The message ${message.id} could not be handled: ${errorText(error)}`
         )
-        if (message.attempts >= maxAttempts && !notHandled.has(message.id)) {
-          notHandled.add(message.id)
-          // The ids only: the text of the error can quote the body.
-          notify({
-            title: "Relay message not handled",
-            body: `The service could not handle the message ${message.id} of the agent ${clean(delivery.agentId)} on its last attempt. The queue can delete it now.`,
-          })
-        }
+        lastAttemptFailed(message, delivery.agentId)
         return null
       }
     }
     counts.add(outcome.kind)
     switch (outcome.kind) {
       case "busy":
+        // A claim that a failed attempt left holds the delivery. On the last
+        // attempt the retry never comes.
+        if (delivery !== null) lastAttemptFailed(message, delivery.agentId)
         return { lease_id: message.leaseId, delay_seconds: busyRetrySeconds }
       case "rejected": {
         // The reason only: the message of an outcome can quote the body.
