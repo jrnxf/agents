@@ -6,9 +6,8 @@
 // and four cheap reads. A shorter interval adds rows and no detail that the
 // card can show.
 
-import { readFile, statfs } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
 import os from "node:os"
-import { dirname } from "node:path"
 
 import {
   deleteMachineSamplesBefore,
@@ -19,6 +18,7 @@ import {
   type MachineSampleRow,
 } from "../db/machine"
 import type { Db } from "../db/pool"
+import { readDisk } from "../disk"
 import type { ApiMachineSample, MachineResponse } from "../http/api-types"
 
 export const SAMPLE_INTERVAL_MS = 5 * 60_000
@@ -54,25 +54,6 @@ async function availableMemory(): Promise<number> {
     // No /proc (macOS, a test host): fall through.
   }
   return os.freemem()
-}
-
-// The data folder may not exist yet. The disk of the nearest folder that
-// exists is the disk that the folder will use.
-async function readDisk(path: string) {
-  let current = path
-  for (;;) {
-    try {
-      const stats = await statfs(current)
-      return {
-        totalBytes: stats.blocks * stats.bsize,
-        freeBytes: stats.bavail * stats.bsize,
-      }
-    } catch {
-      const parent = dirname(current)
-      if (parent === current) return null
-      current = parent
-    }
-  }
 }
 
 export const systemReadings: HostReadings = {

@@ -3,6 +3,8 @@ import { z } from "zod"
 import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
 import type { AnyTool } from "./tool"
+import { isEgressHost } from "../sandbox/hosts"
+import type { SandboxLimits } from "../sandbox/types"
 import { schedulePeriodMs } from "../triggers/slots"
 import type { Trigger } from "./triggers"
 
@@ -11,8 +13,9 @@ export type PolicyRule = "auto" | "ask"
 export type AtBudget = "ask" | "queue"
 
 // The structured output of a run (spec 5.3). The run feed shows `sentence`
-// and folds passed runs that share a `foldLabel`. T13 reads this.
-export type AgentResult = { sentence: string; foldLabel?: string }
+// and folds passed runs that share a `foldLabel`. T13 reads this. `url` is the
+// link of a result, such as a pull request (M4 7).
+export type AgentResult = { sentence: string; foldLabel?: string; url?: string }
 
 export type PromptContext = { now: Date; input: unknown }
 
@@ -21,6 +24,53 @@ export type PromptContext = { now: Date; input: unknown }
 export type PlanBudget = { usdPerWeek: number; atBudget: AtBudget }
 export type ApiBudget = { usdPerMonth: number; atBudget: AtBudget }
 
+export type WorkspaceLimits = Omit<SandboxLimits, "diskMb"> & {
+  diskGb: number
+  /** The longest time one command may take. */
+  commandSec: number
+}
+
+// What the sandbox of each run of an agent holds (M4 7).
+export type WorkspaceDefinition = {
+  /** One repository, as "owner/name". */
+  repository: string
+  image?: string
+  /** The hosts the sandbox can reach. None by default (M4 6.8). */
+  egress?: readonly string[]
+  limits?: Partial<WorkspaceLimits>
+}
+
+export type Workspace = Readonly<{
+  repository: string
+  image: string
+  egress: readonly string[]
+  limits: Readonly<WorkspaceLimits>
+}>
+
+// The image that `bun run sandbox:build` makes.
+const defaultImage = "agents-sandbox:1"
+
+type Bound = { default: number; max: number }
+
+// The platform default and maximum of each limit. The defaults are those of
+// M4 6.9. M4 states one maximum, for the time of a command. The others come
+// from the host of M4 3.1, with 4 live sandboxes.
+const workspaceBounds: Record<keyof WorkspaceLimits, Bound> = {
+  // The default of the memory total of all sandboxes. A larger one never fits.
+  memoryMb: { default: 2048, max: 8192 },
+  // The processors of the host.
+  cpus: { default: 2, max: 9 },
+  // 4 sandboxes at this value take the 2048 processes the host allowed.
+  pids: { default: 512, max: 512 },
+  // 4 workspaces at this value fit the 39 GiB of disk that are free for them.
+  diskGb: { default: 4, max: 9 },
+  commandSec: { default: 120, max: 600 },
+}
+
+// Minutes in the `running` state. No data supports the maximum: M4 6.9 only
+// says that M3 names runs of 30 to 60 minutes.
+const runMinutes: Bound = { default: 60, max: 60 }
+
 type AgentShape = {
   id: string
   description: string
@@ -28,7 +78,9 @@ type AgentShape = {
   triggers: readonly Trigger[]
   tools: readonly AnyTool[]
   policy?: Partial<Record<ToolName, PolicyRule>>
-  limits: { maxTurns: number }
+  limits: { maxTurns: number; maxMinutes?: number }
+  /** Without it, a run gets no sandbox. */
+  workspace?: WorkspaceDefinition
   title: (context: PromptContext) => string
   prompt: (context: PromptContext) => string
   result?: z.ZodType<AgentResult>
@@ -38,9 +90,11 @@ export type AgentDefinition = AgentShape &
   ({ pool: "plan"; budget: PlanBudget } | { pool: "api"; budget: ApiBudget })
 
 export type Agent = Readonly<
-  Omit<AgentShape, "policy"> & {
+  Omit<AgentShape, "limits" | "policy" | "workspace"> & {
     kind: "agent"
+    limits: Readonly<{ maxTurns: number; maxMinutes: number }>
     policy: Readonly<Record<ToolName, PolicyRule>>
+    workspace?: Workspace
   } & (
       { pool: "plan"; budget: PlanBudget } | { pool: "api"; budget: ApiBudget }
     )
@@ -83,6 +137,56 @@ function assertPositive(id: string, field: string, value: unknown): void {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     fail(id, field, "it must be a number above 0")
   }
+}
+
+function resolveLimit(
+  id: string,
+  field: string,
+  value: number | undefined,
+  bound: Bound
+): number {
+  if (value === undefined) return bound.default
+  if (!Number.isInteger(value) || value < 1 || value > bound.max) {
+    fail(id, field, `it must be a whole number from 1 to ${bound.max}`)
+  }
+  return value
+}
+
+function resolveWorkspace(
+  id: string,
+  workspace: WorkspaceDefinition
+): Workspace {
+  const { repository, image = defaultImage, egress = [] } = workspace
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+    fail(id, "workspace.repository", 'it must be "owner/name"')
+  }
+  assertText(id, "workspace.image", image)
+  for (const host of egress) {
+    if (!isEgressHost(host)) {
+      fail(
+        id,
+        "workspace.egress",
+        `${JSON.stringify(host)} is not a plain host name. The list takes host names only, not IP addresses, patterns or ports`
+      )
+    }
+  }
+  const limits = Object.fromEntries(
+    Object.entries(workspaceBounds).map(([name, bound]) => [
+      name,
+      resolveLimit(
+        id,
+        `workspace.limits.${name}`,
+        workspace.limits?.[name as keyof WorkspaceLimits],
+        bound
+      ),
+    ])
+  ) as WorkspaceLimits
+  return Object.freeze({
+    repository,
+    image,
+    egress: Object.freeze([...egress]),
+    limits: Object.freeze(limits),
+  })
 }
 
 function assertBudget(definition: AgentDefinition): void {
@@ -184,6 +288,22 @@ export function defineAgent(definition: AgentDefinition): Agent {
   if (!Number.isInteger(maxTurns) || (maxTurns as number) < 1) {
     fail(id, "limits.maxTurns", "it must be a whole number of 1 or more")
   }
+  const maxMinutes = resolveLimit(
+    id,
+    "limits.maxMinutes",
+    definition.limits.maxMinutes,
+    runMinutes
+  )
+  const workspace =
+    definition.workspace && resolveWorkspace(id, definition.workspace)
+  const sandboxTool = definition.tools.find((tool) => tool.needsSandbox)
+  if (sandboxTool && !workspace) {
+    fail(
+      id,
+      "workspace",
+      `the tool "${sandboxTool.name}" needs a sandbox, so the agent needs a workspace`
+    )
+  }
   if (typeof definition.title !== "function") {
     fail(id, "title", "it must be a function")
   }
@@ -201,7 +321,8 @@ export function defineAgent(definition: AgentDefinition): Agent {
     kind: "agent" as const,
     triggers: Object.freeze([...definition.triggers]),
     tools: Object.freeze([...definition.tools]),
-    limits: Object.freeze({ ...definition.limits }),
+    limits: Object.freeze({ ...definition.limits, maxMinutes }),
+    ...(workspace && { workspace }),
     budget: Object.freeze({ ...definition.budget }),
     policy: Object.freeze(policy),
   }) as Agent

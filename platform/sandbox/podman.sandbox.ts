@@ -8,11 +8,13 @@
 // The bugs these probes catch: "a command of an agent reads a secret of the
 // service", reaches a service of the host or of the private network, or
 // takes the memory or the processes of the host; "a deploy kills the test
-// run of an agent"; "a cancelled or timed out command still runs".
+// run of an agent"; "a cancelled or timed out command still runs"; "a
+// container, a volume or a proxy that no run owns stays for ever" (45).
 //
 // It needs rootless Podman, the image of `bun run sandbox:build` and the
 // Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
-// probes need HTTPS to the npm registry.
+// probes need HTTPS to the npm registry. The probe of the sweeper starts a
+// Postgres, as the unit tests do.
 
 import {
   afterAll,
@@ -29,13 +31,24 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+} from "../../tests/support/postgres"
+import {
   runToEnd,
   sandboxContract,
+  testInstance,
   testRunId,
+  toolSandbox,
   waitForEnd,
 } from "../../tests/support/sandbox"
 import { until } from "../../tests/support/service-process"
+import { migrate } from "../db/migrate"
+import { createDb } from "../db/pool"
+import { ToolError, type ToolContext } from "../define"
 import { isBlockedAddress } from "../tools/address-guard"
+import { createFsTools } from "../tools/fs"
+import { memoryStore } from "../tools/kv"
 import {
   createEgress,
   EGRESS_PREFIX,
@@ -44,6 +57,7 @@ import {
   type EgressLogLine,
 } from "./egress"
 import { createPodmanSandbox } from "./podman"
+import { sweep } from "./sweeper"
 import { EGRESS_SOCKET, SandboxError, type SandboxSpec } from "./types"
 
 // The name that `bun run sandbox:build` gives the image.
@@ -54,7 +68,9 @@ const spec: SandboxSpec = {
   limits: { memoryMb: 256, cpus: 1, pids: 64, diskMb: 1024 },
 }
 
-const sandbox = createPodmanSandbox()
+// One instance for the tests of this file, which no real service uses.
+const instance = testInstance()
+const sandbox = createPodmanSandbox({ instance })
 const TIMEOUT_MS = 60_000
 
 beforeAll(async () => {
@@ -99,6 +115,129 @@ test(
   TIMEOUT_MS
 )
 
+// The file tools write through writeFile. The bugs: "an edit of a script
+// takes away its execute bit", "an edit of CLAUDE.md turns the link to
+// AGENTS.md into a second file", and "a link writes outside the volume".
+test(
+  "a write keeps the mode of a file, goes through a link, and stays in /work",
+  async () => {
+    const runId = testRunId()
+    const text = (value: string) => new TextEncoder().encode(value)
+    try {
+      await sandbox.create(runId, spec)
+      await sandbox.writeFile(runId, "repo/run.sh", text("echo one\n"))
+      await sandbox.writeFile(runId, "repo/AGENTS.md", text("one\n"))
+      await runToEnd(
+        sandbox,
+        runId,
+        "cd /work/repo && chmod 755 run.sh && ln -s AGENTS.md CLAUDE.md && ln -s /tmp/out out"
+      )
+
+      await sandbox.writeFile(runId, "repo/run.sh", text("echo two\n"))
+      await sandbox.writeFile(runId, "repo/CLAUDE.md", text("two\n"))
+      await expect(
+        sandbox.writeFile(runId, "repo/out", text("x"))
+      ).rejects.toMatchObject({ code: "bad_path" })
+
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          "cd /work/repo && ./run.sh && stat -c %a run.sh && readlink CLAUDE.md && cat AGENTS.md && test ! -e /tmp/out && ls -A"
+        )
+      ).toMatchObject({
+        exitCode: 0,
+        output: "two\n755\nAGENTS.md\ntwo\nAGENTS.md\nCLAUDE.md\nout\nrun.sh\n",
+      })
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// The bugs: "a file tool works against the fake and not in a real sandbox",
+// "a search lists every installed package", and "a search pattern or path of
+// the model runs as a command".
+test(
+  "the file tools write, edit, search and read the files of a real sandbox",
+  async () => {
+    const runId = testRunId()
+    const fs = createFsTools({ pollMs: 100 })
+    let calls = 0
+    // Each call has an id of its own, and so a record of its own.
+    const context = (): ToolContext => ({
+      run: { id: runId },
+      agent: { id: "coder" },
+      toolCall: { id: `call_${++calls}` },
+      store: memoryStore(),
+      sandbox: toolSandbox(sandbox, runId, 30),
+    })
+    const search = async (input: Parameters<typeof fs.search.handler>[0]) =>
+      fs.search.handler(input, context())
+    try {
+      await sandbox.create(runId, spec)
+      await runToEnd(
+        sandbox,
+        runId,
+        "git init -q /work/repo && printf 'node_modules\\nbuild.txt\\n' > /work/repo/.gitignore"
+      )
+      for (const [path, content] of [
+        ["src/run.sh", "echo one\n"],
+        ["my dir/it's.txt", "one more\n"],
+        [".github/ci.yml", "run: two\n"],
+        ["node_modules/pkg/run.sh", "echo two\n"],
+        ["build.txt", "two\n"],
+      ] as const) {
+        await fs.write.handler({ path, content }, context())
+      }
+      await runToEnd(sandbox, runId, "chmod 755 /work/repo/src/run.sh")
+      expect(
+        await fs.edit.handler(
+          { path: "src/run.sh", oldString: "one", newString: "two" },
+          context()
+        )
+      ).toContain("-echo one\n+echo two\n")
+      expect(
+        await runToEnd(sandbox, runId, "/work/repo/src/run.sh")
+      ).toMatchObject({ exitCode: 0, output: "two\n" })
+
+      // Hidden files count, and .git and what .gitignore names do not.
+      expect(await search({ pattern: "two" })).toBe(
+        ".github/ci.yml:1:run: two\nsrc/run.sh:1:echo two\n"
+      )
+      expect(await search({ pattern: "one", path: "my dir/it's.txt" })).toBe(
+        "my dir/it's.txt:1:one more\n"
+      )
+      expect(await search({ pattern: "**/*.sh", target: "names" })).toBe(
+        "src/run.sh\n"
+      )
+      expect(
+        await search({ pattern: "*", path: "my dir", target: "names" })
+      ).toBe("my dir/it's.txt\n")
+
+      const hostile = "'; touch /work/pwned; echo '$(touch /work/pwned)"
+      expect(await search({ pattern: hostile })).toBe("No match.")
+      expect(await search({ pattern: hostile, target: "names" })).toBe(
+        "No match."
+      )
+      await expect(search({ pattern: "x", path: hostile })).rejects.toThrow(
+        ToolError
+      )
+      await expect(search({ pattern: "(" })).rejects.toThrow("regex")
+      expect(await sandbox.readFile(runId, "pwned")).toBeUndefined()
+      expect(await sandbox.readFile(runId, "repo/pwned")).toBeUndefined()
+
+      expect(await fs.read.handler({ path: "src/run.sh" }, context())).toBe(
+        "1\techo two"
+      )
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
 // A retry can run on another image than the run it copies, and the old image
 // can leave the machine. The bug: "after the old image is gone, a cancel or a
 // status of the retry fails".
@@ -112,7 +251,7 @@ test(
     expect(Bun.spawnSync(["podman", "tag", image, old]).exitCode).toBe(0)
     try {
       await sandbox.create(from, { ...spec, image: old })
-      await sandbox.copyVolume(from, to)
+      await sandbox.copyVolume(from, to, image)
       await sandbox.remove(from)
       expect(Bun.spawnSync(["podman", "untag", image, old]).exitCode).toBe(0)
 
@@ -129,12 +268,48 @@ test(
         state: "lost",
         output: "",
       })
-      await sandbox.copyVolume(to, copy)
+      await sandbox.copyVolume(to, copy, image)
       await sandbox.create(copy, spec)
       expect((await sandbox.status(copy, "call_a")).state).toBe("ended")
     } finally {
       Bun.spawnSync(["podman", "untag", image, old])
       for (const runId of [from, to, copy]) await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// The container of a failed run is gone (M4 6.6), so its volume label is the
+// only trace of its image. The bug: "a retry from the failed step fails after
+// the image of the failed run left the machine".
+test(
+  "a copy of a volume with no container runs on the image of the new run",
+  async () => {
+    const old = `agents-sandbox:test-${randomUUID()}`
+    const from = testRunId()
+    const to = testRunId()
+    expect(Bun.spawnSync(["podman", "tag", image, old]).exitCode).toBe(0)
+    try {
+      await sandbox.create(from, { ...spec, image: old })
+      await sandbox.writeFile(
+        from,
+        "repo/kept.txt",
+        new TextEncoder().encode("kept")
+      )
+      await sandbox.removeContainer(from)
+      expect(Bun.spawnSync(["podman", "untag", image, old]).exitCode).toBe(0)
+
+      await sandbox.copyVolume(from, to, image)
+      await sandbox.create(to, spec)
+      expect(
+        new TextDecoder().decode(await sandbox.readFile(to, "repo/kept.txt"))
+      ).toBe("kept")
+      // The copy names its own image, so a status with no container works.
+      await sandbox.removeContainer(to)
+      expect(await sandbox.status(to, "call_none")).toEqual({ state: "none" })
+    } finally {
+      Bun.spawnSync(["podman", "untag", image, old])
+      for (const runId of [from, to]) await sandbox.remove(runId)
     }
   },
   TIMEOUT_MS
@@ -222,6 +397,11 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
   test(
     "a command over the memory limit dies, and the container lives (31)",
     async () => {
+      // At a kill for memory, the monitor of an exec writes a file with the
+      // name oom into the folder that Podman started in. It must not be the
+      // folder of the service.
+      const stray = join(process.cwd(), "oom")
+      await rm(stray, { force: true })
       // The shell holds 400 MiB in a variable, over the limit of 256 MiB.
       const big = await runToEnd(
         sandbox,
@@ -242,6 +422,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       expect(small).toMatchObject({ state: "ended", exitCode: 0 })
       if (small.state === "ended")
         expect(small.output).toContain("kept=41943040")
+      await expect(stat(stray)).rejects.toThrow()
     },
     TIMEOUT_MS
   )
@@ -374,6 +555,7 @@ describe("the egress of the Podman sandbox seen from inside (30)", () => {
     // them although they are on the list.
     egress = createEgress({
       dir,
+      instance,
       addHosts: {
         "private.test": "10.0.0.1",
         "mapped.test": "::ffff:10.0.0.1",
@@ -497,7 +679,7 @@ test(
   "an egress start with an empty list stops the proxy of the run and removes its socket",
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "m4-egress-"))
-    const egress = createEgress({ dir })
+    const egress = createEgress({ dir, instance })
     const runId = testRunId()
     try {
       const way = await egress.start(runId, ["registry.npmjs.org"])
@@ -519,6 +701,76 @@ test(
     }
   },
   TIMEOUT_MS
+)
+
+// The bug: "the sweeper of one service removes the sandboxes of another
+// service on the same Podman account", as neither has a row for the runs of
+// the other (45).
+test(
+  "the sweeper removes the container, the volume and the proxy of a run with no row, and leaves those of another service (45)",
+  async () => {
+    const postgres = await startPostgres()
+    await migrate(postgres.url)
+    const db = createDb(postgres.url)
+    const dir = await mkdtemp(join(tmpdir(), "m4-sweeper-"))
+    const otherDir = await mkdtemp(join(tmpdir(), "m4-sweeper-other-"))
+    // An instance of its own: the machine can hold the sandboxes of other
+    // tests, which have no row in this database either.
+    const instance = testInstance()
+    const own = createPodmanSandbox({ instance })
+    const ownEgress = createEgress({ dir, instance })
+    const other = createPodmanSandbox({ instance: testInstance() })
+    const otherEgress = createEgress({
+      dir: otherDir,
+      instance: testInstance(),
+    })
+    const runId = testRunId()
+    const otherId = testRunId()
+    try {
+      const way = await ownEgress.start(runId, ["registry.npmjs.org"])
+      await own.create(runId, { ...spec, egress: way })
+      const otherWay = await otherEgress.start(otherId, ["registry.npmjs.org"])
+      await other.create(otherId, { ...spec, egress: otherWay })
+      expect(await ownEgress.list()).toEqual([runId])
+      const logs: string[] = []
+
+      await sweep({
+        db,
+        sandbox: own,
+        egress: ownEgress,
+        keepDays: 7,
+        hasWorkspaceAgent: () => true,
+        log: (message) => logs.push(message),
+      })
+
+      expect(logs).toEqual([
+        `The sweeper removed the sandbox of the run ${runId}.`,
+      ])
+      expect(await own.list()).toEqual([])
+      expect(await ownEgress.list()).toEqual([])
+      expect(await stat(way!.socketDir).catch(() => undefined)).toBeUndefined()
+      expect(
+        (await other.list()).map((entry) => `${entry.kind} ${entry.runId}`)
+      ).toEqual([`container ${otherId}`, `volume ${otherId}`])
+      const proxy = Bun.spawnSync([
+        "podman",
+        "container",
+        "exists",
+        `${EGRESS_PREFIX}${otherId}`,
+      ])
+      expect(proxy.exitCode).toBe(0)
+    } finally {
+      await own.remove(runId)
+      await ownEgress.remove(runId)
+      await other.remove(otherId)
+      await otherEgress.remove(otherId)
+      await rm(dir, { recursive: true, force: true })
+      await rm(otherDir, { recursive: true, force: true })
+      await db.close()
+      await postgres.stop()
+    }
+  },
+  POSTGRES_START_TIMEOUT_MS + TIMEOUT_MS
 )
 
 /** The probe sleeps that run in a sandbox: each `sleep 3NN`, sorted. */
@@ -565,7 +817,7 @@ describe("a command in the Podman sandbox", () => {
           process.execPath,
           "-e",
           `import { createPodmanSandbox } from ${JSON.stringify(join(import.meta.dir, "podman.ts"))}
-const sandbox = createPodmanSandbox()
+const sandbox = createPodmanSandbox({ instance: ${JSON.stringify(instance)} })
 await sandbox.exec(${run}, "call_works", "until [ -e /work/go ]; do sleep 0.1; done; echo done", { timeoutSeconds: 60 })
 await sandbox.exec(${run}, "call_slow", "echo started; sleep 300", { timeoutSeconds: 3 })
 console.log("both started")

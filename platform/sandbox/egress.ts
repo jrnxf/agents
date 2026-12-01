@@ -19,11 +19,19 @@
 // Unix socket path counts the path that Envoy binds and the relay connects
 // to, not the path of the folder on the host.
 
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { blockedV4Ranges, blockedV6Ranges } from "../tools/address-guard"
-import { EGRESS_SOCKET, SandboxError, type SandboxEgress } from "./types"
+import { isEgressHost } from "./hosts"
+import {
+  checkInstance,
+  EGRESS_SOCKET,
+  hasInstance,
+  INSTANCE_LABEL,
+  SandboxError,
+  type SandboxEgress,
+} from "./types"
 
 /** Envoy 1.40.2, the image index of the release, pinned by its digest. */
 export const ENVOY_IMAGE =
@@ -51,30 +59,17 @@ const BLOCKED_RANGES = [
   "64:ff9b::/96",
 ]
 
-// Letters, digits and hyphens in dot-separated labels. Envoy reads `*` in a
-// domain as a pattern, and a port as part of the domain.
-const HOST_NAME =
-  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
-
 // A run id becomes a folder name and a container name.
 const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/
 
-/**
- * An entry of an egress list as Envoy matches it. An IP address is refused:
- * Envoy connects to an address in a request with no DNS lookup, so the
- * address filter never sees it. A last label that starts with a digit is an
- * IPv4 address in some parsers (`127.1`, `0x7f000001`), and no top-level
- * domain starts with one.
- */
+/** An entry of an egress list as Envoy matches it (hosts.ts). */
 function hostName(entry: string): string {
-  const host = entry.toLowerCase()
-  const last = host.slice(host.lastIndexOf(".") + 1)
-  if (!HOST_NAME.test(host) || /^[0-9]/.test(last)) {
+  if (!isEgressHost(entry)) {
     throw new Error(
       `The egress list holds ${JSON.stringify(entry)}, which is not a plain host name. The list takes host names only, not IP addresses, patterns or ports.`
     )
   }
-  return host
+  return entry.toLowerCase()
 }
 
 /**
@@ -240,6 +235,11 @@ export type EgressOptions = {
    * clears while a sandbox mounts a folder in it.
    */
   dir: string
+  /**
+   * The service instance, for the label of each proxy. The list shows only
+   * the proxies with this label (INSTANCE_LABEL).
+   */
+  instance: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
   /** The Envoy image. Default: ENVOY_IMAGE. */
@@ -268,6 +268,11 @@ export interface Egress {
   remove(runId: string): Promise<void>
   /** The access log of a run, one entry for each request, oldest first. */
   log(runId: string): Promise<EgressLogLine[]>
+  /**
+   * Each run that has a proxy container of this service instance or a folder
+   * in `dir`, for the sweeper.
+   */
+  list(): Promise<string[]>
 }
 
 type Result = { exitCode: number; stdout: string; stderr: string }
@@ -275,6 +280,7 @@ type Result = { exitCode: number; stdout: string; stderr: string }
 export function createEgress(options: EgressOptions): Egress {
   const binary = options.binary ?? "podman"
   const image = options.image ?? ENVOY_IMAGE
+  const instanceLabel = `${INSTANCE_LABEL}=${checkInstance(options.instance)}`
 
   async function podman(args: string[]): Promise<Result> {
     const child = Bun.spawn([binary, ...args], {
@@ -377,6 +383,8 @@ export function createEgress(options: EgressOptions): Egress {
         "run",
         "--detach",
         `--name=${name(runId)}`,
+        "--label",
+        instanceLabel,
         "--network=host",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -440,6 +448,41 @@ export function createEgress(options: EgressOptions): Egress {
             return []
           }
         })
+    },
+
+    async list() {
+      const result = await podman([
+        "ps",
+        "--all",
+        `--filter=label=${instanceLabel}`,
+        "--format=json",
+      ])
+      if (result.exitCode !== 0) {
+        throw new Error(
+          `The list of the egress proxies failed (${result.exitCode}): ${result.stderr.trim()}`
+        )
+      }
+      const listed = JSON.parse(result.stdout || "[]") as {
+        Names: string[]
+        Labels: Record<string, string> | null
+      }[]
+      const containers = listed
+        .filter((item) => hasInstance(item.Labels, options.instance))
+        .map((item) => item.Names[0] ?? "")
+        .filter((line) => line.startsWith(EGRESS_PREFIX))
+        .map((line) => line.slice(EGRESS_PREFIX.length))
+      const entries = await readdir(options.dir, { withFileTypes: true }).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return []
+          throw error
+        }
+      )
+      const folders = entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+      return [...new Set([...containers, ...folders])].filter((runId) =>
+        RUN_ID.test(runId)
+      )
     },
   }
 }

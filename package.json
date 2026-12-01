@@ -67,6 +67,7 @@
     "cn": "0.5.2",
     "croner": "11.0.1",
     "cronstrue": "^3.51.0",
+    "diff": "9.0.0",
     "feedsmith": "3.1.0",
     "graphile-worker": "0.18.0",
     "ipaddr.js": "2.5.0",

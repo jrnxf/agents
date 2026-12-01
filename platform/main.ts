@@ -1,6 +1,7 @@
 // The service (spec 4, 5.5). It applies the migrations, loads the agents of
 // `agents/`, takes the queue lock, recovers the runs that the last process
-// left in `running`, and then serves the API and the UI.
+// left in `running`, and then serves the API and the UI. From the start, the
+// sweeper removes what runs left in Podman (M4 6.6).
 //
 //   bun run build && bun run start
 //
@@ -9,7 +10,7 @@
 // resumes them from the store. A kill with no stop goes the same way, as
 // recover() reads only the store.
 
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import type { query } from "@anthropic-ai/claude-agent-sdk"
 
 import { loadConfig, type Env } from "./config"
@@ -26,6 +27,8 @@ import {
   type RecoverReport,
 } from "./runs/executor"
 import { createSdkRunner } from "./runtime/sdk-runner"
+import { createEgress, createPodmanSandbox } from "./sandbox"
+import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
 import { startTriggers, type Triggers } from "./triggers/queue"
 
@@ -78,12 +81,23 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let server: HttpServer | undefined
   let sampler: MachineSampler | undefined
   let notifier: Notifier | undefined
+  let sweeper: Sweeper | undefined
   try {
+    // Podman starts only for an agent with a workspace (M4 6.2). The proxy
+    // folders must outlive a reboot, so they sit in the data dir.
+    const sandbox = createPodmanSandbox({ instance: config.sandbox.instance })
+    const egress = createEgress({
+      dir: join(resolve(config.dataDir), "egress"),
+      instance: config.sandbox.instance,
+    })
     executor = createExecutor({
       db,
       registry,
       liveRunLimit: config.liveRunLimit,
       log,
+      sandbox,
+      egress,
+      sandboxLimits: config.sandbox,
       budget: {
         planCeiling: config.planCeiling,
         agentPlanUsdPerWeek: config.agentPlanUsdPerWeek,
@@ -130,6 +144,17 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
     }
+    // After the lock and the recovery: a second process must not remove the
+    // sandboxes of the first one.
+    sweeper = startSweeper({
+      db,
+      sandbox,
+      egress,
+      keepDays: config.sandbox.keepDays,
+      hasWorkspaceAgent: () =>
+        registry.agents().some((agent) => agent.workspace !== undefined),
+      log,
+    })
     const version = await readVersion()
     sampler = startMachineSampler({
       db,
@@ -140,7 +165,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
     server = startServer({
       config,
-      deps: { registry, db, executor, version },
+      deps: { registry, db, executor, sandbox, version },
       staticDir: options.staticDir,
     })
     return serviceOf({
@@ -150,10 +175,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       server,
       sampler,
       notifier,
+      sweeper,
       recovered: report.recovered,
     })
   } catch (error) {
     notifier?.stop()
+    await sweeper?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
@@ -185,9 +212,10 @@ export function serviceOf(parts: {
   server: HttpServer
   sampler?: Pick<MachineSampler, "stop">
   notifier?: Pick<Notifier, "stop">
+  sweeper?: Pick<Sweeper, "stop">
   recovered: string[]
 }): Service {
-  const { db, executor, triggers, server, sampler, notifier } = parts
+  const { db, executor, triggers, server, sampler, notifier, sweeper } = parts
   let stopped: Promise<string[]> | undefined
   return {
     url: server.url,
@@ -214,6 +242,9 @@ export function serviceOf(parts: {
         // the pool closes after them.
         const held = await attempt(() => executor.suspend())
         await attempt(() => server.stop())
+        // A sweep that is in flight reads the pool, so the pool closes after
+        // it. The live runs let go first.
+        await attempt(async () => sweeper?.stop())
         await attempt(() => db.close())
         if (errors.length > 0) throw errors[0]
         return held ?? []
