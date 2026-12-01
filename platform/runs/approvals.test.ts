@@ -15,6 +15,7 @@ import {
   type Agent,
   type ToolContext,
 } from "@/platform/define"
+import { fakeMirrors } from "@/tests/support/mirrors"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -164,6 +165,7 @@ function setup() {
     liveRunLimit: 4,
     log: () => undefined,
     egress,
+    mirrors: fakeMirrors().mirrors,
     sandbox: createFakeSandbox({
       script: ({ command }) => ({
         exitCode: 0,

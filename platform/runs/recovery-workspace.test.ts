@@ -13,6 +13,7 @@ import {
   toSdkName,
   type ToolSandbox,
 } from "@/platform/define"
+import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -32,6 +33,7 @@ import {
   upsertStep,
 } from "../db/runs"
 import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
 import type { JsonObject, StoredEvent } from "../runtime/events"
 import {
   createLedger,
@@ -138,6 +140,7 @@ async function crashedRun(
   const workspaces = createWorkspaces({
     db,
     sandbox,
+    mirrors: fakeMirrors().mirrors,
     now: () => new Date(),
     log: () => undefined,
     keepDays: 7,
@@ -307,13 +310,18 @@ function fakeSandbox(result: FakeCommandResult = { exitCode: 0 }) {
   return { sandbox, ran }
 }
 
-function executorWith(runner: Runner, sandbox: Sandbox): Executor {
+function executorWith(
+  runner: Runner,
+  sandbox: Sandbox,
+  mirrors: Mirrors = fakeMirrors().mirrors
+): Executor {
   return createExecutor({
     db,
     runner,
     registry,
     liveRunLimit: 2,
     sandbox,
+    mirrors,
     log: () => undefined,
   })
 }
@@ -687,4 +695,42 @@ describe("the workspace at a recovery", () => {
     expect(prompt).not.toContain(workspaceLine)
     expect((await getRun(db, runId))?.state).toBe("succeeded")
   })
+
+  // Bug: a stop for a deploy cuts off the clone into a new volume, and the
+  // model then goes on as if its files were there.
+  test("a stop during the clone of a new volume: the model still learns that the workspace is new", async () => {
+    await freshDb()
+    const { sandbox } = fakeSandbox()
+    const { runId, bound } = await crashedRun(
+      sandbox,
+      "shell.run",
+      "toolu_again"
+    )
+    await killedCall(
+      runId,
+      bound,
+      "shell.run",
+      { command: "true" },
+      "toolu_again",
+      "exec"
+    )
+    await sandbox.remove(runId)
+    const cloning = deferred()
+    const slow = fakeMirrors({
+      cloning: (signal) => {
+        cloning.resolve()
+        return untilStopped(signal)
+      },
+    })
+    const first = executorWith(scriptedRunner().runner, sandbox, slow.mirrors)
+    await first.recover()
+    await cloning.promise
+    await first.suspend()
+
+    const script = await nextStart(sandbox)
+
+    const prompt = script.resumes[0]?.prompt
+    expect(prompt).toContain("The workspace of this run was lost")
+    expect(prompt).not.toContain(workspaceLine)
+  }, 10_000)
 })

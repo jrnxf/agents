@@ -10,13 +10,14 @@ This page lists what the host must provide. The host is outside this repository,
 | Supervisor | systemd. It starts the service after a boot and restarts it after a crash |
 | Bun | 1.4.3 or later. The tests run on 1.4.3 |
 | Postgres | PostgreSQL 17, with a database and a role for the service. V1 needs no extension |
+| Git | `git` on the `PATH` of the service. The service keeps one mirror for each agent with a workspace in the data folder. The tests run on 2.54 |
 | Memory | 16 GiB. Plan for 1 GiB for each live agent process, plus the service and Postgres |
 | Processors | 1 for each live agent process. The default limit is 4 live runs |
 | Disk | Room for the repository, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
 | Network in | The private network only. The browser and the phone reach the service there. No public path |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
-| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
+| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. HTTPS to `github.com`, if an agent has a workspace. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
 | Backup | A backup of the database. It lives outside this repository |
 | User account | One account with no login shell and no sudo. It owns the repository, the data folder and the process |

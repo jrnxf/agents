@@ -16,6 +16,7 @@ import {
   type Agent,
   type ToolContext,
 } from "@/platform/define"
+import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -30,6 +31,7 @@ import { getWorkspace } from "../db/workspaces"
 import { createApprovals } from "../controls/approvals"
 import { createCanceller } from "../controls/cancel"
 import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
 import { createFakeRunner } from "../runtime/fake-runner"
 import {
   createFakeSandbox,
@@ -223,10 +225,16 @@ function spyEgress() {
 }
 
 function setup(
-  options: { script?: FakeScript; delayMs?: number; sandbox?: Sandbox } = {}
+  options: {
+    script?: FakeScript
+    delayMs?: number
+    sandbox?: Sandbox
+    mirrors?: Mirrors
+  } = {}
 ) {
   const spy = spySandbox(options.script)
   const egress = spyEgress()
+  const mirror = fakeMirrors()
   let now = new Date("2026-12-01T10:00:00Z")
   const executor = createExecutor({
     db,
@@ -236,6 +244,7 @@ function setup(
     now: () => now,
     sandbox: options.sandbox ?? spy.sandbox,
     egress: egress.egress,
+    mirrors: options.mirrors ?? mirror.mirrors,
     runner: createFakeRunner({
       recordings,
       delayMs: options.delayMs ?? 0,
@@ -245,6 +254,7 @@ function setup(
   return {
     ...spy,
     egressCalls: egress.calls,
+    prepared: mirror.prepared,
     executor,
     setNow: (date: Date) => {
       now = date
@@ -398,6 +408,127 @@ describe("the workspace of a run", () => {
     expect(calls.filter(own(run.id))).toEqual([])
     expect(egressCalls.filter(own(run.id))).toEqual([])
   })
+})
+
+// A run of ws-asker that waits for its approval.
+async function waitingRun(executor: Executor) {
+  const run = await executor.submit({ agentId: "ws-asker", trigger })
+  await executor.idle()
+  expect((await getRun(db, run.id))?.state).toBe("waiting")
+  return run
+}
+
+async function approveToEnd(executor: Executor, runId: string) {
+  const [approval] = await listApprovals(db, runId)
+  if (approval === undefined) throw new Error("The run has no approval.")
+  await createApprovals({ db, executor }).answer(approval.id, {
+    decision: "approve",
+  })
+  await waitFor(
+    async () => (await getRun(db, runId))?.state === "succeeded",
+    "the resumed run to succeed"
+  )
+  await executor.idle()
+}
+
+describe("the repository of a run", () => {
+  // Bug: a run starts with no repository, or after a wait the service clones
+  // again over the work of the agent.
+  test("is cloned at the start, one time", async () => {
+    const { executor, prepared } = setup()
+    const run = await waitingRun(executor)
+    await approveToEnd(executor, run.id)
+
+    expect(prepared).toEqual([
+      {
+        agentId: "ws-asker",
+        repository: "example/repo",
+        runId: run.id,
+        branch: `agent/ws-asker/${run.number}`,
+        baseCommit: null,
+      },
+    ])
+    expect((await getWorkspace(db, run.id))?.baseCommit).toBe(
+      "1".padStart(40, "0")
+    )
+  })
+
+  // Bug: after a lost volume the run goes on with no repository, or on a newer
+  // commit than the base commit in its record.
+  test("is cloned again from its base commit when the volume is gone", async () => {
+    const { executor, fake, prepared } = setup()
+    const run = await waitingRun(executor)
+    await fake.remove(run.id)
+    await approveToEnd(executor, run.id)
+
+    expect(prepared.map((clone) => clone.baseCommit)).toEqual([
+      null,
+      "1".padStart(40, "0"),
+    ])
+  })
+
+  // Bug: a run whose clone failed goes on with an empty workspace.
+  test("fails the run at the start when its clone fails", async () => {
+    const { mirrors } = fakeMirrors({
+      cloning: async () => {
+        throw new Error("git fetch failed (128): repository not found")
+      },
+    })
+    const { executor } = setup({ mirrors })
+
+    const run = await finished(executor, "ws-reader")
+
+    expect(run).toMatchObject({
+      state: "failed",
+      failureKind: "start",
+      failureMessage:
+        "The workspace could not start: git fetch failed (128): repository not found",
+    })
+  })
+
+  // Bugs: "a stop for a deploy waits for a long clone", and "after a stop
+  // during the clone, the run goes on with no repository, or with the old
+  // clone command still at work in it".
+  test("is cloned at the next start when a stop for a deploy cut the clone off", async () => {
+    const slow = fakeMirrors({ cloning: untilStopped })
+    const first = setup({ mirrors: slow.mirrors })
+    const run = await first.executor.submit({ agentId: "ws-reader", trigger })
+    await waitFor(async () => slow.prepared.length === 1, "the clone to start")
+
+    expect(await first.executor.suspend()).toEqual([run.id])
+    expect((await getRun(db, run.id))?.state).toBe("running")
+
+    const next = setup({ sandbox: first.sandbox })
+    await next.executor.recover()
+    await next.executor.idle()
+
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
+    expect(next.prepared.map((clone) => clone.baseCommit)).toEqual([
+      "1".padStart(40, "0"),
+    ])
+    // The kill comes before the new clone.
+    expect(methods(first.calls, run.id)).toEqual([
+      "create",
+      "start",
+      "kill",
+      "remove",
+    ])
+  }, 10_000)
+
+  // Bug: a cancel during a long fetch does not end the run until the fetch
+  // ends.
+  test("does not hold a cancel of the run while it is fetched", async () => {
+    const slow = fakeMirrors({ fetching: untilStopped })
+    const { executor, fake } = setup({ mirrors: slow.mirrors })
+    const run = await executor.submit({ agentId: "ws-reader", trigger })
+    await waitFor(async () => slow.prepared.length === 1, "the fetch to start")
+
+    const cancelled = await createCanceller({ db, executor }).cancel(run.id)
+
+    expect(cancelled.state).toBe("cancelled")
+    expect(fake.state(run.id)).toBe("removed")
+    expect(await getWorkspace(db, run.id)).toMatchObject({ state: "kept" })
+  }, 10_000)
 })
 
 describe("a cancel of a run with a workspace", () => {
