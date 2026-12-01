@@ -248,7 +248,7 @@ test(
     expect(Bun.spawnSync(["podman", "tag", image, old]).exitCode).toBe(0)
     try {
       await sandbox.create(from, { ...spec, image: old })
-      await sandbox.copyVolume(from, to)
+      await sandbox.copyVolume(from, to, image)
       await sandbox.remove(from)
       expect(Bun.spawnSync(["podman", "untag", image, old]).exitCode).toBe(0)
 
@@ -265,12 +265,48 @@ test(
         state: "lost",
         output: "",
       })
-      await sandbox.copyVolume(to, copy)
+      await sandbox.copyVolume(to, copy, image)
       await sandbox.create(copy, spec)
       expect((await sandbox.status(copy, "call_a")).state).toBe("ended")
     } finally {
       Bun.spawnSync(["podman", "untag", image, old])
       for (const runId of [from, to, copy]) await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// The container of a failed run is gone (M4 6.6), so its volume label is the
+// only trace of its image. The bug: "a retry from the failed step fails after
+// the image of the failed run left the machine".
+test(
+  "a copy of a volume with no container runs on the image of the new run",
+  async () => {
+    const old = `agents-sandbox:test-${randomUUID()}`
+    const from = testRunId()
+    const to = testRunId()
+    expect(Bun.spawnSync(["podman", "tag", image, old]).exitCode).toBe(0)
+    try {
+      await sandbox.create(from, { ...spec, image: old })
+      await sandbox.writeFile(
+        from,
+        "repo/kept.txt",
+        new TextEncoder().encode("kept")
+      )
+      await sandbox.removeContainer(from)
+      expect(Bun.spawnSync(["podman", "untag", image, old]).exitCode).toBe(0)
+
+      await sandbox.copyVolume(from, to, image)
+      await sandbox.create(to, spec)
+      expect(
+        new TextDecoder().decode(await sandbox.readFile(to, "repo/kept.txt"))
+      ).toBe("kept")
+      // The copy names its own image, so a status with no container works.
+      await sandbox.removeContainer(to)
+      expect(await sandbox.status(to, "call_none")).toEqual({ state: "none" })
+    } finally {
+      Bun.spawnSync(["podman", "untag", image, old])
+      for (const runId of [from, to]) await sandbox.remove(runId)
     }
   },
   TIMEOUT_MS

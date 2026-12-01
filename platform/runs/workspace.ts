@@ -11,9 +11,13 @@
 // A cancel calls kill() before it interrupts the run (D15). The stop for a
 // deploy calls nothing here: a command must outlive it (M4 6.5).
 //
+// A retry from the failed step starts on a copy of the volume of the failed
+// run (M4 6.5). The copy is made at the first open of the retry, so the run
+// row is there and `running`, and the workspace row comes before the copy:
+// the sweeper takes a volume with neither for an orphan.
+//
 // The sweeper (platform/sandbox/sweeper.ts) removes what is left. The clone
-// of the repository (T13) and the copy of a volume for a retry (T12) are
-// later tasks.
+// of the repository (T13) is a later task.
 
 import type { Agent, ToolSandbox } from "../define"
 import type { Db } from "../db/pool"
@@ -72,7 +76,14 @@ export type Workspaces = {
    */
   open(
     run: { id: string; number: number },
-    agent: Agent
+    agent: Agent,
+    options?: {
+      /**
+       * The failed run of a retry from the failed step. The first open copies
+       * its volume. The failed run and its workspace do not change.
+       */
+      copyFrom?: string
+    }
   ): Promise<OpenWorkspace | undefined>
   /** Stops the container and the proxy of a run that waits. Never throws. */
   pause(runId: string, agent: Agent): Promise<void>
@@ -116,7 +127,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   }
 
   return {
-    async open(run, agent) {
+    async open(run, agent, options = {}) {
       const { workspace } = agent
       if (workspace === undefined) return undefined
       if (sandbox === undefined) {
@@ -134,17 +145,28 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // no network.
       const way = await egress?.start(run.id, workspace.egress)
       const known = await getWorkspace(db, run.id)
+      const source =
+        known === null && options.copyFrom !== undefined
+          ? await getWorkspace(db, options.copyFrom)
+          : null
       if (known === null) {
         await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
           branch: workspaceBranch(agent.id, run.number),
+          // The copy holds the clone of the failed run, from its base.
+          ...(source?.baseCommit == null
+            ? {}
+            : { baseCommit: source.baseCommit }),
         })
+        if (options.copyFrom !== undefined) {
+          await copyVolume(sandbox, options.copyFrom, run.id, workspace.image)
+        }
       }
       // A row with no container is a run that a crash cut off between the
       // row and the container, or a container that is gone. Its volume can
-      // be gone too.
-      let fresh = known === null
+      // be gone too. A copy is not fresh: it holds the work of the failed run.
+      let fresh = known === null && options.copyFrom === undefined
       if (known === null || !(await startAgain(sandbox, run.id))) {
         fresh ||= !(await hasVolume(sandbox, run.id))
         const { memoryMb, cpus, pids, diskGb } = workspace.limits
@@ -216,6 +238,25 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         )
       }
     },
+  }
+}
+
+async function copyVolume(
+  sandbox: Sandbox,
+  fromRunId: string,
+  toRunId: string,
+  image: string
+): Promise<void> {
+  try {
+    await sandbox.copyVolume(fromRunId, toRunId, image)
+  } catch (error) {
+    if (error instanceof SandboxError && error.code === "no_sandbox") {
+      throw new Error(
+        "The volume of the failed run is gone, so its work cannot be copied. Retry it from the start.",
+        { cause: error }
+      )
+    }
+    throw error
   }
 }
 

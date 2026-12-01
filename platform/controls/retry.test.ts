@@ -8,8 +8,15 @@ import {
 } from "bun:test"
 
 import { loadConfig } from "@/platform/config"
-import type { Agent } from "@/platform/define"
-import failingTool, { failOn } from "@/tests/fixtures/agents/failing-tool"
+import {
+  defineAgent,
+  manual as manualTrigger,
+  type Agent,
+} from "@/platform/define"
+import failingTool, {
+  failOn,
+  readNote,
+} from "@/tests/fixtures/agents/failing-tool"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -31,9 +38,17 @@ import type {
   RetryRunResponse,
   RunDetailResponse,
 } from "../http/api-types"
+import { getWorkspace, markWorkspaceRemoved } from "../db/workspaces"
 import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
+import {
+  createFakeSandbox,
+  type Egress,
+  type FakeSandbox,
+  type Sandbox,
+} from "../sandbox"
+import { sweep } from "../sandbox/sweeper"
 import type { StoredEvent } from "../runtime/events"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { createCanceller } from "./cancel"
@@ -45,7 +60,28 @@ const config = loadConfig({
   PUBLIC_ORIGIN: origin,
 })
 
-const agents: Agent[] = [failingTool]
+// The agent of failing-tool with a workspace: the same steps and the same
+// failure, in a sandbox.
+const workspaceAgent = defineAgent({
+  id: "ws-failing-tool",
+  description: "The failing-tool agent with a workspace.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  triggers: [manualTrigger({ input: { label: "Plan", required: false } })],
+  tools: [readNote],
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  limits: { maxTurns: 6 },
+  title: () => "Failing tool in a workspace",
+  prompt: ({ input }) => `Make the plan ${String(input ?? "")}.`.trim(),
+  workspace: {
+    repository: "example/repo",
+    image: "agents-sandbox:2",
+    egress: ["registry.npmjs.org"],
+    limits: { diskGb: 1 },
+  },
+})
+
+const agents: Agent[] = [failingTool, workspaceAgent]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -90,7 +126,7 @@ function setup(options: { liveRunLimit?: number; delayMs?: number } = {}): {
       delayMs: options.delayMs ?? 0,
     }),
   })
-  return { executor, retrier: createRetrier({ db, executor }) }
+  return { executor, retrier: createRetrier({ db, executor, registry }) }
 }
 
 const manual = { kind: "manual" } as const
@@ -606,5 +642,198 @@ describe("the retry route", () => {
     expect(
       (await post("/api/runs/not-an-id/retry", { from: "step" })).status
     ).toBe(404)
+  })
+})
+
+describe("retry of a run with a workspace", () => {
+  const work = "repo/work.txt"
+  const text = (bytes: Uint8Array | undefined) =>
+    bytes === undefined ? undefined : new TextDecoder().decode(bytes)
+
+  // The fake sandbox. A new volume gets a file that names its run, so a test
+  // can tell a copy from a new volume. `seen` keeps that file of each run at
+  // the start of its container, as the volume of a run that succeeds goes.
+  function workspaceSetup(
+    options: {
+      duringCopy?: (sandbox: Sandbox, egress: Egress) => Promise<void>
+    } = {}
+  ) {
+    const fake: FakeSandbox = createFakeSandbox()
+    const seen = new Map<string, string | undefined>()
+    const copies: { from: string; to: string; image: string }[] = []
+    const proxies: string[] = []
+    const egress: Egress = {
+      async start(runId, hosts) {
+        proxies.push(runId)
+        return hosts.length === 0 ? undefined : { socketDir: `/proxy/${runId}` }
+      },
+      async stop() {},
+      async remove() {},
+      async log() {
+        return []
+      },
+      async list() {
+        return []
+      },
+    }
+    const sandbox: Sandbox = {
+      ...fake,
+      async create(runId, spec) {
+        await fake.create(runId, spec)
+        if ((await fake.readFile(runId, work)) === undefined) {
+          await fake.writeFile(
+            runId,
+            work,
+            new TextEncoder().encode(`made by ${runId}`)
+          )
+        }
+        seen.set(runId, text(await fake.readFile(runId, work)))
+      },
+      async copyVolume(from, to, image) {
+        copies.push({ from, to, image })
+        await fake.copyVolume(from, to, image)
+        await options.duringCopy?.(sandbox, egress)
+      },
+    }
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      sandbox,
+      egress,
+      runner: createFakeRunner({
+        recordings: { start: "notes-plan", resumes: ["echo-read"] },
+        runTools: true,
+      }),
+    })
+    const retrier = createRetrier({ db, executor, registry, sandbox })
+    return { fake, sandbox, egress, executor, retrier, seen, copies, proxies }
+  }
+
+  async function failedWorkspaceRun(executor: Executor): Promise<RunRecord> {
+    const run = await executor.submit({
+      agentId: "ws-failing-tool",
+      trigger: manual,
+      input: "for the week",
+    })
+    await executor.idle()
+    const failed = await mustGet(run.id)
+    expect(failed.state).toBe("failed")
+    expect(failed.failedStep).toBe(4)
+    return failed
+  }
+
+  async function conflictOf(work: Promise<unknown>): Promise<string> {
+    try {
+      await work
+    } catch (error) {
+      if (error instanceof RetryError && error.reason === "conflict") {
+        return error.message
+      }
+      throw error
+    }
+    throw new Error("The retry did not fail.")
+  }
+
+  // Bug: a retry from the step starts on an empty workspace, or changes the
+  // workspace of the failed run, or reuses its proxy.
+  test("copies the volume of the failed run into the retry, and the failed run and its workspace do not change", async () => {
+    const { fake, executor, retrier, seen, copies, proxies } = workspaceSetup()
+    const failed = await failedWorkspaceRun(executor)
+    const before = await snapshot(failed.id)
+    const kept = await getWorkspace(db, failed.id)
+    expect(kept?.state).toBe("kept")
+
+    failOn.note = null
+    const queued = await retrier.retry(failed.id, "step")
+    await executor.idle()
+
+    expect((await mustGet(queued.id)).state).toBe("succeeded")
+    expect(seen.get(queued.id)).toBe(`made by ${failed.id}`)
+    // The image of the agent now, not the label of the old volume.
+    expect(copies).toEqual([
+      { from: failed.id, to: queued.id, image: "agents-sandbox:2" },
+    ])
+    expect(proxies.filter((runId) => runId === queued.id)).toHaveLength(1)
+    expect(await getWorkspace(db, queued.id)).toMatchObject({
+      state: "removed",
+      branch: `agent/ws-failing-tool/${queued.number}`,
+    })
+
+    expect(await snapshot(failed.id)).toEqual(before)
+    expect(await getWorkspace(db, failed.id)).toEqual(kept)
+    expect(fake.state(failed.id)).toBe("removed")
+    await executor.close()
+  })
+
+  // Bug: a sweep during the copy of a retry removes the new volume, so the
+  // retry goes on in an empty workspace.
+  test("a sweep during the copy leaves the volume of the retry", async () => {
+    let swept = false
+    const { executor, retrier, seen } = workspaceSetup({
+      async duringCopy(sandbox, egress) {
+        await sweep({
+          db,
+          sandbox,
+          egress,
+          keepDays: 7,
+          hasWorkspaceAgent: () => true,
+          log: () => undefined,
+        })
+        swept = true
+      },
+    })
+    const failed = await failedWorkspaceRun(executor)
+
+    failOn.note = null
+    const queued = await retrier.retry(failed.id, "step")
+    await executor.idle()
+
+    expect(swept).toBe(true)
+    expect((await mustGet(queued.id)).state).toBe("succeeded")
+    expect(seen.get(queued.id)).toBe(`made by ${failed.id}`)
+    await executor.close()
+  })
+
+  // Bug: after the volume is gone, a retry from the step starts on an empty
+  // workspace with no word, instead of a new start.
+  test("with the volume gone, only the retry from the start is taken, and it makes a new volume", async () => {
+    const { fake, executor, retrier, seen, copies } = workspaceSetup()
+    const failed = await failedWorkspaceRun(executor)
+
+    // A volume that is gone while its row still says kept, then the row of
+    // the sweeper.
+    await fake.remove(failed.id)
+    expect(await conflictOf(retrier.retry(failed.id, "step"))).toContain(
+      "from the start"
+    )
+    await markWorkspaceRemoved(db, failed.id)
+    expect(await conflictOf(retrier.retry(failed.id, "step"))).toContain(
+      "from the start"
+    )
+    expect(await listRetries(db, failed.id)).toEqual([])
+
+    failOn.note = null
+    const queued = await retrier.retry(failed.id, "start")
+    await executor.idle()
+    expect((await mustGet(queued.id)).state).toBe("succeeded")
+    expect(seen.get(queued.id)).toBe(`made by ${queued.id}`)
+    expect(copies).toEqual([])
+    await executor.close()
+  })
+
+  // Bug: a retry from the step of a run that passed its disk limit starts
+  // on a copy over the limit, and fails again at once.
+  test("a volume over the disk limit takes only the retry from the start", async () => {
+    const { fake, executor, retrier } = workspaceSetup()
+    const failed = await failedWorkspaceRun(executor)
+    fake.grow(failed.id, 1024 ** 3)
+
+    expect(await conflictOf(retrier.retry(failed.id, "step"))).toContain(
+      "disk limit"
+    )
+    expect(await listRetries(db, failed.id)).toEqual([])
+    await executor.close()
   })
 })

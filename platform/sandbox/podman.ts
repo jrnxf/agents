@@ -45,8 +45,8 @@ import {
 
 /**
  * The volume label that keeps the image, for a container on the volume after
- * the container of the run is gone. A volume label cannot change, so on a
- * copied volume it names the image of the source run.
+ * the container of the run is gone. A copied volume names the image of the
+ * run that it was copied for.
  */
 const IMAGE_LABEL = "agents.image"
 
@@ -254,8 +254,7 @@ export function createPodmanSandbox(
 
   /**
    * The image for a throwaway container of a run: the image of its container,
-   * else the label of its volume. The label of a copied volume names the
-   * image of the source run, which may be gone.
+   * which stays while the container lives, else the label of its volume.
    */
   async function runImage(runId: string, container?: Container) {
     return container?.image || (await volumeImage(runId))
@@ -476,15 +475,20 @@ export function createPodmanSandbox(
       if (result.exitCode !== 0) fail(runId, "write", result)
     },
 
-    async copyVolume(fromRunId, toRunId) {
+    async copyVolume(fromRunId, toRunId, image) {
       const from = sandboxName(fromRunId)
       const to = sandboxName(toRunId)
-      // The container of a failed run is gone (M4 6.6), so most copies
-      // read the label.
-      const image = await runImage(fromRunId, await inspect(fromRunId))
+      // A mount of a volume that is not there makes it, empty: the copy
+      // would be an empty workspace with no error.
+      if (!(await exists("volume", from))) {
+        throw new SandboxError("no_sandbox", `No sandbox for run ${fromRunId}.`)
+      }
       if (await exists("volume", to)) {
         throw new SandboxError("exists", `Run ${toRunId} has a sandbox.`)
       }
+      // The image of the new run: the label of the old volume can name an
+      // image that is gone.
+      await requireImage(toRunId, image)
       await ok(toRunId, [
         "volume",
         "create",

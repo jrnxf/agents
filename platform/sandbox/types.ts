@@ -94,8 +94,13 @@ export interface Sandbox {
    * that cannot hold a file is a `bad_path` error.
    */
   writeFile(runId: string, path: string, bytes: Uint8Array): Promise<void>
-  /** Copies the volume of one run into a new run, for a retry (M4 6.5). */
-  copyVolume(fromRunId: string, toRunId: string): Promise<void>
+  /**
+   * Copies the volume of one run into a new volume for another run, for a
+   * retry from the failed step (M4 6.5). The copy runs on `image`, the image
+   * of the new run, as the image of the old run may be gone. A source with
+   * no volume is a `no_sandbox` error, and a target with one is `exists`.
+   */
+  copyVolume(fromRunId: string, toRunId: string, image: string): Promise<void>
   /**
    * Deletes the container and keeps the volume, for a run that failed or was
    * cancelled (M4 6.6). Every command of the run ends. Nothing to delete is

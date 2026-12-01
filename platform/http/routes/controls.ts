@@ -6,7 +6,9 @@ import { createRetrier, RetryError } from "../../controls/retry"
 import { createSteerer, SteerError } from "../../controls/steer"
 import type { ApprovalRecord } from "../../db/approvals"
 import type { Db } from "../../db/pool"
+import type { Registry } from "../../registry"
 import { RunRejectedError, type Executor } from "../../runs/executor"
+import type { Sandbox } from "../../sandbox"
 import type {
   AnswerApprovalResponse,
   ApiApproval,
@@ -73,7 +75,12 @@ function steerHttpError(error: SteerError): HttpError {
 // retry.
 // The Origin and Content-Type checks of every POST and DELETE are in
 // guards.ts.
-export function controlRoutes(deps: { db: Db; executor: Executor }): Route[] {
+export function controlRoutes(deps: {
+  db: Db
+  executor: Executor
+  registry: Registry
+  sandbox?: Sandbox
+}): Route[] {
   const canceller = createCanceller(deps)
   const steerer = createSteerer(deps)
   const approvals = createApprovals(deps)
