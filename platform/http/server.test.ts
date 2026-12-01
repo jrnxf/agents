@@ -90,6 +90,15 @@ beforeAll(async () => {
         handler: () => new Response("data: hi\n\n"),
       },
       {
+        // Longer than the 10 s that Bun gives a quiet request by default.
+        method: "GET",
+        path: "/api/slow",
+        handler: async () => {
+          await Bun.sleep(13_000)
+          return json({ ok: true })
+        },
+      },
+      {
         method: "GET",
         path: "/api/boom",
         handler: () => {
@@ -207,6 +216,13 @@ describe("routing", () => {
     expect(body.error.code).toBe("internal")
     expect(JSON.stringify(body)).not.toContain("secret detail")
   })
+
+  // The bug: with a hung Podman the Machine screen got a cut connection, as the
+  // server closed the request before the 15 s limit of the storage read.
+  test("a GET that waits longer than 10 seconds still gets its answer", async () => {
+    const response = await fetch(`${base}/api/slow`)
+    expect(response.status).toBe(200)
+  }, 20_000)
 })
 
 describe("guards", () => {
