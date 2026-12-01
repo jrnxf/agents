@@ -10,6 +10,17 @@
 //   that a client replays alone. The new attempt keeps the number of the
 //   failed step.
 // - From the start: a new run with the same input and a new session.
+//
+// A run with a workspace (M4 6.5): the retry from the failed step starts on
+// a copy of the volume of the failed run. The executor makes the copy at the
+// first start of the new run, so its run row is there first and the sweeper
+// leaves the copy. This module only checks that the copy can work:
+//
+// - The volume must be there. After the keep time it is gone, and only the
+//   retry from the start can run. That one makes a new workspace.
+// - The volume must fit the disk limit of the agent now. A copy over the
+//   limit fails at the first measure of its run (M4 6.9), so it would fail
+//   again at once. A raise of `workspace.limits.diskGb` lets it pass.
 
 import {
   getRunWithSteps,
@@ -20,9 +31,14 @@ import {
   type StepWrite,
 } from "../db/runs"
 import type { Db } from "../db/pool"
+import { getWorkspace } from "../db/workspaces"
+import type { Registry } from "../registry"
 import { savedMapperState } from "../runs/approvals"
 import { RunRejectedError, type Executor } from "../runs/executor"
 import type { Json, StoredEvent } from "../runtime/events"
+import type { Sandbox } from "../sandbox"
+
+const GIB = 1024 ** 3
 
 export type RetryFrom = "step" | "start"
 
@@ -111,8 +127,42 @@ export function reusedStepRows(
     }))
 }
 
-export function createRetrier(deps: { db: Db; executor: Executor }): Retrier {
-  const { db, executor } = deps
+export type RetrierDeps = {
+  db: Db
+  executor: Executor
+  /** For the disk limit of the agent of a run with a workspace. */
+  registry: Pick<Registry, "getAgent">
+  /** The sandboxes of the runs. With none, a workspace cannot be copied. */
+  sandbox?: Sandbox
+}
+
+export function createRetrier(deps: RetrierDeps): Retrier {
+  const { db, executor, registry, sandbox } = deps
+
+  // Throws when the workspace of a failed run cannot be copied for a retry
+  // from its failed step. A run with no workspace passes.
+  async function checkCopy(failed: RunRecord): Promise<void> {
+    const row = await getWorkspace(db, failed.id)
+    if (row === null) return
+    const gone = new RetryError(
+      "conflict",
+      "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace."
+    )
+    if (row.state === "removed" || sandbox === undefined) throw gone
+    const found = (await sandbox.list()).some(
+      (entry) => entry.kind === "volume" && entry.runId === failed.id
+    )
+    if (!found) throw gone
+    const diskGb = registry.getAgent(failed.agentId)?.workspace?.limits.diskGb
+    if (diskGb === undefined) return
+    const bytes = await sandbox.volumeBytes(failed.id)
+    if (bytes > diskGb * GIB) {
+      throw new RetryError(
+        "conflict",
+        `The workspace of the run holds ${(bytes / GIB).toFixed(1)} GB, over the disk limit of ${diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`
+      )
+    }
+  }
 
   async function submit(
     failed: RunRecord,
@@ -172,6 +222,7 @@ export function createRetrier(deps: { db: Db; executor: Executor }): Retrier {
           "The run failed before a step it can go on from. Retry it from the start."
         )
       }
+      await checkCopy(failed)
       const events = reusedEvents(
         await readEventsAfter(db, failed.id, 0),
         failedStep

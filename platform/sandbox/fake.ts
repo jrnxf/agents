@@ -200,7 +200,7 @@ export function createFakeSandbox(
       run.files.set(absolute, new Uint8Array(bytes))
     },
 
-    async copyVolume(fromRunId, toRunId) {
+    async copyVolume(fromRunId, toRunId, image) {
       const from = volume(fromRunId)
       if (runs.has(toRunId)) {
         throw new SandboxError("exists", `Run ${toRunId} has a sandbox.`)
@@ -221,7 +221,7 @@ export function createFakeSandbox(
         })
       }
       runs.set(toRunId, {
-        spec: from.spec,
+        spec: { ...from.spec, image },
         createdAt: now(),
         container: "removed",
         files,

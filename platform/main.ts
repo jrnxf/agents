@@ -164,7 +164,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
     server = startServer({
       config,
-      deps: { registry, db, executor, version },
+      deps: { registry, db, executor, sandbox, version },
       staticDir: options.staticDir,
     })
     return serviceOf({

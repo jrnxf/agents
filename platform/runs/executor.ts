@@ -1244,7 +1244,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       let sandbox: ToolSandbox | undefined
       let fresh = false
       try {
-        const opened = await workspaces.open(run, entry)
+        // A retry from the failed step starts on a copy of the failed
+        // workspace (M4 6.5).
+        const opened = await workspaces.open(
+          run,
+          entry,
+          run.retryOf !== null && isStepRetry(run)
+            ? { copyFrom: run.retryOf }
+            : {}
+        )
         sandbox = opened?.sandbox
         fresh = opened?.fresh ?? false
       } catch (error) {

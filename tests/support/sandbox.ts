@@ -378,7 +378,7 @@ export function sandboxContract(target: ContractTarget) {
 
         const to = testRunId()
         made.push(to)
-        await sandbox.copyVolume(runId, to)
+        await sandbox.copyVolume(runId, to, spec.image)
         await sandbox.create(to, spec)
         expect(await sandbox.readFile(to, "repo/kept.txt")).toEqual(
           bytes("kept")
@@ -402,8 +402,8 @@ export function sandboxContract(target: ContractTarget) {
 
         const to = testRunId()
         made.push(to)
-        await sandbox.copyVolume(from, to)
-        await rejectsWith(sandbox.copyVolume(from, to), "exists")
+        await sandbox.copyVolume(from, to, spec.image)
+        await rejectsWith(sandbox.copyVolume(from, to, spec.image), "exists")
         await sandbox.create(to, spec)
         expect(await sandbox.readFile(to, "repo/a.txt")).toEqual(bytes("from"))
         expect((await sandbox.status(to, "call_ends")).state).toBe("ended")
@@ -412,6 +412,27 @@ export function sandboxContract(target: ContractTarget) {
         expect(await sandbox.readFile(from, "repo/a.txt")).toEqual(
           bytes("from")
         )
+      },
+      timeoutMs
+    )
+
+    // Bug: a retry of a run whose volume is gone starts on an empty
+    // workspace with no error.
+    test(
+      "a copy from a run with no volume fails and makes no volume",
+      async () => {
+        const from = testRunId()
+        const to = testRunId()
+        made.push(from, to)
+        await rejectsWith(
+          sandbox.copyVolume(from, to, spec.image),
+          "no_sandbox"
+        )
+        expect(
+          (await sandbox.list()).filter(
+            (entry) => entry.runId === from || entry.runId === to
+          )
+        ).toEqual([])
       },
       timeoutMs
     )
@@ -430,7 +451,7 @@ export function sandboxContract(target: ContractTarget) {
 
         const to = testRunId()
         made.push(to)
-        await sandbox.copyVolume(from, to)
+        await sandbox.copyVolume(from, to, spec.image)
         await sandbox.create(to, spec)
         expect(await sandbox.status(to, "call_runs")).toEqual({
           state: "lost",
