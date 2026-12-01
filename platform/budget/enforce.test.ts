@@ -1295,13 +1295,15 @@ describe("the checks at the steps of a live stream", () => {
     const db = await freshDb()
     await seedSpend(db, planAsk, 6)
     const run = await liveRun(db, planAsk)
-    // The first call reads slowly, so the second call decides first.
+    // The read of the first call waits until the second call has decided.
     let slow = true
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
     const lagging = shaky(db, {
       query: async (text) => {
         if (slow && text.includes("usage_samples")) {
           slow = false
-          await Bun.sleep(80)
+          await gate
         }
       },
     })
@@ -1309,7 +1311,7 @@ describe("the checks at the steps of a live stream", () => {
     const stream = enforcer.openStream(run, planAsk, allow)
     const decisions = await Promise.all([
       stream.decide(call("first")),
-      stream.decide(call("second")),
+      stream.decide(call("second")).finally(release),
     ])
     expect(decisions).toEqual([{ decision: "defer" }, { decision: "defer" }])
     const stop = stream.stop({ status: "deferred" } as unknown as RunOutcome)
