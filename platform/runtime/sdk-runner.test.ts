@@ -26,6 +26,7 @@ import {
 } from "@/platform/define"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 
+import { bundledCliVersion } from "./child-detail"
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
@@ -491,6 +492,34 @@ describe("SdkRunner", () => {
     expect(outcome.failure.kind).toBe("process")
     expect(outcome.result).toBeNull()
     expect(outcome.sessionId).toBe(fixtureSession)
+  })
+
+  // Bug: a child that exits at startup showed only the first line of its
+  // error, and nothing named the CLI version or the flags it got.
+  test("a child that exits at startup keeps its full error and the start facts in the detail", async () => {
+    const claude = fake([
+      {
+        type: "stderr",
+        text: "Error: --json-schema is not valid\nsee line 2\n",
+      },
+      { type: "exit", code: 1 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: plainAgent,
+        run: { id: "run-0009" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed" || outcome.failure.kind !== "process") {
+      throw new Error(`expected a process failure, got ${outcome.status}`)
+    }
+    expect(outcome.failure.message).not.toContain("see line 2")
+    expect(outcome.failure.detail).toContain("see line 2")
+    expect(outcome.failure.detail).toContain(`Model: ${plainAgent.model}`)
+    // A startup exit sends no system:init, so the version comes from the SDK.
+    expect(bundledCliVersion()).toMatch(/^\d+\.\d+\.\d+$/)
   })
 
   test("a tool handler that fails stops the run with a tool failure, interrupts the turn and maps no later step", async () => {

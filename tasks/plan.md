@@ -1,7 +1,7 @@
 # Implementation plan: Agents Platform V1
 
 Source spec: `SPEC.md` (approved for now on 2026-11-27).
-Task list: `tasks/todo.md`. Runbook: `tasks/coordinator.md`.
+Task list: `tasks/todo.md`. Runbook: `tasks/coordinator.md`. M4: section "M4" at the end, and `tasks/m4-todo.md`.
 
 ## Overview
 
@@ -266,3 +266,70 @@ The owner said: work until everything is complete, and take the recommendation w
 5. Corrections to A1 to A13, first A1, A2 and A11.
 6. Answered on 2026-11-28: no prompt line (C1c), and dollars at API prices for each 7-day window for a plan-pool agent (C2).
 7. The spec changes marked for the owner: 5.7 and R2 (C1 to C1c), 5.10, R5 and R7 (C2), and the `web-push` date in 9.
+
+## M4: the coding agent
+
+Source spec: `docs/specs/m4-coding-agent.md` (draft, in review). Task list: `tasks/m4-todo.md`. Runbook: `tasks/coordinator.md`, unchanged.
+
+V1 above is built. Its open items wait for the owner: C3, C4, criterion 23 and the 7-day digest run.
+
+### Decisions this plan makes
+
+| # | Decision | Reason (data) |
+|---|---|---|
+| M4-P1 | `bun run test:sandbox` runs in rootless Podman on the development machine for each task that touches Podman. Before a release it also runs on the host (spec 10) | The owner picked it on 2026-11-30. The build runs on the development machine, and that machine cannot reach the host |
+| M4-P2 | Gates G1, G2 and G3 come before T01. G1: Podman on the development machine, with a sub-id range inside the 65 536 ids that its container maps, and linger. G2: `c8-host-sandbox.sh` passes there. G3: `bun run check` passes there | Read on 2026-11-30: Podman absent, sub-id range `100000:65536`, Bun 1.4.2 (the repository asks for 1.4.3), no PostgreSQL binaries, no `node_modules`. The host had the same sub-id trap (spec 3.1) |
+| M4-P3 | C9 blocks T13 to T16 only. C10 sits after T08 and needs the go for its cost | Spec 14 S9, S10 |
+| M4-P4 | The service learns the installed tools of the image from a label that `sandbox:build` writes (T03), and reads it for the Workspace card (T21) | Spec 8 leaves the choice to the plan. No check has tried it. T03 checks it with `podman image inspect` |
+| M4-P5 | The egress proxy is picked in T05 by a written check of tinyproxy, Squid and Envoy against the four needs of spec 6.8. The record goes into `docs/decisions/` | Spec 6.8. No check has compared them yet |
+| M4-P6 | T17 to T18 run before T20, so the UI tasks have recordings with the new tools. T19 is done | Spec 8: the owner picked the mocks on 2026-11-30 |
+
+### Order of work
+
+```
+G1 (owner, configuration repository) -> G2 (C8 on the development machine)
+G3 (installs on the development machine)              C9 (owner)
+  |                                                    |
+sandbox    T01 (needs G3 only), T02-T05 (need G2)      |
+  |                                                    |
+workspace  T06-T08, C10 (owner go), T09-T12            |
+  |                                                    |
+repo       T13-T16  <----------------------------------+
+  |
+web        T17, T18, T20-T22
+  |
+coding-agent T23-T26   <- checkpoint: criteria 29 to 49
+  |
+host: the owner deploys from main, then 3 runs of criterion 48
+```
+
+T01 can start when G3 is done, before G1 and G2. The tasks run one at a time.
+
+### Prerequisites
+
+Development machine (read on 2026-11-30):
+
+| Need | State | For |
+|---|---|---|
+| Rootless Podman, `uidmap`, a sub-id range inside the container map, linger | Absent. The range is outside the map | G1, then T02 and later |
+| Bun 1.4.3 or later | 1.4.4 (G3 done) | Every task |
+| PostgreSQL 17 binaries | 17.10 (G3 done) | Every integration test |
+| `bun install` | Done (G3) | Every task |
+| Chromium for Playwright | Build 1255 for Playwright 1.65.1 (G3 done) | T22 and `bun run check` |
+| ripgrep, git 2.54.0 | Present | T08, T13 |
+
+Host: the host size gate is done (spec 16). The image build (T03) and the token (T16) wait for the owner.
+
+### Time
+
+Spec 16 gives 682 agent wall-clock minutes, about 11.4 hours, for the tasks and the reviews. G2 adds 9. The waits for the owner come on top: G1, G3, C9, the cost of C10, the scratch repository of T25, and the 3 runs of criterion 48.
+
+### Owner answers (2026-11-30)
+
+| Item | Answer |
+|---|---|
+| `tasks/m4-todo.md` and M4-P1 to M4-P6 | Approved |
+| G1, Podman on the development machine | Yes. The owner makes the change in the configuration repository |
+| G3, the installs on the development machine | Yes |
+| The branch of the build | `build/m4` from `main` after the spec pull request merges. One commit for each task, one pull request for each module |
+| `tasks/m4-todo.md` and this section in the spec pull request | Yes |

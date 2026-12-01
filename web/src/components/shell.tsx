@@ -7,6 +7,7 @@ import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, toViewAgent } from "@/api/view"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
+import { Toaster } from "@/components/ui/toast"
 import { CommandMenu } from "@/components/command-menu"
 import { menuChord, screens } from "@/components/nav"
 import { NotificationsButton } from "@/components/notifications-button"
@@ -30,7 +31,7 @@ import {
 import { UsageNavLink } from "@/components/usage-ring"
 
 const navRow =
-  "group/nav flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium"
+  "group/nav flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium"
 
 /** The agent of the open page: the agent page, or the page of one of its runs. */
 function useActiveAgent(pathname: string) {
@@ -107,7 +108,7 @@ function Sidebar({
             onNavigate?.()
             onSearch()
           }}
-          className="mb-1.5 flex h-8 w-full items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-[0.8125rem] text-muted-foreground transition-colors outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:border-input dark:bg-input/30 dark:hover:bg-input/50"
+          className="mb-1.5 flex h-8 w-full items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-[0.8125rem] text-muted-foreground outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:border-input dark:bg-input/30 dark:hover:bg-input/50"
         >
           <SearchIcon className="size-4" />
           Search
@@ -285,11 +286,13 @@ function ShellBody() {
 export function Shell() {
   return (
     <div className="h-dvh text-sm">
-      <StartDialogProvider>
-        <LiveRunsProvider>
-          <ShellBody />
-        </LiveRunsProvider>
-      </StartDialogProvider>
+      <Toaster>
+        <StartDialogProvider>
+          <LiveRunsProvider>
+            <ShellBody />
+          </LiveRunsProvider>
+        </StartDialogProvider>
+      </Toaster>
     </div>
   )
 }

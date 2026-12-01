@@ -168,13 +168,15 @@ export async function handleSlot(
   const token = await claimSlot(deps.db, payload.agentId, match.key)
   if (token === null) return "duplicate"
   // A paused schedule and a skipped slot make no run. The slot stays
-  // claimed, so a backfill or a retry cannot start it later, and no missed
-  // entry is stored: the owner chose it.
+  // claimed, so a backfill or a retry cannot start it later. A skipped slot
+  // stores an entry with the cause "skipped", so the feed shows where the run
+  // went. A paused schedule stores none: the screen shows the pause.
   const key = { agentId: payload.agentId, index: payload.index }
   let held: "paused" | "skipped" | null = null
   try {
-    if (await takeScheduleSkip(deps.db, key, match.key)) held = "skipped"
-    else if (await isSchedulePaused(deps.db, key)) held = "paused"
+    if (await takeScheduleSkip(deps.db, key, { key: match.key, at })) {
+      held = "skipped"
+    } else if (await isSchedulePaused(deps.db, key)) held = "paused"
   } catch (error) {
     await releaseSlot(deps.db, payload.agentId, match.key, token)
     throw error

@@ -1,16 +1,26 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  draftValue,
   itemIssue,
   keyIssue,
-  listItemsMax,
-  opensAsList,
   parseDraft,
-  rawMeta,
-  listMeta,
   sizeIssue,
+  sizeLine,
   valueBytes,
+  type DraftInput,
 } from "./store-edit"
+
+const draft: DraftInput = {
+  type: null,
+  str: "",
+  num: "",
+  bool: true,
+  items: [""],
+  fields: [{ name: "", value: "" }],
+  json: false,
+  text: "",
+}
 
 const feeds = [
   "https://bun.com/rss.xml",
@@ -27,19 +37,6 @@ describe("valueBytes", () => {
   })
 })
 
-describe("opensAsList", () => {
-  test("a short list of strings opens as a list", () => {
-    expect(opensAsList(feeds)).toBe(true)
-    expect(opensAsList([])).toBe(true)
-    expect(opensAsList(Array(listItemsMax).fill("x"))).toBe(true)
-    // A long list, a mixed list and other values open as raw JSON.
-    expect(opensAsList(Array(listItemsMax + 1).fill("x"))).toBe(false)
-    expect(opensAsList(["a", 1])).toBe(false)
-    expect(opensAsList("a")).toBe(false)
-    expect(opensAsList({ a: 1 })).toBe(false)
-  })
-})
-
 describe("parseDraft", () => {
   test("a missing comma names its line, its column and the cause", () => {
     const text = [
@@ -52,9 +49,10 @@ describe("parseDraft", () => {
     const result = parseDraft(text)
     expect(result).toMatchObject({ ok: false, line: 4, column: 3 })
     expect(result.ok === false && text[result.offset]).toBe('"')
-    expect(rawMeta(result)).toEqual({
-      text: "Not valid JSON. Line 4, column 3: a comma is missing before this item.",
-      error: true,
+    expect(draftValue({ ...draft, type: "array", json: true, text })).toEqual({
+      ok: false,
+      issue:
+        "Not valid JSON. Line 4, column 3: a comma is missing before this item.",
     })
     // Valid text gives its value.
     expect(parseDraft('[\n  "a"\n]')).toEqual({ ok: true, value: ["a"] })
@@ -96,20 +94,59 @@ describe("parseDraft", () => {
   })
 })
 
-describe("the meta line", () => {
-  test("a value over the limit is an error that says how much to remove", () => {
+describe("draftValue", () => {
+  test("a number takes digits, a sign, a point and an exponent only", () => {
+    const number = (num: string) =>
+      draftValue({ ...draft, type: "number", num })
+    expect(number(" -1.5e3 ")).toEqual({ ok: true, value: -1500 })
+    expect(number(".5")).toEqual({ ok: true, value: 0.5 })
+    expect(number("")).toMatchObject({ ok: false, issue: "Enter a number." })
+    // Number() takes these, but they are not JSON numbers.
+    for (const text of ["0x10", "Infinity", "1e999", "1,000", "+1"]) {
+      expect(number(text).ok).toBe(false)
+    }
+  })
+
+  test("an object needs a name for each field, used once", () => {
+    const object = (fields: DraftInput["fields"]) =>
+      draftValue({ ...draft, type: "object", fields })
+    expect(
+      object([
+        { name: "a", value: "1" },
+        { name: "", value: "" },
+      ])
+    ).toEqual({ ok: true, value: { a: "1" } })
+    expect(object([{ name: "", value: "x" }])).toMatchObject({ ok: false })
+    expect(
+      object([
+        { name: "a", value: "1" },
+        { name: "a", value: "2" },
+      ])
+    ).toEqual({ ok: false, issue: "Two fields have the name a." })
+  })
+
+  test("JSON of the wrong type, no type and empty items", () => {
+    expect(
+      draftValue({ ...draft, type: "object", json: true, text: "[1]" })
+    ).toEqual({ ok: false, issue: "This JSON is not an object." })
+    expect(draftValue(draft).ok).toBe(false)
+    expect(
+      draftValue({ ...draft, type: "array", items: ["a", "", "b"] })
+    ).toEqual({ ok: true, value: ["a", "b"] })
+  })
+})
+
+describe("sizeLine", () => {
+  test("shows near the limit only, and over the limit says how much to remove", () => {
     const big = "x".repeat(71_202)
     const issue = sizeIssue(big) ?? ""
     expect(issue).toContain("71,204")
     expect(issue).toContain("65,536")
     expect(issue).toContain("5,668")
     expect(sizeIssue("x")).toBeNull()
-    expect(rawMeta({ ok: true, value: big })).toEqual({
-      text: issue,
-      error: true,
-    })
-    expect(listMeta([big]).error).toBe(true)
-    expect(listMeta(feeds).error).toBe(false)
+    expect(sizeLine(big)).toEqual({ text: issue, error: true })
+    expect(sizeLine(feeds)).toBeNull()
+    expect(sizeLine("x".repeat(60_000))).toMatchObject({ error: false })
   })
 })
 

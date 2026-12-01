@@ -1,0 +1,532 @@
+// The sandbox of a run as one rootless Podman container (M4 6.1, 6.2). This
+// is the only module that starts the container of a run (the lint rule in
+// eslint.config.js). egress.ts starts the proxy of the run.
+//
+// The container has no network, no capability, no new privileges, a
+// read-only image, one volume at /work and a tmpfs at /tmp. It runs as uid
+// 1000, not root. Memory has no swap, and processors and processes have a
+// cgroup limit. Nothing of the host passes into it: no env, no host path,
+// no proxy setting of the host.
+//
+// A sandbox with egress (M4 6.8) also mounts the socket folder of its proxy,
+// read-only. A relay on its loopback carries each connection to that socket,
+// and HTTPS_PROXY names the relay. The relay is a child of the first command
+// of the container, so a kill of the run spares it, and a start runs it
+// again.
+//
+// Bytes move in and out through standard input and output of an exec, never
+// through a host path. A command runs detached in the container, under the
+// wrapper in exec-wrapper.sh, which keeps its record under
+// /work/logs/<callId>. So a command does not belong to the service process
+// (M4 6.5).
+//
+// At the process limit of a run an exec does not start, or its script can
+// start no process. So a kill, and a status that the exec cannot give, run
+// the wrapper in a second container that joins the processes of the run and
+// has a limit of its own.
+
+import { readFileSync } from "node:fs"
+
+import { inVolume, WORK } from "./paths"
+import {
+  EGRESS_SOCKET,
+  SandboxError,
+  sandboxName,
+  SANDBOX_PREFIX,
+  type CommandStatus,
+  type Sandbox,
+  type SandboxEntry,
+  type SandboxSpec,
+} from "./types"
+
+/**
+ * The volume label that keeps the image, for a container on the volume after
+ * the container of the run is gone. A volume label cannot change, so on a
+ * copied volume it names the image of the source run.
+ */
+const IMAGE_LABEL = "agents.image"
+
+const LOGS = `${WORK}/logs`
+
+// uid 1000 with no name from the host: by default Podman copies the name of
+// the host account into /etc/passwd of the container.
+const USER = "1000:1000"
+const PASSWD_ENTRY = "agent:*:1000:1000:agent:/tmp:/bin/sh"
+
+/** The isolation flags of every container this module starts (M4 6.1). */
+const ISOLATION = [
+  "--network=none",
+  "--cap-drop=ALL",
+  "--security-opt=no-new-privileges",
+  `--user=${USER}`,
+  `--passwd-entry=${PASSWD_ENTRY}`,
+  "--read-only",
+  "--read-only-tmpfs=false",
+  "--tmpfs=/tmp:rw,mode=1777",
+  // Podman passes the proxy variables of its own env by default.
+  "--http-proxy=false",
+  "--pull=never",
+]
+
+/** Where the socket folder of the egress proxy is in the container. */
+const EGRESS_DIR = "/run/egress"
+/** The relay on the loopback of the container. */
+const PROXY_URL = "http://127.0.0.1:3128"
+const RELAY = `socat TCP-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:${EGRESS_DIR}/${EGRESS_SOCKET} & exec sleep infinity`
+
+// A call id becomes a folder name in the container.
+const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
+
+const WRAPPER = readFileSync(
+  new URL("exec-wrapper.sh", import.meta.url),
+  "utf8"
+)
+
+/** The arguments of one action of the wrapper (exec-wrapper.sh). */
+function wrapperArgs(action: string, ...args: string[]): string[] {
+  return [WRAPPER, action, ...args]
+}
+
+// Exit 44: no such file.
+const READ_SCRIPT = `[ -f "$1" ] || exit 44
+exec cat -- "$1"`
+
+// `mv -T`, so a folder at the path fails the write: plain `mv` would move
+// the file into the folder and succeed.
+const WRITE_SCRIPT = `set -eu
+mkdir -p -- "$(dirname -- "$1")"
+tmp="$1.tmp.$$"
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp"
+mv -fT -- "$tmp" "$1"`
+
+type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
+
+type Container = { pid: number; image: string }
+
+export type PodmanSandboxOptions = {
+  /** The Podman binary. Default: `podman` on PATH. */
+  binary?: string
+}
+
+export function createPodmanSandbox(
+  options: PodmanSandboxOptions = {}
+): Sandbox {
+  const binary = options.binary ?? "podman"
+
+  async function podman(args: string[], stdin?: Uint8Array): Promise<Result> {
+    const child = Bun.spawn([binary, ...args], {
+      stdin: stdin ?? "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).bytes(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    return { exitCode, stdout, stderr }
+  }
+
+  function fail(runId: string, what: string, result: Result): never {
+    const stderr = result.stderr.trim()
+    if (/no such (container|volume)/i.test(stderr)) {
+      throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
+    }
+    if (/state improper|is not running/i.test(stderr)) {
+      throw new SandboxError(
+        "stopped",
+        `The sandbox of run ${runId} is stopped.`
+      )
+    }
+    throw new Error(
+      `podman ${what} for run ${runId} failed (${result.exitCode}): ${stderr}`
+    )
+  }
+
+  async function ok(runId: string, args: string[], stdin?: Uint8Array) {
+    const result = await podman(args, stdin)
+    if (result.exitCode !== 0) fail(runId, args[0] ?? "", result)
+    return result
+  }
+
+  async function exists(kind: "container" | "volume", name: string) {
+    return (await podman([kind, "exists", name])).exitCode === 0
+  }
+
+  /**
+   * Throws when the image is not on the machine. No call pulls one, so the
+   * message gives the command that builds it (M4 7).
+   */
+  async function requireImage(runId: string, image: string) {
+    const result = await podman(["image", "exists", image])
+    if (result.exitCode === 1) {
+      throw new SandboxError(
+        "no_image",
+        `The sandbox image ${image} is not on this machine. Build it with: bun run sandbox:build`
+      )
+    }
+    if (result.exitCode !== 0) fail(runId, "image exists", result)
+  }
+
+  /**
+   * The container of a run, or undefined when there is none. `pid` is the id
+   * that the host gives its process 1, and 0 when it is stopped. `image` is
+   * the id of its image, which stays on the machine while the container
+   * lives.
+   */
+  async function inspect(runId: string): Promise<Container | undefined> {
+    const result = await podman([
+      "container",
+      "inspect",
+      "--format",
+      "{{.State.Pid}} {{.Image}}",
+      sandboxName(runId),
+    ])
+    if (result.exitCode !== 0) {
+      if (/no such container/i.test(result.stderr)) return undefined
+      fail(runId, "inspect", result)
+    }
+    const [pid, image] = new TextDecoder()
+      .decode(result.stdout)
+      .trim()
+      .split(" ")
+    return { pid: Number(pid), image: image ?? "" }
+  }
+
+  async function volumeImage(runId: string): Promise<string> {
+    const result = await ok(runId, [
+      "volume",
+      "inspect",
+      "--format",
+      `{{index .Labels "${IMAGE_LABEL}"}}`,
+      sandboxName(runId),
+    ])
+    const image = new TextDecoder().decode(result.stdout).trim()
+    if (!image) {
+      throw new Error(`The volume of run ${runId} has no image label.`)
+    }
+    return image
+  }
+
+  /** Runs a script in the live container of a run. */
+  function inside(
+    runId: string,
+    script: string,
+    args: string[],
+    stdin?: Uint8Array
+  ): Promise<Result> {
+    return podman(
+      [
+        "exec",
+        ...(stdin ? ["--interactive"] : []),
+        sandboxName(runId),
+        "sh",
+        "-c",
+        script,
+        "sh",
+        ...args,
+      ],
+      stdin
+    )
+  }
+
+  /**
+   * The image for a throwaway container of a run: the image of its container,
+   * else the label of its volume. The label of a copied volume names the
+   * image of the source run, which may be gone.
+   */
+  async function runImage(runId: string, container?: Container) {
+    return container?.image || (await volumeImage(runId))
+  }
+
+  /**
+   * Runs a script in a throwaway container of an image, on the volumes of
+   * the mounts. With the host id of a live container of a run, it also sees
+   * its processes. The path of the namespace, unlike `--pid=container:`,
+   * never starts a stopped container.
+   */
+  function onVolume(
+    image: string,
+    mounts: string[],
+    script: string,
+    args: string[],
+    join?: number
+  ): Promise<Result> {
+    return podman([
+      "run",
+      "--rm",
+      ...ISOLATION,
+      // A process of the run could act through this one, so it has limits.
+      ...(join
+        ? [`--pid=ns:/proc/${join}/ns/pid`, "--pids-limit=64", "--memory=256m"]
+        : []),
+      ...mounts.flatMap((mount) => ["--volume", mount]),
+      image,
+      "sh",
+      "-c",
+      script,
+      "sh",
+      ...args,
+    ])
+  }
+
+  function record(callId: string): string {
+    if (!CALL_ID.test(callId)) {
+      throw new Error(`The call id ${JSON.stringify(callId)} is not valid.`)
+    }
+    return `${LOGS}/${callId}`
+  }
+
+  function parseStatus(stdout: Uint8Array): CommandStatus {
+    const text = new TextDecoder().decode(stdout)
+    const newline = text.indexOf("\n")
+    const head = newline === -1 ? text : text.slice(0, newline)
+    const output = newline === -1 ? "" : text.slice(newline + 1)
+    if (head === "none") return { state: "none" }
+    if (head === "running") return { state: "running", output }
+    if (head === "lost") return { state: "lost", output }
+    const ended = /^ended (\d+) ([01]) (\d+)$/.exec(head)
+    if (ended) {
+      return {
+        state: "ended",
+        exitCode: Number(ended[1]),
+        timedOut: ended[2] === "1",
+        durationMs: Number(ended[3]),
+        output,
+      }
+    }
+    throw new Error(`The status script printed ${JSON.stringify(head)}.`)
+  }
+
+  return {
+    async create(runId, spec: SandboxSpec) {
+      const name = sandboxName(runId)
+      if (await exists("container", name)) {
+        throw new SandboxError("exists", `Run ${runId} has a sandbox.`)
+      }
+      // Before the volume, so a run with no image leaves nothing behind.
+      await requireImage(runId, spec.image)
+      // A volume with no container is the copy of a retry: the container
+      // goes on it.
+      if (!(await exists("volume", name))) {
+        await ok(runId, [
+          "volume",
+          "create",
+          "--label",
+          `${IMAGE_LABEL}=${spec.image}`,
+          name,
+        ])
+      }
+      const { memoryMb, cpus, pids } = spec.limits
+      await ok(runId, [
+        "run",
+        "--detach",
+        `--name=${name}`,
+        // A reaper as process 1: a detached command outlives its exec and
+        // must not stay a zombie that counts against the process limit.
+        "--init",
+        ...ISOLATION,
+        `--memory=${memoryMb}m`,
+        `--memory-swap=${memoryMb}m`,
+        `--cpus=${cpus}`,
+        `--pids-limit=${pids}`,
+        `--volume=${name}:${WORK}`,
+        `--workdir=${WORK}`,
+        ...(spec.egress
+          ? [
+              `--volume=${spec.egress.socketDir}:${EGRESS_DIR}:ro`,
+              // Some tools read only the lower case form. Node reads
+              // neither without NODE_USE_ENV_PROXY.
+              `--env=HTTPS_PROXY=${PROXY_URL}`,
+              `--env=https_proxy=${PROXY_URL}`,
+              "--env=NODE_USE_ENV_PROXY=1",
+              spec.image,
+              "sh",
+              "-c",
+              RELAY,
+            ]
+          : [spec.image, "sleep", "infinity"]),
+      ])
+    },
+
+    async start(runId) {
+      await ok(runId, ["start", sandboxName(runId)])
+    },
+
+    async stop(runId) {
+      await ok(runId, ["stop", "--time=2", sandboxName(runId)])
+    },
+
+    async exec(runId, callId, command, limits) {
+      const result = await inside(
+        runId,
+        WRAPPER,
+        wrapperArgs(
+          "start",
+          record(callId),
+          // The shell counts in whole seconds, and 0 would mean no limit.
+          String(Math.max(1, Math.ceil(limits.timeoutSeconds))),
+          command
+        )
+      )
+      if (result.exitCode !== 0) fail(runId, "exec", result)
+    },
+
+    async status(runId, callId) {
+      const args = wrapperArgs("status", record(callId))
+      if ((await inspect(runId))?.pid) {
+        const result = await inside(runId, WRAPPER, args)
+        if (result.exitCode === 0) return parseStatus(result.stdout)
+      }
+      // The container does not run, or no exec starts in it. The volume
+      // holds the record. With no live container, no command of it runs.
+      const container = await inspect(runId)
+      const result = await onVolume(
+        await runImage(runId, container),
+        [`${sandboxName(runId)}:${WORK}:ro`],
+        WRAPPER,
+        args,
+        container?.pid
+      )
+      if (result.exitCode !== 0) fail(runId, "status", result)
+      return parseStatus(result.stdout)
+    },
+
+    async kill(runId, callId) {
+      const args =
+        callId === undefined
+          ? wrapperArgs("kill-all", LOGS)
+          : wrapperArgs("kill", record(callId))
+      const container = await inspect(runId)
+      if (container === undefined) {
+        throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
+      }
+      if (container.pid === 0) {
+        throw new SandboxError(
+          "stopped",
+          `The sandbox of run ${runId} is stopped.`
+        )
+      }
+      // Always from a second container, so it works at the process limit.
+      const result = await onVolume(
+        container.image,
+        [`${sandboxName(runId)}:${WORK}:ro`],
+        WRAPPER,
+        args,
+        container.pid
+      )
+      if (result.exitCode !== 0) fail(runId, "kill", result)
+    },
+
+    async readFile(runId, path) {
+      const result = await inside(runId, READ_SCRIPT, [inVolume(path)])
+      if (result.exitCode === 44) return undefined
+      if (result.exitCode !== 0) fail(runId, "read", result)
+      return result.stdout
+    },
+
+    async writeFile(runId, path, bytes) {
+      const result = await inside(runId, WRITE_SCRIPT, [inVolume(path)], bytes)
+      if (result.exitCode !== 0) fail(runId, "write", result)
+    },
+
+    async copyVolume(fromRunId, toRunId) {
+      const from = sandboxName(fromRunId)
+      const to = sandboxName(toRunId)
+      // The container of a failed run is gone (M4 6.6), so most copies
+      // read the label.
+      const image = await runImage(fromRunId, await inspect(fromRunId))
+      if (await exists("volume", to)) {
+        throw new SandboxError("exists", `Run ${toRunId} has a sandbox.`)
+      }
+      await ok(toRunId, [
+        "volume",
+        "create",
+        "--label",
+        `${IMAGE_LABEL}=${image}`,
+        to,
+      ])
+      // The new volume is empty, so Podman gives it to the user of the
+      // container at the first mount.
+      const result = await onVolume(
+        image,
+        [`${from}:/from:ro`, `${to}:${WORK}`],
+        `cp -a /from/. ${WORK}/`,
+        []
+      )
+      if (result.exitCode !== 0) {
+        await podman(["volume", "rm", "--force", to])
+        fail(fromRunId, "copy", result)
+      }
+    },
+
+    async remove(runId) {
+      const name = sandboxName(runId)
+      const container = await podman([
+        "rm",
+        "--force",
+        "--ignore",
+        "--time=0",
+        name,
+      ])
+      if (container.exitCode !== 0) fail(runId, "rm", container)
+      if (await exists("volume", name)) {
+        await ok(runId, ["volume", "rm", "--force", name])
+      }
+    },
+
+    async list() {
+      const [containers, volumes] = await Promise.all([
+        podman([
+          "ps",
+          "--all",
+          "--filter",
+          `name=^${SANDBOX_PREFIX}`,
+          "--format",
+          "json",
+        ]),
+        podman([
+          "volume",
+          "ls",
+          "--filter",
+          `name=^${SANDBOX_PREFIX}`,
+          "--format",
+          "json",
+        ]),
+      ])
+      for (const result of [containers, volumes]) {
+        if (result.exitCode !== 0) {
+          throw new Error(`podman list failed: ${result.stderr.trim()}`)
+        }
+      }
+      const entries: SandboxEntry[] = []
+      const decode = (bytes: Uint8Array) =>
+        JSON.parse(new TextDecoder().decode(bytes) || "[]") as unknown[]
+      for (const item of decode(containers.stdout) as {
+        Names: string[]
+        Created: number
+      }[]) {
+        const name = item.Names[0] ?? ""
+        if (!name.startsWith(SANDBOX_PREFIX)) continue
+        entries.push({
+          kind: "container",
+          runId: name.slice(SANDBOX_PREFIX.length),
+          createdAt: new Date(item.Created * 1000),
+        })
+      }
+      for (const item of decode(volumes.stdout) as {
+        Name: string
+        CreatedAt: string
+      }[]) {
+        if (!item.Name.startsWith(SANDBOX_PREFIX)) continue
+        entries.push({
+          kind: "volume",
+          runId: item.Name.slice(SANDBOX_PREFIX.length),
+          createdAt: new Date(item.CreatedAt),
+        })
+      }
+      return entries
+    },
+  }
+}

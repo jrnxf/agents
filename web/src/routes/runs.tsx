@@ -53,7 +53,7 @@ function CutMenu({
         data-cut={name.toLowerCase()}
         disabled={onValue === undefined}
         className={cn(
-          "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none data-popup-open:bg-muted/60 data-popup-open:text-foreground",
+          "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none data-popup-open:bg-muted/60 data-popup-open:text-foreground",
           value !== "" && "border-foreground/40 bg-selected text-foreground"
         )}
       >

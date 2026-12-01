@@ -70,8 +70,11 @@ export type RunFailure =
     }
   /** The last result is an error, for example error_max_turns. */
   | { kind: "result"; message: string; subtype: string }
-  /** The child failed or ended with no result. */
-  | { kind: "process"; message: string }
+  /**
+   * The child failed or ended with no result. The detail holds the full
+   * error and the facts of the start, null when the child threw nothing.
+   */
+  | { kind: "process"; message: string; detail?: string | null }
 
 /** A steer that got an id and never entered the context of the model. */
 export type UndeliveredSteer = { id: string; text: string }
@@ -159,6 +162,8 @@ export type StreamEnd = {
   deferred: ToolCall[]
   /** The first line of what the stream threw, null when it ended. */
   thrown: string | null
+  /** All of what the stream threw, with the start facts. Null with thrown. */
+  thrownDetail?: string | null
 }
 
 /**
@@ -187,7 +192,7 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
     return {
       ...base,
       status: "failed",
-      failure: { kind: "process", message },
+      failure: { kind: "process", message, detail: end.thrownDetail ?? null },
       result: null,
     }
   }
