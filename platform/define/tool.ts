@@ -40,6 +40,19 @@ export class ToolError extends Error {
   }
 }
 
+/**
+ * A reconcile throws this when it could not check the call, for a failure
+ * that would also fail its handler, such as a failure of the sandbox. The
+ * call then fails as the handler would have, and no owner is asked (M4 6.5).
+ * Every other throw of a reconcile means that the result is not known.
+ */
+export class ReconcileError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "ReconcileError"
+  }
+}
+
 // A later task adds the logger.
 export type ToolContext = {
   /** The number is the run number of the agent, when the caller knows it. */
@@ -49,6 +62,11 @@ export type ToolContext = {
   store: ToolStore
   /** Absent for an agent with no `workspace`. */
   sandbox?: ToolSandbox
+  /**
+   * Aborts when the service stops for a deploy. A reconcile that waits for
+   * a command stops its wait, and the next start checks the call again.
+   */
+  signal?: AbortSignal
 }
 
 export type ApprovalField = { label: string; value: string }

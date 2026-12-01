@@ -20,6 +20,8 @@ export type FollowOptions = {
   pollMs?: number
   /** The clock in milliseconds. Tests inject one. */
   now?: () => number
+  /** Stops the wait: follow then throws the reason of the abort. */
+  signal?: AbortSignal
 }
 
 export type Ended = Extract<CommandStatus, { state: "ended" | "lost" }>
@@ -49,13 +51,14 @@ export async function follow(
   sandbox: ToolSandbox,
   callId: string,
   limitSec: number,
-  { pollMs = 1000, now = Date.now }: FollowOptions = {}
+  { pollMs = 1000, now = Date.now, signal }: FollowOptions = {}
 ): Promise<Ended> {
   const deadline = now() + limitSec * 1000 + GRACE_MS
   // Short at first, so a quick command returns at once, then longer, so a
   // long one costs few looks.
   let wait = Math.min(50, pollMs)
   for (;;) {
+    signal?.throwIfAborted()
     const status = await sandbox.status(callId)
     if (status.state === "ended" || status.state === "lost") return status
     if (status.state === "none") {
@@ -66,7 +69,20 @@ export async function follow(
         `The command still runs ${GRACE_MS / 1000} s past its time limit of ${limitSec} s.`
       )
     }
-    await Bun.sleep(wait)
+    await pause(wait, signal)
     wait = Math.min(wait * 2, pollMs)
   }
+}
+
+// Waits `ms`, or less when the signal aborts.
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener("abort", done, { once: true })
+  })
 }

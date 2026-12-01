@@ -62,6 +62,7 @@ import {
   appendServiceEvents,
   createRun,
   addRunningMs,
+  markRunningSince,
   getRun,
   getRunningMs,
   listRunsInState,
@@ -103,9 +104,13 @@ import {
   newApprovals,
   savedMapperState,
 } from "./approvals"
-import { interruptedCallNotes, runReruns } from "./interrupted"
+import {
+  interruptedCallNotes,
+  runReruns,
+  settleInterruptedCalls,
+} from "./interrupted"
 import type { FailureKind } from "./lifecycle"
-import { recoverRun } from "./recovery"
+import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
@@ -369,6 +374,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   let closed = false
   // Set by suspend(): an interrupted stream keeps its run in `running`.
   let suspending = false
+  // Aborts at suspend(): a reconcile that waits for a command stops its
+  // wait, and the command goes on (M4 6.5).
+  const suspended = new AbortController()
   const workspaces = createWorkspaces({
     db,
     sandbox: deps.sandbox,
@@ -855,6 +863,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     resume: Resume | null
     /** What comes off the totals of a fork, from its failed run. */
     usageBase: Usage | null
+    /** True for a run that an earlier process left in `running`. */
+    recovered?: boolean
   }
 
   // A run that has a session before its first start is a retry from the
@@ -930,7 +940,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     let lastError: unknown
     for (let attempt = 1; attempt <= recoveryAttempts; attempt++) {
       try {
-        plan = await recoverRun(db, entry, run)
+        plan = await recoverRun(db, run)
         break
       } catch (error) {
         lastError = error
@@ -967,10 +977,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             prompt: plan.prompt,
           },
           usageBase,
+          recovered: true,
         }
-      case "waiting":
-        notifyState(plan.run)
-        return null
       case "fail":
         await fail(run, plan.message, null)
         return null
@@ -1070,6 +1078,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     entry,
     resume: claimed,
     usageBase,
+    recovered = false,
   }: Claimed): Promise<void> {
     const runId = run.id
     let budget: BudgetStream | null = null
@@ -1085,17 +1094,21 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // to exit, as the exit could cut it off.
       if (suspending) return
       began = performance.now()
+      await markRunningSince(db, runId)
       const limitMs = entry.limits.maxMinutes * 60_000
       const usedMs = await getRunningMs(db, runId)
       if (usedMs >= limitMs) {
         await fail(run, timeLimitMessage(entry.limits.maxMinutes), null)
         return
       }
-      // Before the reruns: a rerun of a call of a workspace tool needs the
-      // sandbox.
+      // Before the calls settle: the reconcile and the rerun of a call of a
+      // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
+      let fresh = false
       try {
-        sandbox = await workspaces.open(run, entry)
+        const opened = await workspaces.open(run, entry)
+        sandbox = opened?.sandbox
+        fresh = opened?.fresh ?? false
       } catch (error) {
         await fail(
           run,
@@ -1107,13 +1120,28 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       if (sandbox !== undefined) sandboxed.add(runId)
       // A resume of this run, not a fork: the calls that a crash
-      // interrupted get their reruns, and the model gets their results.
+      // interrupted settle, get their reruns, and the model gets their
+      // results.
       if (resume !== null && resume.forkSession !== true) {
+        const scope = {
+          ...(sandbox === undefined ? {} : { sandbox }),
+          signal: suspended.signal,
+        }
+        const settled = await settleInterruptedCalls(db, entry, runId, scope)
+        // The calls that no check settled stay open for the next start.
+        if (settled.next === "stopped") return
+        if (settled.next === "waiting") {
+          for (const event of settled.events) notifyEvent(settled.run, event)
+          notifyState(settled.run)
+          await workspaces.pause(runId, entry)
+          return
+        }
         const reran = await runReruns(
           db,
           entry,
           { id: runId, number: run.number },
-          () => suspending
+          () => suspending,
+          scope
         )
         if (reran.failure !== null) {
           await fail(
@@ -1135,12 +1163,20 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           await fail(run, `An interrupted call failed: ${notes.failure}`, null)
           return
         }
-        if (notes.text !== "") {
-          const prompt = [notes.text, resume.prompt ?? ""]
-            .filter((part) => part !== "")
-            .join("\n\n")
-          resume = { ...resume, prompt }
-        }
+        // The model learns how the stop left the workspace (M4 6.5). A new
+        // volume at a resume means the old one was gone.
+        const line =
+          sandbox === undefined
+            ? ""
+            : fresh
+              ? lostWorkspaceLine
+              : recovered
+                ? workspaceLine
+                : ""
+        const prompt = [notes.text, resume.prompt ?? "", line]
+          .filter((part) => part !== "")
+          .join("\n\n")
+        if (prompt !== (resume.prompt ?? "")) resume = { ...resume, prompt }
       }
       // The stop came while the reruns or the notes ran.
       if (suspending) return
@@ -1424,6 +1460,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     async suspend() {
       closed = true
       suspending = true
+      suspended.abort()
       stopTimers()
       await tail
       const held = [...active.keys()]

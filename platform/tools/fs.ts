@@ -10,7 +10,12 @@
 import { posix } from "node:path"
 import { z } from "zod"
 
-import { defineTool, ToolError, type ToolSandbox } from "../define"
+import {
+  defineTool,
+  ReconcileError,
+  ToolError,
+  type ToolSandbox,
+} from "../define"
 import { inVolume, WORK } from "../sandbox/paths"
 import { SandboxError } from "../sandbox/types"
 import { diffResult } from "./diff"
@@ -82,6 +87,22 @@ async function readBytes(
       return "too_large"
     }
     throw error
+  }
+}
+
+// The read of a reconcile. A sandbox that fails here fails the call, as it
+// fails the handler, and no owner is asked (M4 6.5).
+async function checkBytes(
+  sandbox: ToolSandbox,
+  path: string,
+  maxBytes: number
+): Promise<Uint8Array | undefined | "too_large"> {
+  try {
+    return await readBytes(sandbox, path, maxBytes)
+  } catch (error) {
+    throw new ReconcileError(
+      error instanceof Error ? error.message : String(error)
+    )
   }
 }
 
@@ -378,7 +399,7 @@ export function createFsTools(options: FollowOptions = {}) {
       const path = resolvePath(context.input.path)
       const wanted = encoder.encode(context.input.content)
       // A file larger than the content does not hold it.
-      const bytes = await readBytes(sandbox, path, wanted.length)
+      const bytes = await checkBytes(sandbox, path, wanted.length)
       if (
         bytes === undefined ||
         bytes === "too_large" ||
@@ -429,7 +450,7 @@ export function createFsTools(options: FollowOptions = {}) {
       const path = resolvePath(context.input.path)
       // The edit can have made the file larger than the limit, by the new
       // text at the most, with Windows line ends.
-      const bytes = await readBytes(
+      const bytes = await checkBytes(
         sandbox,
         path,
         fsLimits.maxFileBytes + 2 * Buffer.byteLength(newString)
