@@ -43,16 +43,29 @@ export type ExecLimits = {
  * it is longer than a status gives.
  */
 export type CommandStatus =
-  | { state: "running"; output: string }
-  | {
+  | ({ state: "running" } & CommandOutput)
+  | ({
       state: "ended"
       exitCode: number
       timedOut: boolean
       durationMs: number
-      output: string
-    }
-  | { state: "lost"; output: string }
+    } & CommandOutput)
+  | ({ state: "lost" } & CommandOutput)
   | { state: "none" }
+
+/** The log of a command, as one status gives it. */
+export type CommandOutput = {
+  output: string
+  /**
+   * Set when `output` does not tell where its bytes are in the log: its
+   * middle is cut, or the log is not UTF-8. The live view reads these bytes:
+   * the whole log, or above the cap of a status its end.
+   */
+  log?: LogBytes
+}
+
+/** The bytes of a log from its byte `from`. */
+export type LogBytes = { from: number; bytes: Uint8Array }
 
 /** One container or volume with the prefix of the platform, for the sweeper. */
 export type SandboxEntry = {

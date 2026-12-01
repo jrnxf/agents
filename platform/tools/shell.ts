@@ -111,9 +111,9 @@ export function createShellTool(options: ShellToolOptions = {}) {
       const live = context.emit && liveOutput(context.emit)
       const ended = await follow(sandbox, callId, limitSec, {
         ...options,
-        ...(live && { onOutput: (output: string) => live.update(output) }),
+        ...(live && { onOutput: live.update }),
       })
-      live?.end(ended.output)
+      live?.end(ended)
       return resultText(ended, limitSec, callId)
     },
   })

@@ -973,6 +973,12 @@ for (;;) {
       expect(status.output).toStartWith("first\naaa")
       expect(status.output).toEndWith("aaa\nlast\n")
       expect(status.output).toContain("/work/logs/call_flood/output")
+      // The live view goes on at an exact byte of the log.
+      expect(status.log?.from).toBe(5_000_012 - 262_144)
+      expect(status.log?.bytes.length).toBe(262_144)
+      expect(new TextDecoder().decode(status.log?.bytes)).toEndWith(
+        "aaa\nlast\n"
+      )
       const log = await sandbox.readFile(runId, "logs/call_flood/output")
       expect(log?.length).toBe(5_000_012)
     },

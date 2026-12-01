@@ -53,30 +53,42 @@ describe("cutOutput", () => {
 })
 
 describe("liveOutput", () => {
-  // The status of a long command gives the start of its log, a cut line and
-  // the end of the log, so its output stops being a longer copy of the last.
-  // Bug: "the live output of a command that writes more than the status
-  // holds shows its first part again".
-  test("follows the end of a log that passed the cap of the status", () => {
-    const chunks: string[] = []
-    const live = liveOutput((chunk) => chunks.push(chunk))
-    const lines = Array.from({ length: 6000 }, (_, i) => `line ${i}\n`)
-    const part = (from: number, to: number) => lines.slice(from, to).join("")
-    const head = part(0, 1000)
-    const cut =
-      "\n[90000 bytes are cut here. The full output is in /work/logs/x/output]\n"
-    live.update(part(0, 4000))
-    live.update(head + cut + part(3000, 5000))
-    live.end(head + cut + part(4500, 6000))
-    expect(chunks.join("")).toBe(lines.join(""))
+  // The status of a command whose log passed the cap: it gives the end of the
+  // log, from byte `from`.
+  const endOf = (text: string, from: number) => ({
+    output: "",
+    log: { from, bytes: new TextEncoder().encode(text).subarray(from) },
   })
 
-  test("says that it skipped a part when the end of the log has nothing it sent", () => {
+  // The bug: in output that repeats, the follower found a later copy of what
+  // it had sent, and dropped the lines between with no word.
+  test("sends each new line of a repeated output past the cap of a status, whole", () => {
     const chunks: string[] = []
     const live = liveOutput((chunk) => chunks.push(chunk))
-    live.update("a\n")
-    live.update("b\nc\n")
-    live.end("b\nc\nd\n")
+    const line = "ok ✓ src/example.test.ts\n"
+    const log = line.repeat(1000)
+    const bytes = Buffer.byteLength(line)
+    live.update({ output: log.slice(0, line.length * 400) })
+    // Each window starts in the middle of a line, one in a character.
+    live.update(endOf(log.slice(0, line.length * 700), bytes * 350 + 4))
+    live.end(endOf(log, bytes * 650 + 11))
+    expect(chunks.join("")).toBe(log)
+  })
+
+  test("gives the start and the end of a log that passed the cap before the first look", () => {
+    const chunks: string[] = []
+    const live = liveOutput((chunk) => chunks.push(chunk))
+    const output = "first\n[900 bytes are cut here.]\nlast\n"
+    live.end({ ...endOf("x".repeat(900), 800), output })
+    expect(chunks).toEqual([output])
+  })
+
+  test("says that it skipped a part when the end of the log starts past what it has", () => {
+    const chunks: string[] = []
+    const live = liveOutput((chunk) => chunks.push(chunk))
+    live.update({ output: "a\n" })
+    live.update(endOf("a\na\na\na\n", 4))
+    live.end(endOf("a\na\na\na\nd\n", 4))
     expect(chunks).toEqual(["a\n", expect.stringContaining("skipped"), "d\n"])
   })
 })
