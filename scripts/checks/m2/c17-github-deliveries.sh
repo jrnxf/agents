@@ -12,7 +12,10 @@
 #      it could not send, with its event, action and body. The script reads
 #      the body of the newest 30 check_suite deliveries and counts them by
 #      the app that ran the checks.
-#   3. With --redeliver ID: ask GitHub to send one delivery again. The docs
+#   3. Every delivery on its own line, with the numeric id that --redeliver
+#      takes. The guid on the same line is the X-GitHub-Delivery id, which a
+#      run keeps. --redeliver does not take the guid.
+#   4. With --redeliver ID: ask GitHub to send one delivery again. The docs
 #      say that the redelivery has the same X-GitHub-Delivery id. The owner
 #      then checks in the UI that no second run started.
 #
@@ -27,10 +30,17 @@
 #   as an admin of the repository:
 #     bash scripts/checks/m2/c17-github-deliveries.sh repo OWNER/REPO HOOK_ID [--redeliver DELIVERY_ID]
 #
-# Step 3 makes GitHub send one request to the public path, so it runs only
+# Step 4 makes GitHub send one request to the public path, so it runs only
 # when the owner asks for it. The script prints no credential and no body.
 
 set -euo pipefail
+
+# The id of a delivery is a 64-bit integer. A jq before 1.7 can round a large
+# one, and then the printed id names no delivery.
+if [ "$(printf '{"id":9007199254740993}' | jq -r .id)" != 9007199254740993 ]; then
+  echo "this jq rounds a large number. Use jq 1.7 or later." >&2
+  exit 1
+fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
 mode="${1:?usage: c17-github-deliveries.sh app | repo OWNER/REPO HOOK_ID, then [--redeliver ID]}"
@@ -107,3 +117,7 @@ echo "== deliveries that GitHub sent more than once (same guid)"
 jq -r 'group_by(.guid)[] | select(length > 1) | "  \(.[0].guid): \(length) attempts, redelivery \(map(.redelivery) | any)"' <<<"$deliveries"
 echo "== slowest answers (GitHub gives up after 10 seconds)"
 jq -r 'sort_by(-.duration)[:3][] | "  \(.duration)s \(.event) \(.status)"' <<<"$deliveries"
+echo "== every delivery, newest first (--redeliver takes the id)"
+echo "   id, time, event, action, status, code, guid, redelivery"
+jq -r 'sort_by(.delivered_at) | reverse | .[] |
+  "  id \(.id)  \(.delivered_at)  \(.event) \(.action // "-")  \(.status) (code \(.status_code))  guid \(.guid)  redelivery \(.redelivery)"' <<<"$deliveries"

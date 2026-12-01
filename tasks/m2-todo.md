@@ -227,7 +227,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
 - [ ] Open from the operator notes task (2026-12-01):
   - GitHub redelivers for only 3 days, and the queue keeps a message for 4 days by default. A redelivery cannot bring back a message that the queue deleted by age. `docs/host.md` and `SPEC.md` say so. Spec section 8 still suggests that it can.
   - Fixed: `scripts/checks/m2/c14-public-path.sh` now expects 404 on the route of the relay, and 404, 521, 522 or 523 outside it. All of criterion 52 stays a manual check, step 4 of "The public path check" in `docs/release.md`. The script and `docs/criteria.md` say so.
-  - `scripts/checks/m2/c17-github-deliveries.sh` does not print the numeric id that its `--redeliver` option needs.
+  - Fixed: `scripts/checks/m2/c17-github-deliveries.sh` now prints each delivery with the numeric id that its `--redeliver` option needs. It stops with a jq that rounds a large id.
   - The delivery page risk (spec section 15) claims a log line for each outcome. The code logs only rejected messages and failures.
   - Fixed: `SPEC.md` section 5.12 now says iPhone push was verified on 2026-11-30.
 - [ ] The public path check and the delivery check ran, and their results are in spec section 2.1.
