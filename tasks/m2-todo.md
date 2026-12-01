@@ -182,7 +182,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - The placeholder is gone. The agent shows in the UI with its trigger, policy and tools, with no change to `web/`.
   Verify: `bun test tests/event-watcher.test.ts agents`.
 
-- [ ] **The Relay card task: the Relay card on the Machine screen**
+- [x] **The Relay card task: the Relay card on the Machine screen**
   Spec: 13.2. Risk: the silent puller risk. Model: `claude-fable-5-2`, high. Depends: the puller task. Pick: the Relay card decision. The owner picks the card from a mock before the build.
   Files: `platform/machine/health.ts`, `platform/http/routes/machine.ts`, `platform/http/api-types.ts`, `web/src/routes/machine.tsx`, and one test of the health value.
   Acceptance:
