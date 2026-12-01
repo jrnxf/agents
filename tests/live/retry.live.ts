@@ -214,7 +214,7 @@ test("a fork of a failed session has the context and goes on", async () => {
     sourceEnv: process.env,
     query: live,
   })
-  const context = { now: new Date(), input: null }
+  const context = { now: new Date(), input: null, runNumber: 1 }
 
   const first = runner.start({ agent, run: { id: "live-retry-1" }, context })
   const firstEvents: PlatformEvent[] = []

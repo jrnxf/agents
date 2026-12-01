@@ -115,7 +115,11 @@ const plainAgent = defineAgent({ ...base, tools: [] })
 
 const store: SessionStore = { append: async () => {}, load: async () => null }
 const now = () => 1_000
-const context = { now: new Date("2026-11-28T07:00:00Z"), input: null }
+const context = {
+  now: new Date("2026-11-28T07:00:00Z"),
+  input: null,
+  runNumber: 1,
+}
 
 type LogEntry = { kind: string; [key: string]: unknown }
 
