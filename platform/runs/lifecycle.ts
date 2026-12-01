@@ -39,10 +39,6 @@ export function isTerminalState(state: RunState): boolean {
   return allowedMoves[state].length === 0
 }
 
-export function isLiveState(state: RunState): boolean {
-  return !isTerminalState(state)
-}
-
 export function isRunState(value: unknown): value is RunState {
   return runStates.some((state) => state === value)
 }

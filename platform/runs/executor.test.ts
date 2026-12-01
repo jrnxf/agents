@@ -422,15 +422,6 @@ describe("a run that does not succeed", () => {
     expect(run.resultSentence).toBe(said)
   })
 
-  test("other failures keep their own kind and no detail", async () => {
-    const runner = stubRunner(() => {
-      throw new Error("no credential")
-    })
-    const { run } = await finished(makeExecutor(runner), "plain")
-    expect(run.failureKind).toBe("platform")
-    expect(run.failureDetail).toBeNull()
-  })
-
   test("fails before the first step when the tools do not match", async () => {
     // The echo agent has one tool, and the recording reports four.
     const runner = createFakeRunner({ recordings: "error-max-turns" })
@@ -448,6 +439,9 @@ describe("a run that does not succeed", () => {
     expect(run.state).toBe("failed")
     expect(run.failedStep).toBeNull()
     expect(run.failureMessage).toContain("no credential")
+    // Other failures keep their own kind and no detail.
+    expect(run.failureKind).toBe("platform")
+    expect(run.failureDetail).toBeNull()
   })
 
   test("turns a failing event stream into a failed run", async () => {

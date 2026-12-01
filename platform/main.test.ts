@@ -173,29 +173,35 @@ test("SIGTERM stops a live run at once and exits, and the next start resumes the
 }, 30_000)
 
 test("a stop whose queue fails still stops the runs, the server and the pool", async () => {
-  const calls: string[] = []
+  // A real pool on the test database. The other parts record their stop.
+  const ownDb = createDb(databaseUrl)
+  await ownDb.query("SELECT 1")
+  let runsSuspended = false
+  let serverStopped = false
   const service = serviceOf({
-    db: { close: async () => void calls.push("db") } as unknown as Db,
+    db: ownDb,
     executor: {
       suspend: async () => {
-        calls.push("executor")
+        runsSuspended = true
         return ["run-1"]
       },
     } as unknown as Parameters<typeof serviceOf>[0]["executor"],
     triggers: {
       stop: async () => {
-        calls.push("triggers")
         throw new Error("The queue did not stop.")
       },
     } as unknown as Parameters<typeof serviceOf>[0]["triggers"],
     server: {
       url: "http://127.0.0.1:1",
-      stop: async () => void calls.push("server"),
+      stop: async () => void (serverStopped = true),
     } as unknown as Parameters<typeof serviceOf>[0]["server"],
     recovered: [],
   })
 
   await expect(service.stop()).rejects.toThrow("The queue did not stop.")
 
-  expect(calls).toEqual(["triggers", "executor", "server", "db"])
+  expect(runsSuspended).toBe(true)
+  expect(serverStopped).toBe(true)
+  // The pool is closed: a new query is refused.
+  await expect(ownDb.query("SELECT 1")).rejects.toThrow()
 })

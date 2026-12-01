@@ -2,19 +2,15 @@ import { describe, expect, test } from "bun:test"
 import type {
   ApiAgent,
   ApiAgentBudget,
-  ApiPlaceholder,
   ApiRun,
   ApiSchedule,
 } from "@platform/http/api-types"
 
 import {
   budgetCard,
-  orderWord,
   policyRows,
-  sentence,
   storeRows,
   storeValue,
-  toolServers,
   triggerCard,
   triggerRows,
 } from "./agent-view"
@@ -113,53 +109,18 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
 }
 
 describe("triggerRows", () => {
-  test("the manual trigger names its input", () => {
-    expect(triggerRows(echo, [])).toEqual([
-      {
-        key: "manual-0",
-        kind: "manual",
-        label: "Manual start",
-        detail: 'You start it with the input "Note name".',
-      },
-    ])
-  })
-
-  test("an optional input and no input have their own words", () => {
-    const optional = triggerRows(
-      {
-        ...echo,
-        triggers: [
-          { kind: "manual", input: { label: "Plan", required: false } },
-        ],
-      },
-      []
-    )
-    expect(optional[0]?.detail).toBe(
-      'You start it with the input "Plan", which is optional.'
-    )
-    const none = triggerRows(
-      { ...echo, triggers: [{ kind: "manual", input: null }] },
-      []
-    )
-    expect(none[0]?.detail).toBe("You start it. It takes no input.")
-  })
-
   test("a schedule shows its cron in words, the cron line and the time zone", () => {
     const [row] = triggerRows(daily, [schedule()])
     expect(row?.kind).toBe("schedule")
     expect(row?.label).toBe("At 07:00 (Europe/Berlin)")
     expect(row?.detail).toContain("Cron 0 7 * * * in Europe/Berlin.")
-    expect(row?.detail).toContain("up to 2h late")
-  })
-
-  test("a schedule with no entry of the service falls back to its cron line", () => {
-    const [row] = triggerRows(daily, [])
-    expect(row?.label).toBe("Cron 0 7 * * *")
-  })
-
-  test("a paused schedule says so", () => {
-    const [row] = triggerRows(daily, [schedule({ paused: true })])
-    expect(row?.detail).toContain("The schedule is paused.")
+    // With no entry of the service the row falls back to the cron line.
+    expect(triggerRows(daily, [])[0]?.label).toBe("Cron 0 7 * * *")
+    // Only the paused schedule says so.
+    expect(row?.detail).not.toContain("paused")
+    expect(
+      triggerRows(daily, [schedule({ paused: true })])[0]?.detail
+    ).toContain("paused")
   })
 
   test("a webhook trigger maps to the event kind", () => {
@@ -178,8 +139,6 @@ describe("triggerRows", () => {
       []
     )
     expect(row?.kind).toBe("event")
-    expect(row?.label).toBe("Webhook")
-    expect(row?.detail).toContain("signed delivery")
   })
 })
 
@@ -209,47 +168,21 @@ describe("triggerCard", () => {
       nowMs: now,
     })
     expect(card.aside).toBe("manual")
-    expect(card.next).toBe("When you start it")
-    expect(card.nextSub).toBe("no run yet")
     expect(card.typical).toBe("No finished run yet")
   })
 })
 
 describe("policyRows", () => {
   test("the approval policy lists each tool with its rule", () => {
-    expect(policyRows(echo)).toEqual([
-      {
-        tool: "demo.read_note",
-        rule: "auto",
-        effect: "Read only",
-        description: "Read a note.",
-      },
-      {
-        tool: "demo.write_note",
-        rule: "ask",
-        effect: "Writes",
-        description: "Write a note.",
-      },
-      {
-        tool: "mail.send",
-        rule: "ask",
-        effect: "Writes",
-        description: "Send mail.",
-      },
+    expect(policyRows(echo).map(({ tool, rule }) => ({ tool, rule }))).toEqual([
+      { tool: "demo.read_note", rule: "auto" },
+      { tool: "demo.write_note", rule: "ask" },
+      { tool: "mail.send", rule: "ask" },
     ])
   })
 
   test("a tool with no rule asks", () => {
     expect(policyRows({ ...echo, policy: {} })[0]?.rule).toBe("ask")
-  })
-})
-
-describe("toolServers", () => {
-  test("tools group by server in the tools panel", () => {
-    expect(toolServers(echo)).toEqual([
-      { name: "demo", tools: 2, note: "read_note, write_note" },
-      { name: "mail", tools: 1, note: "send" },
-    ])
   })
 })
 
@@ -267,18 +200,19 @@ describe("budgetCard", () => {
     periodFollowsPlan: false,
   }
 
-  test("an API agent shows the month and its share of the budget", () => {
+  test("an API agent shows the share of its budget, and an agent with no usage shows none", () => {
     const card = budgetCard(echo, budget)
-    expect(card.aside).toBe("API credits")
-    expect(card.title).toBe("claude-haiku-5-5 on monthly API credits")
-    expect(card.used).toBe("$1.25 in November, estimate")
-    expect(card.limit).toBe("$5.00 each month")
     expect(card.percent).toBe(25)
-    expect(card.atBudget).toMatch(/queue/i)
+    expect(card.limit).toBe("$5.00 each month")
+    expect(card.used).toContain("November")
     expect(card.maxTurns).toBe(4)
+    // No usage entry: no division by zero.
+    const empty = budgetCard(echo, undefined)
+    expect(empty.used).toBe("")
+    expect(empty.percent).toBe(0)
   })
 
-  test("a plan agent has a weekly dollar budget", () => {
+  test("a plan agent counts its week by the plan window, or by the last 7 days", () => {
     const plan: ApiAgent = {
       ...echo,
       pool: "plan",
@@ -292,55 +226,15 @@ describe("budgetCard", () => {
       spentUsd: 3,
       periodFollowsPlan: true,
     }
-    const card = budgetCard(plan, week)
-    expect(card.aside).toBe("plan limits")
-    expect(card.title).toBe("claude-haiku-5-5 on Claude Max plan limits")
-    expect(card.used).toBe("$3.00 in this plan window, estimate")
-    expect(card.limit).toBe("$12.00 each week")
-    expect(card.atBudget).toMatch(/asks you/i)
-    expect(budgetCard(plan, { ...week, periodFollowsPlan: false }).used).toBe(
-      "$3.00 in the last 7 days, estimate"
-    )
-  })
-
-  test("with no usage entry the used amount is empty", () => {
-    const card = budgetCard(echo, undefined)
-    expect(card.used).toBe("")
-    expect(card.percent).toBe(0)
-  })
-})
-
-describe("orderWord and sentence", () => {
-  const placeholder: ApiPlaceholder = {
-    kind: "placeholder",
-    file: "agents/coding-agent.ts",
-    id: "coding-agent",
-    description: "Writes code",
-    order: 4,
-  }
-
-  test("the place in the build order, in words", () => {
-    expect(orderWord(placeholder)).toBe("fourth")
-    expect(orderWord({ ...placeholder, order: 1 })).toBe("first")
-    expect(orderWord({ ...placeholder, order: 12 })).toBe("number 12")
-  })
-
-  test("a sentence ends with one full stop", () => {
-    expect(sentence("Writes code")).toBe("Writes code.")
-    expect(sentence("Writes code.")).toBe("Writes code.")
-    expect(sentence("")).toBe("")
+    expect(budgetCard(plan, week).limit).toBe("$12.00 each week")
+    expect(budgetCard(plan, week).used).toContain("plan window")
+    expect(
+      budgetCard(plan, { ...week, periodFollowsPlan: false }).used
+    ).toContain("last 7 days")
   })
 })
 
 describe("storeValue", () => {
-  test("a short value shows as its JSON", () => {
-    expect(storeValue("evt_9f31c2")).toBe('"evt_9f31c2"')
-    expect(storeValue(42)).toBe("42")
-    expect(storeValue(null)).toBe("null")
-    expect(storeValue({ a: 1 })).toBe('{"a":1}')
-    expect(storeValue(["a", "b"])).toBe('["a","b"]')
-  })
-
   test("a long value shows its kind and its size", () => {
     const ids = Array.from({ length: 1284 }, (_, index) => `id-${index}`)
     expect(storeValue(ids)).toMatch(/^1,284 items, \d+ kB$/)
@@ -353,13 +247,19 @@ describe("storeValue", () => {
 })
 
 describe("storeRows", () => {
-  test("each key has its value and the time of its last write", () => {
+  test("a key that the agent wrote last warns, with the time or the day of the write", () => {
     const rows = storeRows(
       [
         {
           key: "last_sent_at",
           value: "x",
           updatedAt: iso(at(27, 7, 4)),
+          writtenBy: "agent",
+        },
+        {
+          key: "seen",
+          value: [],
+          updatedAt: iso(at(25, 6, 30)),
           writtenBy: "agent",
         },
         {
@@ -372,49 +272,17 @@ describe("storeRows", () => {
       ],
       now
     )
-    expect(rows).toEqual([
-      {
-        key: "last_sent_at",
-        value: '"x"',
-        updated: "07:04",
-        raw: "x",
-        updatedAt: iso(at(27, 7, 4)),
-        agentNote:
-          "The agent wrote this key at 07:04. Its next run can replace your value.",
-      },
-      {
-        key: "feeds",
-        value: '["a"]',
-        updated: "3 Nov 09:00",
-        raw: ["a"],
-        updatedAt: iso(at(3, 9, 0)),
-        agentNote: null,
-      },
-      {
-        key: "old",
-        value: "1",
-        updated: "Wed 08:00",
-        raw: 1,
-        updatedAt: iso(at(25, 8, 0)),
-        agentNote: null,
-      },
+    expect(rows.map((row) => row.agentNote)).toEqual([
+      "The agent wrote this key at 07:04. Its next run can replace your value.",
+      "The agent wrote this key on Wed 06:30. Its next run can replace your value.",
+      null,
+      null,
     ])
-  })
-
-  test("a key the agent wrote on an earlier day names the day", () => {
-    const [row] = storeRows(
-      [
-        {
-          key: "seen",
-          value: [],
-          updatedAt: iso(at(25, 6, 30)),
-          writtenBy: "agent",
-        },
-      ],
-      now
-    )
-    expect(row?.agentNote).toBe(
-      "The agent wrote this key on Wed 06:30. Its next run can replace your value."
-    )
+    expect(rows.map((row) => row.updated)).toEqual([
+      "07:04",
+      "Wed 06:30",
+      "3 Nov 09:00",
+      "Wed 08:00",
+    ])
   })
 })

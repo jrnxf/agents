@@ -41,27 +41,18 @@ describe("createScrubber", () => {
       },
       { tool_use_id: "toolu_fixture_01", text: "ran toolu_fixture_01" },
     ])
-  })
-
-  test("one scrubber keeps the same map across several streams", () => {
-    const scrub = createScrubber({ paths: [] })
-    const first = scrub({ session_id: realUuid })
-    const second = scrub({ session_id: realUuid, uuid: otherUuid })
-    expect(first).toEqual({ session_id: inventedUuid(1) })
-    expect(second).toEqual({
+    // The same scrubber keeps its map across calls, and an invented value
+    // stays as it is.
+    expect(scrub({ session_id: realUuid, uuid: otherUuid })).toEqual({
       session_id: inventedUuid(1),
       uuid: inventedUuid(2),
     })
-  })
-
-  test("leaves invented values unchanged", () => {
-    const scrub = createScrubber({ paths: [] })
-    const value = {
+    const invented = {
       uuid: inventedUuid(7),
       id: "toolu_fixture_07",
       message: "msg_fixture_07",
     }
-    expect(scrub(value)).toEqual(value)
+    expect(scrub(invented)).toEqual(invented)
   })
 
   test("replaces local paths, the given paths first", () => {
@@ -220,6 +211,26 @@ describe("findLeaks", () => {
     expect(
       findLeaks(JSON.stringify({ k: "-var-tmp-area-x-y-run" }), linux)
     ).toEqual([
+      "path: holds the encoded form of a local folder of this machine",
+    ])
+  })
+
+  test("matches a local folder only as a whole path part", () => {
+    const linux = { home: "/home/jr", temp: "/tmp", username: "someone" }
+    expect(
+      findLeaks(
+        JSON.stringify({
+          socket: "/home/user/tmp/cc-socks/1.sock",
+          folder: "-home-user-tmp-record-sdk-AbC123",
+          other: "/tmpfs/x",
+        }),
+        linux
+      )
+    ).toEqual([])
+    expect(findLeaks(JSON.stringify({ k: "/tmp" }), linux)).toEqual([
+      "path: holds a local folder of this machine",
+    ])
+    expect(findLeaks(JSON.stringify({ k: "x/-tmp-run" }), linux)).toEqual([
       "path: holds the encoded form of a local folder of this machine",
     ])
   })

@@ -9,7 +9,12 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
-import type { Agent, PromptContext, ToolStore } from "../define"
+import {
+  resultJsonSchema,
+  type Agent,
+  type PromptContext,
+  type ToolStore,
+} from "../define"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
@@ -182,7 +187,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       ? {
           outputFormat: {
             type: "json_schema" as const,
-            schema: z.toJSONSchema(agent.result),
+            schema: resultJsonSchema(agent.result),
           },
         }
       : {}),

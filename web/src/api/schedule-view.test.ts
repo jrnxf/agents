@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { ApiMissedSlot, ApiSchedule } from "@platform/http/api-types"
 
-import { missedRows, scheduleRows, unscheduledWords } from "./schedule-view"
+import { missedRows, scheduleRows } from "./schedule-view"
 
 // The labels are in the zone of the browser, so the tests build each time
 // from local fields. They pass in every zone.
@@ -47,18 +47,17 @@ describe("scheduleRows", () => {
       skipped: false,
     })
     expect(rows[1]?.when).toBe("Sat 07:00")
-  })
 
-  test("a paused schedule goes last and has no wait", () => {
+    // A paused schedule goes last and has no wait.
     const paused = schedule({
       id: "p-s0",
       agentId: "p",
       paused: true,
       nextRun: null,
     })
-    const rows = scheduleRows([paused, schedule()], now)
-    expect(rows.map((row) => row.id)).toEqual(["digest-s0", "p-s0"])
-    expect(rows[1]).toMatchObject({
+    const withPaused = scheduleRows([paused, schedule()], now)
+    expect(withPaused.map((row) => row.id)).toEqual(["digest-s0", "p-s0"])
+    expect(withPaused[1]).toMatchObject({
       countdown: "Paused",
       when: "",
       paused: true,
@@ -80,7 +79,7 @@ describe("scheduleRows", () => {
       when: "Sat 16:55",
       skipped: true,
     })
-    expect(row?.skipNote).toBe("Skipped the slot of 16:55")
+    expect(row?.skipNote).toBe("Will skip 16:55")
   })
 })
 
@@ -113,21 +112,13 @@ describe("missedRows", () => {
       title: "No run",
       note: "The service was down from 06:05 to 07:25.",
     })
-  })
-
-  test("many slots give a count and the first and last", () => {
-    const [row] = missedRows(
-      [
-        {
-          ...notRun,
-          slotCount: 3,
-          lastSlot: "2026-11-26T09:00[Etc/UTC]",
-        },
-      ],
+    // Many slots give a count and the first and last.
+    const [many] = missedRows(
+      [{ ...notRun, slotCount: 3, lastSlot: "2026-11-26T09:00[Etc/UTC]" }],
       now
     )
-    expect(row?.slot).toBe("Thu 07:00")
-    expect(row?.title).toBe("No run for 3 slots, until Thu 09:00")
+    expect(many?.slot).toBe("Thu 07:00")
+    expect(many?.title).toBe("No run for 3 slots, until Thu 09:00")
   })
 
   test("a slot that ran late links to its run", () => {
@@ -140,22 +131,9 @@ describe("missedRows", () => {
       title: "Ran at restart, 07:26",
       note: "The run started 26 min late.",
     })
-  })
-
-  test("a run over an hour late says the hours", () => {
-    const [row] = missedRows([{ ...late, startedAt: iso(at(27, 8, 5)) }], now)
-    expect(row?.title).toBe("Ran at restart, 08:05")
-    expect(row?.note).toBe("The run started 1 h 05 min late.")
-  })
-})
-
-describe("unscheduledWords", () => {
-  test("names each way the agent starts", () => {
-    expect(unscheduledWords(["manual"])).toBe("It starts by hand only.")
-    expect(unscheduledWords(["webhook"])).toBe("It starts by webhook only.")
-    expect(unscheduledWords(["manual", "webhook"])).toBe(
-      "It starts by hand or by webhook."
-    )
-    expect(unscheduledWords([])).toBe("It has no trigger.")
+    // A run over an hour late says the hours.
+    const [hours] = missedRows([{ ...late, startedAt: iso(at(27, 8, 5)) }], now)
+    expect(hours?.title).toBe("Ran at restart, 08:05")
+    expect(hours?.note).toBe("The run started 1 h 05 min late.")
   })
 })

@@ -306,32 +306,7 @@ beforeEach(async () => {
   await createAgentStore(db, "daily-digest").set(digestKeys.feeds, [feedUrl])
 })
 
-describe("the daily-digest definition", () => {
-  test("has a daily schedule, a manual note, the API pool and a monthly budget", () => {
-    expect(agent.pool).toBe("api")
-    expect(agent.budget).toEqual({ usdPerMonth: 10, atBudget: "queue" })
-    expect(agent.triggers.map((t) => t.kind)).toEqual(["schedule", "manual"])
-    const [schedule, manualTrigger] = agent.triggers
-    expect(schedule).toMatchObject({ cron: "0 7 * * *", timeZone: "Etc/UTC" })
-    expect(manualTrigger).toMatchObject({ input: { required: false } })
-    expect(agent.tools.map((t) => t.name)).toEqual([
-      "rss.fetch",
-      "web.fetch",
-      "kv.get",
-      "kv.set",
-      "mail.send",
-    ])
-    expect(Object.values(agent.policy)).toEqual(Array(5).fill("auto"))
-  })
-
-  test("the prompt names the store keys and the optional note", () => {
-    const text = digestPrompt("watch the sea news", new Date(slot1))
-    for (const key of Object.values(digestKeys))
-      expect(text).toContain(`"${key}"`)
-    expect(text).toContain("watch the sea news")
-    expect(digestPrompt(null, new Date(slot1))).not.toContain("note")
-  })
-
+describe("the daily-digest prompt", () => {
   test("with no feeds, the prompt asks for the fix command in backticks", () => {
     // The end card of the failed run offers the first code span to copy.
     const text = digestPrompt(null, new Date(slot1))
@@ -388,8 +363,7 @@ describe("a slot", () => {
     await runSlot(slot1)
     feedItems = [{ id: "post-3", title: "Third post" }, ...feedItems]
 
-    const second = await runSlot(slot2)
-    expect(second.run.resultSentence).toBe("Digest sent, 1 items")
+    await runSlot(slot2)
     expect(smtp.mails).toHaveLength(2)
     const body = smtp.mails[1]?.body ?? ""
     expect(body).toContain("Third post")

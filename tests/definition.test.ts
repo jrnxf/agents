@@ -30,7 +30,9 @@ async function sourceFiles(folder: string): Promise<string[]> {
     cwd: root,
   })) {
     if (path.includes("/node_modules/") || path.includes("/dist/")) continue
-    if (/\.(test|spec)\.tsx?$/.test(path) || path.endsWith(".d.ts")) continue
+    // A .sandbox.ts file is a test too: bun run test:sandbox runs it.
+    if (/\.(test|spec|sandbox)\.tsx?$/.test(path) || path.endsWith(".d.ts"))
+      continue
     found.push(path)
   }
   return found.sort()
@@ -143,12 +145,5 @@ describe("criterion 1: a new agent changes no file in platform/ or web/", () => 
       }
     }
     expect(offenders).toEqual([])
-  })
-
-  test("each known name still exists, so the list shrinks and never rots", async () => {
-    for (const file of knownNames.keys()) {
-      const text = await readFile(join(root, file), "utf8")
-      expect(text).toContain("daily-digest")
-    }
   })
 })

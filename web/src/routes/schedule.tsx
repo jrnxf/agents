@@ -5,6 +5,7 @@ import * as React from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
   CirclePlayIcon,
+  EllipsisIcon,
   PauseIcon,
   PlayIcon,
   SkipForwardIcon,
@@ -16,6 +17,7 @@ import { nowLabel } from "@/api/home-view"
 import {
   useScheduleControl,
   useScheduleRunNow,
+  useScheduleUnskip,
   useSuspenseSchedule,
 } from "@/api/queries"
 import {
@@ -28,6 +30,13 @@ import {
 import { useStartDialog } from "@/app/start-dialog-state"
 import { Mono, PageHeader, SectionLabel } from "@/components/page"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { toast } from "@/components/ui/toast"
 import {
   Tooltip,
   TooltipContent,
@@ -96,9 +105,35 @@ function Control({
 function ScheduleLine({ row }: { row: ScheduleRow }) {
   const navigate = useNavigate()
   const control = useScheduleControl(row.id)
+  // One skip toast for each row: a new skip replaces the older one.
+  const skipToastId = `skip-${row.id}`
+  const unskip = useScheduleUnskip(row.id, () => toast.close(skipToastId))
   const runNow = useScheduleRunNow(row.id)
-  const busy = control.isPending || runNow.isPending
-  const error = control.error ?? runNow.error
+  const busy = control.isPending || unskip.isPending || runNow.isPending
+  const error = control.error ?? unskip.error ?? runNow.error
+
+  // The toast catches a misclick at once. The note keeps Undo until the
+  // slot passes. Each Undo closes the toast.
+  const skipNext = () => {
+    const slot = row.nextRunKey
+    const when = row.when
+    if (slot === null) return
+    control.mutate("skip", {
+      onSuccess: () => {
+        toast.add({
+          id: skipToastId,
+          title: `Skipped the run of ${when}`,
+          description: row.agentId,
+          timeout: 8_000,
+          actionProps: {
+            children: "Undo",
+            onClick: () => unskip.mutate(slot),
+          },
+        })
+      },
+    })
+  }
+
   return (
     <div
       data-schedule={row.id}
@@ -122,10 +157,46 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
           <Mono className="mr-2">{row.agentId}</Mono>
         </span>
         <span>{row.words}</span>
-        <span className={cn(small, "font-mono")}>{row.cron}</span>
-        {row.skipNote && (
-          <span className={cn(small, "text-attn num")}>{row.skipNote}</span>
-        )}
+        {/* The skip note shares the line of the cron, so a skipped row
+            stays as tall as the others. */}
+        <span className={cn(small, "flex min-w-0 items-center")}>
+          {/* On a narrow screen a skip note takes the place of the cron: the
+              words above already give the schedule. */}
+          <span
+            className={cn(
+              "shrink-0 font-mono",
+              row.skipNote && "hidden @xl/schedule:inline"
+            )}
+          >
+            {row.cron}
+          </span>
+          {row.skipNote && (
+            <>
+              <span
+                aria-hidden
+                className="mx-1.5 hidden shrink-0 @xl/schedule:inline"
+              >
+                ·
+              </span>
+              <span className="min-w-0 truncate text-attn num">
+                {row.skipNote}
+              </span>
+              {row.skippedSlot && (
+                <button
+                  type="button"
+                  data-act="undo-skip"
+                  disabled={busy}
+                  onClick={() => {
+                    if (row.skippedSlot) unskip.mutate(row.skippedSlot)
+                  }}
+                  className="ml-2 shrink-0 rounded-sm font-medium text-foreground underline decoration-foreground/30 underline-offset-2 outline-none hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                >
+                  Undo
+                </button>
+              )}
+            </>
+          )}
+        </span>
         {error && (
           <span role="alert" className={cn(small, "text-destructive")}>
             {error.message}
@@ -133,7 +204,7 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
         )}
       </span>
       <span className={scheduleButtons}>
-        {row.paused ? (
+        {row.paused && (
           <Control
             label="Resume"
             hint="Resume this schedule"
@@ -141,26 +212,7 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
             disabled={busy}
             onClick={() => control.mutate("resume")}
           />
-        ) : (
-          <Control
-            label="Pause"
-            hint="Pause this schedule"
-            icon={<PauseIcon />}
-            disabled={busy}
-            onClick={() => control.mutate("pause")}
-          />
         )}
-        <Control
-          label="Skip next"
-          hint={
-            row.paused
-              ? "A paused schedule has no next run"
-              : `Skip the run of ${row.when}`
-          }
-          icon={<SkipForwardIcon />}
-          disabled={busy || row.paused || row.skipped}
-          onClick={() => control.mutate("skip")}
-        />
         <Control
           label="Run now"
           icon={<PlayIcon />}
@@ -175,6 +227,38 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
             })
           }
         />
+        {!row.paused && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label={`More actions for ${row.agentId}`}
+                  disabled={busy}
+                />
+              }
+            >
+              <EllipsisIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-auto min-w-44">
+              <DropdownMenuItem onClick={() => control.mutate("pause")}>
+                <PauseIcon />
+                Pause
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={row.skipped || row.nextRunKey === null}
+                onClick={skipNext}
+              >
+                <SkipForwardIcon />
+                Skip next
+                <span className="ml-auto pl-4 text-xs text-muted-foreground num">
+                  {row.when}
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </span>
     </div>
   )
@@ -220,7 +304,14 @@ function MissedLine({ row }: { row: MissedRow }) {
       className={scheduleGrid}
     >
       <span className="min-w-0">
-        <span className="block truncate font-medium text-attn">Missed</span>
+        <span
+          className={cn(
+            "block truncate font-medium",
+            row.kind === "skipped" ? "text-muted-foreground" : "text-attn"
+          )}
+        >
+          {row.label}
+        </span>
         <span className={cn(small, "num")}>{row.slot}</span>
       </span>
       <span className="min-w-0">
@@ -280,10 +371,10 @@ export function ScheduleScreen() {
         </div>
 
         <SectionLabel className="mt-7" count={missed.length}>
-          Missed slots, last 7 days
+          Missed and skipped slots, last 7 days
         </SectionLabel>
         <div data-section="missed" className={scheduleList}>
-          {missed.length === 0 && <NoRow>No slot was missed.</NoRow>}
+          {missed.length === 0 && <NoRow>No slot was missed or skipped.</NoRow>}
           {missed.map((row) => (
             <MissedLine key={row.key} row={row} />
           ))}

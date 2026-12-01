@@ -12,11 +12,12 @@ This page lists what the host must provide. The host is outside this repository,
 | Postgres | PostgreSQL 17, with a database and a role for the service. V1 needs no extension |
 | Memory | 16 GiB. Plan for 1 GiB for each live agent process, plus the service and Postgres |
 | Processors | 1 for each live agent process. The default limit is 4 live runs |
-| Disk | Room for the repository, `node_modules`, the data folder and the database. Run history grows with each run |
+| Disk | Room for the repository, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
 | Network in | The private network only. The browser and the phone reach the service there. No public path |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
-| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on |
+| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
+| Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
 | Backup | A backup of the database. It lives outside this repository |
 | User account | One account with no login shell and no sudo. It owns the repository, the data folder and the process |
 | Data folder | A folder that the account owns, for example `/srv/agents/data`. It is the value of `DATA_DIR` |
@@ -105,6 +106,73 @@ A run fails at its start if its pool has no credential.
    ```
 
 10. Open `PUBLIC_ORIGIN` in a browser on the private network. The Agents list must show.
+
+## The sandbox
+
+An agent with a workspace runs its commands in a rootless Podman container, as the account of the service ([M4 spec](specs/m4-coding-agent.md), section 6). Set this up once, after the clone of the install.
+
+1. Install the Debian 13 packages `podman` and `uidmap`. The tests run on Podman 5.4.2.
+
+   ```
+   sudo apt-get install podman uidmap
+   ```
+
+2. Give the account a range of sub-user ids and sub-group ids. No other account can use the same ids. The range must be inside the ids that the machine maps. An unprivileged container often maps only 65536 ids, and the range below fits there. It overlaps the ids that Debian gives to normal accounts (1000 to 60000). So first check that no account or group has an id in the range. These commands must print nothing:
+
+   ```
+   getent passwd | awk -F: '$3 >= 10000 && $3 <= 64999'
+   getent group | awk -F: '$3 >= 10000 && $3 <= 64999'
+   ```
+
+   The sandbox writes files under these ids. An account with the same id would own them on the host.
+
+   ```
+   sudo usermod --add-subuids 10000-64999 --add-subgids 10000-64999 agents
+   ```
+
+   If the account ran Podman before it had a range, also run `podman system migrate` as the account.
+
+3. Turn on linger. The user manager of the account then runs with no login.
+
+   ```
+   sudo loginctl enable-linger agents
+   ```
+
+4. Check that the `cpu`, `memory` and `pids` controllers are delegated to the account. The limits of a sandbox need them. If one is missing, add a `Delegate=` drop-in for `user@.service`.
+
+   ```
+   uid=$(id -u agents)
+   cat /sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers
+   ```
+
+5. Build the sandbox image as the account. Podman keeps the images of each account apart, so an image that another account builds does not count.
+
+   ```
+   sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
+     sh -c 'cd /srv/agents/app && bun run sandbox:build'
+   ```
+
+6. Check the image. The label `agents.tools` lists each installed tool and its version.
+
+   ```
+   sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
+     sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:1'
+   ```
+
+7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `platform/sandbox/egress.ts`.
+
+   ```
+   sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
+     sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
+   ```
+
+The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, Node, `build-essential` and `socat`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+
+The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. `bun run test:sandbox` needs HTTPS to `registry.npmjs.org`.
+
+A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
+
+The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
 
 ## How the service stops
 

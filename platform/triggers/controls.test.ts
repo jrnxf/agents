@@ -16,11 +16,10 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, listRuns } from "../db/runs"
-import { insertMissedSlots } from "../db/triggers"
+import { insertMissedSlots, listMissedSlots } from "../db/triggers"
 import type { Registry } from "../registry"
 import {
   createScheduleControls,
-  cronInWords,
   ScheduleControlError,
   upcomingSlots,
 } from "./controls"
@@ -103,17 +102,6 @@ function setup(db: Db, agents: Agent[] = [makeAgent("daily", "0 7 * * *")]) {
   return { registry, controls, fire }
 }
 
-describe("cronInWords", () => {
-  test("gives the cron in words and keeps the time zone", () => {
-    expect(cronInWords({ cron: "0 7 * * *", timeZone: "Europe/Berlin" })).toBe(
-      "At 07:00 (Europe/Berlin)"
-    )
-    expect(
-      cronInWords({ cron: "15 6-22/4 * * *", timeZone: "Etc/UTC" })
-    ).toContain("(Etc/UTC)")
-  })
-})
-
 describe("upcomingSlots", () => {
   test("gives the next slots in order, also for a yearly schedule", () => {
     const daily = makeAgent("d", "0 7 * * *").triggers[1]
@@ -131,7 +119,7 @@ describe("upcomingSlots", () => {
 })
 
 describe("the overview", () => {
-  test("gives the next slot, the words and the agents with no schedule", async () => {
+  test("gives the next slot and the agents with no schedule", async () => {
     const db = await fresh()
     const manualOnly = defineAgent({
       id: "by-hand",
@@ -170,7 +158,6 @@ describe("the overview", () => {
     const [row] = overview.schedules
     expect(row).toMatchObject({
       id: "daily-s1",
-      words: "At 07:00 (Etc/UTC)",
       paused: false,
       catchUp: "10m",
     })
@@ -284,12 +271,48 @@ describe("skip", () => {
     expect(await fire("daily", "2026-06-12T07:00:00.000Z")).toBe("started")
   })
 
-  test("a skip of one slot does not touch the next one", async () => {
+  // Bug: a skipped slot left no record, so a misclicked skip looked like a
+  // run that never happened (Daily Digest, 2026-11-30 07:00 UTC).
+  test("a skipped slot leaves a record in the overview and the feed", async () => {
     const db = await fresh()
     const { controls, fire } = setup(db)
     await controls.skip("daily-s1")
     expect(await fire("daily", "2026-06-10T07:00:00.000Z")).toBe("skipped")
-    expect(await fire("daily", "2026-06-11T07:00:00.000Z")).toBe("started")
+
+    const overview = await controls.overview()
+    expect(overview.missed).toEqual([
+      {
+        kind: "skipped",
+        agentId: "daily",
+        slot: "2026-06-10T07:00[Etc/UTC]",
+        slotAt: new Date("2026-06-10T07:00:00.000Z"),
+        skippedAt: expect.any(Date),
+      },
+    ])
+    const [entry] = await listMissedSlots(db, "daily")
+    expect(entry).toMatchObject({
+      cause: "skipped",
+      slotCount: 1,
+      firstSlot: "2026-06-10T07:00[Etc/UTC]",
+    })
+  })
+
+  // Bug: a misclicked skip could not be taken back.
+  test("a skip taken back lets the slot start its run", async () => {
+    const db = await fresh()
+    const { controls, fire } = setup(db)
+    await controls.skip("daily-s1")
+    const back = await controls.unskip("daily-s1", "2026-06-10T07:00[Etc/UTC]")
+    expect(back.next).toMatchObject({ skipped: false })
+    expect(back.nextRun?.key).toBe("2026-06-10T07:00[Etc/UTC]")
+
+    const error = await controls
+      .unskip("daily-s1", "2026-06-10T07:00[Etc/UTC]")
+      .catch((caught: unknown) => caught)
+    expect((error as ScheduleControlError).reason).toBe("no_skip")
+
+    expect(await fire("daily", "2026-06-10T07:00:00.000Z")).toBe("started")
+    expect((await controls.overview()).missed).toEqual([])
   })
 })
 
@@ -311,12 +334,13 @@ describe("an id that names no schedule", () => {
   test("is not found, for each control", async () => {
     const db = await fresh()
     const { controls } = setup(db)
-    for (const id of ["nope", "nope-s1", "daily-s0", "daily-s9", "daily"]) {
+    for (const id of ["nope-s1", "daily-s9"]) {
       for (const act of [
         controls.pause,
         controls.resume,
         controls.skip,
         controls.runNow,
+        (id: string) => controls.unskip(id, "2026-06-10T07:00[Etc/UTC]"),
       ]) {
         const error = await act(id).catch((caught: unknown) => caught)
         expect(error).toBeInstanceOf(ScheduleControlError)

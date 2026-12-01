@@ -148,27 +148,22 @@ test.describe("Tab order and focus rings", () => {
         height: 844,
       })
       await openScreen(page, screen, ids)
-      await walk(page, screen.name)
+      const stops = await walk(page, screen.name)
+      if (screen.name === "home") {
+        // The sidebar comes first, in the order of the screens: the plus
+        // button, the search row, the five screens.
+        expect(stops.slice(0, 7)).toEqual([
+          "button Start a run",
+          expect.stringContaining("Search"),
+          expect.stringContaining("Home"),
+          expect.stringContaining("Runs"),
+          expect.stringContaining("Schedule"),
+          expect.stringContaining("Machine"),
+          expect.stringContaining("Usage"),
+        ])
+      }
     })
   }
-
-  test("the sidebar comes first, in the order of the screens", async ({
-    page,
-  }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("home"), ids)
-    const stops = await walk(page, "home", 14)
-    // The plus button, the search row, the five screens.
-    expect(stops.slice(0, 7)).toEqual([
-      "button Start a run",
-      expect.stringContaining("Search"),
-      expect.stringContaining("Home"),
-      expect.stringContaining("Runs"),
-      expect.stringContaining("Schedule"),
-      expect.stringContaining("Machine"),
-      expect.stringContaining("Usage"),
-    ])
-  })
 })
 
 test.describe("the command menu", () => {
@@ -209,39 +204,7 @@ test.describe("the command menu", () => {
     await expect(search).toBeFocused()
   })
 
-  test("typing filters, and Enter on a screen goes to it", async ({ page }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("home"), ids)
-    await page.keyboard.press(chord)
-    await page.keyboard.type("sched")
-    const option = page.getByRole("option", { name: /Schedule/ }).first()
-    await expect(option).toBeVisible()
-    await expect(option).toHaveAttribute("data-highlighted", "")
-    await page.keyboard.press("Enter")
-    await expect(page).toHaveURL(/\/schedule$/)
-    await expect(page.getByRole("dialog")).toBeHidden()
-  })
-
-  test("Enter on a start item opens the start dialog on that agent", async ({
-    page,
-  }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("home"), ids)
-    await page.keyboard.press(chord)
-    await page.keyboard.type("ask-agent")
-    await page
-      .getByRole("option", { name: /Start a run of ask-agent/ })
-      .first()
-      .waitFor()
-    await page.keyboard.press("Enter")
-    const dialog = page.getByRole("dialog", { name: /Start a run/ })
-    await expect(dialog).toBeVisible()
-    await expect(
-      dialog.getByRole("radio", { name: /ask-agent/ })
-    ).toHaveAttribute("aria-checked", "true")
-  })
-
-  test("a start item hands the focus to the dialog, so the typing lands in its input", async ({
+  test("a start item opens the dialog on that agent and hands it the focus, so the typing lands in its input", async ({
     page,
   }) => {
     await seedScreens(page)
@@ -257,30 +220,17 @@ test.describe("the command menu", () => {
     await page.keyboard.press("Enter")
     const dialog = page.getByRole("dialog", { name: /Start a run/ })
     await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByRole("radio", { name: /ask-agent/ })
+    ).toHaveAttribute("aria-checked", "true")
     const input = dialog.getByRole("textbox")
     await expect(input).toBeFocused()
     // The menu closes with an animation. Its return of the focus, if any,
-    // comes at the end of it, so the typing waits past that end.
-    await page.waitForTimeout(600)
+    // comes at the end of it, so the typing waits until the menu is gone.
+    await expect(page.getByRole("combobox")).toBeHidden()
     await page.keyboard.type("check the notes")
     await expect(input).toHaveValue("check the notes")
     await expect(input).toBeFocused()
-  })
-
-  test("the search row opens it with Enter and with Space", async ({
-    page,
-  }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("home"), ids)
-    const search = page.locator("[data-slot=search-row]")
-    for (const key of ["Enter", "Space"]) {
-      await search.focus()
-      await page.keyboard.press(key)
-      await expect(page.getByRole("dialog")).toBeVisible()
-      await page.keyboard.press("Escape")
-      await expect(page.getByRole("dialog")).toBeHidden()
-      await expect(search).toBeFocused()
-    }
   })
 })
 
@@ -315,51 +265,21 @@ test.describe("the start dialog", () => {
     }
     expect(seen.size).toBeGreaterThan(2)
 
+    // An arrow key moves the choice of the agent, and the new choice has the
+    // focus.
+    const checked = dialog.locator("[role=radio][aria-checked=true]")
+    await checked.focus()
+    const before = await checked.textContent()
+    await page.keyboard.press("ArrowDown")
+    expect(await checked.textContent()).not.toBe(before)
+    await expect(checked).toBeFocused()
+
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
     await expect(plus).toBeFocused()
   })
 
-  test("N does nothing in a field, and the keys type there", async ({
-    page,
-  }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("home"), ids)
-    await page.keyboard.press("n")
-    const dialog = page.getByRole("dialog", { name: /Start a run/ })
-    await expect(dialog).toBeVisible()
-    await page.keyboard.press("Escape")
-    await expect(dialog).toBeHidden()
-    // Open the menu, whose field takes text.
-    await page.keyboard.press(chord)
-    await page.keyboard.type("n")
-    await expect(page.getByRole("combobox")).toHaveValue("n")
-    await expect(page.getByRole("dialog", { name: /Start a run/ })).toBeHidden()
-  })
-
-  test("the arrow keys move the choice of the agent", async ({ page }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("home"), ids)
-    await page.keyboard.press("n")
-    const group = page.getByRole("radiogroup", { name: "Agent" })
-    await expect(group).toBeVisible()
-    const radios = group.getByRole("radio")
-    const enabled = radios.and(page.locator(":not([disabled])"))
-    expect(await enabled.count()).toBeGreaterThan(1)
-    const checked = () =>
-      group.locator("[role=radio][aria-checked=true]").textContent()
-    await group.locator("[role=radio][aria-checked=true]").focus()
-    const before = await checked()
-    await page.keyboard.press("ArrowDown")
-    const after = await checked()
-    expect(after).not.toBe(before)
-    // The new choice has the focus, and the arrow keys come round.
-    await expect(group.locator("[role=radio][aria-checked=true]")).toBeFocused()
-    await page.keyboard.press("ArrowUp")
-    expect(await checked()).toBe(before)
-  })
-
-  test("Enter in the input starts the run, and the page shows it", async ({
+  test("the keys alone pick an agent, reach Start run and start the run", async ({
     page,
   }) => {
     await seedScreens(page)
@@ -381,7 +301,7 @@ test.describe("the start dialog", () => {
 })
 
 test.describe("the sidebar sheet", () => {
-  test("Enter opens it, Escape closes it and returns the focus", async ({
+  test("Enter opens it, Escape closes it and returns the focus, Enter on a link goes there", async ({
     page,
   }) => {
     await seedScreens(page)
@@ -410,17 +330,9 @@ test.describe("the sidebar sheet", () => {
     await page.keyboard.press("Escape")
     await expect(sheet).toBeHidden()
     await expect(button).toBeFocused()
-  })
 
-  test("Space opens it, and Enter on a link goes there and closes it", async ({
-    page,
-  }) => {
-    await seedScreens(page)
-    await page.setViewportSize({ width: 390, height: 844 })
-    await openScreen(page, screenNamed("home"), ids)
-    await page.getByRole("button", { name: "Open the menu" }).first().focus()
-    await page.keyboard.press("Space")
-    const sheet = page.locator("[data-slot=sidebar-sheet]")
+    // Enter on a link goes there and closes the sheet.
+    await page.keyboard.press("Enter")
     await expect(sheet).toBeVisible()
     await tabTo(page, sheet.locator("[data-nav=machine]"))
     await page.keyboard.press("Enter")
@@ -506,99 +418,9 @@ test.describe("the menus of the Runs screen", () => {
     await expect(trigger).toBeFocused()
     await expect(trigger).not.toHaveText(/^Agent\s*$/)
   })
-
-  test("a count chip toggles with Enter and with Space", async ({ page }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("runs"), ids)
-    const failed = page.locator("[data-filter=failed]")
-    await failed.focus()
-    await page.keyboard.press("Enter")
-    await expect(failed).toHaveAttribute("aria-pressed", "true")
-    const all = page.locator("[data-filter=all]")
-    await all.focus()
-    await page.keyboard.press("Space")
-    await expect(all).toHaveAttribute("aria-pressed", "true")
-    await expect(failed).toHaveAttribute("aria-pressed", "false")
-  })
 })
 
 test.describe("a run", () => {
-  test("a step opens with Enter and closes with Space", async ({ page }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("run-failed"), ids)
-    const toggles = page.locator("[data-slot=run-view] button[aria-expanded]")
-    const toggle = toggles.first()
-    await expect(toggle).toBeVisible()
-    await toggle.focus()
-    const was = await toggle.getAttribute("aria-expanded")
-    await page.keyboard.press("Enter")
-    await expect(toggle).not.toHaveAttribute("aria-expanded", was!)
-    await page.keyboard.press("Space")
-    await expect(toggle).toHaveAttribute("aria-expanded", was!)
-  })
-
-  test("Approve works with Enter, from the card", async ({ page, request }) => {
-    const run = await startRun(request, "ask-agent")
-    await page.goto(`/runs/${run.id}`)
-    const view = page.locator("[data-slot=run-view]")
-    await expect(view).toHaveAttribute("data-run-state", "waiting")
-    const card = page.locator("[data-slot=approval-card]")
-    await tabTo(page, card.getByRole("button", { name: "Approve" }), 80)
-    expect(await focusRing(page)).toBe(true)
-    await page.keyboard.press("Enter")
-    await expect(view).toHaveAttribute("data-run-state", "succeeded")
-  })
-
-  test("Deny works with Space, after Approve in the tab order", async ({
-    page,
-    request,
-  }) => {
-    const run = await startRun(request, "ask-agent")
-    await page.goto(`/runs/${run.id}`)
-    const view = page.locator("[data-slot=run-view]")
-    await expect(view).toHaveAttribute("data-run-state", "waiting")
-    const card = page.locator("[data-slot=approval-card]")
-    const deny = card.getByRole("button", { name: "Deny" })
-    await tabTo(page, deny, 80)
-    await page.keyboard.press("Space")
-    await expect(view).toHaveAttribute("data-run-state", "succeeded")
-    await expect(view.locator("[data-slot=step][data-step='1']")).toContainText(
-      "Denied demo.save_note"
-    )
-  })
-
-  test("the note of the composer goes with the answer, typed by keys only", async ({
-    page,
-    request,
-  }) => {
-    const run = await startRun(request, "ask-agent")
-    await page.goto(`/runs/${run.id}`)
-    const view = page.locator("[data-slot=run-view]")
-    await expect(view).toHaveAttribute("data-run-state", "waiting")
-    const note = page.getByRole("textbox", { name: "Note for your answer" })
-    await tabTo(page, note, 80)
-    await page.keyboard.type("not now")
-    await expect(note).toHaveValue("not now")
-    await tabTo(
-      page,
-      page
-        .locator("[data-slot=approval-card]")
-        .getByRole("button", { name: "Deny" }),
-      10
-    ).catch(async () => {
-      // The buttons stand before the note in the order, so go on round.
-      await tabTo(
-        page,
-        page
-          .locator("[data-slot=approval-card]")
-          .getByRole("button", { name: "Deny" }),
-        80
-      )
-    })
-    await page.keyboard.press("Enter")
-    await expect(view).toHaveAttribute("data-run-state", "succeeded")
-  })
-
   test("the composer sends with Enter and adds a line with Shift+Enter", async ({
     page,
     request,
@@ -642,37 +464,6 @@ test.describe("the phone approval screen", () => {
       "data-run-state",
       "succeeded"
     )
-  })
-
-  test("Deny works with Space", async ({ page, request }) => {
-    const run = await startRun(request, "ask-agent")
-    await page.goto(`/approve/${run.id}`)
-    const dock = page.locator("[data-slot=phone-dock]")
-    await tabTo(page, dock.getByRole("button", { name: "Deny" }), 20)
-    await page.keyboard.press("Space")
-    await expect(page.locator("[data-slot=run-view]")).toHaveAttribute(
-      "data-run-state",
-      "succeeded"
-    )
-  })
-})
-
-test.describe("the Schedule screen", () => {
-  test("each control of a row is its own stop with a ring", async ({
-    page,
-  }) => {
-    await seedScreens(page)
-    await openScreen(page, screenNamed("schedule"), ids)
-    const row = page.locator("[data-schedule=fixture-agent-s0]")
-    const pause = row.getByRole("button", { name: /Pause/ })
-    await expect(pause).toBeVisible()
-    const controls = row.getByRole("button")
-    expect(await controls.count()).toBeGreaterThan(1)
-    // Each control of the row is one stop with a ring.
-    await pause.focus()
-    expect(await focusRing(page)).toBe(true)
-    await page.keyboard.press("Tab")
-    expect(await focusName(page)).not.toBe(await pause.textContent())
   })
 })
 

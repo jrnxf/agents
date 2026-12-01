@@ -166,7 +166,7 @@ export function StartDialog() {
                     start.reset()
                   }}
                   className={cn(
-                    "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-[0.8125rem] leading-5 transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+                    "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-[0.8125rem] leading-5 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
                     a.id === agent.id
                       ? "border-foreground/40 bg-selected"
                       : "hover:bg-muted/60"

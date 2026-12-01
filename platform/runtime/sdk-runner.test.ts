@@ -26,6 +26,7 @@ import {
 } from "@/platform/define"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 
+import { bundledCliVersion } from "./child-detail"
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
@@ -493,31 +494,35 @@ describe("SdkRunner", () => {
     expect(outcome.sessionId).toBe(fixtureSession)
   })
 
-  test("a tool handler that fails stops the run with a tool failure", async () => {
+  // Bug: a child that exits at startup showed only the first line of its
+  // error, and nothing named the CLI version or the flags it got.
+  test("a child that exits at startup keeps its full error and the start facts in the detail", async () => {
     const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "tool-call.jsonl", to: 7 },
-      { ...readGroceries, input: { name: "broken" } },
-      { type: "sleep", ms: 60_000 },
+      {
+        type: "stderr",
+        text: "Error: --json-schema is not valid\nsee line 2\n",
+      },
+      { type: "exit", code: 1 },
     ])
     const { outcome } = await drain(
       runner(claude).start({
-        agent: demoAgent,
+        agent: plainAgent,
         run: { id: "run-0009" },
         context,
       })
     )
     expect(outcome.status).toBe("failed")
-    if (outcome.status !== "failed") return
-    expect(outcome.failure).toEqual({
-      kind: "tool",
-      toolName: "demo.read_note",
-      toolUseId: "toolu_fixture_01",
-      message: "the note store is down",
-    })
+    if (outcome.status !== "failed" || outcome.failure.kind !== "process") {
+      throw new Error(`expected a process failure, got ${outcome.status}`)
+    }
+    expect(outcome.failure.message).not.toContain("see line 2")
+    expect(outcome.failure.detail).toContain("see line 2")
+    expect(outcome.failure.detail).toContain(`Model: ${plainAgent.model}`)
+    // A startup exit sends no system:init, so the version comes from the SDK.
+    expect(bundledCliVersion()).toMatch(/^\d+\.\d+\.\d+$/)
   })
 
-  test("after a tool failure the runner interrupts the turn and maps no later step", async () => {
+  test("a tool handler that fails stops the run with a tool failure, interrupts the turn and maps no later step", async () => {
     const claude = fake([
       { type: "wait_user" },
       { type: "fixture", file: "tool-call.jsonl", to: 7 },
@@ -558,7 +563,12 @@ describe("SdkRunner", () => {
     // The failure stays the reason, and the run is not marked interrupted.
     expect(outcome.status).toBe("failed")
     if (outcome.status !== "failed") return
-    expect(outcome.failure.kind).toBe("tool")
+    expect(outcome.failure).toEqual({
+      kind: "tool",
+      toolName: "demo.read_note",
+      toolUseId: "toolu_fixture_01",
+      message: "the note store is down",
+    })
     const steps = events.flatMap((event) =>
       "step" in event && typeof event.step === "number" ? [event.step] : []
     )
@@ -595,42 +605,6 @@ describe("SdkRunner", () => {
     expect(claude.log()).toEqual([])
   })
 
-  test("a steer sends a user message with priority next into the live run", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", from: 2 },
-    ])
-    const handle = runner(claude).start({
-      agent: plainAgent,
-      run: { id: "run-0011" },
-      context,
-    })
-    let steered: { id: string } | null = null
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") {
-        steered = handle.steer("Also add the weather.")
-      }
-    })
-    expect(outcome.status).toBe("finished")
-    const users = claude
-      .log()
-      .filter((entry) => entry.kind === "user")
-      .map((entry) => entry.message as Record<string, unknown>)
-    expect(users).toHaveLength(2)
-    expect(users[1]).toMatchObject({
-      type: "user",
-      priority: "next",
-      uuid: (steered as { id: string } | null)?.id,
-      message: {
-        role: "user",
-        content: [{ type: "text", text: "Also add the weather." }],
-      },
-    })
-    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-  })
-
   test("a steer is queued at once and read when the CLI starts it, with the same seq rules as the fake runner", async () => {
     const claude = fake([
       { type: "wait_user" },
@@ -660,6 +634,14 @@ describe("SdkRunner", () => {
     expect(seqs).toEqual(seqs.map((_, i) => i + 1))
     expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
     expect(outcome.undeliveredSteers).toEqual([])
+    // The CLI got the text as a user message, and the live run reads it next.
+    const users = claude.log().filter((entry) => entry.kind === "user")
+    expect(users).toHaveLength(2)
+    expect(users[1]?.message).toMatchObject({
+      priority: "next",
+      message: { content: [{ type: "text", text: "Also the sea." }] },
+    })
+    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
   })
 
   test("with no lifecycle frame, the stamp of the model call marks the steer read", async () => {
@@ -846,27 +828,43 @@ describe("SdkRunner", () => {
     expect(await handle.removeSteer(id)).toBe("dropped")
   })
 
-  test("a child that does not stop after the interrupt is killed after the grace time", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "hang" },
-    ])
-    const handle = runner(claude, { interruptGraceMs: 100 }).start({
-      agent: plainAgent,
-      run: { id: "run-0013" },
-      context,
-    })
-    const started = Date.now()
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") void handle.interrupt()
-    })
-    // The SDK sends SIGTERM 2 s after the abort ends the input.
-    expect(Date.now() - started).toBeLessThan(4_000)
-    expect(outcome.status).toBe("interrupted")
-    expect(outcome.result).toBeNull()
-    expect(claude.log().some((entry) => entry.kind === "exit")).toBe(false)
-  }, 10_000)
+  test.each([
+    ["does not stop after the interrupt", [], 100],
+    [
+      "never answers the interrupt request",
+      [{ type: "ignore_interrupts" }],
+      200,
+    ],
+  ] as const)(
+    "a child that %s ends within the grace time and the SIGTERM delay, with one interrupt sent",
+    async (_name, extra, interruptGraceMs) => {
+      const claude = fake([
+        { type: "wait_user" },
+        ...extra,
+        { type: "fixture", file: "text.jsonl", to: 2 },
+        { type: "hang" },
+      ])
+      const handle = runner(claude, { interruptGraceMs }).start({
+        agent: plainAgent,
+        run: { id: "run-0013" },
+        context,
+      })
+      const started = Date.now()
+      let interrupting: Promise<void> | null = null
+      const { outcome } = await drain(handle, (event) => {
+        if (event.type === "run.start") interrupting = handle.interrupt()
+      })
+      await interrupting
+      // The SDK sends SIGTERM 2 s after the abort ends the input.
+      expect(Date.now() - started).toBeLessThan(4_000)
+      expect(outcome.status).toBe("interrupted")
+      expect(outcome.result).toBeNull()
+      expect(
+        claude.log().filter((entry) => entry.subtype === "interrupt")
+      ).toHaveLength(1)
+    },
+    10_000
+  )
 
   test("a stop for a deploy kills the child at once, with no SDK interrupt", async () => {
     const claude = fake([
@@ -895,32 +893,6 @@ describe("SdkRunner", () => {
       claude.log().filter((entry) => entry.subtype === "interrupt")
     ).toHaveLength(0)
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-  }, 10_000)
-
-  test("a child that never answers the interrupt request ends within the grace time and the SIGTERM delay", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "ignore_interrupts" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "hang" },
-    ])
-    const handle = runner(claude, { interruptGraceMs: 200 }).start({
-      agent: plainAgent,
-      run: { id: "run-0016" },
-      context,
-    })
-    const started = Date.now()
-    let interrupting: Promise<void> | null = null
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") interrupting = handle.interrupt()
-    })
-    await interrupting
-    // The T24 target is 5 s.
-    expect(Date.now() - started).toBeLessThan(4_000)
-    expect(outcome.status).toBe("interrupted")
-    expect(
-      claude.log().filter((entry) => entry.subtype === "interrupt")
-    ).toHaveLength(1)
   }, 10_000)
 
   test("two interrupts at once share one call and one grace timer", async () => {
@@ -963,31 +935,22 @@ describe("SdkRunner", () => {
     }
   })
 
-  test("an interrupt after the run ended starts no grace timer", async () => {
+  test("an interrupt after the run ended sends nothing to the child and hangs on nothing", async () => {
     const claude = fake([
       { type: "wait_user" },
       { type: "fixture", file: "text.jsonl" },
     ])
-    const graceMs = 65_432
-    const timers: unknown[] = []
-    const realSetTimeout = globalThis.setTimeout
-    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: []) => {
-      if (ms === graceMs) timers.push(ms)
-      return realSetTimeout(fn, ms, ...rest)
-    }) as typeof setTimeout
-    try {
-      const handle = runner(claude, { interruptGraceMs: graceMs }).start({
-        agent: plainAgent,
-        run: { id: "run-0018" },
-        context,
-      })
-      const { outcome } = await drain(handle)
-      await handle.interrupt()
-      expect(outcome.status).toBe("finished")
-      expect(timers).toEqual([])
-    } finally {
-      globalThis.setTimeout = realSetTimeout
-    }
+    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
+      agent: plainAgent,
+      run: { id: "run-0018" },
+      context,
+    })
+    const { outcome } = await drain(handle)
+    await handle.interrupt()
+    expect(outcome.status).toBe("finished")
+    expect(
+      claude.log().filter((entry) => entry.subtype === "interrupt")
+    ).toEqual([])
   })
 })
 
