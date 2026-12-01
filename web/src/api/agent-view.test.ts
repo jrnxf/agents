@@ -30,9 +30,24 @@ const echo: ApiAgent = {
   model: "claude-haiku-5-5",
   triggers: [{ kind: "manual", input: { label: "Note name", required: true } }],
   tools: [
-    { name: "demo.read_note", description: "Read a note.", effect: "read" },
-    { name: "demo.write_note", description: "Write a note.", effect: "write" },
-    { name: "mail.send", description: "Send mail.", effect: "write" },
+    {
+      name: "demo.read_note",
+      description: "Read a note.",
+      effect: "read",
+      output: "text",
+    },
+    {
+      name: "demo.write_note",
+      description: "Write a note.",
+      effect: "write",
+      output: "text",
+    },
+    {
+      name: "mail.send",
+      description: "Send mail.",
+      effect: "write",
+      output: "text",
+    },
   ],
   policy: {
     "demo.read_note": "auto",

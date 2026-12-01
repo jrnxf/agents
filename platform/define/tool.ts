@@ -6,6 +6,13 @@ import { assertToolName, type ToolName } from "./names"
 
 export type ToolEffect = "read" | "write"
 
+/**
+ * How the UI shows the result of a tool, and its live output (M4 8, D18).
+ * The UI picks the block from this field, never from the name of the tool.
+ * The default is "text".
+ */
+export type ToolOutput = "text" | "terminal" | "diff"
+
 // One entry of the key-value store of an agent.
 export type StoreEntry = { key: string; value: Json; updatedAt: Date }
 
@@ -67,6 +74,12 @@ export type ToolContext = {
    * a command stops its wait, and the next start checks the call again.
    */
   signal?: AbortSignal
+  /**
+   * Sends output while the call runs (M4 6.4). The chunks go to live
+   * clients, like text deltas, and not into the event log. The result of the
+   * call is still what the model gets. A chunk after the call ended is lost.
+   */
+  emit?: (chunk: string) => void
 }
 
 export type ApprovalField = { label: string; value: string }
@@ -86,6 +99,7 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // The tool works in the sandbox of the run, so only an agent with a
   // `workspace` can take it (M4 7).
   needsSandbox?: boolean
+  output?: ToolOutput
   input: S
   approval?: (input: z.output<S>) => ApprovalView
   // Runs after a crash for a write call that has a start record and no
@@ -117,6 +131,7 @@ export type AnyTool = Readonly<{
   description: string
   effect: ToolEffect
   needsSandbox?: boolean
+  output?: ToolOutput
   input: z.ZodType
   approval?: (input: never) => ApprovalView
   reconcile?: (context: ToolContext & { input: never }) => unknown
