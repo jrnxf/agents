@@ -6,5 +6,11 @@
     "jsx": "react-jsx"
   },
   "files": [],
-  "include": ["./**/*", "../agents/**/*", "../tests/**/*", "../scripts/**/*"]
+  "include": [
+    "./**/*",
+    "../agents/**/*",
+    "../tests/**/*",
+    "../scripts/**/*",
+    "../relay/**/*"
+  ]
 }
