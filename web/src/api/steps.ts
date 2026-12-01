@@ -1,0 +1,233 @@
+// The terminal block and the diff block of a tool step as plain data (M4 8,
+// E1 and E2): how a command ended, where its output was cut, and the lines
+// of a diff with the line numbers of the new file. The run view picks a
+// block from the output format of the tool, never from its name. No React
+// and no DOM, so `bun test` covers it.
+import { LIVE_OUTPUT_CHARS, type ApiJsonObject, type StreamStep } from "./sse"
+import { toolArgument } from "./transcript"
+
+const pad = (n: number) => String(n).padStart(2, "0")
+
+/** A time limit in seconds: "45s", "2m", "1m 30s". */
+export function formatLimit(sec: number): string {
+  const minutes = Math.floor(sec / 60)
+  const rest = sec % 60
+  if (minutes === 0) return `${rest}s`
+  return rest === 0 ? `${minutes}m` : `${minutes}m ${pad(rest)}s`
+}
+
+/* ------------------------------------------------------------------
+   The terminal block
+------------------------------------------------------------------ */
+
+/** How a command ended, or that it has not ended. */
+export type TerminalEnd =
+  | { kind: "running" }
+  | { kind: "exit"; code: number }
+  /** Killed at its time limit. It has no exit code. */
+  | { kind: "timeout"; limitSec: number }
+  /** Killed when the host or its container stopped. It has no exit code. */
+  | { kind: "interrupted" }
+  /** The run ended before the command did, so the call has no result. */
+  | { kind: "stopped" }
+  /** The result does not say how the command ended. */
+  | { kind: "unknown" }
+
+export type TerminalCut =
+  /** A live output over the cap of the page: its start is gone. */
+  | { at: "start" }
+  /**
+   * A result over the cap of the model: its middle is gone. `log` is the
+   * file with the full output. The counts are the characters that the model
+   * got before and after the cut.
+   */
+  | { at: "middle"; log: string; headChars: number; tailChars: number }
+
+export type TerminalView = {
+  command: string
+  end: TerminalEnd
+  /** The output, or the part before the cut of a result. */
+  head: string
+  /** The part after the cut of a result. */
+  tail: string | null
+  cut: TerminalCut | null
+  /** The output as the model got it, for the copy button. */
+  text: string
+}
+
+/**
+ * The command of a call with a terminal block: the `command` field of its
+ * input, else its first plain value.
+ */
+export function commandOf(input: ApiJsonObject | null): string {
+  const command = input?.command
+  return typeof command === "string" ? command : toolArgument(input)
+}
+
+/** The command for a tool line: its first line, and a mark for more lines. */
+export function commandLine(command: string): string {
+  const [first = "", ...more] = command.split("\n")
+  return more.length > 0 ? `${first} …` : first
+}
+
+// The first sentence of the result of a command, as platform/tools/shell.ts
+// writes it. A text that fits none of them shows whole, with no pill.
+const exitHead = /^Exit code (-?\d+) after [\d.]+ s\./
+const timeoutHead =
+  /^The command was killed after (\d+) s, at its time limit\. Its output so far:/
+const lostHead =
+  /^The command was killed when the host or its container stopped\.[^\n]* Its output so far:/
+const noOutput = " It wrote no output."
+// The line of cutOutput in platform/tools/output.ts.
+const cutLine =
+  /\n\[The middle of the output is cut here\. The full output is in ([^\]\n]+)\]\n/
+
+function resultParts(text: string): { end: TerminalEnd; output: string } {
+  const exit = exitHead.exec(text)
+  const timeout = exit ? null : timeoutHead.exec(text)
+  const lost = exit || timeout ? null : lostHead.exec(text)
+  const head = exit ?? timeout ?? lost
+  if (head === null) return { end: { kind: "unknown" }, output: text }
+  const rest = text.slice(head[0].length)
+  // The output starts on the line after the sentence.
+  if (rest !== noOutput && !rest.startsWith("\n")) {
+    return { end: { kind: "unknown" }, output: text }
+  }
+  const end: TerminalEnd = exit
+    ? { kind: "exit", code: Number(exit[1]) }
+    : timeout
+      ? { kind: "timeout", limitSec: Number(timeout[1]) }
+      : { kind: "interrupted" }
+  return { end, output: rest === noOutput ? "" : rest.slice(1) }
+}
+
+// An output ends with a line end. The block needs no empty last line.
+const withoutLineEnd = (text: string) => text.replace(/\n$/, "")
+
+/** The terminal block of a tool step: live while it runs, then its result. */
+export function terminalView(step: StreamStep): TerminalView {
+  const command = commandOf(step.input)
+  if (step.output === null) {
+    const live = step.liveOutput ?? ""
+    const capped = live.length >= LIVE_OUTPUT_CHARS
+    // The cap can fall in the middle of a line. That line is left out.
+    const text = capped ? live.slice(live.indexOf("\n") + 1) : live
+    return {
+      command,
+      end: { kind: step.status === "running" ? "running" : "stopped" },
+      head: withoutLineEnd(text),
+      tail: null,
+      cut: capped ? { at: "start" } : null,
+      text,
+    }
+  }
+  const { end, output } = resultParts(step.output)
+  const cut = cutLine.exec(output)
+  if (cut === null) {
+    return {
+      command,
+      end,
+      head: withoutLineEnd(output),
+      tail: null,
+      cut: null,
+      text: output,
+    }
+  }
+  const head = output.slice(0, cut.index)
+  const tail = output.slice(cut.index + cut[0].length)
+  return {
+    command,
+    end,
+    head,
+    tail: withoutLineEnd(tail),
+    cut: {
+      at: "middle",
+      log: cut[1] ?? "",
+      headChars: head.length,
+      tailChars: tail.length,
+    },
+    text: output,
+  }
+}
+
+/* ------------------------------------------------------------------
+   The diff block
+------------------------------------------------------------------ */
+
+export type DiffLine =
+  /**
+   * `line` is the number of the line in the new file. Null for a removed
+   * line, and for a line after a cut, whose number is not known.
+   */
+  | { kind: "same" | "added" | "removed"; text: string; line: number | null }
+  /** Lines that the diff leaves out, between two changed parts. */
+  | { kind: "gap" }
+  /** The middle of a long diff, which the model did not get. */
+  | { kind: "cut" }
+  /** A remark of the diff, as "No newline at end of file". */
+  | { kind: "note"; text: string }
+
+export type DiffView = {
+  path: string
+  /** Null for a cut diff: its lines are not all here. */
+  added: number | null
+  removed: number | null
+  lines: DiffLine[]
+}
+
+const hunkHead = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/
+const diffCutLine = /^\[The middle of the output is cut here\./
+
+/**
+ * The diff block of a tool step, from a result that is a unified diff of
+ * one file. Null for any other text, as "nothing changed": the generic block
+ * shows that.
+ */
+export function diffView(step: StreamStep): DiffView | null {
+  if (step.output === null) return null
+  const rows = step.output.replace(/\n$/, "").split("\n")
+  const [oldFile, newFile, ...body] = rows
+  if (!oldFile?.startsWith("--- ") || !newFile?.startsWith("+++ ")) return null
+  if (!hunkHead.test(body[0] ?? "")) return null
+
+  const lines: DiffLine[] = []
+  let added = 0
+  let removed = 0
+  let wasCut = false
+  // The number of the next line of the new file. Null after a cut, until
+  // the next changed part states its first line.
+  let next: number | null = null
+  for (const row of body) {
+    const hunk = hunkHead.exec(row)
+    if (hunk !== null) {
+      if (lines.length > 0 && lines.at(-1)?.kind !== "cut") {
+        lines.push({ kind: "gap" })
+      }
+      next = Number(hunk[1])
+    } else if (diffCutLine.test(row)) {
+      lines.push({ kind: "cut" })
+      wasCut = true
+      next = null
+    } else if (row.startsWith("\\")) {
+      lines.push({ kind: "note", text: row.slice(1).trim() })
+    } else if (row.startsWith("-")) {
+      lines.push({ kind: "removed", text: row.slice(1), line: null })
+      removed += 1
+    } else {
+      const kind = row.startsWith("+") ? "added" : "same"
+      // The first line after a cut can start in the middle of a line, with
+      // no mark. It shows as it is.
+      const marked = kind === "added" || row.startsWith(" ")
+      lines.push({ kind, text: marked ? row.slice(1) : row, line: next })
+      if (kind === "added") added += 1
+      if (next !== null) next += 1
+    }
+  }
+  return {
+    // jsdiff puts a tab and a header after the name when it has one.
+    path: newFile.slice(4).split("\t")[0] ?? "",
+    added: wasCut ? null : added,
+    removed: wasCut ? null : removed,
+    lines,
+  }
+}
