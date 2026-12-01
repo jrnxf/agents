@@ -129,6 +129,9 @@ function withoutSteers(events: PlatformEvent[]): PlatformEvent[] {
  * Declares the tests of the contract for one adapter. Call it at the top
  * level of the test file of the adapter.
  */
+// Each case has a 10 s limit. A case of the SDK runner starts a child, and on a
+// busy machine the start alone takes 3 s to 5 s, over the 5 s default of Bun.
+// The grace time of 60 s in the drivers stays far above the limit.
 export function runnerContract(name: string, driver: RunnerDriver): void {
   describe(`${name} as a Runner`, () => {
     test("a start passes on the mapped events of the stream and finishes with its result", async () => {
@@ -140,7 +143,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       expect(outcome.sessionId).toBe(fixtureSession)
       expect(outcome.result).toEqual(lastResult(expected))
       expect(outcome.mapperState.nextSeq).toBe(lastResult(expected).seq + 1)
-    })
+    }, 10_000)
 
     test("a defer ends the stream, and the resume goes on with the numbers of the saved state", async () => {
       const { runner, input } = driver("defer")
@@ -181,7 +184,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       expect(second.events).toEqual(mapped("defer-allow.resume", saved))
       expect(second.outcome.status).toBe("finished")
       expect(second.outcome.sessionId).toBe(fixtureSession)
-    })
+    }, 10_000)
 
     test("a steer during a tool call is queued at once and read before the next model call, with no gap in the seq numbers", async () => {
       const { runner, input } = driver("tool-steered")
@@ -219,7 +222,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
       expect(outcome.undeliveredSteers).toEqual([])
       expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-    })
+    }, 10_000)
 
     test("a steer that no model call follows is not delivered, and the outcome names it", async () => {
       const { runner, input } = driver("answer-steered-late")
@@ -240,7 +243,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       expect(withoutSteers(events)).toEqual(mapped("text"))
       expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
       expect(await handle.removeSteer(id)).toBe("dropped")
-    })
+    }, 10_000)
 
     test("a queued steer can be removed before the read, and the run goes on without it", async () => {
       const { runner, input } = driver("tool-steer-removed")
@@ -264,7 +267,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       // A second remove gets the same answer.
       expect(await handle.removeSteer(id)).toBe("removed")
       expect(await handle.removeSteer("no-such-steer")).toBe("not_found")
-    })
+    }, 10_000)
 
     test("a steer that the model read cannot be removed", async () => {
       const { runner, input } = driver("tool-steered")
@@ -281,7 +284,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       })
       expect(await removal.current).toBe("read")
       expect(events.some((event) => event.type === "steer.remove")).toBe(false)
-    })
+    }, 10_000)
 
     test("an interrupt does not drop a queued steer: the outcome names it", async () => {
       const { runner, input } = driver("answer-cut")
@@ -300,7 +303,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
         { id, text: "Stop and say hi." },
       ])
       expect(await handle.removeSteer(id)).toBe("dropped")
-    })
+    }, 10_000)
 
     test("two interrupts at once give the same promise", async () => {
       const { runner, input } = driver("answer-cut")
@@ -317,7 +320,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       expect(second).toBe(first)
       await first
       expect(outcome.status).toBe("interrupted")
-    })
+    }, 10_000)
 
     test("an interrupt ends the run as interrupted, with the open step stopped and a result that says why", async () => {
       const { runner, input } = driver("answer-cut")
@@ -341,6 +344,6 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       })
       expect(outcome.result).toEqual(lastResult(events))
       expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-    })
+    }, 10_000)
   })
 }
