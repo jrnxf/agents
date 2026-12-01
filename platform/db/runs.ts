@@ -495,6 +495,30 @@ export async function addRunCost(
   if (rows.length === 0) throw new RunNotFoundError(runId)
 }
 
+/** The milliseconds that a run spent in `running` so far (M4 6.9). */
+export async function getRunningMs(db: Db, runId: string): Promise<number> {
+  const rows = await db.query<{ running_ms: string }>(
+    "SELECT running_ms FROM runs WHERE id = $1",
+    [runId]
+  )
+  const row = rows[0]
+  if (row === undefined) throw new RunNotFoundError(runId)
+  return Number(row.running_ms)
+}
+
+/** Adds the time of one stream to the running time of a run. */
+export async function addRunningMs(
+  db: Db,
+  runId: string,
+  ms: number
+): Promise<void> {
+  const rows = await db.query(
+    "UPDATE runs SET running_ms = running_ms + $2 WHERE id = $1 RETURNING id",
+    [runId, Math.max(0, Math.round(ms))]
+  )
+  if (rows.length === 0) throw new RunNotFoundError(runId)
+}
+
 /**
  * Writes a step, or updates it. A field that is not given keeps its value,
  * so the start of a step and its end can write one row in two calls.

@@ -33,6 +33,12 @@
 // of the call approvals.
 //
 // SSE (T15) builds on subscribe() and subscribeAll().
+//
+// The workspace (M4 6.6) is here too: platform/runs/workspace.ts makes the
+// sandbox of a run at its first stream, stops it at a wait, starts it at a
+// resume and removes it at the end. A cancel kills its commands before the
+// interrupt (D15). The time limit of a run counts its `running` time only
+// (M4 6.9).
 
 import { randomUUID } from "node:crypto"
 
@@ -43,7 +49,7 @@ import {
   type BudgetStream,
 } from "../budget/enforce"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
-import { fromSdkName, type Agent } from "../define"
+import { fromSdkName, type Agent, type ToolSandbox } from "../define"
 import {
   claimResume,
   endRun,
@@ -55,7 +61,9 @@ import {
   appendCancelMarker,
   appendServiceEvents,
   createRun,
+  addRunningMs,
   getRun,
+  getRunningMs,
   listRunsInState,
   moveRun,
   setRunSession,
@@ -72,6 +80,7 @@ import type { Db } from "../db/pool"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
 import { createLedger } from "../runtime/ledger"
+import type { Egress, Sandbox } from "../sandbox"
 import {
   isStored,
   type Json,
@@ -97,6 +106,7 @@ import {
 import { interruptedCallNotes, runReruns } from "./interrupted"
 import type { FailureKind } from "./lifecycle"
 import { recoverRun } from "./recovery"
+import { createWorkspaces } from "./workspace"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
@@ -274,8 +284,21 @@ export type ExecutorDeps = {
     /** The wait before a held run is checked again after a failed read of the budget. Default 5 seconds. */
     retryMs?: number
   }
+  /**
+   * The sandboxes of the runs of agents with a workspace (M4 6.2). With none,
+   * such a run fails at its start.
+   */
+  sandbox?: Sandbox
+  /** The egress proxies of those sandboxes (M4 6.8). */
+  egress?: Egress
   now?: () => Date
   log?: (message: string) => void
+}
+
+/** The failure of a run at the time limit of its agent (M4 6.9). */
+export function timeLimitMessage(maxMinutes: number): string {
+  const unit = maxMinutes === 1 ? "minute" : "minutes"
+  return `The run passed its time limit of ${maxMinutes} ${unit} of running time.`
 }
 
 function describeError(error: unknown): string {
@@ -346,6 +369,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   let closed = false
   // Set by suspend(): an interrupted stream keeps its run in `running`.
   let suspending = false
+  const workspaces = createWorkspaces({
+    db,
+    sandbox: deps.sandbox,
+    egress: deps.egress,
+    now: clock,
+    log,
+  })
+  // The live runs whose sandbox runs, for the kill of a cancel.
+  const sandboxed = new Set<string>()
+  // The runs that passed their time limit. Their interrupt is a failure.
+  const timedOut = new Set<string>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -614,6 +648,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
     notifyState(ended.run)
+    await workspaces.end(run.id, "failed")
   }
 
   async function finish(
@@ -695,6 +730,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const ended = await endRun(db, run.id, "succeeded")
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run)
+        await workspaces.end(run.id, "succeeded")
         return
       }
       case "failed": {
@@ -714,6 +750,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
               resumeAt: budgetStop.approval.resumeAt ?? null,
             })
           }
+          await workspaces.pause(run.id, agent)
           return
         }
         const { failure } = outcome
@@ -759,6 +796,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         for (const event of opened.events) notifyEvent(opened.run, event)
         notifyState(opened.run)
         if (budgetStop !== null) notifyBudget(run, budgetStop.notice)
+        await workspaces.pause(run.id, agent)
         return
       }
       case "interrupted":
@@ -766,6 +804,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         // `running`, and the next start recovers it. A cancel wins.
         if (staysRunning) {
           log(`The run ${run.id} stays running for the next start.`)
+          return
+        }
+        // The timer of the time limit interrupted the stream. A cancel wins.
+        if (timedOut.has(run.id) && !stopRequested.has(run.id)) {
+          await fail(
+            run,
+            timeLimitMessage(agent.limits.maxMinutes),
+            stream.lastStep
+          )
           return
         }
         await settleCancelled(run.id, "running")
@@ -794,6 +841,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const marker = await appendCancelMarker(db, runId, from)
     notifyEvent(cancelled, marker)
     notifyState(cancelled)
+    await workspaces.end(runId, "cancelled")
     return cancelled
   }
 
@@ -1025,6 +1073,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }: Claimed): Promise<void> {
     const runId = run.id
     let budget: BudgetStream | null = null
+    // The start of the `running` time of this stream, and the timer of the
+    // time limit (M4 6.9). A clock that a test sets must not move them.
+    let began: number | null = null
+    let timeLimit: ReturnType<typeof setTimeout> | null = null
     try {
       let resume = claimed
       // The stop for a deploy came during the claim. The run stays in
@@ -1032,6 +1084,28 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // reruns: a write handler must not start when the process is about
       // to exit, as the exit could cut it off.
       if (suspending) return
+      began = performance.now()
+      const limitMs = entry.limits.maxMinutes * 60_000
+      const usedMs = await getRunningMs(db, runId)
+      if (usedMs >= limitMs) {
+        await fail(run, timeLimitMessage(entry.limits.maxMinutes), null)
+        return
+      }
+      // Before the reruns: a rerun of a call of a workspace tool needs the
+      // sandbox.
+      let sandbox: ToolSandbox | undefined
+      try {
+        sandbox = await workspaces.open(run, entry)
+      } catch (error) {
+        await fail(
+          run,
+          `The workspace could not start: ${describeError(error)}`,
+          null,
+          { kind: "start" }
+        )
+        return
+      }
+      if (sandbox !== undefined) sandboxed.add(runId)
       // A resume of this run, not a fork: the calls that a crash
       // interrupted get their reruns, and the model gets their results.
       if (resume !== null && resume.forkSession !== true) {
@@ -1087,6 +1161,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           decide: budget?.decide ?? decide,
           ledger,
           store: createAgentStore(db, entry.id),
+          ...(sandbox === undefined ? {} : { sandbox }),
         }
         handle =
           resume === null
@@ -1102,6 +1177,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       handles.set(runId, handle)
       starting.get(runId)?.()
+      const stopAtLimit = handle
+      timeLimit = setTimeout(
+        () => {
+          timedOut.add(runId)
+          void (async () => {
+            await workspaces.kill(runId)
+            await stopAtLimit.interrupt().catch(() => undefined)
+          })()
+        },
+        Math.max(0, limitMs - usedMs - (performance.now() - began))
+      )
+      timeLimit.unref?.()
       if (stopRequested.has(runId)) {
         await handle.interrupt().catch(() => undefined)
       } else if (suspending) {
@@ -1133,6 +1220,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     } finally {
       budget?.close()
       handles.delete(runId)
+      if (timeLimit !== null) clearTimeout(timeLimit)
+      timedOut.delete(runId)
+      sandboxed.delete(runId)
+      if (began !== null) {
+        const ms = performance.now() - began
+        await addRunningMs(db, runId, ms).catch((error: unknown) => {
+          log(
+            `The running time of the run ${runId} was not stored: ${describeError(error)}`
+          )
+        })
+      }
     }
   }
 
@@ -1277,6 +1375,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const done = active.get(runId)
       if (done === undefined) return false
       stopRequested.add(runId)
+      // A handler that waits for a command returns only when the command
+      // ends, so the kill comes first (D15). The stop for a deploy does not
+      // come here: its commands must live on.
+      if (sandboxed.has(runId)) await workspaces.kill(runId)
       await handles
         .get(runId)
         ?.interrupt()

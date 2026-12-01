@@ -47,6 +47,8 @@ export type FakeSandbox = Sandbox & {
   lose(runId: string, callId: string): void
   /** Every command of a run, in the order of exec. */
   commands(runId: string): string[]
+  /** The state of the container of a run, or undefined with no volume. */
+  state(runId: string): FakeRun["container"] | undefined
 }
 
 type FakeRun = {
@@ -219,6 +221,13 @@ export function createFakeSandbox(
       })
     },
 
+    async removeContainer(runId) {
+      const run = runs.get(runId)
+      if (!run) return
+      loseRunning(run)
+      run.container = "removed"
+    },
+
     async remove(runId) {
       runs.delete(runId)
     },
@@ -248,6 +257,10 @@ export function createFakeSandbox(
         throw new Error(`Command ${callId} of run ${runId} is not running.`)
       }
       call.status = { state: "lost", output: call.status.output }
+    },
+
+    state(runId) {
+      return runs.get(runId)?.container
     },
 
     commands(runId) {

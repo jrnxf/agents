@@ -9,7 +9,7 @@
 // resumes them from the store. A kill with no stop goes the same way, as
 // recover() reads only the store.
 
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import type { query } from "@anthropic-ai/claude-agent-sdk"
 
 import { loadConfig, type Env } from "./config"
@@ -26,6 +26,7 @@ import {
   type RecoverReport,
 } from "./runs/executor"
 import { createSdkRunner } from "./runtime/sdk-runner"
+import { createEgress, createPodmanSandbox } from "./sandbox"
 import { PostgresSessionStore } from "./runtime/session-store"
 import { startTriggers, type Triggers } from "./triggers/queue"
 
@@ -84,6 +85,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       registry,
       liveRunLimit: config.liveRunLimit,
       log,
+      // Podman starts only for an agent with a workspace (M4 6.2). The
+      // proxy folders must outlive a reboot, so they sit in the data dir.
+      sandbox: createPodmanSandbox(),
+      egress: createEgress({ dir: join(resolve(config.dataDir), "egress") }),
       budget: {
         planCeiling: config.planCeiling,
         agentPlanUsdPerWeek: config.agentPlanUsdPerWeek,

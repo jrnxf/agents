@@ -96,6 +96,12 @@ export interface Sandbox {
   writeFile(runId: string, path: string, bytes: Uint8Array): Promise<void>
   /** Copies the volume of one run into a new run, for a retry (M4 6.5). */
   copyVolume(fromRunId: string, toRunId: string): Promise<void>
+  /**
+   * Deletes the container and keeps the volume, for a run that failed or was
+   * cancelled (M4 6.6). Every command of the run ends. Nothing to delete is
+   * not an error.
+   */
+  removeContainer(runId: string): Promise<void>
   /** Deletes the container and the volume. Nothing to delete is not an error. */
   remove(runId: string): Promise<void>
   list(): Promise<SandboxEntry[]>
