@@ -241,7 +241,7 @@ A task changes about five files at most.
   - Open, not checked: a live call of `shell.run` gets no abort signal at a stop for a deploy, so the stop may wait for its command.
   - For the sweeper task, the retry task and the lock per file: this task changed nothing.
 
-- [ ] **T11: The memory total, the queue and the sweeper**
+- [x] **T11: The memory total, the queue and the sweeper**
   Spec: M4 6.6, 6.9. Criteria: 45, 46. Model: `claude-sonnet-5-5`. Depends: T09. Minutes: 18.
   Files: `platform/sandbox/sweeper.ts`, `platform/sandbox/sweeper.test.ts`, `platform/runs/lifecycle.ts`, `platform/config.ts`.
   Acceptance:
@@ -249,6 +249,24 @@ A task changes about five files at most.
   - A run that does not fit under the memory total, or below the free disk, stays `queued` with that reason (46).
   - The sweeper runs at start and each hour. It removes volumes past the keep time and orphans with the prefix (45). The service measures each live volume each minute and fails a run over its disk limit.
   Verify: `bun test platform/sandbox/sweeper.test.ts platform/runs`.
+  Done (2026-12-01): the verify command passes, 116 tests. `bun run check` passes, with 1168 tests and 180 browser tests. `bun run test:sandbox` passes, 32 tests.
+  - `platform/runs/admission.ts` holds the memory total and the free disk. A run with a workspace takes its memory from its claim to the end of its stream, so a waiting run holds none. `lifecycle.ts` did not change, because a hold is not a state move.
+  - The runs that wait for memory go on in their order. No later run with a workspace passes the first of them, so small runs do not starve a big one. A run that needs more than the total blocks no run, and its reason says so.
+  - The free disk check applies to new runs only, as a resume and a recovery have their volume. When the read of the free disk fails, the run starts, so its real error shows.
+  - `SANDBOX_MIN_FREE_DISK_GB` has the default 4, because the default disk limit of a workspace is 4 GiB. The spec gives no default, and no other data backs this one. The three defaults are in `platform/sandbox/defaults.ts`.
+  - The hold reason is in memory, as the hold is, so there is no migration. The runs API gives it as the reason of a queued run.
+  - The executor measures the volume of each running run at the start of its stream and then each minute. It does not measure a waiting run, whose container is stopped. A volume above its limit kills the commands, fails the run with kind `platform` and keeps the volume.
+  - The new `Sandbox.volumeBytes` uses `podman unshare du`. The account reads all files of the volume there, so the agent cannot hide a part of it.
+  - The sweeper (`platform/sandbox/sweeper.ts`) runs at the start, after the queue lock and the recovery, and then each hour. It ends the live rows of ended runs, removes kept volumes past their time, and removes orphan containers, volumes, proxies and egress folders. `SANDBOX_KEEP_DAYS` replaces `defaultKeepDays`.
+  - A service with no workspace agent and no workspace row makes no Podman call in a sweep.
+  - The sweeper removes each unknown `agents-run-` and `agents-egress-` resource of the account. So only one service with one database can use Podman in one account. `docs/host.md` says this, with the three settings.
+  - A cancel failed with "did not settle" when it came while a slot checked a recovery that then waited. `interrupt` now returns false for a held run, and a test covers it.
+  - For the retry task: create the run row before `copyVolume`, and insert its workspace row at the copy. The sweeper removes a volume with no run row, and the volume of an ended run with no workspace row. A retry from the failed step of a run that passed its disk limit hits the limit again.
+  - Open: a held resume or recovery shows no reason in the feed. Only a queued run does.
+  - Open, not checked: a first hold sends no state notice, so the web app may show the default queued reason until its next refresh.
+  - Open: the container of a held recovery may still run, and the memory total does not count it.
+  - Open: a volume can pass its limit for up to one minute.
+  - Open: `.env.example` has no lines for the three settings. The owner adds them.
 
 - [ ] **T12: Retry from the failed step with a copied volume**
   Spec: M4 6.5 (Retry). Model: `claude-opus-5-5`. Depends: T09, T02. Minutes: 23.
