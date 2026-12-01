@@ -260,8 +260,10 @@ bash scripts/checks/m2/c14-public-path.sh https://hooks.example.com/agents/event
 
 - The five requests must answer 401, 401, 413, 202 and 202.
 - The requests are `check_run` events, so they start no run. The Relay card counts 2 messages as ignored.
-- The script then asks other paths and expects 404. The route covers only `/agents/*`, so Cloudflare sends these paths to the address of the DNS record.
-- With the address `192.0.2.1`, such a path can give a Cloudflare error status instead of 404. A 200 status is a failure.
+- Each other request on the route `/agents/*` must answer 404.
+- The route covers only `/agents/*`, so Cloudflare sends each other path to the address of the DNS record. Such a path must answer 404, 521, 522 or 523. With 521, 522 or 523, no server took the request. The Cloudflare pages that were read do not say which status the address `192.0.2.1` gives.
+- The script marks each other answer with `FAIL` and exits with 1.
+- The script proves no part of criterion 52. Step 4 of "The public path check" in `docs/release.md` checks it by hand.
 
 Then run the delivery check. It reads the deliveries of the past 3 days from GitHub. Each delivery after the relay setup must show OK. The script needs `curl`, `jq` and `openssl`.
 

@@ -46,10 +46,10 @@ Run these checks on the host after the relay setup and the GitHub App setup of `
 
 ### The public path check
 
-1. From outside the private network, run `scripts/checks/m2/c14-public-path.sh`, as "Check the path" in `docs/host.md` shows (criterion 50).
-2. Look at the answers for the other paths. No answer may come from the service (criterion 51).
+1. From outside the private network, run `scripts/checks/m2/c14-public-path.sh`, as "Check the path" in `docs/host.md` shows. It must show no `FAIL` line (criterion 50).
+2. If a path outside the route of the relay answers 404, find the server that sent it. No answer may come from the service (criterion 51).
 3. Check that the router and the host have no port forward and no tunnel to the host (criterion 51).
-4. Break the check of the scratch repository. In the GitHub App, read the time of the delivery. In the UI, read the start time of the run. The run must start 30s or less after the delivery, and only one run must start (criterion 52).
+4. Do this step by hand, because the script of step 1 proves no part of criterion 52. Break the check of the scratch repository. In the GitHub App, read the time of the delivery. In the UI, read the start time of the run. The run must start 30s or less after the delivery, and only one run must start (criterion 52).
 
 ### The delivery check
 
