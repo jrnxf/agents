@@ -204,6 +204,16 @@ The workflow cannot see the host, so its run is green once `deploy` moves. The r
 
 A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
 
+## Reset the database
+
+Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, with the service environment loaded.
+
+- `bun run db:reset` shows how many rows a reset deletes. It changes nothing.
+- `bun run db:reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
+- `bun run db:reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
+
+Both forms refuse while a run is queued, running or waiting.
+
 ## Logs
 
 The service writes to standard output and standard error. systemd sends both to the journal.
