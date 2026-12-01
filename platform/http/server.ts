@@ -309,6 +309,10 @@ export function startServer(options: ServerOptions): HttpServer {
     // A hard cap for every route, before a handler reads the body. The run
     // routes and the webhook route set 64 KiB inside.
     maxRequestBodySize: 1024 * 1024,
+    // The seconds that a quiet request stays open. A route can wait 15 s for
+    // Podman (the storage read of the Machine screen), and the default of 10 s
+    // cuts that request before its answer.
+    idleTimeout: 60,
     async fetch(request, bunServer) {
       try {
         return withSecurityHeaders(await handle(request, bunServer))
