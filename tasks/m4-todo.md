@@ -358,6 +358,12 @@ A task changes about five files at most.
   Acceptance:
   - Recordings that call `shell.run`, each `fs` tool and `pr.open`, for the fake runner. Each is scrubbed: no local path, no email, no real id (V1 U4).
   Verify: `bun test platform/runtime`.
+  - [x] The recordings of `shell.run` and the `fs` tools. Done (2026-12-01): the verify command passes, 206 tests. `bun test scripts` passes, 33 tests. Typecheck, lint and the format check pass. 2 real queries.
+    - `workspace-shell` calls `shell.run` two times, with exit code 0 and exit code 1. `workspace-files` calls `fs.search`, `fs.read`, `fs.edit` and `fs.write`. `tests/fixtures/sdk/README.md` lists every recording.
+    - The record script runs the real handlers through `wrapTools` on a fake sandbox. `tests/fixtures/workspace-repo.ts` holds the agent, the files and the scripted command results, for the script and the replay test.
+    - The scrubber now replaces the Linux user runtime folder. The first files kept the user id in the messaging socket path, and `findLeaks` did not see it.
+  - [ ] The `pr.open` recording is still open. It waits for the `pr.open` task (T15).
+  - Open gaps: an agent plays the two new recordings only with exactly these five tools and no `result`, because of the `system:init` check. Both use the same tool use ids, so one run cannot play both. The command results and the search result are scripted, not from real commands.
 
 - [ ] **T20: E1 and E2: the terminal block, the diff block, live output**
   Spec: M4 8, E1 and E2 picks. Criterion: 36. Model: `claude-fable-5-2`. Depends: T17, T18. Minutes: 23.
