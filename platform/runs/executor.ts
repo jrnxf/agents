@@ -50,7 +50,12 @@ import {
   type BudgetStream,
 } from "../budget/enforce"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
-import { fromSdkName, type Agent, type ToolSandbox } from "../define"
+import {
+  fromSdkName,
+  type Agent,
+  type ApprovalView,
+  type ToolSandbox,
+} from "../define"
 import {
   claimResume,
   endRun,
@@ -367,6 +372,8 @@ type StreamState = {
    */
   lastText: string | null
   budget: BudgetStream | null
+  /** The approval view of each call that the decider deferred, by call id. */
+  views: ReadonlyMap<string, ApprovalView>
 }
 
 /** The longest last text of the model that a failed run keeps as its reason. */
@@ -894,7 +901,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true
         )
         const opened = await openApprovals(db, run.id, [
-          ...newApprovals(agent, calls),
+          ...newApprovals(calls, stream.views),
           ...(budgetStop === null ? [] : [budgetStop.approval]),
         ])
         for (const event of opened.events) notifyEvent(opened.run, event)
@@ -1308,14 +1315,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           onOver: () => breach(diskLimitMessage(diskGb)),
         })
       }
+      // What the code of a tool gets for a reconcile, a rerun or an approval
+      // view of this run.
+      const scope = {
+        runNumber: run.number,
+        ...(sandbox === undefined ? {} : { sandbox }),
+        // A passed time limit also stops a settle or a view.
+        signal: AbortSignal.any([suspended.signal, limitStop.signal]),
+      }
       // A resume of this run, not a fork: the calls that a crash
       // interrupted settle, get their reruns, and the model gets their
       // results.
       if (resume !== null && resume.forkSession !== true) {
-        const scope = {
-          ...(sandbox === undefined ? {} : { sandbox }),
-          signal: AbortSignal.any([suspended.signal, limitStop.signal]),
-        }
         const settled = await settleInterruptedCalls(db, entry, runId, scope)
         if (settled.next === "stopped") {
           // A limit stopped the settle: the run fails with it.
@@ -1383,13 +1394,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, early, null)
         return
       }
-      const decide = approvalDecider(db, entry, run.id)
+      const views = new Map<string, ApprovalView>()
+      const decide = approvalDecider(db, entry, run.id, scope, views)
       budget = enforcer?.openStream(run, entry, decide) ?? null
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
         lastText: null,
         budget,
+        views,
       }
       let handle: RunHandle
       try {

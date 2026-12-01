@@ -1,0 +1,269 @@
+// The approval view of a tool (M4 6.4): it may be async, it reads the
+// sandbox of the run, and a view that throws fails its call.
+//
+// The runs play recordings on the fake runner, and the sandbox is the fake.
+// The tests assert the approval rows, the run rows, the ledger rows and the
+// answer that the model gets.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { z } from "zod"
+
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  type Agent,
+  type ToolContext,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
+
+import { createApprovals } from "../controls/approvals"
+import { listApprovals } from "../db/approvals"
+import { beginToolCall, getToolCall } from "../db/ledger"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createRun, getRun, moveRun } from "../db/runs"
+import type { Registry } from "../registry"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { createFakeSandbox, type Egress } from "../sandbox"
+import { approvalDecider } from "./approvals"
+import { createExecutor } from "./executor"
+import { settleInterruptedCalls } from "./interrupted"
+
+let postgres: TestPostgres
+let db: Db
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await db.close()
+  await postgres.stop()
+})
+
+const base = {
+  description: "An agent for the approval view tests.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual()],
+  title: () => "Approval view run",
+  prompt: () => "Do the work.",
+  workspace: { repository: "example/repo" },
+  limits: { maxTurns: 6 },
+} as const
+
+const demoTool = (name: string) =>
+  defineTool({
+    name,
+    description: `The ${name} tool.`,
+    effect: "write",
+    input: z.object({ name: z.string() }),
+    handler: async () => "done",
+  })
+
+/** The call ids that the view of `demo.save_note` ran for. */
+const viewed: string[] = []
+
+// The view lists the changed files that a command in the sandbox prints, not
+// the words of the model.
+const saveNote = defineTool({
+  name: "demo.save_note",
+  description: "Saves a note.",
+  effect: "write",
+  input: z.object({ title: z.string(), body: z.string() }),
+  approval: async (input, context: ToolContext) => {
+    viewed.push(context.toolCall.id)
+    const sandbox = context.sandbox
+    if (sandbox === undefined) throw new Error("The view has no sandbox.")
+    const callId = `${context.toolCall.id}-view`
+    await sandbox.exec(callId, "git diff --name-only", {
+      timeoutSeconds: sandbox.commandSec,
+    })
+    const status = await sandbox.status(callId)
+    return {
+      question: `Save "${input.title}" in run ${context.run.number}?`,
+      effect: "Writes a note.",
+      fields: [
+        {
+          label: "Files changed",
+          value: status.state === "ended" ? status.output : status.state,
+        },
+      ],
+    }
+  },
+  handler: async () => "done",
+})
+
+// defer-allow calls save_note and lists these four tools.
+const card = defineAgent({
+  ...base,
+  id: "view-card",
+  tools: [
+    demoTool("demo.add_event"),
+    demoTool("demo.read_note"),
+    saveNote,
+    demoTool("demo.send_mail"),
+  ],
+})
+
+/** The handler calls of the tool whose view throws. */
+const handled: string[] = []
+
+const noCommit = "The branch has no new commit."
+
+// echo-read calls this tool one time.
+const broken = defineAgent({
+  ...base,
+  id: "view-broken",
+  tools: [
+    defineTool({
+      name: "demo.read_note",
+      description: "Reads a note.",
+      effect: "write",
+      input: z.object({ name: z.string() }),
+      approval: async () => {
+        throw new Error(noCommit)
+      },
+      handler: async (_input, context) => {
+        handled.push(context.toolCall.id)
+        return "done"
+      },
+    }),
+  ],
+})
+
+const agents: Agent[] = [card, broken]
+const registry: Registry = {
+  list: () => agents,
+  agents: () => agents,
+  get: (id) => agents.find((agent) => agent.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
+}
+
+const egress: Egress = {
+  start: async () => undefined,
+  stop: async () => undefined,
+  remove: async () => undefined,
+  log: async () => [],
+  list: async () => [],
+}
+
+function setup() {
+  return createExecutor({
+    db,
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    egress,
+    sandbox: createFakeSandbox({
+      script: ({ command }) => ({
+        exitCode: 0,
+        output: command === "git diff --name-only" ? "notes.txt\n" : "",
+      }),
+    }),
+    runner: createFakeRunner({
+      recordings: (agent) =>
+        agent.id === card.id
+          ? { start: "defer-allow.start", resumes: ["defer-allow.resume"] }
+          : { start: "echo-read" },
+      runTools: true,
+    }),
+  })
+}
+
+const trigger = { kind: "manual" } as const
+
+describe("an approval view", () => {
+  // Bug: the card of a call shows no real change, because the platform does
+  // not wait for an async view or gives it no sandbox. Or the view runs again
+  // after the answer, and the call then acts on a state that the owner did
+  // not see.
+  test("reads the sandbox of the run for its card, and runs one time", async () => {
+    const executor = setup()
+    const run = await executor.submit({ agentId: card.id, trigger })
+    await executor.idle()
+
+    expect((await getRun(db, run.id))?.state).toBe("waiting")
+    const approvals = await listApprovals(db, run.id)
+    expect(approvals).toHaveLength(1)
+    expect(approvals[0]).toMatchObject({
+      question: `Save "trip" in run ${run.number}?`,
+      fields: [{ label: "Files changed", value: "notes.txt\n" }],
+    })
+
+    await createApprovals({ db, executor }).answer(approvals[0]?.id ?? "", {
+      decision: "approve",
+    })
+    const deadline = Date.now() + 10_000
+    while ((await getRun(db, run.id))?.state !== "succeeded") {
+      if (Date.now() > deadline) throw new Error("The run did not succeed.")
+      await Bun.sleep(10)
+    }
+    await executor.idle()
+
+    expect(viewed).toEqual(["toolu_fixture_01"])
+  })
+
+  // Bug: a view that throws fails the run or the service, or opens a card
+  // with the words of the model, and the owner approves a change that the
+  // card does not show.
+  test("that throws fails its call with the reason, and opens no card", async () => {
+    const executor = setup()
+    const run = await executor.submit({ agentId: broken.id, trigger })
+    await executor.idle()
+
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
+    expect(await listApprovals(db, run.id)).toEqual([])
+    expect(handled).toEqual([])
+
+    const decision = await approvalDecider(
+      db,
+      broken,
+      run.id
+    )({
+      toolName: "demo.read_note",
+      toolUseId: "toolu_again",
+      input: { name: "groceries" },
+    })
+    expect(decision).toMatchObject({ decision: "deny" })
+    expect(decision).toHaveProperty("reason", expect.stringContaining(noCommit))
+  })
+
+  // Bug: after a crash, a write whose view throws gets a rerun card that does
+  // not show what the call does, or its recovery throws at each start.
+  test("that throws at a recovery fails the interrupted call, and asks for no rerun", async () => {
+    const run = await createRun(db, {
+      agentId: broken.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    await beginToolCall(db, {
+      runId: run.id,
+      toolUseId: "toolu_cut",
+      toolName: "demo.read_note",
+      effect: "write",
+      input: { name: "groceries" },
+    })
+
+    expect(await settleInterruptedCalls(db, broken, run.id)).toEqual({
+      next: "resume",
+    })
+
+    const call = await getToolCall(db, run.id, "toolu_cut")
+    expect(call?.state).toBe("failed")
+    expect(call?.error).toContain(noCommit)
+    expect(await listApprovals(db, run.id)).toEqual([])
+    expect(handled).toEqual([])
+  })
+})

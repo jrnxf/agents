@@ -13,7 +13,6 @@ import {
   type AnyTool,
   type ApprovalView,
   type ToolContext,
-  type ToolSandbox,
 } from "../define"
 import type { NewApproval } from "../db/approvals"
 import {
@@ -30,7 +29,6 @@ import {
 } from "../db/ledger"
 import type { Db } from "../db/pool"
 import { readEventLog, type RunRecord } from "../db/runs"
-import { createAgentStore } from "../db/store"
 import {
   abandonedText,
   endResult,
@@ -41,43 +39,20 @@ import {
   shortMessage,
 } from "../runtime/ledger"
 import type { StoredEvent } from "../runtime/events"
-import { approvalView } from "./approvals"
+import { approvalView, callContext, type CallScope } from "./approvals"
 
 function toolOf(agent: Agent, call: ToolCallRecord): AnyTool | undefined {
   return agent.tools.find((tool) => tool.name === call.toolName)
 }
 
-/** What a reconcile or a rerun of a call of a run needs beyond the store. */
-export type CallScope = {
-  /** The sandbox of the run, for an agent with a workspace. */
-  sandbox?: ToolSandbox
-  /** Aborts when the service stops for a deploy. */
-  signal?: AbortSignal
-}
-
-function contextOf(
+// The rerun card: the view of the tool, with the question and the effect of
+// a rerun first. Rejects when the view of the tool throws.
+async function rerunApproval(
   db: Db,
   agent: Agent,
   call: ToolCallRecord,
-  scope: CallScope,
-  runNumber?: number
-): ToolContext {
-  return {
-    run: { id: call.runId, number: runNumber },
-    agent: { id: agent.id },
-    toolCall: { id: call.toolUseId },
-    store: createAgentStore(db, agent.id),
-    ...(scope.sandbox === undefined ? {} : { sandbox: scope.sandbox }),
-    ...(scope.signal === undefined ? {} : { signal: scope.signal }),
-  }
-}
-
-// The rerun card: the view of the tool, with the question and the effect of
-// a rerun first.
-function rerunApproval(
-  agent: Agent,
-  call: ToolCallRecord
-): Omit<NewApproval, "kind"> {
+  scope: CallScope
+): Promise<Omit<NewApproval, "kind">> {
   const tool = toolOf(agent, call)
   const view: ApprovalView =
     tool === undefined
@@ -89,11 +64,15 @@ function rerunApproval(
             value: typeof value === "string" ? value : JSON.stringify(value),
           })),
         }
-      : approvalView(agent, {
-          toolName: tool.name,
-          toolUseId: call.toolUseId,
-          input: call.input,
-        })
+      : await approvalView(
+          agent,
+          {
+            toolName: tool.name,
+            toolUseId: call.toolUseId,
+            input: call.input,
+          },
+          callContext(db, agent, call, scope)
+        )
   return {
     toolName: call.toolName,
     toolUseId: call.toolUseId,
@@ -133,7 +112,7 @@ async function reconciled(
   ) => unknown
   try {
     const value = await reconcile({
-      ...contextOf(db, agent, call, scope),
+      ...callContext(db, agent, call, scope),
       input: parsed.data,
     })
     return value === null ? null : { output: outputText(value) }
@@ -164,8 +143,9 @@ export type SettleResult =
  * `interrupted`, and the model can call it again. A write runs its
  * reconcile. A write with no reconcile, or a reconcile that cannot tell,
  * opens a rerun approval, and the run moves to `waiting`. A reconcile that
- * could not check fails its call, as the handler would have failed. No
- * write handler runs here.
+ * could not check fails its call, as the handler would have failed. So does
+ * an approval view that throws, because no card can show what the rerun
+ * does. No write handler runs here.
  */
 export async function settleInterruptedCalls(
   db: Db,
@@ -186,18 +166,28 @@ export async function settleInterruptedCalls(
         ? "unknown"
         : await reconciled(db, agent, tool, call, scope)
     if (found === "stopped") return { next: "stopped" }
+    // The failure of the call, as its handler would have failed.
+    const fail = (message: string) =>
+      settleToolCall(db, runId, call.toolUseId, {
+        state: "failed",
+        source: "reconcile",
+        output: tool?.returnErrors ? message : failedText,
+        isError: true,
+        error: message,
+      })
     if (found === "unknown") {
-      toAsk.push(rerunApproval(agent, call))
+      try {
+        toAsk.push(await rerunApproval(db, agent, call, scope))
+      } catch (error) {
+        if (scope.signal?.aborted) return { next: "stopped" }
+        await fail(
+          `The approval card to run ${call.toolName} again could not be made, so it is not known if the call took effect: ${shortMessage(error)}`
+        )
+      }
     } else if (found === null) {
       await settleToolCall(db, runId, call.toolUseId, { state: "not_applied" })
     } else if ("failed" in found) {
-      await settleToolCall(db, runId, call.toolUseId, {
-        state: "failed",
-        source: "reconcile",
-        output: tool?.returnErrors ? found.failed : failedText,
-        isError: true,
-        error: found.failed,
-      })
+      await fail(found.failed)
     } else {
       await settleToolCall(db, runId, call.toolUseId, {
         state: "done",
@@ -254,7 +244,7 @@ export async function runReruns(
     const end = await runHandler(
       tool,
       parsed.data,
-      contextOf(db, agent, call, scope, run.number)
+      callContext(db, agent, call, { ...scope, runNumber: run.number })
     )
     const finished = await finishToolCall(
       db,
