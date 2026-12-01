@@ -4,34 +4,22 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 
+import {
+  writeHungPodman,
+  type HungPodman,
+} from "../../tests/support/hung-podman"
 import { until } from "../../tests/support/service-process"
 import { createPodmanSandbox } from "./podman"
 
-// It answers `volume inspect` and hangs at each other command. As
-// `podman unshare` does, it waits for a child that holds its pipes open.
-const HANGS = `#!/bin/sh
-[ "$1 $2" != "volume inspect" ] || { echo /nowhere; exit 0; }
-sleep 30 &
-echo "$!" >> "$0.children"
-wait
-`
-
-let folder: string
-let binary: string
+let hung: HungPodman
 
 beforeAll(async () => {
-  folder = await mkdtemp(join(tmpdir(), "podman-hangs-"))
-  binary = join(folder, "podman")
-  await writeFile(binary, HANGS)
-  await chmod(binary, 0o755)
+  hung = await writeHungPodman()
 })
 
 afterAll(async () => {
-  await rm(folder, { recursive: true, force: true })
+  await hung.remove()
 })
 
 function isGone(pid: number): true | null {
@@ -49,7 +37,7 @@ function isGone(pid: number): true | null {
 test("a read for a screen fails in its time and leaves no process", async () => {
   const sandbox = createPodmanSandbox({
     instance: "test",
-    binary,
+    binary: hung.binary,
     readLimits: { imageToolsMs: 500, storageMs: 500 },
   })
 
@@ -64,10 +52,7 @@ test("a read for a screen fails in its time and leaves no process", async () => 
   ])
 
   // One child for each command: image inspect, info, system df and unshare.
-  const children = (await readFile(`${binary}.children`, "utf8"))
-    .trim()
-    .split("\n")
-    .map(Number)
+  const children = await hung.children()
   expect(children).toHaveLength(4)
   for (const pid of children) {
     await until(`end of the process ${pid}`, () => isGone(pid), 2000)

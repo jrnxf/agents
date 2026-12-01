@@ -122,12 +122,16 @@ export interface Sandbox {
   removeContainer(runId: string): Promise<void>
   /** Deletes the container and the volume. Nothing to delete is not an error. */
   remove(runId: string): Promise<void>
-  /** Each container and volume of this service instance, for the sweeper. */
-  list(): Promise<SandboxEntry[]>
+  /**
+   * Each container and volume of this service instance, for the sweeper and
+   * the retry check. With `timeLimitMs`, as for `volumeBytes`.
+   */
+  list(options?: { timeLimitMs?: number }): Promise<SandboxEntry[]>
   /**
    * The bytes that the volume of a run holds on the disk, for its disk limit
-   * (M4 6.9). The volume needs no container. With `timeLimitMs`, for a screen
-   * that waits, a command that takes longer is killed and the read fails.
+   * (M4 6.9). The volume needs no container. With `timeLimitMs`, for a caller
+   * that must not wait, a command that takes longer is killed and the read
+   * fails.
    */
   volumeBytes(
     runId: string,

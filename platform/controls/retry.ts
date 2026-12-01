@@ -21,6 +21,9 @@
 // - The volume must fit the disk limit of the agent now. A copy over the
 //   limit fails at the first measure of its run (M4 6.9), so it would fail
 //   again at once. A raise of `workspace.limits.diskGb` lets it pass.
+//
+// The owner waits for the check, so each Podman command of it has a time
+// limit. A command that passes it is killed, and the retry fails with no run.
 
 import {
   getRunWithSteps,
@@ -39,6 +42,16 @@ import type { Json, StoredEvent } from "../runtime/events"
 import type { Sandbox } from "../sandbox"
 
 const GIB = 1024 ** 3
+
+/**
+ * How long each Podman command of a volume measure may take, for a retry and
+ * for a screen. Measured: `du` of a volume of 160,000 files (4.3 GiB) takes up
+ * to 2.7 s on a host with a load of 26 on 12 processors.
+ */
+export const MEASURE_LIMIT_MS = 20_000
+// The same for each command of the list of the volumes. Measured with 40
+// volumes and the same load: up to 224 ms.
+const LIST_LIMIT_MS = 5_000
 
 /**
  * True for a volume over the disk limit of its agent. Its copy would fail at
@@ -146,10 +159,16 @@ export type RetrierDeps = {
   registry: Pick<Registry, "getAgent">
   /** The sandboxes of the runs. With none, a workspace cannot be copied. */
   sandbox?: Sandbox
+  /** Default: `LIST_LIMIT_MS` and `MEASURE_LIMIT_MS`. */
+  limits?: { listMs: number; measureMs: number }
 }
 
 export function createRetrier(deps: RetrierDeps): Retrier {
   const { db, executor, registry, sandbox } = deps
+  const limits = deps.limits ?? {
+    listMs: LIST_LIMIT_MS,
+    measureMs: MEASURE_LIMIT_MS,
+  }
 
   // Throws when the workspace of a failed run cannot be copied for a retry
   // from its failed step. A run with no workspace passes.
@@ -162,7 +181,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     )
     if (row.state === "removed" || sandbox === undefined) throw gone
     const from = sandbox
-    // A Podman error is no answer about the volume.
+    // A Podman error, or no answer in time, says nothing about the volume.
     async function podman<T>(work: () => Promise<T>): Promise<T> {
       try {
         return await work()
@@ -174,13 +193,16 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         )
       }
     }
-    const found = (await podman(() => from.list())).some(
+    const list = await podman(() => from.list({ timeLimitMs: limits.listMs }))
+    const found = list.some(
       (entry) => entry.kind === "volume" && entry.runId === failed.id
     )
     if (!found) throw gone
     const diskGb = registry.getAgent(failed.agentId)?.workspace?.limits.diskGb
     if (diskGb === undefined) return
-    const bytes = await podman(() => from.volumeBytes(failed.id))
+    const bytes = await podman(() =>
+      from.volumeBytes(failed.id, { timeLimitMs: limits.measureMs })
+    )
     if (overDiskLimit(bytes, diskGb)) {
       throw new RetryError(
         "conflict",
