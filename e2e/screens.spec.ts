@@ -18,6 +18,7 @@ import {
 import {
   HOUR,
   machineBody,
+  relayOn,
   scheduleOf,
   serveScheduledAgents,
   timeZone,
@@ -393,7 +394,8 @@ test("each screen holds its place with a skeleton, and nothing moves when the da
   ]
   const unscheduled = await serveScheduledAgents(page, baseURL, schedules)
   await serveSchedule(page, { schedules, unscheduled, missed: [] })
-  await serveMachine(page, machineBody())
+  // The skeleton of the Relay card has the box of a quiet relay.
+  await serveMachine(page, machineBody({ relay: relayOn() }))
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 })
 
@@ -419,7 +421,7 @@ test("each screen holds its place with a skeleton, and nothing moves when the da
     const machine = page.locator("[data-screen=machine]")
     await noLoadingText(machine)
     const cards = machine.locator("[data-slot=machine-card]")
-    await expect(cards).toHaveCount(7)
+    await expect(cards).toHaveCount(8)
     const machineBefore = await boxesOf(cards)
     releaseMachine()
     await expect(machine.locator("[data-card=cpu]")).toBeVisible()

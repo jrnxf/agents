@@ -8,6 +8,7 @@ import type { Db } from "../db/pool"
 import type { Executor } from "../runs/executor"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
+import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
 import { agentRoutes } from "./routes/agents"
 import { controlRoutes } from "./routes/controls"
@@ -33,6 +34,9 @@ export type ServerDeps = {
   executor: Executor
   // The version of the service, for the machine screen. Null if unknown.
   version?: string | null
+  // The state of the puller of the relay, for the machine screen. With none,
+  // the relay is off.
+  relay?: () => ApiRelay
 }
 
 export type ServerOptions = {
@@ -87,6 +91,7 @@ export function defaultRoutes(
       dataDir: config.dataDir,
       liveRunLimit: config.liveRunLimit,
       version: deps.version ?? null,
+      relay: deps.relay,
     }),
     ...usageRoutes({
       ...deps,
