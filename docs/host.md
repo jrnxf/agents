@@ -278,7 +278,7 @@ The service sends each notice on the notification channel. With no channel, a no
 |---|---|---|
 | "Relay pull refused" | The queue API has refused the pull for 15m | Check `RELAY_QUEUE_TOKEN` and the queue |
 | "Relay acknowledge refused" | No acknowledge has worked for 15m | Check the queue |
-| "Relay message not handled" | The service could not handle a message on its last attempt. The queue can delete it | Read the log. Fix the cause. Redeliver the event |
+| "Relay message not handled" | On the last attempt of a message, the service could not handle it, or its delivery was busy. The queue can delete it | Read the log. Fix the cause. Redeliver the event |
 | "Relay messages rejected" | The service rejected 10 messages in a row. A rejected message is gone from the queue | Make sure that the host and the relay have the same secret. Redeliver the events |
 
 "Relay pull works again", "Relay acknowledge works again" and "Relay messages taken again" report that the problem ended.
@@ -292,7 +292,7 @@ A redelivery helps in these cases, if the delivery is 3 days old or less:
 - The delivery shows as failed at GitHub, for example because the relay answered 503.
 - The service rejected the message.
 - The service could not handle the message on its last attempt.
-- The message was busy on its last attempt. No notice reports this case.
+- The delivery of the message was busy on its last attempt.
 - The keep time of the queue is less than 3 days, and the queue deleted the message.
 
 1. Fix the cause.
