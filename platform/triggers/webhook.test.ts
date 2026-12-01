@@ -153,10 +153,10 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await server.stop()
-  await executor.close()
-  await db.close()
-  await postgres.stop()
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
 })
 
 function sign(body: string, key = secret): string {

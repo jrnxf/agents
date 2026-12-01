@@ -92,10 +92,10 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await feedServer.stop(true)
-  await smtp.stop()
-  await db.close()
-  await postgres.stop()
+  await feedServer?.stop(true)
+  await smtp?.stop()
+  await db?.close()
+  await postgres?.stop()
 })
 
 const mail = createMailSendTool({

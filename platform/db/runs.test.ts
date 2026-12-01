@@ -69,8 +69,8 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await db.close()
-  await postgres.stop()
+  await db?.close()
+  await postgres?.stop()
 })
 
 describe("createRun", () => {

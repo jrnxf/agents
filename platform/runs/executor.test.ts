@@ -47,8 +47,8 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await db.close()
-  await postgres.stop()
+  await db?.close()
+  await postgres?.stop()
 })
 
 // The four tools of the recordings that start with demo (scripts/record-sdk.ts).

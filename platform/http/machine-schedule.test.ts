@@ -93,10 +93,10 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await server.stop()
-  await executor.close()
-  await db.close()
-  await postgres.stop()
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
 })
 
 function post(path: string, headers: Record<string, string> = {}) {

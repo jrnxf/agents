@@ -83,7 +83,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const one of opened.splice(0)) await one.close()
-  await postgres.stop()
+  await postgres?.stop()
 })
 
 afterEach(() => {

@@ -335,10 +335,10 @@ describe("GET /api/agents/:id/runs feed", () => {
   }, POSTGRES_START_TIMEOUT_MS)
 
   afterAll(async () => {
-    await server.stop()
-    await executor.close()
-    await db.close()
-    await postgres.stop()
+    await server?.stop()
+    await executor?.close()
+    await db?.close()
+    await postgres?.stop()
   })
 
   test("returns the feed, the counts and the filter", async () => {
