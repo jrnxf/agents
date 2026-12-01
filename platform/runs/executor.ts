@@ -1082,18 +1082,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  // True when the run waits for the room of its sandbox. A run that is gone,
-  // or that left the state, waits for nothing.
-  async function heldForRoom(
+  // `held` when the run waits for the room of its sandbox, and `fail` when
+  // it can never fit. A run that is gone, or that left the state, waits for
+  // nothing.
+  async function roomFor(
     runId: string,
     expected: "queued" | "running" | "waiting"
-  ): Promise<boolean> {
+  ): Promise<"go" | "held" | { fail: string }> {
     const run = await getRun(db, runId)
     const agent =
       run?.state === expected ? registry.getAgent(run.agentId) : undefined
     if (agent === undefined) {
       admission.release(runId)
-      return false
+      return "go"
     }
     const answer = await admission.admit(runId, agent, {
       newStart: expected === "queued",
@@ -1102,7 +1103,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const waitMs = limits.diskRecheckMs ?? diskRecheckMs
       scheduleRecheck(new Date(clock().getTime() + waitMs))
     }
-    return answer !== "go"
+    if (answer === "go" || typeof answer === "object") return answer
+    return "held"
   }
 
   // Moves a queued run, or a waiting run for its resume, to running. Never
@@ -1113,7 +1115,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function claim(runId: string): Promise<Claimed | "held" | null> {
     try {
       if (recovering.has(runId)) {
-        if (await heldForRoom(runId, "running")) return "held"
+        const room = await roomFor(runId, "running")
+        if (room === "held") return "held"
+        if (room !== "go") {
+          const run = await getRun(db, runId)
+          if (run?.state === "running") {
+            await fail(run, room.fail, null, { kind: "start" })
+          }
+          return null
+        }
         return await claimRecovered(runId)
       }
       const isResume = resuming.has(runId)
@@ -1156,9 +1166,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           return "held"
         }
       }
-      if (await heldForRoom(runId, isResume ? "waiting" : "queued")) {
-        return "held"
-      }
+      const room = await roomFor(runId, isResume ? "waiting" : "queued")
+      if (room === "held") return "held"
       let run: RunRecord
       try {
         // Both lock the row and throw when the run is gone.
@@ -1176,6 +1185,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return null
       }
       notifyState(run)
+      // A run can only end from running, so a run that can never fit fails
+      // after its claim.
+      if (room !== "go") {
+        await fail(run, room.fail, null, { kind: "start" })
+        return null
+      }
       const entry = registry.getAgent(run.agentId)
       if (entry === undefined) {
         await fail(
