@@ -22,6 +22,7 @@ import type { Subprocess } from "bun"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter } from "@/platform/db/runs"
+import type { MachineResponse } from "@/platform/http/api-types"
 import { serviceOf, startService, stopBoundMs } from "@/platform/main"
 import { recoveryPrompt } from "@/platform/runs/recovery"
 import { realClock } from "@/platform/triggers/relay"
@@ -209,6 +210,12 @@ test("a stop whose queue fails still stops the runs, the server and the pool", a
   await expect(ownDb.query("SELECT 1")).rejects.toThrow()
 })
 
+async function machineOf(url: string): Promise<MachineResponse> {
+  const response = await fetch(`${url}/api/machine`)
+  expect(response.status).toBe(200)
+  return (await response.json()) as MachineResponse
+}
+
 test("with the relay settings the service pulls the queue and starts the run of a message, and with none the puller is off", async () => {
   // Bug: the service never reads the queue of the relay, so no event from the
   // internet starts a run. Or a service with no relay settings calls the
@@ -270,15 +277,16 @@ test("with the relay settings the service pulls the queue and starts the run of 
         [deliveryId]
       )
       expect(runs.map((run) => run.agent_id)).toEqual(["webhook-agent"])
-      const state = service.relay()
-      expect(state.status === "on" && state.lastHour.started).toBe(1)
+      // The Relay card reads the state of the puller from the API.
+      const { relay } = await machineOf(service.url)
+      expect(relay.status === "on" && relay.lastHour.started).toBe(1)
     } finally {
       await service.stop()
     }
 
     const plain = await startService({ ...options, env: await env(false) })
     try {
-      expect(plain.relay()).toEqual({ status: "off" })
+      expect((await machineOf(plain.url)).relay).toEqual({ status: "off" })
     } finally {
       await plain.stop()
     }

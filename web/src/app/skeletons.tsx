@@ -16,6 +16,8 @@ import {
   heroNote,
   machineCard,
   machinePane,
+  relayCard,
+  relayText,
   smallGrid,
 } from "@/routes/machine"
 import { RunsCuts } from "@/routes/runs"
@@ -280,10 +282,14 @@ const SMALL = [
   { title: "Uptime", meta: "", value: "00d 00h", unit: "v0.0.0" },
 ]
 
+// The normal outcomes of a message, each with a count.
+const RELAY_LEGEND = ["0 started", "0 repeat", "00 ignored"]
+
 /**
- * The Machine screen while the host answers: seven cards with their titles.
+ * The Machine screen while the host answers: eight cards with their titles.
  * Each value is a bar with the box of a usual value, and each note wraps as
- * its sentence will, so the cards have their final size.
+ * its sentence will, so the cards have their final size. The Relay card has
+ * the box of a relay that is on and has no problem.
  */
 export function MachineSkeleton() {
   return (
@@ -349,6 +355,32 @@ export function MachineSkeleton() {
               </div>
             </section>
           ))}
+          <section data-slot="machine-card" className={relayCard.card}>
+            <div className={machineCard.head}>
+              <h4 className={machineCard.title}>Relay</h4>
+            </div>
+            <div className={relayCard.value}>
+              <Ghost bar="h-4" className="text-lg leading-6 font-medium num">
+                00s ago
+              </Ghost>
+              <span className="text-xs whitespace-nowrap text-muted-foreground">
+                {relayText.unit}
+              </span>
+            </div>
+            <Skeleton className={relayCard.bar} />
+            <div className={relayCard.legend}>
+              {RELAY_LEGEND.map((item) => (
+                <span key={item} className="whitespace-nowrap">
+                  <i className={relayCard.mark} />
+                  <Ghost>{item}</Ghost>
+                </span>
+              ))}
+              <span className="whitespace-nowrap">{relayText.window}</span>
+            </div>
+            <div className={relayCard.note}>
+              <Ghost>No error since the service started.</Ghost>
+            </div>
+          </section>
         </div>
       </div>
     </div>

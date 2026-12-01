@@ -1,9 +1,13 @@
 // The Machine screen (spec 7): the health of the host. Three hero cards hold
 // the values that limit how many agents can run (CPU, memory, live runs).
-// Four small cards hold the rest. Each card has a 24 h sparkline.
+// Four small cards hold the rest. Each of these cards has a 24 h sparkline.
+// The Relay card under them shows the puller of the relay (M2 spec 5.2): the
+// one part of the event path that no other screen shows.
 import * as React from "react"
 import type {
   ApiMachineSample,
+  ApiRelay,
+  ApiRelayOutcome,
   MachineResponse,
 } from "@platform/http/api-types"
 
@@ -33,7 +37,8 @@ const HERO_POINTS = 96
 const SMALL_POINTS = 48
 
 // Three hero cards in a row, or one under the other. Four small cards in a
-// row, or two by two. A row never ends with one card alone.
+// row, or two by two. A row never ends with one card alone: the Relay card
+// is two columns wide.
 export const machinePane = "@container/machine min-h-0 flex-1 px-6 pt-5 pb-8"
 export const heroGrid = "grid grid-cols-1 gap-3 @[40rem]/machine:grid-cols-3"
 export const smallGrid =
@@ -55,6 +60,25 @@ export const machineCard = {
   // A narrow card has the chart on its own line, as wide as the card.
   smallChart:
     "h-5 shrink-0 basis-full @[12.5rem]/card:ml-auto @[12.5rem]/card:w-18 @[12.5rem]/card:basis-auto",
+}
+
+// The parts of the Relay card. It is a small card of two columns, with a bar
+// and a note of its own.
+export const relayCard = {
+  card: cn(machineCard.small, "col-span-2"),
+  value: "mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1",
+  bar: "mt-2.5 flex h-2 gap-0.5 overflow-hidden rounded-sm",
+  mark: "mr-1 inline-block size-2 rounded-[2px]",
+  legend:
+    "mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs leading-5 text-muted-foreground num",
+  // One line. A long text is cut at its end.
+  note: "mt-2 truncate border-t pt-2 text-xs leading-5 text-muted-foreground num",
+}
+
+/** The texts of the Relay card that the skeleton holds a place for. */
+export const relayText = {
+  unit: "last good pull",
+  window: "in the last hour",
 }
 
 /** The sentences under the hero charts. The skeleton has their length. */
@@ -233,17 +257,23 @@ function SmallCard({
   )
 }
 
+const flagTone = {
+  attn: "bg-attn-soft text-attn",
+  bad: undefined,
+  off: "bg-muted text-muted-foreground",
+}
+
 function Flag({
   children,
   tone,
 }: {
   children: React.ReactNode
-  tone: "attn" | "bad"
+  tone: keyof typeof flagTone
 }) {
   return (
     <Badge
       variant={tone === "bad" ? "destructive" : "secondary"}
-      className={tone === "attn" ? "bg-attn-soft text-attn" : undefined}
+      className={flagTone[tone]}
     >
       {children}
     </Badge>
@@ -255,6 +285,173 @@ const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.round(n / 60)}m`)
 /** The age of the data. It keeps its own tick, so the cards do not redraw. */
 function Updated({ at }: { at: number }) {
   return <>updated {agoWords(useNow() - at)}</>
+}
+
+/**
+ * The outcomes of a message of the relay, in the order of the bar. Started,
+ * repeat and ignored are normal: a repeat is a delivery that came two times,
+ * and an ignored event is one that the agent does not want. The other three
+ * are problems, and all three have the amber of a state that needs a look.
+ */
+const RELAY_OUTCOMES: {
+  kind: ApiRelayOutcome
+  problem: boolean
+  fill: string
+}[] = [
+  { kind: "started", problem: false, fill: "bg-foreground/75" },
+  { kind: "repeat", problem: false, fill: "bg-foreground/25" },
+  { kind: "ignored", problem: false, fill: "bg-foreground/25" },
+  { kind: "rejected", problem: true, fill: "bg-attn" },
+  { kind: "busy", problem: true, fill: "bg-attn" },
+  { kind: "error", problem: true, fill: "bg-attn" },
+]
+
+const HOUR_MS = 3_600_000
+
+const ageWords = (ms: number) =>
+  `${uptimeWords(Math.max(0, Math.floor(ms / 1000)))} ago`
+
+/**
+ * The age of a time of the host, with its own tick. `ms` is the age when
+ * the data came, by the clock of the host. The clock of the browser only
+ * counts on from `since`, so a browser with a wrong clock shows the right age.
+ */
+function Age({ ms, since }: { ms: number; since: number }) {
+  return <>{ageWords(ms + useNow() - since)}</>
+}
+
+/**
+ * The puller of the relay: the last good pull, the messages of the last
+ * hour as one bar split by outcome, and the last error under a rule. A puller
+ * that stops makes no sound, so this card is where the owner sees it.
+ */
+function RelayCard({
+  relay,
+  atMs,
+  since,
+}: {
+  relay: ApiRelay
+  /** The time of the host when it gave the data, in ms. */
+  atMs: number
+  /** The time of the browser when the data came, in ms. */
+  since: number
+}) {
+  const age = (iso: string) => <Age ms={atMs - Date.parse(iso)} since={since} />
+  if (relay.status === "off") {
+    return (
+      <section
+        data-card="relay"
+        data-slot="machine-card"
+        aria-label="Relay"
+        className={relayCard.card}
+      >
+        <div className={machineCard.head}>
+          <h4 className={machineCard.title}>Relay</h4>
+          <Flag tone="off">Off</Flag>
+        </div>
+        <div className={relayCard.value}>
+          <span className="text-lg leading-6 font-medium whitespace-nowrap">
+            Off
+          </span>
+          <span className="text-xs whitespace-nowrap text-muted-foreground">
+            no relay settings
+          </span>
+        </div>
+        <p className={relayCard.note}>
+          GitHub events do not reach this machine.
+        </p>
+      </section>
+    )
+  }
+
+  const counted = RELAY_OUTCOMES.map((outcome) => ({
+    ...outcome,
+    count: relay.lastHour[outcome.kind],
+  }))
+  const problems = counted
+    .filter((outcome) => outcome.problem)
+    .reduce((sum, outcome) => sum + outcome.count, 0)
+  const drawn = counted.filter((outcome) => outcome.count > 0)
+  const refused = relay.refusedSince !== null
+  const error = relay.lastError
+  // An old error is history. A new one, or a refusal that goes on, is amber.
+  const hot =
+    refused || (error !== null && atMs - Date.parse(error.at) < HOUR_MS)
+  return (
+    <section
+      data-card="relay"
+      data-slot="machine-card"
+      aria-label="Relay"
+      className={relayCard.card}
+    >
+      <div className={machineCard.head}>
+        <h4 className={machineCard.title}>Relay</h4>
+        {refused ? (
+          <Flag tone="attn">Refused</Flag>
+        ) : problems > 0 ? (
+          <Flag tone="attn">
+            {problems} {problems === 1 ? "problem" : "problems"}
+          </Flag>
+        ) : null}
+      </div>
+      <div className={relayCard.value}>
+        <span className="text-lg leading-6 font-medium whitespace-nowrap num">
+          {relay.lastGoodPullAt ? age(relay.lastGoodPullAt) : "None yet"}
+        </span>
+        <span className="text-xs whitespace-nowrap text-muted-foreground">
+          {relayText.unit}
+        </span>
+      </div>
+      {/* The legend under the bar holds each count as text. With no message
+          the bar is an empty track. */}
+      <div
+        aria-hidden
+        data-relay-bar
+        className={cn(relayCard.bar, drawn.length === 0 && "bg-muted")}
+      >
+        {drawn.map((outcome) => (
+          <i
+            key={outcome.kind}
+            data-outcome={outcome.kind}
+            // One problem beside many normal messages still shows.
+            className={cn("block h-full min-w-1", outcome.fill)}
+            style={{ flex: `${outcome.count} 0 0` }}
+          />
+        ))}
+      </div>
+      <div className={relayCard.legend}>
+        {counted
+          // A problem that did not happen has no place in the legend.
+          .filter((outcome) => !outcome.problem || outcome.count > 0)
+          .map((outcome) => (
+            <span key={outcome.kind} className="whitespace-nowrap">
+              <i aria-hidden className={cn(relayCard.mark, outcome.fill)} />
+              <b
+                className={cn(
+                  "font-medium",
+                  outcome.problem ? "text-attn" : "text-foreground"
+                )}
+              >
+                {outcome.count}
+              </b>{" "}
+              {outcome.kind}
+            </span>
+          ))}
+        <span className="whitespace-nowrap">{relayText.window}</span>
+      </div>
+      <p className={cn(relayCard.note, hot && "text-attn")} title={error?.text}>
+        {error ? (
+          // The age stands before the text, so it stays in view when the end
+          // of the text is cut.
+          <>
+            Last error, {age(error.at)}: {error.text}
+          </>
+        ) : (
+          "No error since the service started."
+        )}
+      </p>
+    </section>
+  )
 }
 
 export function MachineScreen() {
@@ -273,7 +470,7 @@ export function MachineScreen() {
           "overflow-y-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
         )}
       >
-        <Cards data={data} />
+        <Cards data={data} since={dataUpdatedAt} />
       </div>
     </div>
   )
@@ -281,7 +478,14 @@ export function MachineScreen() {
 
 type Pick = (sample: ApiMachineSample) => number | null
 
-function Cards({ data }: { data: MachineResponse }) {
+function Cards({
+  data,
+  since,
+}: {
+  data: MachineResponse
+  /** The time of the browser when the data came, in ms. */
+  since: number
+}) {
   const span = { endMs: Date.parse(data.at), windowMs: WINDOW_MS }
   // An amount counts from zero and has an area. A trend has only its line.
   const amount = (pick: Pick, keep: "max" | "min", top = 0) => (
@@ -433,6 +637,7 @@ function Cards({ data }: { data: MachineResponse }) {
             />
           }
         />
+        <RelayCard relay={data.relay} atMs={span.endMs} since={since} />
       </div>
     </>
   )

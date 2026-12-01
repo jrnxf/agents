@@ -9,6 +9,7 @@ import type { Page } from "@playwright/test"
 import type {
   AgentListResponse,
   ApiMachineSample,
+  ApiRelay,
   ApiMissedSlot,
   ApiSchedule,
   ApiTrigger,
@@ -221,7 +222,41 @@ export function machineSamples(endMs: number = Date.now()): ApiMachineSample[] {
   }).flat()
 }
 
-/** The answer of GET /api/machine: a low disk, and a restart 4 h 17 min ago. */
+/**
+ * The puller of the relay, with a good pull 12 s ago. With no counts it had
+ * a quiet hour with no problem and no error.
+ */
+export function relayOn(
+  over: {
+    lastHour?: Partial<Extract<ApiRelay, { status: "on" }>["lastHour"]>
+    lastError?: { text: string; agoMs: number }
+    refusedMs?: number
+  } = {},
+  now: number = Date.now()
+): ApiRelay {
+  return {
+    status: "on",
+    lastGoodPullAt: iso(now - 12_000 - (over.refusedMs ?? 0)),
+    lastHour: {
+      started: 3,
+      repeat: 1,
+      ignored: 14,
+      rejected: 0,
+      busy: 0,
+      error: 0,
+      ...over.lastHour,
+    },
+    lastError: over.lastError
+      ? { at: iso(now - over.lastError.agoMs), text: over.lastError.text }
+      : null,
+    refusedSince: over.refusedMs ? iso(now - over.refusedMs) : null,
+  }
+}
+
+/**
+ * The answer of GET /api/machine: a low disk, a restart 4 h 17 min ago, and
+ * a relay with two problems in the last hour.
+ */
 export function machineBody(
   over: Partial<MachineResponse> = {}
 ): MachineResponse {
@@ -246,6 +281,16 @@ export function machineBody(
     queue: { queued: 3, oldestWaitSeconds: 12 },
     uptime: { startedAt: iso(now - UP_MS), seconds: UP_MS / 1000 },
     version: "0.9.3",
+    relay: relayOn(
+      {
+        lastHour: { started: 2, ignored: 11, rejected: 1, error: 1 },
+        lastError: {
+          text: "The message 7c1d could not be handled: the connection was refused.",
+          agoMs: 3 * MINUTE,
+        },
+      },
+      now
+    ),
     samples: machineSamples(now),
     ...over,
   }
