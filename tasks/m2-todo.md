@@ -229,7 +229,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - `scripts/checks/m2/c14-public-path.sh` expects a 404 for other paths, but the Worker route does not cover them. The script also cannot prove criterion 52. Fix it before the public path check runs.
   - `scripts/checks/m2/c17-github-deliveries.sh` does not print the numeric id that its `--redeliver` option needs.
   - The delivery page risk (spec section 15) claims a log line for each outcome. The code logs only rejected messages and failures.
-  - `SPEC.md` section 5.12 still calls iPhone push "Not verified". The Web Push risk row says it closed on 2026-11-30.
+  - Fixed: `SPEC.md` section 5.12 now says iPhone push was verified on 2026-11-30.
 - [ ] The public path check and the delivery check ran, and their results are in spec section 2.1.
 - [ ] The owner ran the host trial (criterion 67).
 
