@@ -631,6 +631,7 @@ describe("the disk limit of a run", () => {
       log: () => undefined,
       sandbox,
       egress: spyEgress().egress,
+      mirrors: fakeMirrors().mirrors,
       sandboxLimits: { diskCheckMs: 10 },
       runner: {
         start(input) {
