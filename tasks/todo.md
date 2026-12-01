@@ -23,10 +23,10 @@ A task changes about five files at most. T16 is the one exception: it copies the
 - [ ] **C3: can a `claude setup-token` token read plan usage (R1)**
   Model: `claude-sonnet-5-5`. Needs the owner: the token.
   Verify: the report of the check script. If it fails, T32 uses only `rate_limit_event`.
-- [ ] **C4: Web Push on the phone of the owner (R12)**
+- [x] **C4: Web Push on the phone of the owner (R12)**
   Model: `claude-sonnet-5-5` made the page. Needs the owner: the phone and an HTTPS origin.
   Verify: manual check on the phone: subscribe, get one push in 10 seconds or less, tap opens the URL. If it fails, T35 builds the Pushover channel.
-  State: the page and its README are ready outside the repository. The phone test waits for the owner.
+  Result, 2026-11-30: passed on an iPhone, in the app on the Home Screen. The owner subscribed in the menu of the app. A one-off script on the host sent a push through `web.push.apple.com`, and it answered 201. The alert came within 10 seconds, and a tap opened the route of the payload (`/runs`). So T35 keeps Web Push.
 
 ## foundation
 

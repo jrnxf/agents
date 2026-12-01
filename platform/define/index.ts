@@ -2,6 +2,7 @@ export {
   defineAgent,
   definePlaceholder,
   effectiveInputSchema,
+  resultJsonSchema,
   type Agent,
   type AgentDefinition,
   type AgentEntry,

@@ -116,7 +116,7 @@ function Foot({ children }: { children: React.ReactNode }) {
 }
 
 const rowClass =
-  "flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50"
+  "flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 
 /**
  * The switch for the notifications of spec 5.12. It asks for the permission,

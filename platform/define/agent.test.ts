@@ -76,6 +76,18 @@ describe("defineAgent", () => {
     expect(message).toContain("rss.fetch")
   })
 
+  // Bug: the API answers 400 to a result schema with a union at the root, so
+  // every run of the agent fails before the model gets a turn.
+  test("a result with a union at the root fails at definition time", () => {
+    const result = z.union([
+      z.object({ sentence: z.literal("a") }),
+      z.object({ sentence: z.literal("b") }),
+    ])
+    expect(() => defineAgent({ ...base, result })).toThrow(
+      'Invalid agent "daily-digest", field result'
+    )
+  })
+
   test("the id must be kebab-case", () => {
     for (const id of ["Daily", "daily_digest", "-a", "a--b", ""]) {
       expect(failure(() => defineAgent({ ...base, id }))).toContain("id")

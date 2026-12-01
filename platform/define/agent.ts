@@ -140,6 +140,33 @@ function resolvePolicy(
   return policy as Record<ToolName, PolicyRule>
 }
 
+/**
+ * The JSON schema of a result, as the CLI gets it with --json-schema. The CLI
+ * validates it as draft-07 and rejects the 2020-12 dialect that zod writes by
+ * default. The API needs an object at the root, so a union is not allowed.
+ */
+export function resultJsonSchema(
+  result: z.ZodType<AgentResult>
+): Record<string, unknown> {
+  return z.toJSONSchema(result, { target: "draft-7" })
+}
+
+function assertResult(id: string, result: z.ZodType<AgentResult>): void {
+  let schema: Record<string, unknown>
+  try {
+    schema = resultJsonSchema(result)
+  } catch (error) {
+    fail(id, "result", `it has no JSON schema: ${(error as Error).message}`)
+  }
+  if (schema.type !== "object") {
+    fail(
+      id,
+      "result",
+      "its JSON schema must have an object at the root, not a union. Use one z.object and check the pairs with a refine"
+    )
+  }
+}
+
 export function defineAgent(definition: AgentDefinition): Agent {
   const { id } = definition
   assertId(id)
@@ -163,6 +190,8 @@ export function defineAgent(definition: AgentDefinition): Agent {
   if (typeof definition.prompt !== "function") {
     fail(id, "prompt", "it must be a function")
   }
+
+  if (definition.result) assertResult(id, definition.result)
 
   const policy = resolvePolicy(definition)
   // Copy before freezing, so the caller's own arrays and objects stay as they

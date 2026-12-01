@@ -19,6 +19,7 @@ import type {
   AnswerApprovalResponse,
   MachineResponse,
   ScheduleControlResponse,
+  UnskipRequest,
   ScheduleRunResponse,
   CancelRunResponse,
   AgentResponse,
@@ -277,6 +278,26 @@ export function useScheduleControl(scheduleId: string) {
       api.post<ScheduleControlResponse>(
         `/api/schedule/${encodeURIComponent(scheduleId)}/${action}`
       ),
+    onSettled: () => {
+      void refresh(client, keys.schedule)
+    },
+  })
+}
+
+/**
+ * Takes back the skip of one slot. The answer is the schedule as it is now,
+ * so the list loads again. `onTakenBack` runs also when the screen that
+ * asked is gone.
+ */
+export function useScheduleUnskip(scheduleId: string, onTakenBack: () => void) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (slot: string) =>
+      api.delete<ScheduleControlResponse>(
+        `/api/schedule/${encodeURIComponent(scheduleId)}/skip`,
+        { slot } satisfies UnskipRequest
+      ),
+    onSuccess: onTakenBack,
     onSettled: () => {
       void refresh(client, keys.schedule)
     },

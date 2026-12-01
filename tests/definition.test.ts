@@ -30,7 +30,9 @@ async function sourceFiles(folder: string): Promise<string[]> {
     cwd: root,
   })) {
     if (path.includes("/node_modules/") || path.includes("/dist/")) continue
-    if (/\.(test|spec)\.tsx?$/.test(path) || path.endsWith(".d.ts")) continue
+    // A .sandbox.ts file is a test too: bun run test:sandbox runs it.
+    if (/\.(test|spec|sandbox)\.tsx?$/.test(path) || path.endsWith(".d.ts"))
+      continue
     found.push(path)
   }
   return found.sort()

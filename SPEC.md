@@ -29,7 +29,7 @@ V1 is a success when both of these are true:
 | M3 | Long research: a run of 30 to 60 minutes with sources | A web search tool. The Plan and Sources parts of the transcript |
 | M4 | Coding agent that opens a pull request | A sandbox and shell tools. Possibly a second runner |
 
-The order is fixed. Each later milestone gets its own delta spec.
+The order was fixed as listed. On 2026-11-30 the owner moved M4 before M2 and M3 (decision D8 of the M4 spec). Each later milestone gets its own delta spec. The delta spec of M4 is `docs/specs/m4-coding-agent.md`. The delta spec of M2 is `docs/specs/m2-event-watcher.md`.
 
 V1 builds every platform capability, also those that the digest does not use (webhook trigger, approvals, steer). Fixture agents in the test suite prove them. See section 13.
 
@@ -640,7 +640,7 @@ UI:
 
 23. Each screen in section 7 exists and matches the prototype in layout, states and wording.
 24. No blue is in the UI, in light or dark theme.
-25. Each control works with the keyboard. An automated accessibility scan of each screen finds no violation.
+25. Each control works with the keyboard. An accessibility scan of each screen finds no violation before a release.
 
 Digest:
 
