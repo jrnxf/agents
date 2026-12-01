@@ -257,7 +257,7 @@ export function TerminalBlock({
         ref={content}
         onScroll={onScroll}
         wrap={wrap}
-        className="@container max-h-72 scroll-fade-y"
+        className="@container max-h-72"
       >
         {cut?.at === "start" && (
           <CutLine className="mb-1.5">

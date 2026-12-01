@@ -103,11 +103,7 @@ export function DiffBlock({ view, text }: { view: DiffView; text: string }) {
           />
         </CodeBlockActions>
       </CodeBlockHeader>
-      <CodeBlockContent
-        lineNumbers
-        wrap={wrap}
-        className="max-h-72 scroll-fade-y"
-      >
+      <CodeBlockContent lineNumbers wrap={wrap} className="max-h-72">
         {view.lines.map((line, index) => (
           <Line key={index} line={line} />
         ))}
