@@ -1,9 +1,10 @@
 // What the service knows of a live run that the event log does not hold
-// (spec 5.4): the text of the block that the model writes now, and the step
-// that runs now. Text and thinking deltas are not stored, so a client that
-// connects in the middle of a block gets the text from here. The buffer is in
-// memory. After a crash it is empty, and the resumed turn writes the text
-// again.
+// (spec 5.4): the text of the block that the model writes now, the output of
+// the tool calls that run now (M4 6.4), and the step that runs now. Deltas
+// are not stored, so a client that connects in the middle of a block or a
+// call gets the text from here. The buffer is in memory. After a crash it is
+// empty, the resumed turn writes the text again, and the result of the call
+// holds its output.
 
 import type { Executor } from "./executor"
 
@@ -14,11 +15,27 @@ export type OpenBlock = {
   text: string
 }
 
+export type OpenToolOutput = {
+  step: number
+  toolUseId: string
+  /** The output so far, at most the last toolOutputChars characters. */
+  text: string
+}
+
+/**
+ * The cap of the output kept for one call. It is the cap of the shell output
+ * that the model gets (outputLimits.maxChars), so a client sees no more than
+ * the model.
+ */
+export const toolOutputChars = 30_000
+
 export type LiveBuffer = {
   /** The block that is open now, or null. A copy: the caller may keep it. */
   block(runId: string): OpenBlock | null
   /** The step that started last and has not ended, or null. */
   step(runId: string): number | null
+  /** The output so far of each call that runs now, in step order. Copies. */
+  toolOutputs(runId: string): OpenToolOutput[]
   /** Stops listening and forgets all runs. */
   close(): void
 }
@@ -28,6 +45,8 @@ export function createLiveBuffer(
 ): LiveBuffer {
   const blocks = new Map<string, OpenBlock>()
   const steps = new Map<string, number>()
+  // By run, then by step.
+  const outputs = new Map<string, Map<number, OpenToolOutput>>()
 
   const stop = executor.subscribeAll((notice) => {
     if (notice.type === "state") {
@@ -35,6 +54,7 @@ export function createLiveBuffer(
       // block or a step from before it cannot continue.
       blocks.delete(notice.run.id)
       steps.delete(notice.run.id)
+      outputs.delete(notice.run.id)
       return
     }
     // The budget notices are for the owner, not for the live view.
@@ -48,7 +68,25 @@ export function createLiveBuffer(
       case "step.end":
         if (steps.get(runId) === event.step) steps.delete(runId)
         if (blocks.get(runId)?.step === event.step) blocks.delete(runId)
+        outputs.get(runId)?.delete(event.step)
+        if (outputs.get(runId)?.size === 0) outputs.delete(runId)
         break
+      case "tool.output": {
+        let calls = outputs.get(runId)
+        if (calls === undefined) {
+          calls = new Map()
+          outputs.set(runId, calls)
+        }
+        const open = calls.get(event.step)
+        const text = (open?.text ?? "") + event.text
+        calls.set(event.step, {
+          step: event.step,
+          toolUseId: event.toolUseId,
+          text:
+            text.length > toolOutputChars ? text.slice(-toolOutputChars) : text,
+        })
+        break
+      }
       case "text.delta":
       case "thinking.delta": {
         const kind = event.type === "text.delta" ? "text" : "thinking"
@@ -71,10 +109,15 @@ export function createLiveBuffer(
       return open ? { ...open } : null
     },
     step: (runId) => steps.get(runId) ?? null,
+    toolOutputs(runId) {
+      const calls = [...(outputs.get(runId)?.values() ?? [])]
+      return calls.sort((a, b) => a.step - b.step).map((call) => ({ ...call }))
+    },
     close() {
       stop()
       blocks.clear()
       steps.clear()
+      outputs.clear()
     },
   }
 }

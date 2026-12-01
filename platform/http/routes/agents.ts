@@ -117,6 +117,7 @@ function toApiAgent(agent: Agent, file: string): ApiAgentEntry {
       name: tool.name,
       description: tool.description,
       effect: tool.effect,
+      output: tool.output ?? "text",
     })),
     policy: { ...agent.policy },
     limits: { maxTurns: agent.limits.maxTurns },

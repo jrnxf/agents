@@ -1,7 +1,9 @@
 import type { QueryResultRow } from "pg"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { z } from "zod"
 
 import { loadConfig } from "@/platform/config"
+import { defineAgent, defineTool } from "@/platform/define"
 import echo from "@/tests/fixtures/agents/echo"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -26,12 +28,14 @@ import {
 } from "../runs/executor"
 import { noLiveSpend } from "../budget/rules"
 import { createFakeRunner } from "../runtime/fake-runner"
+import type { PlatformEvent, StoredEventBody } from "../runtime/events"
 import type {
-  DeltaEvent,
-  PlatformEvent,
-  StoredEventBody,
-} from "../runtime/events"
-import type { ApiError, ApiLiveFrame, ApiRunDelta } from "./api-types"
+  ApiError,
+  ApiLiveFrame,
+  ApiRunDelta,
+  ApiStepStart,
+  ApiToolOutput,
+} from "./api-types"
 import { startServer, type HttpServer } from "./server"
 
 const config = loadConfig({
@@ -39,11 +43,30 @@ const config = loadConfig({
   PUBLIC_ORIGIN: "https://agents.example.com",
 })
 
+// An agent with a tool that shows its result as a terminal, beside the read
+// of echo, which sets no format.
+const builder = defineAgent({
+  ...echo,
+  id: "builder",
+  tools: [
+    ...echo.tools,
+    defineTool({
+      name: "shell.run",
+      description: "Run one command.",
+      effect: "write",
+      output: "terminal",
+      input: z.object({ command: z.string() }),
+      handler: async () => "Exit code 0 after 0.1 s.",
+    }),
+  ],
+})
+
+const agents = [echo, builder]
 const registry: Registry = {
-  list: () => [echo],
-  agents: () => [echo],
-  get: (id) => (id === echo.id ? echo : undefined),
-  getAgent: (id) => (id === echo.id ? echo : undefined),
+  list: () => agents,
+  agents: () => agents,
+  get: (id) => agents.find((agent) => agent.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
   source: () => undefined,
 }
 
@@ -248,10 +271,11 @@ afterAll(async () => {
 })
 
 async function newRun(
-  to?: "running" | "succeeded" | "failed"
+  to?: "running" | "succeeded" | "failed",
+  agentId = "echo"
 ): Promise<RunRecord> {
   let run = await createRun(db, {
-    agentId: "echo",
+    agentId,
     trigger: { kind: "manual" },
     title: "Echo test",
     pool: "api",
@@ -276,11 +300,22 @@ async function publish(run: RunRecord, body: StoredEventBody, seq: number) {
 
 function delta(
   run: RunRecord,
-  type: DeltaEvent["type"],
+  type: "text.delta" | "thinking.delta",
   step: number,
   text: string
 ) {
   const event: PlatformEvent = { type, step, text, stored: false }
+  hub.emit({ type: "event", runId: run.id, agentId: run.agentId, event })
+}
+
+function toolOutput(run: RunRecord, step: number, text: string) {
+  const event: PlatformEvent = {
+    type: "tool.output",
+    step,
+    toolUseId: `toolu_${step}`,
+    text,
+    stored: false,
+  }
   hub.emit({ type: "event", runId: run.id, agentId: run.agentId, event })
 }
 
@@ -303,6 +338,21 @@ const textEnd = (step: number, text: string): StoredEventBody => ({
   status: "done",
   durationMs: 5,
   text,
+})
+
+const toolStart = (step: number, toolName: string): StoredEventBody => ({
+  type: "step.start",
+  step,
+  kind: "tool",
+  toolName,
+  toolUseId: `toolu_${step}`,
+})
+const toolEnd = (step: number): StoredEventBody => ({
+  type: "step.end",
+  step,
+  kind: "tool",
+  status: "done",
+  durationMs: 5,
 })
 
 function seqs(frames: Frame[]): number[] {
@@ -465,6 +515,93 @@ describe("GET /api/runs/:id/events", () => {
       step: 1,
       text: "Hi",
     })
+  })
+
+  // Bug: the run view cannot show a command as a terminal, because the step
+  // does not say how its tool shows its result.
+  test("a tool step carries the output format of its tool", async () => {
+    const run = await newRun("running", "builder")
+    await publish(run, runStart, 1)
+    await publish(run, toolStart(1, "mcp__shell__run"), 2)
+    await publish(run, toolEnd(1), 3)
+    await publish(run, toolStart(2, "mcp__demo__read_note"), 4)
+    await publish(run, toolEnd(2), 5)
+    // A tool that the definition no longer has.
+    await publish(run, toolStart(3, "mcp__gone__tool"), 6)
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    // The replay of the log, then a step that starts live.
+    const frames = await client.until((frame) => frame.id === "6")
+    await publish(run, toolStart(4, "mcp__shell__run"), 7)
+    hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    frames.push(...(await client.rest()))
+
+    const formats = frames
+      .filter((frame) => frame.event === "step.start")
+      .map((frame) => dataOf<ApiStepStart>(frame).output)
+    expect(formats).toEqual(["terminal", "text", "text", "terminal"])
+  })
+
+  // Bug: a test suite of 10 minutes shows nothing in the run view until it
+  // ends.
+  test("follows the output of a running tool call", async () => {
+    const run = await newRun("running", "builder")
+    await publish(run, runStart, 1)
+    await publish(run, toolStart(1, "mcp__shell__run"), 2)
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    await client.until((frame) => frame.event === "step.start")
+
+    toolOutput(run, 1, "ok 1\n")
+    toolOutput(run, 1, "ok 2\n")
+    await publish(run, toolEnd(1), 3)
+    // Late output of an ended call: the result holds it.
+    toolOutput(run, 1, "late\n")
+    hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+
+    const frames = await client.rest()
+    expect(frames.map((frame) => frame.event)).toEqual([
+      "tool.output",
+      "tool.output",
+      "step.end",
+      "end",
+    ])
+    expect(frames[0]?.id).toBeUndefined()
+    expect(dataOf<ApiToolOutput>(frames[0]!)).toEqual({
+      type: "tool.output",
+      step: 1,
+      toolUseId: "toolu_1",
+      text: "ok 1\n",
+    })
+  })
+
+  // Bug: after a reload during a long command, the view shows only the
+  // output that came after the reload.
+  test("a client that connects during a tool call gets its output so far first", async () => {
+    const run = await newRun("running", "builder")
+    await publish(run, runStart, 1)
+    await publish(run, toolStart(1, "mcp__shell__run"), 2)
+    toolOutput(run, 1, "ok 1\n")
+    toolOutput(run, 1, "ok 2\n")
+
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const frames = await client.until((frame) => frame.event === "tool.output")
+    expect(frames.map((frame) => frame.event)).toEqual([
+      "run.start",
+      "step.start",
+      "tool.output",
+    ])
+    expect(dataOf<ApiToolOutput>(frames[2]!)).toEqual({
+      type: "tool.output",
+      step: 1,
+      toolUseId: "toolu_1",
+      text: "ok 1\nok 2\n",
+      snapshot: true,
+    })
+
+    toolOutput(run, 1, "ok 3\n")
+    await publish(run, toolEnd(1), 3)
+    hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    const rest = await client.rest()
+    expect(dataOf<ApiToolOutput>(rest[0]!).text).toBe("ok 3\n")
   })
 
   test("a state notice of another run does not end the stream", async () => {

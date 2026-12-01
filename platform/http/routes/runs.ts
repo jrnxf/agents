@@ -33,6 +33,7 @@ import type {
   RunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
+import { toolOutputFormat } from "../tool-output"
 
 // A manual input is one line or one paragraph of text. The limit keeps one
 // request from storing a large body in the run record.
@@ -89,13 +90,17 @@ function toApiMissed(entry: MissedSlots): ApiMissedSlots {
   }
 }
 
-function toApiStep(step: StepRecord): ApiStep {
+function toApiStep(step: StepRecord, agent: Agent | undefined): ApiStep {
   return {
     step: step.step,
     kind: step.kind,
     status: step.status,
     toolName: step.toolName,
     toolUseId: step.toolUseId,
+    output:
+      step.kind === "tool"
+        ? toolOutputFormat(agent, step.toolName ?? "")
+        : null,
     durationMs: step.durationMs,
     tokens: step.tokens && { ...step.tokens },
     costUsd: step.costUsd,
@@ -399,7 +404,9 @@ export function runRoutes(deps: {
         }
         const body: RunDetailResponse = {
           run: toApiRun(found.run),
-          steps: found.steps.map(toApiStep),
+          steps: found.steps.map((step) =>
+            toApiStep(step, deps.registry.getAgent(found.run.agentId))
+          ),
           retries: await listRetries(deps.db, id),
         }
         return json(body)

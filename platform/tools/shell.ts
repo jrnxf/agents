@@ -7,7 +7,7 @@
 import { z } from "zod"
 
 import { defineTool, ReconcileError, type ToolSandbox } from "../define"
-import { cleanText, cutOutput, outputLimits } from "./output"
+import { cleanText, cutOutput, liveOutput, outputLimits } from "./output"
 import {
   follow,
   logOf,
@@ -66,6 +66,7 @@ export function createShellTool(options: ShellToolOptions = {}) {
     description: `Run one shell command with \`sh -c\` in ${REPO}, the clone of the repository. It returns how the command ended, its duration, and its output (stdout and stderr together). A code other than 0 is a normal result. The command gets no input. Above ${outputLimits.maxChars} characters the middle of the output is cut, and a line names the log file with the full output.`,
     effect: "write",
     needsSandbox: true,
+    output: "terminal",
     input,
     // The record of the call tells how the command ended (M4 6.5). With no
     // record, the command did not start, and the model can call it again.
@@ -103,11 +104,16 @@ export function createShellTool(options: ShellToolOptions = {}) {
       await sandbox.exec(callId, `cd ${REPO} || exit\n${input.command}`, {
         timeoutSeconds: limitSec,
       })
-      return resultText(
-        await follow(sandbox, callId, limitSec, options),
-        limitSec,
-        callId
-      )
+      // The live view gets the output as it comes. A reconcile after a
+      // crash sends none: it runs before the resumed stream, so no live step
+      // shows it. Its result holds the output.
+      const live = context.emit && liveOutput(context.emit)
+      const ended = await follow(sandbox, callId, limitSec, {
+        ...options,
+        ...(live && { onOutput: (output: string) => live.update(output) }),
+      })
+      live?.end(ended.output)
+      return resultText(ended, limitSec, callId)
     },
   })
 }

@@ -62,6 +62,7 @@ const readNote = defineTool({
   input: z.object({ name: z.string() }),
   handler: async (input, context) => {
     calls.push({ input, context })
+    context.emit?.(`opening ${input.name}\n`)
     if (input.name === "broken") throw new Error("the note store is down")
     return `Note ${input.name}: eggs, milk, bread.`
   },
@@ -273,7 +274,7 @@ describe("SdkRunner", () => {
       readGroceries,
       { type: "fixture", file: "tool-call.jsonl", from: 7 },
     ])
-    const { outcome } = await drain(
+    const { events, outcome } = await drain(
       runner(claude).start({
         agent: demoAgent,
         run: { id: "run-0002" },
@@ -289,7 +290,21 @@ describe("SdkRunner", () => {
           agent: { id: "demo-agent" },
           toolCall: { id: "toolu_fixture_01" },
           store: expect.anything(),
+          emit: expect.any(Function),
         },
+      },
+    ])
+    // Bug: "a real run drops the output that a tool sends while it runs".
+    const start = events.find(
+      (event) => event.type === "step.start" && event.kind === "tool"
+    )
+    expect(events.filter((event) => event.type === "tool.output")).toEqual([
+      {
+        type: "tool.output",
+        step: start?.type === "step.start" ? start.step : -1,
+        toolUseId: "toolu_fixture_01",
+        text: "opening groceries\n",
+        stored: false,
       },
     ])
     expect(claude.log().filter((entry) => entry.kind === "hook")).toEqual([

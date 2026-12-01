@@ -325,7 +325,20 @@ export type ThinkingDeltaEvent = {
   stored: false
 }
 
-export type DeltaEvent = TextDeltaEvent | ThinkingDeltaEvent
+/**
+ * Output that a tool sends while its call runs (M4 6.4, `ToolContext.emit`).
+ * The result of the call holds what the model got, so the log needs no
+ * copy of it.
+ */
+export type ToolOutputEvent = {
+  type: "tool.output"
+  step: number
+  toolUseId: string
+  text: string
+  stored: false
+}
+
+export type DeltaEvent = TextDeltaEvent | ThinkingDeltaEvent | ToolOutputEvent
 
 export type PlatformEvent = StoredEvent | DeltaEvent
 
