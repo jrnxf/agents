@@ -22,6 +22,7 @@ export {
 export { fromSdkName, toSdkName, type ToolName } from "./names"
 export {
   defineTool,
+  ToolError,
   type AnyTool,
   type ApprovalField,
   type ApprovalView,

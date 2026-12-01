@@ -30,6 +30,8 @@ import { tmpdir } from "node:os"
 
 import { inVolume, WORK } from "./paths"
 import {
+  badPath,
+  tooLarge,
   EGRESS_SOCKET,
   SandboxError,
   sandboxName,
@@ -89,17 +91,31 @@ function wrapperArgs(action: string, ...args: string[]): string[] {
 }
 
 // Exit 44: no such file.
+// With a size in $2, no more than that many bytes leave the container, also
+// from a file that grows during the read.
 const READ_SCRIPT = `[ -f "$1" ] || exit 44
+[ -z "$2" ] || exec head -c "$2" -- "$1"
 exec cat -- "$1"`
 
-// `mv -T`, so a folder at the path fails the write: plain `mv` would move
-// the file into the folder and succeed.
+// Exit 45: the path cannot hold a file, because it is a folder, goes
+// through a file, or is a link that leaves the volume ($2). `readlink -m`
+// follows each link, so the new file takes the place of the one that the path
+// names, and a link stays a link. The new file takes the mode of the old one.
+// `mv -T`, so a folder at the path never takes the file inside it.
 const WRITE_SCRIPT = `set -eu
-mkdir -p -- "$(dirname -- "$1")"
-tmp="$1.tmp.$$"
+target="$(readlink -m -- "$1")" || exit 45
+case "$target" in "$2"/*) ;; *) exit 45 ;; esac
+[ ! -d "$target" ] || exit 45
+dir="$(dirname -- "$target")"
+parent="$dir"
+while [ ! -e "$parent" ]; do parent="$(dirname -- "$parent")"; done
+[ -d "$parent" ] || exit 45
+mkdir -p -- "$dir"
+tmp="$target.tmp.$$"
 trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp"
-mv -fT -- "$tmp" "$1"`
+[ ! -f "$target" ] || chmod --reference="$target" -- "$tmp"
+mv -fT -- "$tmp" "$target"`
 
 type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
 
@@ -423,15 +439,26 @@ export function createPodmanSandbox(
       if (result.exitCode !== 0) fail(runId, "kill", result)
     },
 
-    async readFile(runId, path) {
-      const result = await inside(runId, READ_SCRIPT, [inVolume(path)])
+    async readFile(runId, path, maxBytes) {
+      // One byte more than the caller takes tells a file over the size.
+      const most = maxBytes === undefined ? "" : String(maxBytes + 1)
+      const result = await inside(runId, READ_SCRIPT, [inVolume(path), most])
       if (result.exitCode === 44) return undefined
       if (result.exitCode !== 0) fail(runId, "read", result)
+      if (maxBytes !== undefined && result.stdout.length > maxBytes) {
+        throw tooLarge(path, maxBytes)
+      }
       return result.stdout
     },
 
     async writeFile(runId, path, bytes) {
-      const result = await inside(runId, WRITE_SCRIPT, [inVolume(path)], bytes)
+      const result = await inside(
+        runId,
+        WRITE_SCRIPT,
+        [inVolume(path), WORK],
+        bytes
+      )
+      if (result.exitCode === 45) throw badPath(path)
       if (result.exitCode !== 0) fail(runId, "write", result)
     },
 
