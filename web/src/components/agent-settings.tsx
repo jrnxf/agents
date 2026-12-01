@@ -4,11 +4,22 @@
 // the place of the rest.
 import * as React from "react"
 import {
+  BoxIcon,
   CheckIcon,
+  CpuIcon,
+  FolderGit2Icon,
+  GitBranchIcon,
+  GitPullRequestIcon,
+  GlobeLockIcon,
   HandIcon,
+  HardDriveIcon,
+  HourglassIcon,
   KeyRoundIcon,
+  MemoryStickIcon,
+  PackageIcon,
   PlugIcon,
   ShieldCheckIcon,
+  TimerIcon,
   WalletIcon,
   ZapIcon,
 } from "lucide-react"
@@ -20,9 +31,19 @@ import type {
   StoreRow,
   ToolServer,
   TriggerCard,
+  WorkspaceCard,
+  WorkspaceLimit,
 } from "@/api/agent-view"
 import { Mono } from "@/components/page"
 import { Meter, TriggerIcon } from "@/components/run/status"
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { StoreRows, storeGrid } from "@/components/store-editor"
 
@@ -274,6 +295,241 @@ export function ToolsPanel({ servers }: { servers: ToolServer[] }) {
           </li>
         ))}
       </ul>
+    </Panel>
+  )
+}
+
+/* ------------------------------------------------------------------
+   The Workspace card (M4 8, E3): where the work goes, what the sandbox can
+   reach and what is installed in it, and its limits.
+------------------------------------------------------------------ */
+
+// The icon, its label, the value. A narrow card puts the value under its
+// label, so a long name has the width of the card.
+const workspaceRows =
+  "grid grid-cols-[1rem_minmax(0,1fr)] items-start gap-x-2.5 gap-y-2 px-3.5 py-3 text-[0.8125rem] leading-5 @md/workspace:grid-cols-[1rem_6.5rem_minmax(0,1fr)]"
+
+function WorkspaceRow({
+  icon,
+  label,
+  name,
+  children,
+}: {
+  icon: React.ReactNode
+  label: string
+  name: string
+  children: React.ReactNode
+}) {
+  return (
+    <>
+      <span className="flex h-5 items-center text-muted-foreground [&_svg]:size-3.5">
+        {icon}
+      </span>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd
+        data-value={name}
+        className="col-start-2 -mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 @md/workspace:col-start-3 @md/workspace:mt-0"
+      >
+        {children}
+      </dd>
+    </>
+  )
+}
+
+/** A name that the agent types: a host or a program. */
+function NameChip({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="inline-flex h-5 max-w-full items-center rounded-full border px-2 font-mono text-[0.6875rem]">
+      <span className="truncate">{children}</span>
+    </span>
+  )
+}
+
+/** Up to this many names show as chips. Above it, the row shows the count. */
+const INLINE_NAMES = 3
+
+/**
+ * The count of a long list, as dotted text. Hover, click, touch or keyboard
+ * focus opens the plain list, which scrolls.
+ */
+function NameCount({
+  items,
+  noun,
+  title,
+  description,
+}: {
+  items: string[]
+  noun: string
+  title: string
+  description: string
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={100}
+        closeDelay={150}
+        className="cursor-default rounded-sm underline decoration-muted-foreground/60 decoration-dotted underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <span className="num">{items.length}</span> {noun}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)]">
+        <PopoverHeader>
+          <PopoverTitle>{title}</PopoverTitle>
+          <PopoverDescription className="text-xs">
+            {description}
+          </PopoverDescription>
+        </PopoverHeader>
+        {/* The border sits outside the fade, so only the rows fade. */}
+        <div className="overflow-hidden rounded-md border">
+          <ul
+            // A list that scrolls must take the keyboard focus.
+            tabIndex={0}
+            aria-label={title}
+            className="max-h-56 scroll-fade-y scrollbar-thin divide-y overflow-y-auto overscroll-contain font-mono text-xs leading-5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+          >
+            {items.map((item) => (
+              <li key={item} className="truncate px-2.5 py-1">
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+const hostList = {
+  title: "Outbound hosts",
+  description: "The sandbox can open HTTPS to these hosts and to nothing else.",
+}
+const toolList = {
+  title: "Installed tools",
+  description: "The agent can run these tools in the sandbox.",
+}
+
+function WorkspaceLimitTile({ limit }: { limit: WorkspaceLimit }) {
+  const icon = {
+    memory: <MemoryStickIcon />,
+    cpus: <CpuIcon />,
+    disk: <HardDriveIcon />,
+    command: <TimerIcon />,
+    run: <HourglassIcon />,
+  }[limit.key]
+  return (
+    <div
+      data-limit={limit.key}
+      className={cn(
+        // A narrow tile gives its room to the label, so no label is cut.
+        "flex items-center gap-2 bg-card py-2.5 pr-1.5 pl-3.5 @md/workspace:gap-2.5 @md/workspace:pr-3.5 @2xl/workspace:col-span-1",
+        // Three tiles, then two: the last two share the second row.
+        limit.key === "command" || limit.key === "run"
+          ? "col-span-3"
+          : "col-span-2"
+      )}
+    >
+      <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
+      <span className="min-w-0">
+        <span className="block truncate text-[0.8125rem] leading-5 font-medium num">
+          {limit.value}
+        </span>
+        <span className="block truncate text-xs leading-4 text-muted-foreground">
+          {limit.label}
+        </span>
+      </span>
+    </div>
+  )
+}
+
+export function WorkspacePanel({ card }: { card: WorkspaceCard }) {
+  const { hosts, tools } = card
+  return (
+    <Panel
+      id="workspace"
+      icon={<BoxIcon />}
+      title="Workspace"
+      className="@container/workspace"
+    >
+      <dl className={workspaceRows}>
+        <WorkspaceRow
+          icon={<FolderGit2Icon />}
+          label="Repository"
+          name="repository"
+        >
+          <span className="min-w-0 font-mono font-medium wrap-anywhere">
+            {card.repository}
+          </span>
+        </WorkspaceRow>
+        <WorkspaceRow icon={<GitBranchIcon />} label="Branch" name="branch">
+          <span className="min-w-0 font-mono wrap-anywhere">{card.branch}</span>
+          {card.pullRequest !== null && (
+            <>
+              {/* The spacer pushes the PR part right. When the row wraps,
+                  the spacer stays on the first line, so the PR part starts
+                  at the left of the value column. */}
+              <span aria-hidden className="w-6 grow" />
+              <span className="flex items-center gap-2 whitespace-nowrap text-muted-foreground">
+                <GitPullRequestIcon className="size-3.5" />
+                One PR per run
+                <RuleBadge rule={card.pullRequest} />
+              </span>
+            </>
+          )}
+        </WorkspaceRow>
+      </dl>
+      <dl className={cn(workspaceRows, "border-t")}>
+        <WorkspaceRow icon={<GlobeLockIcon />} label="Network" name="network">
+          {hosts.length === 0 ? (
+            <span>Closed: no outbound connection</span>
+          ) : hosts.length <= INLINE_NAMES ? (
+            <>
+              <span className="mr-0.5">
+                Outbound to <span className="num">{hosts.length}</span>{" "}
+                {hosts.length === 1 ? "host" : "hosts"}
+              </span>
+              {hosts.map((host) => (
+                <NameChip key={host}>{host}</NameChip>
+              ))}
+            </>
+          ) : (
+            // The count sits in the text run, so the gap after "to" is one
+            // word space.
+            <span>
+              Outbound to <NameCount {...hostList} items={hosts} noun="hosts" />
+            </span>
+          )}
+        </WorkspaceRow>
+        <WorkspaceRow
+          icon={<PackageIcon />}
+          label="Installed tools"
+          name="tools"
+        >
+          {tools === null ? (
+            <span className="text-muted-foreground">
+              Not known: the image of the sandbox is not on this machine.
+            </span>
+          ) : tools.length === 0 ? (
+            <span className="text-muted-foreground">None</span>
+          ) : tools.length <= INLINE_NAMES ? (
+            tools.map((tool) => <NameChip key={tool}>{tool}</NameChip>)
+          ) : (
+            <NameCount {...toolList} items={tools} noun="tools" />
+          )}
+        </WorkspaceRow>
+      </dl>
+      {/* Five tiles in one row when the card is wide, three and two when it
+          is narrow. */}
+      <div className="grid grid-cols-6 gap-px border-t bg-border @2xl/workspace:grid-cols-5">
+        {card.limits.map((limit) => (
+          <WorkspaceLimitTile key={limit.key} limit={limit} />
+        ))}
+      </div>
+      <p className="border-t px-3.5 py-2 text-xs leading-5 text-muted-foreground">
+        A failed run keeps its workspace for{" "}
+        <span className="text-foreground num">{card.keep}</span>, for a retry
+        from the failed step.
+      </p>
     </Panel>
   )
 }

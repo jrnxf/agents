@@ -4,8 +4,16 @@
 // uptime is a line that drops where the service did not run.
 import type {
   ApiMachineSample,
+  ApiSandboxes,
   MachineResponse,
 } from "@platform/http/api-types"
+
+/** A memory limit in MB, in words: "4 GiB", "1.5 GiB", "512 MiB". */
+export function memoryWords(mb: number): string {
+  if (mb < 1024) return `${mb} MiB`
+  const gib = mb / 1024
+  return `${Number.isInteger(gib) ? gib : gib.toFixed(1)} GiB`
+}
 
 /** A size in words: "5.1 GiB", "184 MiB". */
 export function formatBytes(bytes: number): string {
@@ -267,4 +275,47 @@ export function uptimeLine(
     end = Math.max(left, x(to))
   }
   return end === null ? "" : `${path}L${f(end)} ${UP}`
+}
+
+/* ------------------------------------------------------------------
+   The Sandboxes card (M4 8, E5).
+------------------------------------------------------------------ */
+
+export type SandboxCard = {
+  /** "4 GiB of memory each", or "2 to 4 GiB of memory each". */
+  meta: string
+  live: number
+  /** "of 2 running" */
+  liveUnit: string
+  /** The live sandboxes as a share of those that fit, 0 to 100. */
+  livePercent: number
+  /** Null when Podman does not answer. */
+  disk: { value: string; unit: string; percent: number } | null
+}
+
+const percentOf = (part: number, whole: number) =>
+  whole > 0 ? Math.min(100, Math.max(0, Math.round((part / whole) * 100))) : 0
+
+export function sandboxCard(sandboxes: ApiSandboxes): SandboxCard {
+  const { min, max } = sandboxes.memoryMb
+  const each =
+    min === max
+      ? memoryWords(max)
+      : `${memoryWords(min)} to ${memoryWords(max)}`
+  const live = sandboxes.live.length
+  const { disk } = sandboxes
+  return {
+    meta: `${each} of memory each`,
+    live,
+    liveUnit: `of ${sandboxes.fits} running`,
+    livePercent: percentOf(live, sandboxes.fits),
+    disk:
+      disk === null
+        ? null
+        : {
+            value: formatBytes(disk.usedBytes),
+            unit: `of ${formatBytes(disk.totalBytes)} disk`,
+            percent: percentOf(disk.usedBytes, disk.totalBytes),
+          },
+  }
 }
