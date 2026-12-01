@@ -22,7 +22,7 @@ This page lists what the host must provide. The host is outside this repository,
 | Data folder | A folder that the account owns, for example `/srv/agents/data`. It is the value of `DATA_DIR` |
 | Secrets | In the environment of the service, from a file that only the account can read |
 
-The service reads no file as a secret store. All secrets come from the environment. See `.env.example` for each variable.
+The service reads no file as a secret store. All secrets come from the environment. See `.env.example` for each variable. [The keys](#the-keys) lists the variables for GitHub events.
 
 Deploy tooling can write the env file from an encrypted vault. On such a host, never edit the file by hand, because the next deploy removes the edit. To set a value, ask the owner to add the key to the deploy vault and to deploy again. Never put a secret value in a chat, a commit, a pull request or a log.
 
