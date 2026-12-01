@@ -67,8 +67,8 @@ Each criterion of spec section 15, and each criterion of the [event watcher spec
 - 23: the match with the prototype is a judgment of the owner.
 - 25: the keyboard test walks each screen and drives the main controls. It does not press every control of Schedule, Machine and Usage.
 - 27: needs 7 days on the host.
-- 51: the public path check asks the public host name only. It does not scan the host for an open port or a tunnel, so the owner looks for them.
-- 52: only the manual step times a delivery. The public path check script sends `check_run` events, which start no run.
+- 51: the public path check asks the public host name only. It does not scan the host for an open port or a tunnel, so the owner looks for them. The criterion asks for a 404 on each path of the UI and the API. The route of the relay does not cover these paths, so the script also passes 521, 522 and 523. It cannot tell which server sent a 404.
+- 52: all of this criterion is a manual check, step 4 of "The public path check" in `docs/release.md`. By hand, the owner checks that a run starts, that only one run starts, and that it starts 30s or less after the delivery. The script `scripts/checks/m2/c14-public-path.sh` proves no part of it. Its signed requests are `check_run` events, which start no run, and it cannot read the service.
 - 53: `tests/definition.test.ts` reads `platform/` and `web/src/`. No test reads `relay/` for an agent name.
 - 55: the test uses a fake queue, and 2 messages wait through the stop. It does not test the keep time. The manual check covers 3 events and a real queue.
 - 61: the init check reads a recorded `system:init` line. No live test runs the event watcher.

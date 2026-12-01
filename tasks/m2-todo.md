@@ -21,7 +21,7 @@ The owner made the picks on 2026-11-30 (spec section 13.1). Each took the recomm
   Verify: `bun run scripts/checks/m2/c13-delivery-rows.ts`. Result in spec section 2.1.
 - [ ] **The public path check: the public path from the internet (the silent puller risk, the unsigned flood risk)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: the public path of the relay setup and the webhook secret.
-  Verify: `HOOK_SECRET=... bash scripts/checks/m2/c14-public-path.sh <url>`, from outside the private network. Criteria 50, 51, 52.
+  Verify: `HOOK_SECRET=... bash scripts/checks/m2/c14-public-path.sh <url>`, from outside the private network. Criteria 50 and 51. Step 4 of "The public path check" in `docs/release.md` checks criterion 52 by hand.
   State: written, not run.
 - [x] **The GitHub credential check: the scope of the GitHub credential (the commit comment risk)**
   Model: `claude-sonnet-5-5` for the record. Needs the owner: the App of the GitHub App setup and one installation token.
@@ -226,7 +226,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - The puller writes the error text of a failed receive into `lastError` and the log (`platform/triggers/relay.ts`, the catch in `handle`). No path found puts body text in it, but nothing stops one.
 - [ ] Open from the operator notes task (2026-12-01):
   - GitHub redelivers for only 3 days, and the queue keeps a message for 4 days by default. A redelivery cannot bring back a message that the queue deleted by age. `docs/host.md` and `SPEC.md` say so. Spec section 8 still suggests that it can.
-  - `scripts/checks/m2/c14-public-path.sh` expects a 404 for other paths, but the Worker route does not cover them. The script also cannot prove criterion 52. Fix it before the public path check runs.
+  - Fixed: `scripts/checks/m2/c14-public-path.sh` now expects 404 on the route of the relay, and 404, 521, 522 or 523 outside it. All of criterion 52 stays a manual check, step 4 of "The public path check" in `docs/release.md`. The script and `docs/criteria.md` say so.
   - `scripts/checks/m2/c17-github-deliveries.sh` does not print the numeric id that its `--redeliver` option needs.
   - The delivery page risk (spec section 15) claims a log line for each outcome. The code logs only rejected messages and failures.
   - Fixed: `SPEC.md` section 5.12 now says iPhone push was verified on 2026-11-30.
