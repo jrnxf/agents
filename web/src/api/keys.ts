@@ -1,0 +1,27 @@
+import type { ApiFeedFilter } from "@platform/http/api-types"
+
+/** The keys of the query caches. A shorter key is the prefix of a family. */
+export const keys = {
+  agents: ["agents", "list"] as const,
+  agent: (id: string) => ["agents", "detail", id] as const,
+  source: (id: string) => ["agents", "source", id] as const,
+  store: (id: string) => ["agents", "store", id] as const,
+  // All run lists of one agent share this prefix, so one call refreshes them.
+  agentRuns: (id: string) => ["agents", "runs", id] as const,
+  // One feed for each filter. The service cuts the feed to the filter.
+  feed: (id: string, filter: ApiFeedFilter) =>
+    ["agents", "runs", id, "feed", filter] as const,
+  recent: (id: string) => ["agents", "runs", id, "recent"] as const,
+  run: (id: string) => ["runs", id] as const,
+  // The prefixes of all stored run data, for a refresh after a gap.
+  allAgentRuns: ["agents", "runs"] as const,
+  allStores: ["agents", "store"] as const,
+  allRuns: ["runs"] as const,
+  // One feed of all agents for each filter, agent and trigger.
+  allFeeds: ["runs", "feed"] as const,
+  allFeed: (filter: ApiFeedFilter, agent: string, trigger: string) =>
+    ["runs", "feed", filter, agent, trigger] as const,
+  machine: ["machine"] as const,
+  usage: ["usage"] as const,
+  schedule: ["schedule"] as const,
+}
