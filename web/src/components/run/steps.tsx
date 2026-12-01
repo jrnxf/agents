@@ -1264,24 +1264,21 @@ export function ResultCard({
           {meta}
         </span>
       </span>
-      <Button
-        variant="outline"
-        size="sm"
-        nativeButton={false}
-        className="gap-2 px-3"
-        render={
-          <a
-            href={link.url}
-            target="_blank"
-            rel="noreferrer"
-            data-result-link
-          />
-        }
+      {/* Not a Button: Base UI would give the link the role of a button. */}
+      <a
+        href={link.url}
+        target="_blank"
+        rel="noreferrer"
+        data-result-link
+        className={cn(
+          buttonVariants({ variant: "outline", size: "sm" }),
+          "gap-2 px-3"
+        )}
       >
         {link.open}
         <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
         <span className="sr-only">, opens in a new tab</span>
-      </Button>
+      </a>
     </div>
   )
 }
