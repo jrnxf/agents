@@ -1234,11 +1234,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // A limit also stops the settle and the reruns of a resume.
     const limitStop = new AbortController()
     // A limit stops the run one time: its commands first, then its stream.
+    // The end of this execute waits for that work, so a late interrupt
+    // cannot reach the next stream of the run.
+    let breachWork: Promise<void> | null = null
     const breach = (message: string) => {
       if (breached.has(runId)) return
       breached.set(runId, message)
       limitStop.abort()
-      void (async () => {
+      breachWork = (async () => {
         await workspaces.kill(runId)
         await handles
           .get(runId)
@@ -1444,9 +1447,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
     } finally {
       budget?.close()
-      handles.delete(runId)
+      // No new limit can pass after this. The work of one that passed ends
+      // before its handle and its message go.
       if (timeLimit !== null) clearTimeout(timeLimit)
       disk?.stop()
+      await breachWork
+      handles.delete(runId)
       breached.delete(runId)
       sandboxed.delete(runId)
       if (began !== null) {
