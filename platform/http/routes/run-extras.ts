@@ -9,7 +9,7 @@ import type { Agent } from "@/platform/define"
 import { resultJsonSchema } from "@/platform/define/agent"
 import type { Registry } from "@/platform/registry"
 
-import { overDiskLimit } from "../../controls/retry"
+import { MEASURE_LIMIT_MS, overDiskLimit } from "../../controls/retry"
 import type { Db } from "../../db/pool"
 import { readResultUrls, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
@@ -25,9 +25,6 @@ const SIZE_MS = 5 * 60_000
 // One measure runs Podman commands, and one of them reads each file of a
 // volume. A list can hold many failed runs, so only this many run at one time.
 const MEASURES_AT_ONCE = 4
-// The longest time of one Podman command of a measure, before it is killed.
-// Measured: 120 ms for a volume of 40,000 files that is in the file cache.
-const MEASURE_LIMIT_MS = 20_000
 // The longest time that a screen waits for the measures. A run with no answer
 // by then offers its retry, and the measure goes on for the next load.
 const LIST_WAIT_MS = 5_000

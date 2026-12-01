@@ -46,6 +46,7 @@ import { createExecutor, type Executor } from "../runs/executor"
 import { createWorkspaces } from "../runs/workspace"
 import {
   createFakeSandbox,
+  createPodmanSandbox,
   type Egress,
   type FakeSandbox,
   type Sandbox,
@@ -53,6 +54,7 @@ import {
 import { sweep } from "../sandbox/sweeper"
 import type { StoredEvent } from "../runtime/events"
 import { fakeMirrors } from "@/tests/support/mirrors"
+import { writeHungPodman } from "@/tests/support/hung-podman"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { createCanceller } from "./cancel"
 import { createRetrier, RetryError, type Retrier } from "./retry"
@@ -945,6 +947,39 @@ describe("retry of a run with a workspace", () => {
       expect((error as RetryError).message).toContain("cannot connect")
     }
     expect(await listRetries(db, failed.id)).toEqual([])
+    await executor.close()
+  })
+
+  // Bug: with a hung Podman, a retry from the step gave no answer for as long
+  // as Podman hung.
+  test("a Podman that does not answer fails the check of the volume in its time", async () => {
+    const { sandbox, executor } = workspaceSetup()
+    const failed = await failedWorkspaceRun(executor)
+    const hung = await writeHungPodman()
+    const podman = createPodmanSandbox({
+      instance: "test",
+      binary: hung.binary,
+    })
+
+    // The list of the volumes hangs, and then only the measure of the volume.
+    for (const part of [
+      { list: podman.list },
+      { volumeBytes: podman.volumeBytes },
+    ]) {
+      const retrier = createRetrier({
+        db,
+        executor,
+        registry,
+        sandbox: { ...sandbox, ...part },
+        limits: { listMs: 500, measureMs: 1000 },
+      })
+      await expect(retrier.retry(failed.id, "step")).rejects.toMatchObject({
+        reason: "unavailable",
+        message: expect.stringContaining("did not answer"),
+      })
+    }
+    expect(await listRetries(db, failed.id)).toEqual([])
+    await hung.remove()
     await executor.close()
   })
 })

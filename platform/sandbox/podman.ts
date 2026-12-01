@@ -693,26 +693,32 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       return toolsOfLabel(new TextDecoder().decode(result.stdout).trim())
     },
 
-    async list() {
+    async list(options) {
       const [containers, volumes] = await Promise.all([
         // One filter each: `volume ls` of Podman 5.4 shows an object that
         // meets any one of two filters, so the prefix is checked below.
-        podman([
-          "ps",
-          "--all",
-          "--filter",
-          `label=${instanceLabel}`,
-          "--format",
-          "json",
-        ]),
-        podman([
-          "volume",
-          "ls",
-          "--filter",
-          `label=${instanceLabel}`,
-          "--format",
-          "json",
-        ]),
+        podman(
+          [
+            "ps",
+            "--all",
+            "--filter",
+            `label=${instanceLabel}`,
+            "--format",
+            "json",
+          ],
+          options
+        ),
+        podman(
+          [
+            "volume",
+            "ls",
+            "--filter",
+            `label=${instanceLabel}`,
+            "--format",
+            "json",
+          ],
+          options
+        ),
       ])
       for (const result of [containers, volumes]) {
         if (result.exitCode !== 0) {
