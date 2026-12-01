@@ -35,6 +35,9 @@ const watcherInput = z.object({
   receivedAt: z.string(),
 })
 
+// GitHub gives the zero commit as the commit before the first push of a branch.
+const zeroCommit = /^0+$/
+
 /** The input of a run: all that the agent gets of the event. */
 export type WatcherInput = z.infer<typeof watcherInput>
 
@@ -61,7 +64,10 @@ export function failedSuite(
     app: suite.app.slug,
     branch,
     headCommit: suite.head_sha,
-    commitBefore: suite.before ?? null,
+    commitBefore:
+      suite.before == null || zeroCommit.test(suite.before)
+        ? null
+        : suite.before,
     conclusion,
     receivedAt: receivedAt.toISOString(),
   }
