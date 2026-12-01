@@ -161,19 +161,22 @@ describe("FakeRunner", () => {
       "toolu_fixture_01",
       "toolu_fixture_02",
     ])
+    // The state goes through JSON, as the service stores it with the run.
+    const savedFirst = JSON.parse(
+      JSON.stringify(first.outcome.mapperState)
+    ) as MapperState
     const second = await drain(
       fake.resume({
         agent: demoAgent,
         run,
         context,
         sessionId: first.outcome.sessionId ?? "",
-        mapperState: first.outcome.mapperState,
+        mapperState: savedFirst,
         decide: () => ({ decision: "defer" }),
       })
     )
-    expect(second.events).toEqual(
-      mapped("ask-two.resume", first.outcome.mapperState)
-    )
+    expect(second.events).toEqual(mapped("ask-two.resume", savedFirst))
+    expect(second.outcome.status).toBe("deferred")
     const third = await drain(
       fake.resume({
         agent: demoAgent,
