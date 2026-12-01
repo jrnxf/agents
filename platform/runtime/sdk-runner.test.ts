@@ -794,8 +794,8 @@ describe("SdkRunner", () => {
       { type: "fixture", file: "text.jsonl", to: 2 },
       { type: "wait_interrupt", result: interruptResult() },
     ])
-    // A grace time far above the timeout of the test proves that the child
-    // stopped on the interrupt, and not on the abort.
+    // A grace time far above the timeout of the test (10 s) proves that the
+    // child stopped on the interrupt, and not on the abort.
     const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
       agent: plainAgent,
       run: { id: "run-0012" },
@@ -812,7 +812,7 @@ describe("SdkRunner", () => {
     expect(log.at(-2)).toEqual({ kind: "eof" })
     expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-  })
+  }, 10_000)
 
   test("an interrupt takes a queued steer back, so the CLI starts no turn for it", async () => {
     const claude = fake([
