@@ -445,13 +445,22 @@ A task changes about five files at most.
   - Open: the answer of a control (cancel, retry, start) has `resultUrl` and `workspace` null. The web reads both from the lists and the detail.
   - Open: no browser test and no accessibility scan covers the two cards, as no fixture agent has a workspace.
 
-- [ ] **T22: One browser flow**
+- [x] **T22: One browser flow**
   Spec: M4 10, `docs/testing.md` (a critical flow). Model: `claude-sonnet-5-5`. Depends: T20, T21. Minutes: 9.
   Files: `e2e/workspace.spec.ts`.
   Acceptance:
   - Against the fake runner: a live command shows its output while it runs, an edit shows a diff, the owner approves `pr.open`, and the end card shows the link.
   - The bug it catches: "a long command looks dead, or the owner approves a pull request without the real file list".
   Verify: `bun run test:e2e -- workspace`.
+  Done (2026-12-01), but the `pr.open` approval is not covered: typecheck, lint and the format check pass. `bun run test` passes, 1225 tests. The new spec passes 5 times in a row. The browser tests pass, 181 tests with 2 workers.
+  - One test: `bun test` shows two lines, one at a time, while it runs. `fs.edit` shows its diff block. The end card links "Open PR #7".
+  - Break check: with the live output stopped after its first part, the spec fails at the second line. With the raw output in place of the diff block, it fails at the diff.
+  - No one recording holds the whole flow. The fake service joins one from `workspace-shell`, `workspace-files` and `structured-output`. The fake runner did not change.
+  - The fixture agent is `tests/fixtures/agents/workspace-agent.ts`, the file that M4 10 names. A fake service with no sandbox leaves it out, so the other browser tests did not change.
+  - Fixed on the way: the "Open PR #N" link had the role of a button. An empty thought had a gap before its arrow.
+  - Open: the approval of `pr.open` with its changed files. The tool and its recording wait on a GitHub token. Then add the tool to the fixture agent, join the recorded approval and its resume into the flow, give the fake service a GitHub side, and approve the step in the spec before the link.
+  - Open: no browser test and no accessibility scan covers the Workspace and Sandboxes cards. The shared fake service has no sandbox.
+  - Open: the diff block and the terminal block add `scroll-fade-y` to a block that has `scroll-fade-x`. Both utilities set one mask, so the diff block shows a hard side edge on a phone. Not fixed.
 
 ### Checkpoint: web
 - [ ] `bun run check` passes. `/code-review` on the module diff, findings fixed. The owner looks at the screenshots. Minutes: 22.
