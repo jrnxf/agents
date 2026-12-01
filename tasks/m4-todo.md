@@ -423,13 +423,27 @@ A task changes about five files at most.
   - The icon of a step with a block comes from its format. Other tool steps keep the icon that `toolIcon` picks from the tool name. That code is from V1.
   - Open gaps: the screenshots come from a throwaway page that plays invented frames through the real reducer and the real step rows, not from a run. The browser flow task (T22) proves the blocks in a run. After a reload, the clock of a live step starts at the reload, so the time bar shows less time than the command used. The events hold no time. The view model matches the sentences of `shell.run` by text, and only the cut line has a test against the real function. No browser test covers the blocks. The header arrow, the wrap toggle and the follow of live output have no test.
 
-- [ ] **T21: E3, E4, E5: the Workspace card, the result link, the Sandboxes card**
+- [x] **T21: E3, E4, E5: the Workspace card, the result link, the Sandboxes card**
   Spec: M4 8, E3 to E5 picks, 9. Model: `claude-fable-5-2`. Depends: T03, T11, T20. Minutes: 23.
   Files: `platform/http/routes/agents.ts`, `platform/http/routes/machine.ts`, `web/src/components/agent/workspace-card.tsx`, `web/src/components/machine/sandboxes-card.tsx`, `web/src/components/run/run-view.tsx`.
   Acceptance:
   - `GET /api/agents/:id` returns `workspace` with the installed tools from the image label. `GET /api/machine` returns the sandbox numbers.
   - The cards and the "Open PR #N" button and "PR #N" chip follow the picks of section 8.
   Verify: `bun test platform/http` and a screenshot of each card, wide and narrow, in both themes.
+  Done (2026-12-01): typecheck, lint and the format check pass. `bun run test` passes, 1225 tests. The browser tests pass, 180 tests with 2 workers. `bun run test:sandbox` passes, 36 tests, on its second run. The coordinator has the screenshots.
+  - API. `ApiAgent.workspace` holds the repository, the branch as `agent/<id>/<run>`, the egress hosts, the limits, the keep days and the installed tools. `limits.maxMinutes` is new beside `maxTurns`. The name of the image stays on the server. `MachineResponse.sandboxes` holds the live sandboxes with their memory, the number that fits, and the disk of the container storage. It is null when no agent has a workspace, and then the service makes no Podman call for it.
+  - Two new methods of `Sandbox`: `imageTools` reads the label `agents.tools`, and `storage` reads `podman system df` and the disk of the volume folder. The routes keep each answer for 60 seconds, because `system df` walks every volume. A real Podman test covers both.
+  - "The number that fits" counts a next sandbox with the largest memory of the agents, so it is never more than what can start.
+  - The result link. No migration: `ApiRun.resultUrl` comes from the `url` of the last stored `result` event of the run, with one query for a page of runs, and only for agents whose result schema has `url`. The model writes the link, so only a plain https URL with no user name passes. A test names the `javascript:` case.
+  - A link to a GitHub pull request shows as "Open PR #N" and "PR #N". Any other link shows as "Open link" and "Link". The run view had no end card for a passed run. A run with a link now has one, in place of the end marker. A run with no link keeps the marker.
+  - The feed entry of a run with a link is a box with two links: the link to the run covers the box, and the chip sits above it. Other entries did not change.
+  - `ApiRun.workspace` holds the state of the workspace row, its keep time and `copy`: `ok`, `gone` or `over_limit`. The feed and the run view offer "Retry from step" only for `ok`, and say why for the other two. The size of a kept volume is measured one time in 5 minutes. When Podman does not answer, the retry shows and the API has the last word, as before.
+  - The "One PR per run" part of the Workspace card shows for an agent with a tool named `pr.open`, with its rule. The service decides this, not the UI. No agent has that tool before the `pr.open` task.
+  - The Workspace card sits between the budget card and the tools card. In a narrow card each value sits under its label, which the mock did not show.
+  - Open: the Sandboxes card has a meter in each half, not the 24 hour bars of the pick. The machine samples hold no sandbox numbers, and a new column needs a migration. In a narrow card the halves sit one under the other.
+  - Open: a `result_url` column would be simpler than the read from the event log. It needs a migration, so the owner decides.
+  - Open: the answer of a control (cancel, retry, start) has `resultUrl` and `workspace` null. The web reads both from the lists and the detail.
+  - Open: no browser test and no accessibility scan covers the two cards, as no fixture agent has a workspace.
 
 - [ ] **T22: One browser flow**
   Spec: M4 10, `docs/testing.md` (a critical flow). Model: `claude-sonnet-5-5`. Depends: T20, T21. Minutes: 9.
