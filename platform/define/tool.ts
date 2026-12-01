@@ -34,6 +34,9 @@ export type ToolSandbox = {
   writeFile: (path: string, bytes: Uint8Array) => Promise<void>
 }
 
+/** The limits of the workspace that a tool can read with no sandbox. */
+export type ToolLimits = Pick<ToolSandbox, "commandSec">
+
 /**
  * A handler throws this when the model can act on the failure, such as a text
  * that is not in a file. The model gets the whole message as an error result,
@@ -100,6 +103,12 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // `workspace` can take it (M4 7).
   needsSandbox?: boolean
   output?: ToolOutput
+  /**
+   * The time limit of one call, in seconds, for the time bar of the live
+   * view (M4 8, E2). The tool enforces the limit itself. This only tells the
+   * UI, so it must give the value that the handler uses.
+   */
+  limitSec?: (input: z.output<S>, limits: ToolLimits) => number
   input: S
   // The view of the approval card. It may read the sandbox of the run. A
   // throw fails the call, and no card opens (M4 6.4).
@@ -137,6 +146,7 @@ export type AnyTool = Readonly<{
   effect: ToolEffect
   needsSandbox?: boolean
   output?: ToolOutput
+  limitSec?: (input: never, limits: ToolLimits) => number
   input: z.ZodType
   approval?: (
     input: never,

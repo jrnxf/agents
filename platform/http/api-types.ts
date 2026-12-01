@@ -1,7 +1,11 @@
 // Plain types only. The web app imports this file with `import type`, so
 // nothing here may pull in server code.
 
-import type { ApprovalState, StepStartEvent } from "../runtime/events"
+import type {
+  ApprovalState,
+  StepStartEvent,
+  ToolInputEvent,
+} from "../runtime/events"
 
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
@@ -431,8 +435,9 @@ export type {
 // data shapes:
 // - a stored event (`run.start`, `step.start`, `step.end`, `tool.input`, ...):
 //   the event with its `seq`, and `id:` is the seq.
-//   A `step.start` of a tool step also has `output` (see ApiStepStart). The
-//   event log does not store it.
+//   A `step.start` of a tool step also has `output` (see ApiStepStart), and
+//   a `tool.input` can have `limitSec` (see ApiToolInput). The event log
+//   stores neither.
 // - `text.delta` and `thinking.delta`: a delta, with no `id:`.
 // - `tool.output`: the output of a running tool call, with no `id:` (see
 //   ApiToolOutput).
@@ -454,6 +459,14 @@ export type ApiRunDelta = {
 export type ApiStepStart = StepStartEvent & {
   seq: number
   output?: ApiOutputFormat
+}
+
+// The tool.input frame. A call with a time limit has it in seconds, from the
+// current definition of its tool, for the time bar of the live view (M4 8,
+// E2). The event log does not store it.
+export type ApiToolInput = ToolInputEvent & {
+  seq: number
+  limitSec?: number
 }
 
 // Output that a tool sends while its call runs (M4 6.4). The frames of one

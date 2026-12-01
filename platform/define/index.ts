@@ -33,6 +33,7 @@ export {
   type ToolDefinition,
   type ToolEffect,
   type ToolOutput,
+  type ToolLimits,
   type ToolSandbox,
   type ToolStore,
 } from "./tool"
