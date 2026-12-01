@@ -49,6 +49,17 @@ jobs:
 
       - run: bun run check
 
+      # The traces of the browser tests that failed, to read on another machine.
+      # The tests use fixture data and a fake model, so a trace holds no secret.
+      - name: Upload the Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-traces
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # Moves `deploy` to the checked commit. Fast-forward only: the API refuses a
   # move that is not one, so `deploy` never goes back to an older commit.
   promote:
