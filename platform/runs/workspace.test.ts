@@ -129,6 +129,13 @@ const failer = defineAgent({
   tools: demoTools,
   limits: { maxTurns: 6 },
 })
+const disker = defineAgent({
+  ...base,
+  id: "ws-disker",
+  workspace: { ...workspace, limits: { ...workspace.limits, diskGb: 1 } },
+  tools: demoTools,
+  limits: { maxTurns: 6 },
+})
 const plain = defineAgent({
   ...base,
   id: "ws-none",
@@ -137,7 +144,7 @@ const plain = defineAgent({
   limits: { maxTurns: 6 },
 })
 
-const agents: Agent[] = [reader, asker, failer, plain]
+const agents: Agent[] = [reader, asker, failer, disker, plain]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -464,5 +471,67 @@ describe("the time limit of a run", () => {
         "The run passed its time limit of 1 minute of running time.",
     })
     expect(fake.state(submitted.id)).toBe("removed")
+  })
+})
+
+describe("the disk limit of a run", () => {
+  // Bug: the kill and the interrupt of a limit that a stream passed land
+  // after that stream ended, and cancel the next stream of the run.
+  test("a limit whose interrupt comes after the stream ended does not stop the resume", async () => {
+    const { fake } = spySandbox()
+    // The kill of the limit waits until the resume starts, or 300 ms after
+    // the answer.
+    let open: () => void = () => undefined
+    const gate = new Promise<void>((done) => {
+      open = done
+    })
+    const sandbox: Sandbox = {
+      ...fake,
+      kill: async (runId) => {
+        await gate
+        await fake.kill(runId)
+      },
+    }
+    const real = createFakeRunner({ recordings, delayMs: 30, runTools: true })
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      sandbox,
+      egress: spyEgress().egress,
+      sandboxLimits: { diskCheckMs: 10 },
+      runner: {
+        start(input) {
+          // The volume passes its limit during the first stream.
+          fake.grow(input.run.id, 2 * 1024 ** 3)
+          return real.start(input)
+        },
+        resume(input) {
+          open()
+          return real.resume(input)
+        },
+      },
+    })
+    const submitted = await executor.submit({ agentId: "ws-disker", trigger })
+    await waitFor(
+      async () => (await getRun(db, submitted.id))?.state === "waiting",
+      "the first stream to defer"
+    )
+
+    fake.grow(submitted.id, -2 * 1024 ** 3)
+    const [approval] = await listApprovals(db, submitted.id)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    setTimeout(open, 300)
+    await waitFor(async () => {
+      const state = (await getRun(db, submitted.id))?.state
+      return state === "succeeded" || state === "cancelled"
+    }, "the resumed run to end")
+    await executor.idle()
+
+    expect((await getRun(db, submitted.id))?.state).toBe("succeeded")
   })
 })
