@@ -14,7 +14,11 @@ import { join } from "node:path"
 import * as webpush from "web-push"
 
 import { createEventWatcher } from "@/agents/event-watcher"
-import { failedSuite, type WatcherInput } from "@/agents/event-watcher-event"
+import {
+  failedSuite,
+  watcherResult,
+  type WatcherInput,
+} from "@/agents/event-watcher-event"
 import { migrate } from "@/platform/db/migrate"
 import { listToolCalls } from "@/platform/db/ledger"
 import { createDb, type Db } from "@/platform/db/pool"
@@ -27,6 +31,7 @@ import { startNotifier } from "@/platform/notify/notifier"
 import { createWebPushChannel } from "@/platform/notify/web-push"
 import { loadRegistry, type Registry } from "@/platform/registry"
 import { createExecutor, type Executor } from "@/platform/runs/executor"
+import { deriveResult } from "@/platform/runs/lifecycle"
 import { createFakeRunner } from "@/platform/runtime/fake-runner"
 import { createGitHubTools } from "@/platform/tools"
 import { receiveDelivery, signBody } from "@/platform/triggers/webhook"
@@ -116,6 +121,29 @@ describe("failedSuite", () => {
     ]
     for (const [event, body] of events) {
       expect(failedSuite(event, body, receivedAt)).toBeNull()
+    }
+  })
+})
+
+describe("the result of a run", () => {
+  // Bug: the model pairs a repeat with notify true and the owner gets a push
+  // for each repeat, or pairs a new failure with notify false and gets none.
+  test("the fold label decides the push, not the notify of the model", () => {
+    const pairs = [
+      ["diagnosed", false, true],
+      ["repeat", true, false],
+      ["fixed since", true, false],
+    ] as const
+    for (const [foldLabel, notify, pushed] of pairs) {
+      const result = deriveResult({
+        structuredOutput: { sentence: "A sentence", foldLabel, notify },
+        text: null,
+        schema: watcherResult,
+      })
+      expect({ foldLabel: result.foldLabel, notify: result.notify }).toEqual({
+        foldLabel,
+        notify: pushed,
+      })
     }
   })
 })
