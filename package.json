@@ -19,6 +19,8 @@
     "format:check": "prettier --check .",
     "test": "bun test --pass-with-no-tests",
     "test:e2e": "bunx --bun playwright test",
+    "sandbox:build": "podman build --network host --tag agents-sandbox:1 --file sandbox/Containerfile sandbox",
+    "test:sandbox": "bun test ./platform/sandbox/podman.sandbox.ts",
     "test:live": "sh -c 'bun test ./tests/live/*\"$1\"*.live.ts' live",
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e"
   },
