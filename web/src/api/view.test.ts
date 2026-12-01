@@ -32,6 +32,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     pool: "api",
     resultSentence: "Read the note alpha",
     foldLabel: null,
+    resultUrl: null,
+    workspace: null,
     failedStep: null,
     failureMessage: null,
     failureKind: null,

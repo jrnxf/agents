@@ -118,6 +118,44 @@ export interface Sandbox {
   volumeBytes(runId: string): Promise<number>
   /** The free bytes of the disk that holds the volumes. */
   freeDiskBytes(): Promise<number>
+  /**
+   * The disk of the container storage, for the Machine screen (M4 8, E5).
+   * `usedBytes` is what the storage holds: its images, its containers and
+   * its volumes. The other two are those of the disk that it sits on.
+   */
+  storage(): Promise<SandboxStorage>
+  /**
+   * The names of the tools in an image, from the label that the image build
+   * writes (M4 8, E3). Undefined when the image is not on the machine, or
+   * when it has no such label.
+   */
+  imageTools(image: string): Promise<string[] | undefined>
+}
+
+export type SandboxStorage = {
+  usedBytes: number
+  totalBytes: number
+  freeBytes: number
+}
+
+/**
+ * The image label with the installed tools: a JSON object of each tool and
+ * its version. `sandbox/Containerfile` writes it.
+ */
+export const TOOLS_LABEL = "agents.tools"
+
+/** The tool names of a tools label, or undefined when it is not one. */
+export function toolsOfLabel(label: string): string[] | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(label)
+  } catch {
+    return undefined
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined
+  }
+  return Object.keys(value)
 }
 
 /** The prefix that the sweeper finds orphans by (M4 6.6). */

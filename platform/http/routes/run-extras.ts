@@ -1,0 +1,114 @@
+// The two fields of a run that its row does not hold (M4 8): the link of its
+// result, and what is left of its workspace. The lists and the detail of the
+// runs fill them. The reads cost one query each for a page of runs, and none
+// for an agent that has no result link and no workspace.
+
+import type { Agent } from "@/platform/define"
+import { resultJsonSchema } from "@/platform/define/agent"
+import type { Registry } from "@/platform/registry"
+
+import { overDiskLimit } from "../../controls/retry"
+import type { Db } from "../../db/pool"
+import { readResultUrls, type RunRecord } from "../../db/runs"
+import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
+import { safeResultUrl } from "../../runs/result-url"
+import { SandboxError, type Sandbox } from "../../sandbox"
+import type { ApiRun, ApiRunWorkspace } from "../api-types"
+import { remember } from "../remember"
+import { toApiRun } from "./runs"
+
+// The volume of an ended run does not change, so its size is read once in
+// this time, and not at each load of a list.
+const SIZE_MS = 5 * 60_000
+
+const hasUrl = new WeakMap<Agent, boolean>()
+
+/** True when the result of the agent can hold a `url`. */
+function resultHasUrl(agent: Agent | undefined): boolean {
+  if (agent?.result === undefined) return false
+  let known = hasUrl.get(agent)
+  if (known === undefined) {
+    const { properties } = resultJsonSchema(agent.result)
+    known =
+      typeof properties === "object" &&
+      properties !== null &&
+      "url" in properties
+    hasUrl.set(agent, known)
+  }
+  return known
+}
+
+export type RunExtrasDeps = {
+  registry: Pick<Registry, "getAgent">
+  db: Db
+  /** With none, the size of a volume is not checked. */
+  sandbox?: Sandbox
+}
+
+/** Turns run rows into API runs with their result link and workspace. */
+export type RunExtras = (runs: readonly RunRecord[]) => Promise<ApiRun[]>
+
+export function createRunExtras(deps: RunExtrasDeps): RunExtras {
+  const { registry, db, sandbox } = deps
+  // `gone` for a volume that Podman does not have.
+  const volumeBytes = remember(async (runId: string) => {
+    if (sandbox === undefined) return null
+    try {
+      return await sandbox.volumeBytes(runId)
+    } catch (error) {
+      if (error instanceof SandboxError && error.code === "no_sandbox") {
+        return "gone" as const
+      }
+      throw error
+    }
+  }, SIZE_MS)
+
+  // Only a failed run has a retry, so only its volume is measured. A Podman
+  // error is no answer: the retry then shows, and the API has the last word.
+  async function copyOf(
+    run: RunRecord,
+    row: RunWorkspace
+  ): Promise<ApiRunWorkspace["copy"]> {
+    if (row.state === "removed") return "gone"
+    if (run.state !== "failed") return "ok"
+    const bytes = await volumeBytes(run.id).catch(() => null)
+    if (bytes === "gone") return "gone"
+    const diskGb = registry.getAgent(run.agentId)?.workspace?.limits.diskGb
+    if (bytes === null || diskGb === undefined) return "ok"
+    return overDiskLimit(bytes, diskGb) ? "over_limit" : "ok"
+  }
+
+  return async (runs) => {
+    const linked = runs
+      .filter(
+        (run) =>
+          run.state === "succeeded" &&
+          resultHasUrl(registry.getAgent(run.agentId))
+      )
+      .map((run) => run.id)
+    const [urls, rows] = await Promise.all([
+      readResultUrls(db, linked),
+      getWorkspaces(
+        db,
+        runs.map((run) => run.id)
+      ),
+    ])
+    return Promise.all(
+      runs.map(async (run) => {
+        const row = rows.get(run.id)
+        return {
+          ...toApiRun(run),
+          resultUrl: safeResultUrl(urls.get(run.id)),
+          workspace:
+            row === undefined
+              ? null
+              : {
+                  state: row.state,
+                  keepUntil: row.keepUntil?.toISOString() ?? null,
+                  copy: await copyOf(run, row),
+                },
+        }
+      })
+    )
+  }
+}

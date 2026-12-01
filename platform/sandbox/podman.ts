@@ -40,6 +40,8 @@ import {
   hasInstance,
   INSTANCE_LABEL,
   SANDBOX_PREFIX,
+  TOOLS_LABEL,
+  toolsOfLabel,
   type CommandStatus,
   type Sandbox,
   type SandboxEntry,
@@ -155,6 +157,23 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       child.exited,
     ])
     return { exitCode, stdout, stderr }
+  }
+
+  /** The disk that holds the volumes of the container storage. */
+  async function storageDisk(): Promise<{
+    totalBytes: number
+    freeBytes: number
+  }> {
+    const result = await podman(["info", "--format={{.Store.VolumePath}}"])
+    const path = new TextDecoder().decode(result.stdout).trim()
+    const disk =
+      result.exitCode === 0 && path !== "" ? await readDisk(path) : null
+    if (disk === null) {
+      throw new Error(
+        `The free disk of the container storage could not be read: ${result.stderr.trim()}`
+      )
+    }
+    return disk
   }
 
   function fail(runId: string, what: string, result: Result): never {
@@ -554,16 +573,47 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     },
 
     async freeDiskBytes() {
-      const result = await podman(["info", "--format={{.Store.VolumePath}}"])
-      const path = new TextDecoder().decode(result.stdout).trim()
-      const disk =
-        result.exitCode === 0 && path !== "" ? await readDisk(path) : null
-      if (disk === null) {
+      return (await storageDisk()).freeBytes
+    },
+
+    // `system df` reads the volumes in the user namespace of Podman, as
+    // `volumeBytes` does, so a folder that the agent closed still counts.
+    async storage() {
+      const [disk, result] = await Promise.all([
+        storageDisk(),
+        podman(["system", "df", "--format", "json"]),
+      ])
+      if (result.exitCode !== 0) {
         throw new Error(
-          `The free disk of the container storage could not be read: ${result.stderr.trim()}`
+          `The size of the container storage could not be read: ${result.stderr.trim()}`
         )
       }
-      return disk.freeBytes
+      const parts = JSON.parse(
+        new TextDecoder().decode(result.stdout) || "[]"
+      ) as { RawSize?: number }[]
+      const usedBytes = parts.reduce(
+        (sum, part) => sum + (part.RawSize ?? 0),
+        0
+      )
+      return { usedBytes, ...disk }
+    },
+
+    async imageTools(image) {
+      const result = await podman([
+        "image",
+        "inspect",
+        `--format={{index .Labels "${TOOLS_LABEL}"}}`,
+        image,
+      ])
+      if (result.exitCode !== 0) {
+        if (/image not known|no such image/i.test(result.stderr)) {
+          return undefined
+        }
+        throw new Error(
+          `The tools of the image ${image} could not be read: ${result.stderr.trim()}`
+        )
+      }
+      return toolsOfLabel(new TextDecoder().decode(result.stdout).trim())
     },
 
     async list() {

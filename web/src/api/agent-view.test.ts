@@ -54,7 +54,8 @@ const echo: ApiAgent = {
     "demo.write_note": "ask",
     "mail.send": "ask",
   },
-  limits: { maxTurns: 4 },
+  limits: { maxTurns: 4, maxMinutes: 60 },
+  workspace: null,
   pool: "api",
   budget: { usdPerMonth: 5, atBudget: "queue" },
 }
@@ -104,6 +105,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     pool: "api",
     resultSentence: "Sent",
     foldLabel: null,
+    resultUrl: null,
+    workspace: null,
     failedStep: null,
     failureMessage: null,
     failureKind: null,

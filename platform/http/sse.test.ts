@@ -95,6 +95,7 @@ function createHub() {
     interrupt: unused,
     dequeue: unused,
     holdReason: unused,
+    liveSandboxes: unused,
     settleCancelled: unused,
     steer: unused,
     removeSteer: unused,

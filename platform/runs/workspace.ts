@@ -64,6 +64,11 @@ export function workspaceBranch(agentId: string, runNumber: number): string {
   return `agent/${agentId}/${runNumber}`
 }
 
+/** The branch of any run of an agent, for a reader: `<run>` is the number. */
+export function workspaceBranchPattern(agentId: string): string {
+  return `agent/${agentId}/<run>`
+}
+
 /** The workspace of a run that runs. */
 export type OpenWorkspace = {
   /** The sandbox for the tools. */

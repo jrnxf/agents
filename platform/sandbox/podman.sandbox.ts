@@ -117,6 +117,25 @@ test(
   TIMEOUT_MS
 )
 
+// The Workspace card and the Sandboxes card read these (M4 8, E3 and E5).
+// The bugs: "the card shows no tools for an image that has the label", "an
+// absent image breaks the agent page", and "the storage shows as empty".
+test(
+  "reads the tools of an image from its label, and the disk of the storage",
+  async () => {
+    const tools = await sandbox.imageTools(image)
+    expect(tools).toEqual(expect.arrayContaining(["git", "ripgrep", "bun"]))
+    expect(await sandbox.imageTools("agents-sandbox:absent")).toBeUndefined()
+
+    const storage = await sandbox.storage()
+    // The storage holds at least the image of the sandboxes.
+    expect(storage.usedBytes).toBeGreaterThan(100 * 1024 * 1024)
+    expect(storage.totalBytes).toBeGreaterThan(storage.freeBytes)
+    expect(storage.freeBytes).toBeGreaterThan(0)
+  },
+  TIMEOUT_MS
+)
+
 // The file tools write through writeFile. The bugs: "an edit of a script
 // takes away its execute bit", "an edit of CLAUDE.md turns the link to
 // AGENTS.md into a second file", and "a link writes outside the volume".

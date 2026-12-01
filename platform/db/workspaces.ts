@@ -84,6 +84,19 @@ export async function getWorkspace(
   return row === undefined ? null : toWorkspace(row)
 }
 
+/** The rows of the runs that have a workspace, by run id. */
+export async function getWorkspaces(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, RunWorkspace>> {
+  if (runIds.length === 0) return new Map()
+  const rows = await db.query<WorkspaceRow>(
+    `SELECT ${columns} FROM workspaces WHERE run_id = ANY($1::uuid[])`,
+    [runIds]
+  )
+  return new Map(rows.map((row) => [row.run_id, toWorkspace(row)]))
+}
+
 /** Stores the commit that the service clones for a run. */
 export async function setBaseCommit(
   db: Db,
