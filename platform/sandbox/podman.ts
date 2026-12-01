@@ -127,11 +127,17 @@ mv -fT -- "$tmp" "$target"`
 type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
 
 /**
- * How long a command of a read for a screen may take. Measured on a host with
- * 40 volumes of 40,000 files: an image inspect takes 20 ms, and `system df`,
- * which reads every volume, takes up to 7.5 s.
+ * How long a command of a read that a screen or a new run waits for may take.
+ * Measured on a host with 40 volumes of 40,000 files: an image inspect takes
+ * 20 ms, and `system df`, which reads every volume, takes up to 7.5 s. The
+ * `info` of the free disk read takes up to 873 ms at a load of 26 on 12
+ * processors.
  */
-const READ_LIMITS = { imageToolsMs: 5_000, storageMs: 15_000 }
+const READ_LIMITS = {
+  imageToolsMs: 5_000,
+  storageMs: 15_000,
+  freeDiskMs: 5_000,
+}
 
 type Container = { pid: number; image: string }
 
@@ -143,7 +149,7 @@ export type PodmanSandboxOptions = {
   instance: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
-  /** The time limits of the reads for a screen. Default: `READ_LIMITS`. */
+  /** The time limits of the reads. Default: `READ_LIMITS`. */
   readLimits?: typeof READ_LIMITS
 }
 
@@ -186,7 +192,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       }
       // A process that the kernel cannot kill yet must not hold the reader.
       late.reject(
-        new Error(
+        new SandboxError(
+          "no_answer",
           `podman ${args[0]} did not answer in ${timeLimitMs} ms, so it was killed.`
         )
       )
@@ -646,7 +653,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     },
 
     async freeDiskBytes() {
-      return (await storageDisk()).freeBytes
+      return (await storageDisk(readLimits.freeDiskMs)).freeBytes
     },
 
     // `system df` reads the volumes in the user namespace of Podman, as

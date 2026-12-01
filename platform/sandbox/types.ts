@@ -137,7 +137,11 @@ export interface Sandbox {
     runId: string,
     options?: { timeLimitMs?: number }
   ): Promise<number>
-  /** The free bytes of the disk that holds the volumes. */
+  /**
+   * The free bytes of the disk that holds the volumes. A new run waits for
+   * this read, so it has a time limit: with no answer, it throws
+   * `no_answer`.
+   */
   freeDiskBytes(): Promise<number>
   /**
    * The disk of the container storage, for the Machine screen (M4 8, E5).
@@ -226,7 +230,9 @@ export class SandboxError extends Error {
       | "stopped"
       | "no_image"
       | "bad_path"
-      | "too_large",
+      | "too_large"
+      /** A command passed its time limit and was killed. */
+      | "no_answer",
     message: string
   ) {
     super(message)
