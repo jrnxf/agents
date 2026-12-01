@@ -5,16 +5,20 @@
 //
 // The runs that wait for memory go on in their order. No later run with a
 // workspace passes the first of them, so small runs do not starve a big one.
-// A run that needs more than the total waits for nothing that can happen, so
-// it blocks no other run.
+// A run that needs more than the total waits for nothing that can happen. It
+// fails at once, and it blocks no other run.
 
 import type { Agent } from "../define"
 import type { Sandbox } from "../sandbox"
 
 const GIB = 1024 ** 3
 
-/** `disk` frees up outside the service, so the caller checks again later. */
-export type AdmissionAnswer = "go" | "memory" | "disk"
+/**
+ * `disk` frees up outside the service, so the caller checks again later.
+ * `fail` is for a run that can never fit: the caller fails it with the
+ * message.
+ */
+export type AdmissionAnswer = "go" | "memory" | "disk" | { fail: string }
 
 export type Admission = {
   /** Takes the room for one stream of a run, or says what it waits for. */
@@ -91,8 +95,11 @@ export function createAdmission(deps: AdmissionDeps): Admission {
       }
       const total = `the total for all sandboxes (SANDBOX_MEMORY_TOTAL_MB) is ${memoryTotalMb} MB`
       if (need > memoryTotalMb) {
-        hold(runId, `Cannot start: its sandbox needs ${need} MB, and ${total}.`)
-        return "memory"
+        reasons.delete(runId)
+        if (waiting.delete(runId)) onRoom()
+        return {
+          fail: `The run cannot start: the sandbox of the agent ${agent.id} needs ${need} MB of memory (workspace.limits.memoryMb), and ${total}. Lower the memory of the agent or raise SANDBOX_MEMORY_TOTAL_MB.`,
+        }
       }
       let used = 0
       for (const mb of reserved.values()) used += mb

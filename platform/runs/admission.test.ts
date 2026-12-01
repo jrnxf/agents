@@ -294,9 +294,9 @@ describe("the memory total of all sandboxes", () => {
   // The cancel fails with "did not settle" when it comes while a slot checks
   // a recovered run that then waits for memory.
   test("the cancel of a recovery that waits for memory ends the run, also while a slot checks it", async () => {
-    // A crash left it in `running`, and it is too big to go on now.
+    // A crash left it in `running`, and another run holds the memory it needs.
     const run = await createRun(db, {
-      agentId: huge.id,
+      agentId: big.id,
       trigger: { kind: "manual" },
       title: "Queue run",
       pool: "plan",
@@ -321,29 +321,35 @@ describe("the memory total of all sandboxes", () => {
       },
     }
     try {
+      const other = await s.submit(big)
+      await waitForState(other, "running")
       await s.executor.recover()
       const cancelled = await createCanceller({ db, executor }).cancel(run.id)
 
       expect(cancelled.state).toBe("cancelled")
+      await s.release(other)
     } finally {
       gate.resolve()
       await s.executor.suspend()
     }
   })
 
-  // A run that no wait can help blocks each run behind it, and the owner does
-  // not learn that the setting is too low.
-  test("a run that needs more than the total stays queued, and blocks no other run", async () => {
+  // A run that no wait can help blocks each run behind it, or it stays
+  // queued for ever, and the owner does not learn that the setting is too
+  // low.
+  test("a run that needs more than the total fails with both numbers, and blocks no other run", async () => {
     const s = setup()
     try {
       const never = await s.submit(huge)
-      await waitForHold(s.executor, never)
+      await waitForState(never, "failed")
       const later = await s.submit(small)
       await s.release(later)
 
-      expect(await stateOf(never)).toBe("queued")
-      expect(s.executor.holdReason(never)).toContain("4096")
-      expect(s.executor.holdReason(never)).toContain("SANDBOX_MEMORY_TOTAL_MB")
+      const message = (await getRun(db, never))?.failureMessage
+      expect(message).toContain("4096 MB")
+      expect(message).toContain("3000 MB")
+      expect(message).toContain("SANDBOX_MEMORY_TOTAL_MB")
+      expect(s.executor.holdReason(never)).toBeUndefined()
       expect(s.created).toEqual([later])
     } finally {
       await s.executor.suspend()
