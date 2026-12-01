@@ -155,6 +155,8 @@ function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
     },
     // Waits until the child is out of the process table. The child writes
     // its pid in its first log line. Signal 0 sends nothing: it only asks.
+    // EPERM means that a process of another user now has the pid, so the
+    // child is gone too.
     async gone(): Promise<void> {
       const pid = this.log().find((entry) => entry.kind === "argv")?.pid
       if (typeof pid !== "number") throw new Error("the fake wrote no pid")
@@ -165,7 +167,8 @@ function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
             process.kill(pid, 0)
             return null
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ESRCH") return true
+            const code = (error as NodeJS.ErrnoException).code
+            if (code === "ESRCH" || code === "EPERM") return true
             throw error
           }
         },
