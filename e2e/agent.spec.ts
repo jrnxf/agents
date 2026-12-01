@@ -80,17 +80,20 @@ test("the Runs tab shows the counts, then the feed by day", async ({
     "true"
   )
 
-  // The counts cover all runs. The count of all runs is the active one.
-  expect(await chipWords(page)).toEqual([
-    "19 runs",
-    "14 passed",
-    "1 failed",
-    "1 waiting",
-    "1 live",
-    "1 queued",
-    "1 cancelled",
-    "1 missed",
-  ])
+  // The counts cover all runs. The count of all runs is the active one. The
+  // tab shows before the runs load, so the read repeats until the counts come.
+  await expect
+    .poll(() => chipWords(page))
+    .toEqual([
+      "19 runs",
+      "14 passed",
+      "1 failed",
+      "1 waiting",
+      "1 live",
+      "1 queued",
+      "1 cancelled",
+      "1 missed",
+    ])
   await expect(chip("all")).toHaveAttribute("aria-pressed", "true")
 
   // A missed slot is an entry with its reason.
