@@ -29,6 +29,8 @@ test("a steer of a live run shows after the step that the model read it at", asy
   page,
   request,
 }) => {
+  // The test lasts as long as the recorded run, and a little more.
+  test.setTimeout(45_000)
   const response = await request.post("/api/runs", {
     data: { agentId: "echo", input: "plan" },
     headers: { origin },
@@ -52,7 +54,11 @@ test("a steer of a live run shows after the step that the model read it at", asy
 
   const transcript = page.getByLabel("Run transcript")
   await expect(transcript.getByText("Skip the blogs.")).toBeVisible()
-  await expect(view).toHaveAttribute("data-run-state", "succeeded")
+  // The recorded run takes 15 s on a free machine, which is the default wait
+  // (e2e/support/service.ts). On a busy machine it takes 23 s or more.
+  await expect(view).toHaveAttribute("data-run-state", "succeeded", {
+    timeout: 30_000,
+  })
 
   // The model read the message after step `before` and before the model
   // call of the next step.
