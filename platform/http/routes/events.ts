@@ -12,18 +12,19 @@ import type {
   OpenBlock,
   OpenToolOutput,
 } from "../../runs/live-buffer"
-import type { PlatformEvent } from "../../runtime/events"
+import type { PlatformEvent, StoredEvent } from "../../runtime/events"
 import type {
   ApiLiveFrame,
   ApiLiveRun,
   ApiRunDelta,
   ApiRunEnd,
   ApiStepStart,
+  ApiToolInput,
   ApiToolOutput,
 } from "../api-types"
 import { HttpError, type Route, type RouteContext } from "../router"
 import { sseResponse, type SseStream } from "../sse"
-import { toolOutputFormat } from "../tool-output"
+import { toolLimitSec, toolOutputFormat } from "../tool-output"
 import { uuidPattern } from "./runs"
 
 export type EventRouteDeps = {
@@ -101,22 +102,28 @@ function streamRun(
   // late, and its text is already in the step.end event.
   const ended = new Set<number>()
 
+  // What the current definition of the tool adds to a frame: the format of
+  // a tool step, and the time limit of a call.
+  function withFormat(
+    event: StoredEvent
+  ): StoredEvent | ApiStepStart | ApiToolInput {
+    const agent = registry.getAgent(agentId)
+    if (event.type === "step.start" && event.kind === "tool") {
+      return { ...event, output: toolOutputFormat(agent, event.toolName) }
+    }
+    if (event.type === "tool.input") {
+      const limitSec = toolLimitSec(agent, event.toolName, event.input)
+      return limitSec === undefined ? event : { ...event, limitSec }
+    }
+    return event
+  }
+
   function sendEvent(event: PlatformEvent): void {
     if ("seq" in event) {
       if (event.seq <= lastSent) return
       lastSent = event.seq
       if (event.type === "step.end") ended.add(event.step)
-      const data: ApiStepStart | typeof event =
-        event.type === "step.start" && event.kind === "tool"
-          ? {
-              ...event,
-              output: toolOutputFormat(
-                registry.getAgent(agentId),
-                event.toolName
-              ),
-            }
-          : event
-      stream.send({ event: event.type, data, id: event.seq })
+      stream.send({ event: event.type, data: withFormat(event), id: event.seq })
     } else if (ended.has(event.step)) {
       return
     } else if (event.type === "tool.output") {

@@ -6,7 +6,7 @@
 
 import { z } from "zod"
 
-import { defineTool, ReconcileError, type ToolSandbox } from "../define"
+import { defineTool, ReconcileError, type ToolLimits } from "../define"
 import { cleanText, cutOutput, liveOutput, outputLimits } from "./output"
 import {
   follow,
@@ -36,8 +36,8 @@ const input = z.object({
     ),
 })
 
-function limitOf(sandbox: ToolSandbox, timeoutSec: number | undefined) {
-  return Math.min(timeoutSec ?? shellLimits.defaultSec, sandbox.commandSec)
+function limitOf(limits: ToolLimits, timeoutSec: number | undefined) {
+  return Math.min(timeoutSec ?? shellLimits.defaultSec, limits.commandSec)
 }
 
 /**
@@ -67,6 +67,7 @@ export function createShellTool(options: ShellToolOptions = {}) {
     effect: "write",
     needsSandbox: true,
     output: "terminal",
+    limitSec: (input, limits) => limitOf(limits, input.timeoutSec),
     input,
     // The record of the call tells how the command ended (M4 6.5). With no
     // record, the command did not start, and the model can call it again.

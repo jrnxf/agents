@@ -28,12 +28,17 @@ import {
 } from "../runs/executor"
 import { noLiveSpend } from "../budget/rules"
 import { createFakeRunner } from "../runtime/fake-runner"
-import type { PlatformEvent, StoredEventBody } from "../runtime/events"
+import type {
+  JsonObject,
+  PlatformEvent,
+  StoredEventBody,
+} from "../runtime/events"
 import type {
   ApiError,
   ApiLiveFrame,
   ApiRunDelta,
   ApiStepStart,
+  ApiToolInput,
   ApiToolOutput,
 } from "./api-types"
 import { startServer, type HttpServer } from "./server"
@@ -55,10 +60,16 @@ const builder = defineAgent({
       description: "Run one command.",
       effect: "write",
       output: "terminal",
-      input: z.object({ command: z.string() }),
+      limitSec: (input, limits) =>
+        Math.min(input.timeoutSec ?? 120, limits.commandSec),
+      input: z.object({
+        command: z.string(),
+        timeoutSec: z.number().optional(),
+      }),
       handler: async () => "Exit code 0 after 0.1 s.",
     }),
   ],
+  workspace: { repository: "example/harbor", limits: { commandSec: 300 } },
 })
 
 const agents = [echo, builder]
@@ -539,6 +550,31 @@ describe("GET /api/runs/:id/events", () => {
       .filter((frame) => frame.event === "step.start")
       .map((frame) => dataOf<ApiStepStart>(frame).output)
     expect(formats).toEqual(["terminal", "text", "text", "terminal"])
+  })
+
+  // Bug: the time bar of a live command shows the time that the model
+  // asked for, and the command is killed earlier, at the limit of the agent.
+  test("a tool call carries its time limit", async () => {
+    const run = await newRun("running", "builder")
+    const input = (step: number, input: JsonObject): StoredEventBody => ({
+      type: "tool.input",
+      step,
+      toolName: step === 3 ? "mcp__demo__read_note" : "mcp__shell__run",
+      toolUseId: `toolu_${step}`,
+      input,
+    })
+    await publish(run, runStart, 1)
+    await publish(run, input(1, { command: "bun test" }), 2)
+    await publish(run, input(2, { command: "bun test", timeoutSec: 900 }), 3)
+    // A tool with no time limit.
+    await publish(run, input(3, { id: "note-1" }), 4)
+    hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+
+    const limits = (await client.rest())
+      .filter((frame) => frame.event === "tool.input")
+      .map((frame) => dataOf<ApiToolInput>(frame).limitSec)
+    expect(limits).toEqual([120, 300, undefined])
   })
 
   // Bug: a test suite of 10 minutes shows nothing in the run view until it
