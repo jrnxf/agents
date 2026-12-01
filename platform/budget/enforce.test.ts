@@ -1311,7 +1311,7 @@ describe("the checks at the steps of a live stream", () => {
     const stream = enforcer.openStream(run, planAsk, allow)
     const decisions = await Promise.all([
       stream.decide(call("first")),
-      stream.decide(call("second")).finally(release),
+      Promise.resolve(stream.decide(call("second"))).finally(release),
     ])
     expect(decisions).toEqual([{ decision: "defer" }, { decision: "defer" }])
     const stop = stream.stop({ status: "deferred" } as unknown as RunOutcome)
