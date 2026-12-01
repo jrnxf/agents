@@ -13,6 +13,7 @@ import {
   LayersIcon,
   PowerOffIcon,
   RotateCcwIcon,
+  SkipForwardIcon,
 } from "lucide-react"
 import type {
   ApiFeedCounts,
@@ -146,7 +147,7 @@ function Counts({
                 onFilter(filter === chip.filter ? "all" : chip.filter)
               }
               className={cn(
-                "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground aria-pressed:border-foreground/40 aria-pressed:bg-selected aria-pressed:text-foreground",
+                "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-muted/60 hover:text-foreground aria-pressed:border-foreground/40 aria-pressed:bg-selected aria-pressed:text-foreground",
                 focusRing
               )}
             >
@@ -199,7 +200,7 @@ const timeline =
 // The entry: its text, then the duration and the cost. A narrow feed has no
 // room for the two numbers, so they move into the second line of the text.
 const entryBase =
-  "grid w-full grid-cols-[minmax(0,1fr)] items-start gap-x-3 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-muted/60"
+  "grid w-full grid-cols-[minmax(0,1fr)] items-start gap-x-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-muted/60"
 const entryCols = "@lg/feed:grid-cols-[minmax(0,1fr)_4.5rem_3.25rem]"
 const entryColsAgent =
   "@lg/feed:grid-cols-[6.5rem_minmax(0,1fr)_4.5rem_3.25rem]"
@@ -582,12 +583,20 @@ function Entry({
       return (
         <Row
           data-feed-missed={item.key}
+          data-cause={item.cause}
           time={item.time}
           node={
-            <PowerOffIcon
-              aria-hidden
-              className="size-4 text-muted-foreground"
-            />
+            item.cause === "skipped" ? (
+              <SkipForwardIcon
+                aria-hidden
+                className="size-4 text-muted-foreground"
+              />
+            ) : (
+              <PowerOffIcon
+                aria-hidden
+                className="size-4 text-muted-foreground"
+              />
+            )
           }
         >
           <div

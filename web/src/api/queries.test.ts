@@ -4,8 +4,6 @@ import { createElement } from "react"
 import { renderToString } from "react-dom/server"
 
 // A real QueryClient and the real hooks, with the service faked at fetch.
-// The api object of the app keeps the fetch of its first call, so the fake
-// goes in before the import.
 let status = 200
 const run = { id: "r1", agentId: "echo" }
 globalThis.fetch = (async () =>

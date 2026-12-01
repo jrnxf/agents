@@ -235,7 +235,9 @@ export function ScheduleSkeleton() {
             />
           ))}
         </div>
-        <SectionLabel className="mt-7">Missed slots, last 7 days</SectionLabel>
+        <SectionLabel className="mt-7">
+          Missed and skipped slots, last 7 days
+        </SectionLabel>
         {/* Most days no slot was missed: one line, as tall as a row. */}
         <div data-section="missed" className={scheduleList}>
           <div data-slot="schedule-row" className="px-3.5 py-5">

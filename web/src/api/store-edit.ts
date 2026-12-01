@@ -20,33 +20,53 @@ export function valueBytes(value: StoreJson): number {
   return storeValueBytes(value)
 }
 
-/**
- * The most items that the list view shows when a key opens. At 390 x 844,
- * the phone size of the tests, a field holds 24 characters per line. The
- * feed URLs of a digest have about 42 characters, so an item has two lines
- * and takes 60 px. The rest of the editor takes 138 px, and the first row of
- * the store ends 216 px down. So the whole editor of a list of 8 such items,
- * with its Save button, fits on the screen with no scroll (see
- * e2e/store-edit.spec.ts). A longer list opens as raw JSON, and the switch
- * shows it as a list on request.
- */
-export const listItemsMax = 8
-
 export function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
 }
 
-export function opensAsList(value: unknown): boolean {
-  return isStringList(value) && value.length <= listItemsMax
+/** The six types of a JSON value. The editor asks for one before the value. */
+export type ValueType =
+  "string" | "number" | "boolean" | "null" | "array" | "object"
+
+export const valueTypes: readonly { type: ValueType; name: string }[] = [
+  { type: "string", name: "String" },
+  { type: "number", name: "Number" },
+  { type: "boolean", name: "Boolean" },
+  { type: "null", name: "Null" },
+  { type: "array", name: "Array" },
+  { type: "object", name: "Object" },
+]
+
+export function typeOf(value: StoreJson): ValueType {
+  if (Array.isArray(value)) return "array"
+  if (value === null) return "null"
+  switch (typeof value) {
+    case "string":
+      return "string"
+    case "number":
+      return "number"
+    case "boolean":
+      return "boolean"
+    default:
+      return "object"
+  }
 }
 
-export type EditorView = "list" | "raw"
+/**
+ * The rows of the Array and Object inputs hold strings. An array or an
+ * object with another type of value opens as JSON.
+ */
+export function holdsRows(value: StoreJson): boolean {
+  if (Array.isArray(value)) return isStringList(value)
+  if (value === null || typeof value !== "object") return false
+  return Object.values(value).every((item) => typeof item === "string")
+}
 
 export function prettyJson(value: unknown): string {
   return JSON.stringify(value, null, 2) ?? "null"
 }
 
-/** The value of the items of the list view. An empty item is not saved. */
+/** The value of the items of the Array input. An empty item is not saved. */
 export function listValue(items: readonly string[]): string[] {
   return items.filter((item) => item !== "")
 }
@@ -150,50 +170,95 @@ function plural(n: number, one: string, many: string): string {
   return `${count(n)} ${n === 1 ? one : many}`
 }
 
-function kindWords(value: StoreJson): string {
-  if (Array.isArray(value)) {
-    return isStringList(value) && value.length > 0
-      ? `A list of ${plural(value.length, "string", "strings")}`
-      : `A list of ${plural(value.length, "item", "items")}`
-  }
-  if (value === null) return "Null"
-  switch (typeof value) {
-    case "string":
-      return "A string"
-    case "number":
-      return "A number"
-    case "boolean":
-      return "A boolean"
-    default:
-      return `An object with ${plural(Object.keys(value).length, "field", "fields")}`
-  }
-}
+/** The size line shows from this part of the limit. */
+export const nearShare = 0.8
 
-/** The line under the list view. */
-export function listMeta(items: readonly string[]): Meta {
-  const value = listValue(items)
+/**
+ * The size line under the value: an error over the limit, the size near
+ * the limit, and null for a value far under it.
+ */
+export function sizeLine(value: StoreJson): Meta | null {
   const tooLarge = sizeIssue(value)
   if (tooLarge !== null) return { text: tooLarge, error: true }
-  return {
-    text: `${plural(value.length, "item", "items")}, ${sizeWords(valueBytes(value))}. ${limitWords}`,
-    error: false,
-  }
+  const bytes = valueBytes(value)
+  if (bytes < nearShare * kvLimits.valueBytes) return null
+  const lead = Array.isArray(value)
+    ? plural(value.length, "item", "items")
+    : typeof value === "string"
+      ? plural([...value].length, "character", "characters")
+      : plural(Object.keys(value ?? {}).length, "field", "fields")
+  return { text: `${lead}, ${sizeWords(bytes)}. ${limitWords}`, error: false }
 }
 
-/** The line under the raw view. */
-export function rawMeta(parsed: ParsedDraft): Meta {
-  if (!parsed.ok) {
-    return {
-      text: `Not valid JSON. Line ${parsed.line}, column ${parsed.column}: ${parsed.cause}.`,
-      error: true,
+/** The draft of the editor, with the input of each type. */
+export type DraftInput = {
+  type: ValueType | null
+  str: string
+  num: string
+  bool: boolean
+  items: readonly string[]
+  fields: readonly { name: string; value: string }[]
+  /** An array or an object in the JSON input, not in rows. */
+  json: boolean
+  text: string
+}
+
+export type DraftValue =
+  { ok: true; value: StoreJson } | { ok: false; issue: string }
+
+const numberText = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+
+/** The value of a draft, or the reason it has none. */
+export function draftValue(draft: DraftInput): DraftValue {
+  const yes = (value: StoreJson): DraftValue => ({ ok: true, value })
+  switch (draft.type) {
+    case null:
+      return { ok: false, issue: "Pick a type for the value." }
+    case "string":
+      return yes(draft.str)
+    case "boolean":
+      return yes(draft.bool)
+    case "null":
+      return yes(null)
+    case "number": {
+      const text = draft.num.trim()
+      if (text === "") return { ok: false, issue: "Enter a number." }
+      const value = Number(text)
+      return numberText.test(text) && Number.isFinite(value)
+        ? yes(value)
+        : {
+            ok: false,
+            issue:
+              "Not a number. Use digits, with an optional minus sign and decimal point.",
+          }
     }
   }
-  const tooLarge = sizeIssue(parsed.value)
-  if (tooLarge !== null) return { text: tooLarge, error: true }
-  return {
-    text: `Valid JSON. ${kindWords(parsed.value)}, ${sizeWords(valueBytes(parsed.value))}. ${limitWords}`,
-    error: false,
+  if (draft.json) {
+    const parsed = parseDraft(draft.text)
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        issue: `Not valid JSON. Line ${parsed.line}, column ${parsed.column}: ${parsed.cause}.`,
+      }
+    }
+    return typeOf(parsed.value) === draft.type
+      ? parsed
+      : {
+          ok: false,
+          issue: `This JSON is not ${draft.type === "array" ? "an array" : "an object"}.`,
+        }
   }
+  if (draft.type === "array") return yes(listValue(draft.items))
+  const used = draft.fields.filter((f) => f.name !== "" || f.value !== "")
+  if (used.some((f) => f.name === "")) {
+    return { ok: false, issue: "Give each field a name." }
+  }
+  const names = used.map((f) => f.name)
+  const twice = names.find((name, index) => names.indexOf(name) !== index)
+  if (twice !== undefined) {
+    return { ok: false, issue: `Two fields have the name ${twice}.` }
+  }
+  return yes(Object.fromEntries(used.map((f) => [f.name, f.value])))
 }
 
 // A scheme with its slashes, as in "ftp://". A colon alone, as in "id:42",

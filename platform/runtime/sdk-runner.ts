@@ -35,6 +35,7 @@ import {
 
 import type { Credentials } from "./env"
 import type { PlatformEvent, ResultEvent } from "./events"
+import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
@@ -320,8 +321,9 @@ function launch(
   })
 
   let run: Query
+  let options: Options | null = null
   try {
-    const options: Options = {
+    options = {
       ...buildQueryOptions({
         agent,
         run: input.run,
@@ -439,6 +441,13 @@ function launch(
       lastResult,
       deferred,
       thrown: thrown === null ? null : firstLine(thrown),
+      thrownDetail:
+        thrown === null
+          ? null
+          : childFailureDetail(thrown, options, {
+              cliVersion: bundledCliVersion(),
+              executable: deps.executable,
+            }),
     })
   )
 

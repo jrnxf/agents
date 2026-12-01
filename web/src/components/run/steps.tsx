@@ -670,7 +670,7 @@ export function RetryCard({
         </section>
       )}
 
-      {view.said !== null && failure.detail && (
+      {failure.detail && (
         <Collapsible className="mt-3">
           <CollapsibleTrigger className="group/tech flex items-start gap-1.5 rounded-sm text-left text-xs leading-[1.125rem] text-muted-foreground/70 outline-none hover:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
             <ChevronRightIcon className="mt-0.5 size-3.5 shrink-0 transition-transform group-data-[panel-open]/tech:rotate-90" />
@@ -704,7 +704,7 @@ export function RetryCard({
               to="/agents/$agentId"
               params={{ agentId: store }}
               search={{ tab: "store" }}
-              className={buttonVariants({ variant: "outline", size: "sm" })}
+              className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
             >
               <DatabaseIcon />
               Open Store
