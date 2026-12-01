@@ -90,8 +90,17 @@ export const foldLabels = {
   fixed: "fixed since",
 } as const
 
-export const watcherResult: z.ZodType<AgentResult> = z.object({
-  sentence: z.string().trim().min(1),
-  foldLabel: z.enum(foldLabels),
-  notify: z.boolean(),
-})
+// Spec 7.2 ties `notify` to the fold label: only a diagnosis notifies. The model
+// still gives `notify`, but the label decides it, so a repeat never pushes and a
+// new failure always does. A refine would turn a wrong pair into a run with no
+// fold label and no push. `overwrite` keeps the JSON schema that the SDK gets.
+export const watcherResult: z.ZodType<AgentResult> = z
+  .object({
+    sentence: z.string().trim().min(1),
+    foldLabel: z.enum(foldLabels),
+    notify: z.boolean(),
+  })
+  .overwrite((result) => ({
+    ...result,
+    notify: result.foldLabel === foldLabels.diagnosed,
+  }))
