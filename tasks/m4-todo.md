@@ -200,7 +200,7 @@ A task changes about five files at most.
   - The result gives, for each task: done or not, the number of commands, the cost.
   Verify: the report of the script. Result in M4 3.1. A poor result moves the tool names and input shapes toward the built-in ones first.
 
-- [ ] **T09: The workspace in the executor**
+- [x] **T09: The workspace in the executor**
   Spec: M4 6.4, 6.6, 6.9. Decision: D15. Criteria: 35, 44. Model: `claude-opus-5-5`. Depends: T06, T07. Minutes: 35.
   Files: `platform/runs/workspace.ts`, `platform/runs/workspace.test.ts`, `platform/runs/executor.ts`, `platform/controls/cancel.ts`.
   Acceptance:
@@ -208,6 +208,18 @@ A task changes about five files at most.
   - The run time limit counts `running` time only, and fails the run with a clear reason.
   - Cancel calls `Sandbox.kill(run)`, then interrupts the run. The run ends in 5 seconds or less and the command is dead (35).
   Verify: `bun test platform/runs/workspace.test.ts platform/controls`.
+  Done (2026-12-01): the verify command passes, 64 tests. `bun run check` passes, with 1142 tests and 180 browser tests. `bun run test:sandbox` passes, 30 tests.
+  - A new `Sandbox.removeContainer` deletes the container and keeps the volume, so a failed or cancelled run frees its memory at once (6.6). The contract test runs it on both sandboxes.
+  - The executor binds the sandbox to the run and passes it through the runner to `createToolCaller`, which sets `ctx.sandbox`. The command limit is `workspace.limits.commandSec`.
+  - The workspace row tells the first stream from a later one. With no row, the executor makes the volume. With a row, it starts the container, and makes it again when it is gone.
+  - The proxy starts before the sandbox. A wait stops both. Each end removes the proxy, so its access log goes too.
+  - The running time is the new column `runs.running_ms` (migration `0021_running_time.sql`), the sum of each stream from its start to its end. A wait adds nothing. A run past its limit fails with kind `platform` at its last step. A cancel wins over the time limit.
+  - The kill of a cancel is in `executor.interrupt`, not in `platform/controls/cancel.ts`: the cancel already calls it, and the stop for a deploy does not. A command that starts between the kill and the interrupt dies when the container goes.
+  - A missing image fails the run with kind `start` and the build command in the reason. A service with no sandbox fails such a run the same way.
+  - For the recovery task: `interrupted.ts` gives the reruns with no reconcile against the sandbox. The running time of a stream that a crash cut off is lost. A resume whose volume is gone gets a new, empty volume with no word to the model.
+  - For the sweeper task: the keep time is the constant 7 days in `platform/runs/workspace.ts`, until `SANDBOX_KEEP_DAYS` replaces it. The sweeper must also remove `agents-egress-*` containers and the live rows of ended runs.
+  - For the retry task: a retry starts with a new time budget and a new proxy.
+  - Open: nothing locks a file against two parallel writes. The ledger migration comment is still stale.
 
 - [ ] **T10: Recovery with a workspace**
   Spec: M4 6.5. Criteria: 37, 38, 39. Model: `claude-opus-5-5`. Depends: T08, T09. Minutes: 35.
