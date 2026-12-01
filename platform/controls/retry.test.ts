@@ -919,7 +919,7 @@ describe("retry of a run with a workspace", () => {
         sandbox: { ...sandbox, ...part },
       })
     const podmanDown = async () => {
-      throw new Error("podman list failed: cannot connect")
+      throw new Error("The list of the sandboxes failed: cannot connect")
     }
 
     for (const retrier of [
