@@ -19,7 +19,11 @@ export const defaultResolver: Resolver = async (host) => {
   return found.map((entry) => entry.address)
 }
 
-const blockedV4 = [
+/**
+ * The blocked IPv4 ranges. The egress proxy of a sandbox writes the same
+ * ranges into its config (platform/sandbox/egress.ts).
+ */
+export const blockedV4Ranges = [
   "0.0.0.0/8",
   "10.0.0.0/8",
   "100.64.0.0/10",
@@ -32,12 +36,18 @@ const blockedV4 = [
   "224.0.0.0/4",
   "240.0.0.0/4",
   "255.255.255.255/32",
-].map((cidr) => ipaddr.IPv4.parseCIDR(cidr))
+]
 
-// `::/96` holds `::` and `::1` and the old IPv4-compatible form.
-const blockedV6 = ["::/96", "fc00::/7", "fe80::/10", "ff00::/8"].map((cidr) =>
-  ipaddr.IPv6.parseCIDR(cidr)
-)
+const blockedV4 = blockedV4Ranges.map((cidr) => ipaddr.IPv4.parseCIDR(cidr))
+
+/**
+ * The blocked IPv6 ranges. `::/96` holds `::` and `::1` and the old
+ * IPv4-compatible form. The mapped and the NAT64 forms are checked as the
+ * IPv4 address that they carry.
+ */
+export const blockedV6Ranges = ["::/96", "fc00::/7", "fe80::/10", "ff00::/8"]
+
+const blockedV6 = blockedV6Ranges.map((cidr) => ipaddr.IPv6.parseCIDR(cidr))
 
 const nat64 = ipaddr.IPv6.parseCIDR("64:ff9b::/96")
 

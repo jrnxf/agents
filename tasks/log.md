@@ -98,3 +98,12 @@ One line for each finished task (runbook section 7).
 - M2 operator notes: `docs/host.md` has the relay setup, the GitHub App setup, the redelivery steps and the rate limiting rule. `docs/criteria.md` maps criteria 50 to 68: 51, 52 and 67 are manual checks only, 53, 55 and 63 have partial tests, and 61 and 65 rest on recorded data. The env key names come from `platform/config.ts`. Nobody compared them with `.env.example`. Combined check on build/m2: 1241 unit, 180 e2e.
 | M2 the check-script and log fixes | `claude-sonnet-5-5` | default | 24 | yes | none |
 - M2 check-script fixes: the public path check expects 404 on the relay route and 404 or 521 to 523 outside it (statuses not confirmed on a real run). The delivery check prints the numeric id for `--redeliver`. Each receive outcome writes `Delivery: agent <id>, id <delivery id>, outcome <outcome>.`, with ids in a safe shape only. Open: criterion 51 expects a 404 on each UI and API path, which the route does not cover, and criterion 52 stays manual. Spec 2.1 still lists the public path check as "Written, not run".
+- M4 below. Its task ids repeat those of V1 above, so each line starts with "M4". Minutes come from the thread run times.
+| M4 T01 | `claude-opus-5-5` | high | not timed (built in the plan thread) | yes | none |
+| M4 T02 | `claude-opus-5-5` | high | 17 | yes | none |
+| M4 T03 | `claude-sonnet-5-5` | default | 15 | yes | none |
+| M4 T04 | `claude-sonnet-5-5` (the task line says `claude-opus-5-5`) | default | 35 | yes | none |
+| M4 T05, the decision record only | `claude-opus-5-5` | high | 6 | yes | none |
+| M4 T05, the proxy code | `claude-opus-5-5` | high | 19 | yes | none |
+| M4 the Schedule toast fix, outside the task list | `claude-sonnet-5-5` | medium | about 7 | yes | none |
+| M4 checkpoint: sandbox, the review fixes | `claude-opus-5-5` | high | about 15 | yes | none |
