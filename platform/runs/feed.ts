@@ -24,8 +24,9 @@ export const feedFilters = [
 /** Three passed runs in a row with one fold label fold into one entry. */
 export const foldMinimum = 3
 
-// The service stores no cause for a queued run. The cause is a free slot or
-// the budget (assumption A9), so the reason names both.
+// The service stores no cause for a queued run. The executor knows when a run
+// waits for the room of its sandbox. Else the cause is a free slot or the
+// budget (assumption A9), so this reason names both.
 export const queuedReason = "Waits for a free slot or for budget."
 
 /** The filter of a query value. Null for a value that is not a filter. */
@@ -66,6 +67,8 @@ export type FeedInput = {
    * runs are one page. Without it the counts come from `runs` and `missed`.
    */
   counts?: ApiFeedCounts
+  /** Why a queued run waits, when the service knows more than the default. */
+  queuedReasonOf?: (runId: string) => string | undefined
 }
 
 export type Feed = { entries: ApiFeedEntry[]; counts: ApiFeedCounts }
@@ -91,7 +94,11 @@ export function buildFeed(input: FeedInput): Feed {
       at: timeOf(run.createdAt),
       number: run.number,
       entry: (run.state === "queued"
-        ? { kind: "queued", run, reason: queuedReason }
+        ? {
+            kind: "queued",
+            run,
+            reason: input.queuedReasonOf?.(run.id) ?? queuedReason,
+          }
         : { kind: "run", run }) as ApiFeedEntry,
     })),
     ...input.missed.map((entry) => ({

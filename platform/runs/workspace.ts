@@ -11,8 +11,9 @@
 // A cancel calls kill() before it interrupts the run (D15). The stop for a
 // deploy calls nothing here: a command must outlive it (M4 6.5).
 //
-// The clone of the repository (T13), the sweeper (T11) and the copy of a
-// volume for a retry (T12) are later tasks.
+// The sweeper (platform/sandbox/sweeper.ts) removes what is left. The clone
+// of the repository (T13) and the copy of a volume for a retry (T12) are
+// later tasks.
 
 import type { Agent, ToolSandbox } from "../define"
 import type { Db } from "../db/pool"
@@ -28,9 +29,6 @@ import {
   type Egress,
   type Sandbox,
 } from "../sandbox"
-
-/** The keep time of a volume, until a config value replaces it (T11). */
-export const defaultKeepDays = 7
 
 const dayMs = 24 * 60 * 60 * 1000
 
@@ -95,8 +93,8 @@ export type WorkspaceDeps = {
   egress?: Egress
   now: () => Date
   log: (message: string) => void
-  /** Default: defaultKeepDays. */
-  keepDays?: number
+  /** `config.sandbox.keepDays`: the days that a kept volume stays. */
+  keepDays: number
 }
 
 function describeError(error: unknown): string {
@@ -105,11 +103,10 @@ function describeError(error: unknown): string {
 }
 
 export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
-  const { db, sandbox, egress, now, log } = deps
-  const keepDays = deps.keepDays ?? defaultKeepDays
+  const { db, sandbox, egress, now, log, keepDays } = deps
 
   // A failure of a cleanup must not change how the run ended. The sweeper
-  // (T11) finds what is left.
+  // finds what is left.
   async function quietly(what: string, work: () => Promise<void>) {
     try {
       await work()

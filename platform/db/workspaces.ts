@@ -2,6 +2,7 @@
 // the workspace of each run. The Sandbox interface holds the container and the
 // volume themselves.
 
+import type { RunState } from "../runs/lifecycle"
 import type { Db } from "./pool"
 
 export type WorkspaceState = "live" | "kept" | "removed"
@@ -99,6 +100,71 @@ export async function markWorkspaceRemoved(
   await db.query(`UPDATE workspaces SET state = 'removed' WHERE run_id = $1`, [
     runId,
   ])
+}
+
+/** The runs whose workspace is `live` and that have ended, with their end. */
+export async function listEndedLiveWorkspaces(
+  db: Db
+): Promise<{ runId: string; state: "succeeded" | "failed" | "cancelled" }[]> {
+  const rows = await db.query<{
+    id: string
+    state: "succeeded" | "failed" | "cancelled"
+  }>(
+    `SELECT runs.id, runs.state FROM workspaces
+     JOIN runs ON runs.id = workspaces.run_id
+     WHERE workspaces.state = 'live'
+       AND runs.state IN ('succeeded', 'failed', 'cancelled')`
+  )
+  return rows.map((row) => ({ runId: row.id, state: row.state }))
+}
+
+/** True when any run ever had a workspace. */
+export async function hasWorkspaces(db: Db): Promise<boolean> {
+  const rows = await db.query<{ found: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM workspaces) AS found"
+  )
+  return rows[0]?.found === true
+}
+
+export type RunLeftover = {
+  runState: RunState
+  /** Null when the run has no workspace row. */
+  workspaceState: WorkspaceState | null
+  keepUntil: Date | null
+}
+
+/**
+ * What the database says about each id that has a run row. An id that is no
+ * run id of this database has no entry.
+ */
+export async function listRunLeftovers(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, RunLeftover>> {
+  // The ids come from names of containers, so they compare as text.
+  const rows = await db.query<{
+    id: string
+    run_state: RunState
+    workspace_state: WorkspaceState | null
+    keep_until: Date | null
+  }>(
+    `SELECT runs.id, runs.state AS run_state,
+            workspaces.state AS workspace_state, workspaces.keep_until
+     FROM runs
+     LEFT JOIN workspaces ON workspaces.run_id = runs.id
+     WHERE runs.id::text = ANY($1::text[])`,
+    [runIds]
+  )
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      {
+        runState: row.run_state,
+        workspaceState: row.workspace_state,
+        keepUntil: row.keep_until,
+      },
+    ])
+  )
 }
 
 /** The kept workspaces whose keep time has passed at `now`, oldest first. */

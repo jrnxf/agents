@@ -152,6 +152,31 @@ export function sandboxContract(target: ContractTarget) {
   })
 
   describe(`the ${target.name} sandbox`, () => {
+    // The disk limit of a workspace is a measure of its volume, and a new
+    // run needs free disk (M4 6.9). A measure that misses files lets one run
+    // fill the disk.
+    test(
+      "a volume measures at least the bytes of its files, also with no container",
+      async () => {
+        const runId = await created()
+        const before = await sandbox.volumeBytes(runId)
+        // Random bytes, which no file system can store in less space.
+        const data = new Uint8Array(1 << 20)
+        for (let at = 0; at < data.length; at += 1 << 16) {
+          crypto.getRandomValues(data.subarray(at, at + (1 << 16)))
+        }
+        await sandbox.writeFile(runId, "repo/big.bin", data)
+        await sandbox.removeContainer(runId)
+        expect(await sandbox.volumeBytes(runId)).toBeGreaterThanOrEqual(
+          before + data.length
+        )
+        expect(await sandbox.freeDiskBytes()).toBeGreaterThan(0)
+        await sandbox.remove(runId)
+        await rejectsWith(sandbox.volumeBytes(runId), "no_sandbox")
+      },
+      timeoutMs
+    )
+
     test(
       "a file goes in and comes out with the same bytes, and a write replaces it",
       async () => {

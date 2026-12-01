@@ -208,6 +208,9 @@ function spyEgress() {
     async log() {
       return []
     },
+    async list() {
+      return []
+    },
   }
   return { egress, calls }
 }

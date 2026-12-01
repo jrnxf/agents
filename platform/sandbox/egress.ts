@@ -19,7 +19,7 @@
 // Unix socket path counts the path that Envoy binds and the relay connects
 // to, not the path of the folder on the host.
 
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { blockedV4Ranges, blockedV6Ranges } from "../tools/address-guard"
@@ -256,6 +256,8 @@ export interface Egress {
   remove(runId: string): Promise<void>
   /** The access log of a run, one entry for each request, oldest first. */
   log(runId: string): Promise<EgressLogLine[]>
+  /** Each run that has a proxy container or a folder, for the sweeper. */
+  list(): Promise<string[]>
 }
 
 type Result = { exitCode: number; stdout: string; stderr: string }
@@ -428,6 +430,36 @@ export function createEgress(options: EgressOptions): Egress {
             return []
           }
         })
+    },
+
+    async list() {
+      const result = await podman([
+        "ps",
+        "--all",
+        `--filter=name=^${EGRESS_PREFIX}`,
+        "--format={{.Names}}",
+      ])
+      if (result.exitCode !== 0) {
+        throw new Error(
+          `The list of the egress proxies failed (${result.exitCode}): ${result.stderr.trim()}`
+        )
+      }
+      const containers = result.stdout
+        .split("\n")
+        .filter((line) => line.startsWith(EGRESS_PREFIX))
+        .map((line) => line.slice(EGRESS_PREFIX.length))
+      const entries = await readdir(options.dir, { withFileTypes: true }).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return []
+          throw error
+        }
+      )
+      const folders = entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+      return [...new Set([...containers, ...folders])].filter((runId) =>
+        RUN_ID.test(runId)
+      )
     },
   }
 }
