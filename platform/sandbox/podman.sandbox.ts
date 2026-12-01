@@ -222,6 +222,11 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
   test(
     "a command over the memory limit dies, and the container lives (31)",
     async () => {
+      // At a kill for memory, the monitor of an exec writes a file with the
+      // name oom into the folder that Podman started in. It must not be the
+      // folder of the service.
+      const stray = join(process.cwd(), "oom")
+      await rm(stray, { force: true })
       // The shell holds 400 MiB in a variable, over the limit of 256 MiB.
       const big = await runToEnd(
         sandbox,
@@ -242,6 +247,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       expect(small).toMatchObject({ state: "ended", exitCode: 0 })
       if (small.state === "ended")
         expect(small.output).toContain("kept=41943040")
+      await expect(stat(stray)).rejects.toThrow()
     },
     TIMEOUT_MS
   )

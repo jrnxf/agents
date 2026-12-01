@@ -26,6 +26,7 @@
 // has a limit of its own.
 
 import { readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 
 import { inVolume, WORK } from "./paths"
 import {
@@ -116,6 +117,9 @@ export function createPodmanSandbox(
 
   async function podman(args: string[], stdin?: Uint8Array): Promise<Result> {
     const child = Bun.spawn([binary, ...args], {
+      // The monitor of an exec writes the file `oom` into this folder when
+      // the kernel kills a command for memory.
+      cwd: tmpdir(),
       stdin: stdin ?? "ignore",
       stdout: "pipe",
       stderr: "pipe",
