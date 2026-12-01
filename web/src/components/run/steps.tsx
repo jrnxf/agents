@@ -1007,7 +1007,9 @@ function ThinkingStep({ step }: { step: StreamStep }) {
               <span className="font-medium text-foreground">
                 {running ? "Thinking" : "Thought"}
               </span>
-              {!running && <span className="ml-2">{step.text}</span>}
+              {!running && step.text !== "" && (
+                <span className="ml-2">{step.text}</span>
+              )}
             </TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
