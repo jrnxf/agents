@@ -268,13 +268,26 @@ A task changes about five files at most.
   - Open: a volume can pass its limit for up to one minute.
   - Open: `.env.example` has no lines for the three settings. The owner adds them.
 
-- [ ] **T12: Retry from the failed step with a copied volume**
+- [x] **T12: Retry from the failed step with a copied volume**
   Spec: M4 6.5 (Retry). Model: `claude-opus-5-5`. Depends: T09, T02. Minutes: 23.
   Files: `platform/controls/retry.ts`, `platform/controls/retry.test.ts`, `platform/sandbox/podman.ts`, `platform/sandbox/podman.sandbox.ts`.
   Acceptance:
   - Retry from the failed step copies the volume. The failed run and its workspace do not change.
   - When the volume is gone, only the retry from the start is offered. That retry makes a new clone.
   Verify: `bun test platform/controls/retry.test.ts` and `bun run test:sandbox`.
+  Done (2026-12-01): `bun test platform/controls/retry.test.ts` passes, 17 tests. `bun run test:sandbox` passes, 34 tests. In `bun run check`, the typecheck, the lint, the format check and 180 browser tests pass. `bun run test` has 1172 passes and 1 fail, see the last open item. The task took 18 minutes.
+  - The executor makes the copy, at the first open of the workspace of the retry, not the retrier. The run row is there and `running`, and `workspaces.open` inserts the workspace row before `copyVolume`. So the sweeper never sees the copy as an orphan, and a copy does not race the claim. A test names the sweep during the copy.
+  - The workspace row of the retry takes the base commit of the failed run. The retry has its own container, egress proxy and branch, by its own run id. A test checks the proxy and the branch.
+  - `copyVolume` takes the image of the new run, in the interface, in Podman and in the fake. The label of the copy names that image, as the image of the failed run can be gone. A Podman test untags the old image before the copy.
+  - Podman now checks that the source volume exists, because a mount of a missing volume makes an empty one. A contract test covers it.
+  - When the workspace row is `removed` or the volume is not in Podman, a step retry is a conflict (409) that names the retry from the start. That retry makes a new volume and a new clone.
+  - Disk limit: the retrier measures the volume of the failed run against the disk limit of the agent now. When the volume is over it, a step retry is a conflict that says to retry from the start or raise `workspace.limits.diskGb`. Reason: spec 6.9 fails a run above its limit, and the disk watch measures at the start of the stream, so the copy would fail at once. A check by failure kind was the other choice. It lost, because a disk failure has kind `platform` and the check would block the retry after the owner raises the limit.
+  - No migration.
+  - Open: the web still shows "Retry from step" for a run whose volume is gone or over its limit. The API answers 409 with the reason, and the pinned bar shows it. A real offer needs a workspace field in `ApiRun`, which T21 can add.
+  - Open: a crash between the workspace row and the copy, or a copy cut off in the middle, lets the recovery start on an empty or partial volume. The model gets no word of it.
+  - Open: the volume of the failed run can pass its keep time while the retry waits in the queue. The retry then fails with kind `start` and a message that says to retry from the start.
+  - Open: a step retry gives the model no line about the state of its workspace.
+  - Open, not from this task: the test "a live plan-pool run at the ceiling stops at its next step and asks" in `platform/budget/enforce.test.ts` fails on the base commit too. The 7-day window in 18 fixtures under `tests/fixtures/sdk/` has `resetsAt` 1796133600, which passed on 2026-12-01 at 14:00 UTC. So the sample is old and the run does not reach the ceiling.
 
 ### Checkpoint: workspace
 - [ ] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
