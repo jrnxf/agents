@@ -243,14 +243,8 @@ export function machineBody(
       maxConnections: 100,
     },
     runs: { live: 2, limit: 4 },
-    // One sandbox runs. The storage also holds the volumes of failed runs.
-    sandboxes: {
-      live: [{ runId: "00000000-0000-4000-8000-000000000021", memoryMb: 4096 }],
-      memoryTotalMb: 8192,
-      fits: 2,
-      memoryMb: { min: 4096, max: 4096 },
-      disk: { usedBytes: 3.1 * GIB, totalBytes: 40 * GIB, freeBytes: 31 * GIB },
-    },
+    // No fixture agent has a workspace, so the host has no sandbox part.
+    sandboxes: null,
     queue: { queued: 3, oldestWaitSeconds: 12 },
     uptime: { startedAt: iso(now - UP_MS), seconds: UP_MS / 1000 },
     version: "0.9.3",

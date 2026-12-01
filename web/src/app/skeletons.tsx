@@ -15,6 +15,7 @@ import {
   heroGrid,
   heroNote,
   machineCard,
+  sandboxesCard,
   machinePane,
   smallGrid,
 } from "@/routes/machine"
@@ -286,6 +287,12 @@ const SMALL = [
  * its sentence will, so the cards have their final size.
  */
 export function MachineSkeleton() {
+  // The Sandboxes card shows when an agent has a workspace. The agents are
+  // in before this screen in most cases, so the card holds its place.
+  const { data: agents } = useAgents()
+  const sandboxes = agents?.some(
+    (agent) => agent.kind === "agent" && agent.workspace !== null
+  )
   return (
     <div
       data-screen="machine"
@@ -349,6 +356,41 @@ export function MachineSkeleton() {
               </div>
             </section>
           ))}
+          {sandboxes && (
+            <section data-slot="machine-card" className={sandboxesCard.card}>
+              <div className={machineCard.head}>
+                <h4 className={machineCard.title}>Sandboxes</h4>
+                <Ghost className={machineCard.meta}>0 GiB of memory each</Ghost>
+              </div>
+              <div className={sandboxesCard.halves}>
+                {[
+                  { value: "0", unit: "of 0 running" },
+                  { value: "0.0 GiB", unit: "of 00 GiB disk" },
+                ].map((half, index) => (
+                  <div
+                    key={half.unit}
+                    className={index === 1 ? sandboxesCard.second : undefined}
+                  >
+                    <div className={machineCard.smallValue}>
+                      <Ghost
+                        bar="h-4"
+                        className="text-lg leading-6 font-medium num"
+                      >
+                        {half.value}
+                      </Ghost>
+                      <Ghost className="text-xs num">{half.unit}</Ghost>
+                      <Skeleton
+                        className={cn(
+                          sandboxesCard.meter,
+                          "h-1.5 rounded-full"
+                        )}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </div>
