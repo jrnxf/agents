@@ -905,4 +905,39 @@ describe("retry of a run with a workspace", () => {
     expect(await listRetries(db, failed.id)).toEqual([])
     await executor.close()
   })
+
+  // Bug: when Podman fails during the check of the volume, the owner gets a
+  // raw server error with no word on what failed.
+  test("a Podman error at the check of the volume says that the workspace could not be checked", async () => {
+    const { sandbox, executor } = workspaceSetup()
+    const failed = await failedWorkspaceRun(executor)
+    const broken = (part: Partial<Sandbox>) =>
+      createRetrier({
+        db,
+        executor,
+        registry,
+        sandbox: { ...sandbox, ...part },
+      })
+    const podmanDown = async () => {
+      throw new Error("podman list failed: cannot connect")
+    }
+
+    for (const retrier of [
+      broken({ list: podmanDown }),
+      broken({ volumeBytes: podmanDown }),
+    ]) {
+      const error = await retrier.retry(failed.id, "step").then(
+        () => undefined,
+        (caught: unknown) => caught
+      )
+      expect(error).toBeInstanceOf(RetryError)
+      expect(error).toMatchObject({ reason: "unavailable" })
+      expect((error as RetryError).message).toContain(
+        "The workspace of the failed run could not be checked"
+      )
+      expect((error as RetryError).message).toContain("cannot connect")
+    }
+    expect(await listRetries(db, failed.id)).toEqual([])
+    await executor.close()
+  })
 })
