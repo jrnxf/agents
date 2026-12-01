@@ -279,7 +279,7 @@ The first channel is Web Push, sent by the service itself:
 - When the push service answers 404 or 410 for a subscription, the service deletes that subscription.
 - On an iPhone, Web Push needs iOS 16.4 or later, and the UI must be on the Home Screen. Apple requires no developer account for it.
 - The service needs outbound HTTPS to the push services of the browser vendors. The phone needs the private network only to open the UI.
-- Not verified: that an iPhone accepts a service worker and a push subscription on an origin of a private network. See risk R12.
+- Verified on 2026-11-30: an iPhone accepts a service worker and a push subscription on an origin of a private network. See risk R12.
 
 ### 5.13 Access and secrets
 
