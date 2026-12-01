@@ -221,7 +221,7 @@ A task changes about five files at most.
   - For the retry task: a retry starts with a new time budget and a new proxy.
   - Open: nothing locks a file against two parallel writes. The ledger migration comment is still stale.
 
-- [ ] **T10: Recovery with a workspace**
+- [x] **T10: Recovery with a workspace**
   Spec: M4 6.5. Criteria: 37, 38, 39. Model: `claude-opus-5-5`. Depends: T08, T09. Minutes: 35.
   Files: `platform/runs/interrupted.ts`, `platform/runs/recovery.ts`, `platform/runs/recovery-workspace.test.ts`.
   Acceptance:
@@ -229,6 +229,17 @@ A task changes about five files at most.
   - The first message of a recovered stream has the workspace line.
   - The reconcile note says "The tool checked. Its result: ...".
   Verify: `bun test platform/runs`.
+  Done (2026-12-01): the verify command passes, 100 tests. `bun run check` passes, with 1151 tests and 180 browser tests. No Podman code changed, so `bun run test:sandbox` did not run.
+  - The executor settles the interrupted calls of a resume after the sandbox starts, not in the claim. Claims run one at a time, and a reconcile can wait for a command up to its limit. The wait counts as running time.
+  - The reconciles and the reruns get the sandbox of the run in the tool context.
+  - A reconcile that cannot read its record in the sandbox throws the new `ReconcileError`. The call fails with source `reconcile`, and the run fails with no owner wait, as the handler would. Every other throw still means "not known" and asks the owner, such as an `fs.edit` whose file has neither text.
+  - A stop for a deploy aborts the wait of a reconcile through `ctx.signal`. The call stays `started`, the command runs on, and the next start checks it again (39).
+  - A stream that a crash cut off: the new column `runs.running_since` (migration `0022_running_since.sql`) marks its start. The recovery adds the time from it to the last event of the run. The time that the service was down does not count.
+  - A resume whose volume is gone gets a line that says the workspace is new, in place of the workspace line. The check reads `Sandbox.list()`, only when the container is gone.
+  - Open: a killed command has no duration. The table of 6.5 says "killed after about N s", and no record gives N. The model gets the text with no time.
+  - Open: a recovered run that fails at its time limit, or at the open of its workspace, keeps its open calls `started`. Before this task the claim settled them first.
+  - Open, not checked: a live call of `shell.run` gets no abort signal at a stop for a deploy, so the stop may wait for its command.
+  - For the sweeper task, the retry task and the lock per file: this task changed nothing.
 
 - [ ] **T11: The memory total, the queue and the sweeper**
   Spec: M4 6.6, 6.9. Criteria: 45, 46. Model: `claude-sonnet-5-5`. Depends: T09. Minutes: 18.

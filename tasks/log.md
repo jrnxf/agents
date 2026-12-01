@@ -74,3 +74,4 @@ One line for each finished task (runbook section 7).
 | M4 T07 | `claude-opus-5-5` | high | about 15 | yes | none |
 | M4 T08 | `claude-sonnet-5-5` | default | about 40 | yes | none |
 | M4 T09 | `claude-opus-5-5` | high | about 20 | yes | none |
+| M4 T10 | `claude-opus-5-5` | high | about 20 | yes | none |
