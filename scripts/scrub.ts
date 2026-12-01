@@ -52,6 +52,9 @@ const genericPaths: Array<[RegExp, string]> = [
     "/home/user/tmp",
   ],
   [/\/private\/tmp\b/g, "/home/user/tmp"],
+  // The runtime folder of a Linux user, which holds the user id. The CLI
+  // puts its messaging socket there.
+  [/\/run\/user\/\d+/g, "/home/user/tmp"],
   [/(?<![A-Za-z0-9_.-])\/tmp\//g, "/home/user/tmp/"],
   [/\/Users\/[^/"\\\s]+/g, "/home/user"],
   [/\/home\/(?!user\b)[^/"\\\s]+/g, "/home/user"],
@@ -219,6 +222,7 @@ export function findLeaks(
     /\/Users\//,
     /\/private\//,
     /\/var\/folders\//,
+    /\/run\/user\/\d/,
     /\/home\/(?!user\b)/,
     /-Users-/,
     /-private-var-/,
