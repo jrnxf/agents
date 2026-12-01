@@ -52,6 +52,7 @@ import {
 } from "../sandbox"
 import { sweep } from "../sandbox/sweeper"
 import type { StoredEvent } from "../runtime/events"
+import { fakeMirrors } from "@/tests/support/mirrors"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { createCanceller } from "./cancel"
 import { createRetrier, RetryError, type Retrier } from "./retry"
@@ -704,6 +705,7 @@ describe("retry of a run with a workspace", () => {
       log: () => undefined,
       sandbox,
       egress,
+      mirrors: fakeMirrors().mirrors,
       runner: createFakeRunner({
         recordings: { start: "notes-plan", resumes: ["echo-read"] },
         runTools: true,
@@ -761,7 +763,11 @@ describe("retry of a run with a workspace", () => {
     expect(await getWorkspace(db, queued.id)).toMatchObject({
       state: "removed",
       branch: `agent/ws-failing-tool/${queued.number}`,
+      // The copy holds the clone of the failed run, so its diff needs the
+      // same base commit.
+      baseCommit: kept?.baseCommit,
     })
+    expect(kept?.baseCommit).toEqual(expect.any(String))
 
     expect(await snapshot(failed.id)).toEqual(before)
     expect(await getWorkspace(db, failed.id)).toEqual(kept)
@@ -831,6 +837,7 @@ describe("retry of a run with a workspace", () => {
         db,
         sandbox,
         egress: setup.egress,
+        mirrors: fakeMirrors().mirrors,
         now: () => new Date(),
         log: () => undefined,
         keepDays: 7,

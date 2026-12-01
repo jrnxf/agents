@@ -326,7 +326,7 @@ A task changes about five files at most.
   - Submodules and LFS files are not fetched. The clone sets no commit identity.
   - The time limit and the disk limit of a run start to count down after the workspace opens. Until then only the limits of the fetch and the clone (10 minutes each) apply.
   - If the agent deletes `.git/HEAD` while a command runs and the service restarts, the next start kills that command.
-  - For the retry task: a copied volume has the repository, so no clone runs. The row of the new run must get the base commit of the old run, or it stays empty.
+  - For the retry task: a copied volume has the repository, so no clone runs. The row of the new run gets the base commit of the old run. This is closed in the merge of the two tasks, and a retry test checks it.
 
 - [x] **T14: Async approval views with context**
   Spec: M4 6.4. Model: `claude-sonnet-5-5`. Depends: T06. Minutes: 9.
