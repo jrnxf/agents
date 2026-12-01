@@ -65,7 +65,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await Promise.all(open.map((db) => db.close().catch(() => undefined)))
-  await postgres.stop()
+  await postgres?.stop()
 })
 
 async function freshDatabase(): Promise<{ url: string; db: Db }> {

@@ -68,7 +68,7 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await postgres.stop()
+  await postgres?.stop()
 })
 
 // The samples of the plan are global, so each test gets its own database:

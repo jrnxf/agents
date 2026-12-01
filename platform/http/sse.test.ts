@@ -241,9 +241,9 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await server.stop()
-  await db.close()
-  await postgres.stop()
+  await server?.stop()
+  await db?.close()
+  await postgres?.stop()
 })
 
 async function newRun(
