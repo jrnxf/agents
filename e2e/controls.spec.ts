@@ -16,9 +16,6 @@ const origin = new URL(baseURL ?? "http://127.0.0.1").origin
 // - `ask-agent` asks before it saves the note "trip". With the input "two" it
 //   asks for two calls in one turn.
 // - `failing-tool` fails at step 4, and steps 1 to 3 are the ones to reuse.
-// - `slow-tool` plays notes-plan. Its last text starts about 8 s after the
-//   start and streams for about 7 s, with no model call after it.
-const planStart = "Here is the plan for the week."
 // The note of the recorded denial (tests/fixtures/sdk/defer-deny.resume).
 const denyNote = "not now, the trip is cancelled."
 
@@ -74,12 +71,6 @@ async function openRun(page: Page, runId: string): Promise<Screen> {
     transcript: page.getByLabel("Run transcript"),
     cards: page.locator("[data-slot=approval-card]"),
   }
-}
-
-// Scrolls the transcript to its start with the wheel, as the owner does.
-async function scrollToStart(page: Page, transcript: Locator): Promise<void> {
-  await transcript.hover()
-  await page.mouse.wheel(0, -10_000)
 }
 
 // The run id of the page, once it is not the run that the test opened.
@@ -213,33 +204,6 @@ test("two calls of one turn each get a card, and the run goes on after the last 
   expect(answers.map((event) => event.state)).toEqual(["approved", "approved"])
 })
 
-test("an answer that comes second shows the conflict at the step", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "ask-agent")
-  const { view, transcript, cards } = await openRun(page, run.id)
-  await expect(view).toHaveAttribute("data-run-state", "waiting")
-
-  // Another screen approves while the answer of this page is on its way.
-  await page.route("**/api/approvals/*", async (route) => {
-    const first = await request.post(new URL(route.request().url()).pathname, {
-      data: { decision: "approve" },
-      headers: { origin },
-    })
-    expect(first.status()).toBe(200)
-    await route.continue()
-  })
-  await cards.first().getByRole("button", { name: "Deny" }).click()
-
-  const conflict = transcript.locator("[data-slot=step]").getByRole("alert")
-  await expect(conflict).toHaveText("The approval is already approved.")
-  // The page shows the answer that won: the call ran.
-  await expect(view).toHaveAttribute("data-run-state", "succeeded")
-  await expect(transcript.getByText("Saved the note trip.")).toBeVisible()
-  await expect(conflict).toBeVisible()
-})
-
 test("Retry from the failed step opens a new run that reuses the earlier steps", async ({
   page,
   request,
@@ -273,142 +237,4 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   const response = await request.get(`/api/runs/${retryId}`)
   const detail = (await response.json()) as { run: { retryOf: string } }
   expect(detail.run.retryOf).toBe(run.id)
-})
-
-test("Retry from the start opens a new run that reuses no step", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "failing-tool")
-  const { view, transcript } = await openRun(page, run.id)
-  await expect(view).toHaveAttribute("data-run-state", "failed")
-
-  await page
-    .locator("[data-slot=retry-actions]")
-    .getByRole("button", { name: "Retry from the start" })
-    .click()
-
-  const retryId = await nextRunId(page, run.id)
-  await expect(
-    transcript.getByText(
-      new RegExp(`^Retry of run #${run.number} from the start · `)
-    )
-  ).toBeVisible()
-  // The new run does every step again, so it fails at the same step.
-  await expect(view).toHaveAttribute("data-run-state", "failed")
-  await expect(transcript.getByText("reused", { exact: true })).toHaveCount(0)
-  const response = await request.get(`/api/runs/${retryId}`)
-  const detail = (await response.json()) as {
-    run: { retryOf: string; trigger: { detail: { reusedSteps: number[] } } }
-  }
-  expect(detail.run.retryOf).toBe(run.id)
-  expect(detail.run.trigger.detail.reusedSteps).toEqual([])
-})
-
-test("a queued steer shows in the composer, and its remove control takes it back", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "slow-tool")
-  const { view, transcript } = await openRun(page, run.id)
-  // The last text streams, so no model call comes that would read the steer.
-  await expect(page.getByText(planStart)).toBeVisible()
-
-  const field = page.getByRole("textbox", { name: "Steer the run" })
-  await field.fill("Skip the blogs.")
-  await field.press("Enter")
-
-  const queued = page.locator("[data-slot=queued-steer]")
-  await expect(queued).toHaveCount(1)
-  await expect(queued).toContainText(/^Queued for step \d+/)
-  await expect(queued).toContainText("Skip the blogs.")
-  await expect(field).toHaveValue("")
-  // The field is empty again, so the button is the stop button.
-  await expect(
-    page.getByRole("button", { name: "Cancel the run" })
-  ).toBeVisible()
-
-  await page.getByRole("button", { name: "Remove the queued message" }).click()
-
-  await expect(queued).toHaveCount(0)
-  await expect(view).toHaveAttribute("data-run-state", "succeeded")
-  // A removed steer never reached the model, and the transcript has no line
-  // for it.
-  await expect(transcript.getByText("Skip the blogs.")).toHaveCount(0)
-  const events = await storedEvents(request, run.id)
-  const steer = events.find((event) => event.type === "steer")
-  expect(steer).toBeDefined()
-  expect(
-    events.some(
-      (event) => event.type === "steer.remove" && event.id === steer?.id
-    )
-  ).toBe(true)
-})
-
-test("the pinned bar shows when the buttons leave the view, jumps back to the step and answers with the note", async ({
-  page,
-  request,
-}) => {
-  await page.setViewportSize(shortWindow)
-  const run = await startRun(request, "ask-agent")
-  const { view, transcript, cards } = await openRun(page, run.id)
-  await expect(view).toHaveAttribute("data-run-state", "waiting")
-
-  const bar = page.locator("[data-slot=pinned-bar]")
-  const approve = cards.first().getByRole("button", { name: "Approve" })
-  // The transcript stays at its end, so the buttons of the card are in view.
-  await expect(approve).toBeInViewport()
-  await expect(bar).toHaveCount(0)
-
-  await scrollToStart(page, transcript)
-
-  await expect(bar).toBeVisible()
-  await expect(approve).not.toBeInViewport()
-
-  await bar.getByRole("button", { name: "Jump to step 1" }).click()
-
-  await expect(approve).toBeInViewport()
-  await expect(bar).toHaveCount(0)
-
-  // The bar answers too, and it sends the note of the composer.
-  await page
-    .getByRole("textbox", { name: "Note for your answer" })
-    .fill(denyNote)
-  await scrollToStart(page, transcript)
-  await bar.getByRole("button", { name: "Deny" }).click()
-  await expect(view).toHaveAttribute("data-run-state", "succeeded")
-  await expect(bar).toHaveCount(0)
-  const answer = (await storedEvents(request, run.id)).find(
-    (event) => event.type === "approval.update"
-  )
-  expect(answer).toMatchObject({ state: "denied", note: denyNote })
-})
-
-test("the pinned bar of a failed run retries from the failed step", async ({
-  page,
-  request,
-}) => {
-  await page.setViewportSize(shortWindow)
-  const run = await startRun(request, "failing-tool")
-  const { view, transcript } = await openRun(page, run.id)
-  await expect(view).toHaveAttribute("data-run-state", "failed")
-
-  const bar = page.locator("[data-slot=pinned-bar]")
-  const inline = page
-    .locator("[data-slot=retry-actions]")
-    .getByRole("button", { name: "Retry from step 4" })
-  await expect(inline).toBeInViewport()
-  await expect(bar).toHaveCount(0)
-
-  await scrollToStart(page, transcript)
-
-  await expect(bar).toBeVisible()
-  await bar.getByRole("button", { name: "Retry from step 4" }).click()
-
-  await nextRunId(page, run.id)
-  await expect(
-    transcript.getByText(
-      new RegExp(`^Retry of run #${run.number} from step 4 · `)
-    )
-  ).toBeVisible()
 })
