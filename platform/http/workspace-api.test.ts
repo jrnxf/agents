@@ -1,0 +1,265 @@
+// The API fields of M4 section 8: the workspace of an agent (E3), the result
+// link of a run (E4), the sandbox numbers of the machine (E5), and what is
+// left of the workspace of a failed run, for its retry.
+
+import { afterAll, beforeAll, expect, test } from "bun:test"
+
+import { loadConfig } from "@/platform/config"
+import { defineAgent, manual, type Agent } from "@/platform/define"
+import echo from "@/tests/fixtures/agents/echo"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/tests/support/postgres"
+import { z } from "zod"
+
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { appendEvents, createRun, moveRun } from "../db/runs"
+import {
+  insertWorkspace,
+  keepWorkspace,
+  markWorkspaceRemoved,
+} from "../db/workspaces"
+import type { Registry } from "../registry"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import type { ResultEvent, StoredEvent } from "../runtime/events"
+import { createFakeSandbox, sandboxName } from "../sandbox"
+import type {
+  ApiAgent,
+  MachineResponse,
+  RunDetailResponse,
+  RunListResponse,
+} from "./api-types"
+import { startServer, type HttpServer } from "./server"
+
+const GIB = 1024 ** 3
+const config = loadConfig({
+  DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
+  PUBLIC_ORIGIN: "https://agents.example.com",
+  SANDBOX_MEMORY_TOTAL_MB: "5120",
+  SANDBOX_KEEP_DAYS: "3",
+})
+
+const coder = defineAgent({
+  id: "coder",
+  description: "An agent with a workspace.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual()],
+  tools: [],
+  limits: { maxTurns: 3, maxMinutes: 20 },
+  workspace: {
+    repository: "example/harbor",
+    image: "sandbox-with-tools:1",
+    egress: ["registry.npmjs.org"],
+    limits: { memoryMb: 2048, diskGb: 1 },
+  },
+  result: z.object({
+    sentence: z.string(),
+    foldLabel: z.string().optional(),
+    url: z.string().optional(),
+  }),
+  title: () => "Code",
+  prompt: () => "Work.",
+})
+
+const agents: Agent[] = [echo, coder]
+const registry: Registry = {
+  list: () => agents,
+  agents: () => agents,
+  get: (id) => agents.find((entry) => entry.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
+}
+
+const sandbox = createFakeSandbox({
+  imageTools: { "sandbox-with-tools:1": ["git", "ripgrep", "bun"] },
+})
+
+let postgres: TestPostgres
+let db: Db
+let executor: Executor
+let server: HttpServer
+let base: string
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  executor = createExecutor({
+    db,
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    runner: createFakeRunner({ recordings: () => ({ start: "text" }) }),
+  })
+  server = startServer({
+    config,
+    deps: { registry, db, executor, sandbox },
+    staticDir: "/nonexistent",
+    port: 0,
+  })
+  base = `http://127.0.0.1:${server.port}`
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await server.stop()
+  await executor.close()
+  await db.close()
+  await postgres.stop()
+})
+
+async function get<T>(path: string): Promise<T> {
+  const response = await fetch(`${base}${path}`)
+  expect(response.status).toBe(200)
+  return (await response.json()) as T
+}
+
+function result(seq: number, url: unknown): StoredEvent {
+  const event: ResultEvent = {
+    type: "result",
+    status: "success",
+    subtype: "success",
+    stopReason: null,
+    terminalReason: null,
+    totalCostUsd: 0,
+    costIsEstimate: true,
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      thinkingTokens: 0,
+    },
+    text: null,
+    structuredOutput: { sentence: "Opened pull request #18", url } as never,
+    errors: [],
+  }
+  return { ...event, seq } as StoredEvent
+}
+
+async function passedRun(urls: unknown[]): Promise<string> {
+  const run = await createRun(db, {
+    agentId: "coder",
+    trigger: { kind: "manual" },
+    title: "Code",
+    pool: "plan",
+  })
+  await moveRun(db, run.id, "running")
+  await appendEvents(
+    db,
+    run.id,
+    urls.map((url, index) => result(index + 1, url))
+  )
+  await moveRun(db, run.id, "succeeded")
+  return run.id
+}
+
+async function failedRun(): Promise<string> {
+  const run = await createRun(db, {
+    agentId: "coder",
+    trigger: { kind: "manual" },
+    title: "Code",
+    pool: "plan",
+  })
+  await moveRun(db, run.id, "running")
+  await sandbox.create(run.id, {
+    image: "sandbox-with-tools:1",
+    limits: { memoryMb: 2048, cpus: 2, pids: 512, diskMb: 1024 },
+  })
+  await insertWorkspace(db, {
+    runId: run.id,
+    volume: sandboxName(run.id),
+    branch: "agent/coder/1",
+  })
+  await moveRun(db, run.id, "failed", {
+    failure: { step: 2, message: "The tests failed.", kind: "tool" },
+  })
+  await keepWorkspace(db, run.id, new Date("2030-01-01T00:00:00.000Z"))
+  return run.id
+}
+
+// The bug: the Workspace card shows no tools, or the settings of another
+// agent, or the name of the image.
+test("GET /api/agents/:id returns the workspace with the tools of the image", async () => {
+  const agent = await get<ApiAgent>("/api/agents/coder")
+  expect(agent.limits).toEqual({ maxTurns: 3, maxMinutes: 20 })
+  expect(agent.workspace).toEqual({
+    repository: "example/harbor",
+    branch: "agent/coder/<run>",
+    pullRequest: null,
+    egress: ["registry.npmjs.org"],
+    tools: ["git", "ripgrep", "bun"],
+    limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120 },
+    keepDays: 3,
+  })
+  expect((await get<ApiAgent>("/api/agents/echo")).workspace).toBeNull()
+})
+
+// The bug: the Sandboxes card says that more sandboxes fit than the memory
+// total lets start.
+test("GET /api/machine returns the sandboxes against the memory total", async () => {
+  const { sandboxes } = await get<MachineResponse>("/api/machine")
+  expect(sandboxes).toMatchObject({
+    live: [],
+    memoryTotalMb: 5120,
+    // 5120 MB hold two sandboxes of 2048 MB, not two and a half.
+    fits: 2,
+    memoryMb: { min: 2048, max: 2048 },
+  })
+  expect(sandboxes?.disk).toEqual({
+    usedBytes: expect.any(Number),
+    totalBytes: expect.any(Number),
+    freeBytes: expect.any(Number),
+  })
+})
+
+// The bug: a link that the model wrote runs a script in the page of the
+// owner, or the feed shows the link of an older result of the run.
+test("a run gives the link of its last result, and only an https one", async () => {
+  const good = await passedRun([
+    "https://example.com/old",
+    "https://github.com/example/harbor/pull/18",
+  ])
+  const bad = await passedRun(["javascript:alert(1)"])
+  const detail = await get<RunDetailResponse>(`/api/runs/${good}`)
+  expect(detail.run.resultUrl).toBe("https://github.com/example/harbor/pull/18")
+  const list = await get<RunListResponse>("/api/agents/coder/runs")
+  const urls = new Map(list.runs.map((run) => [run.id, run.resultUrl]))
+  expect(urls.get(good)).toBe("https://github.com/example/harbor/pull/18")
+  expect(urls.get(bad)).toBeNull()
+})
+
+// The bug: the web offers "Retry from step" for a run whose volume is gone
+// or over its limit, and the owner gets a 409.
+test("a failed run says if a retry from its step can copy its workspace", async () => {
+  const kept = await failedRun()
+  const over = await failedRun()
+  sandbox.grow(over, 2 * GIB)
+  const gone = await failedRun()
+  await sandbox.remove(gone)
+  const removed = await failedRun()
+  await markWorkspaceRemoved(db, removed)
+
+  const copy = async (id: string) =>
+    (await get<RunDetailResponse>(`/api/runs/${id}`)).run.workspace?.copy
+  expect(await copy(kept)).toBe("ok")
+  expect(await copy(over)).toBe("over_limit")
+  expect(await copy(gone)).toBe("gone")
+  expect(await copy(removed)).toBe("gone")
+  const detail = await get<RunDetailResponse>(`/api/runs/${kept}`)
+  expect(detail.run.workspace).toEqual({
+    state: "kept",
+    keepUntil: "2030-01-01T00:00:00.000Z",
+    copy: "ok",
+  })
+  // A run with no workspace has none.
+  const plain = await passedRun([])
+  expect(
+    (await get<RunDetailResponse>(`/api/runs/${plain}`)).run.workspace
+  ).toBeNull()
+})

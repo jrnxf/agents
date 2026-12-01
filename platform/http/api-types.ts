@@ -68,7 +68,34 @@ type ApiAgentBase = {
   tools: ApiTool[]
   // The rule of each tool by name, after the defaults of spec 5.7.
   policy: Record<string, "auto" | "ask">
-  limits: { maxTurns: number }
+  // `maxMinutes` is the time in the state `running` (M4 6.9).
+  limits: { maxTurns: number; maxMinutes: number }
+  // The sandbox of each run (M4 7, 8 E3). Null for an agent with none.
+  workspace: ApiWorkspace | null
+}
+
+export type ApiWorkspace = {
+  // "owner/name".
+  repository: string
+  // The branch of a run, with `<run>` in place of the run number.
+  branch: string
+  // The rule of the call that opens the pull request of a run. Null for an
+  // agent that opens none.
+  pullRequest: "auto" | "ask" | null
+  // The hosts that the sandbox can reach. Empty: no outbound connection.
+  egress: string[]
+  // The tools in the image, from the label that the image build writes.
+  // Null when the image is not on the machine or has no label.
+  tools: string[] | null
+  limits: {
+    memoryMb: number
+    cpus: number
+    diskGb: number
+    // The longest time of one command.
+    commandSec: number
+  }
+  // The days that a failed or cancelled run keeps its workspace.
+  keepDays: number
 }
 
 export type ApiAgent = ApiAgentBase &
@@ -126,6 +153,13 @@ export type ApiRun = {
   pool: "plan" | "api"
   resultSentence: string | null
   foldLabel: string | null
+  // The link of the result, such as a pull request (M4 8, E4). An https URL,
+  // or null. A list and a detail of runs give it. The answer of a control
+  // has null.
+  resultUrl: string | null
+  // What is left of the workspace of the run. Null for a run with none, and
+  // in the answer of a control.
+  workspace: ApiRunWorkspace | null
   // The failed step of a failed run, or null when it failed before step 1.
   failedStep: number | null
   failureMessage: string | null
@@ -142,6 +176,19 @@ export type ApiRun = {
   createdAt: string
   startedAt: string | null
   endedAt: string | null
+}
+
+export type ApiRunWorkspace = {
+  // `live` while the run can still use it, `kept` after a failure or a
+  // cancel, `removed` when the volume is gone.
+  state: "live" | "kept" | "removed"
+  // The time that a kept volume may go. ISO 8601.
+  keepUntil: string | null
+  // If a retry from the failed step can copy the volume (M4 6.5). `gone`: no
+  // volume is left. `over_limit`: the volume is over the disk limit of the
+  // agent, so its copy would fail at once. With both, only a retry from the
+  // start can run.
+  copy: "ok" | "gone" | "over_limit"
 }
 
 export type ApiStep = {
@@ -525,6 +572,21 @@ export type ApiMachineSample = {
   queuedRuns: number
 }
 
+export type ApiSandboxes = {
+  // The sandboxes that run now, each with the memory that it holds.
+  live: { runId: string; memoryMb: number }[]
+  // `SANDBOX_MEMORY_TOTAL_MB`.
+  memoryTotalMb: number
+  // How many sandboxes fit under the memory total: the live ones, and as
+  // many more of the largest agent memory as fit beside them.
+  fits: number
+  // The memory of one sandbox: the smallest and the largest of the agents.
+  memoryMb: { min: number; max: number }
+  // The disk of the container storage: what the storage holds, and the disk
+  // that it sits on. Null when Podman does not answer.
+  disk: { usedBytes: number; totalBytes: number; freeBytes: number } | null
+}
+
 export type MachineResponse = {
   at: string
   cpu: { cpus: number; load1: number; load5: number; load15: number }
@@ -554,6 +616,8 @@ export type MachineResponse = {
       }
   // Runs in `running` against `LIVE_RUN_LIMIT`.
   runs: { live: number; limit: number }
+  // The sandboxes of the runs (M4 8, E5). Null when no agent has a workspace.
+  sandboxes: ApiSandboxes | null
   queue: { queued: number; oldestWaitSeconds: number | null }
   uptime: { startedAt: string; seconds: number }
   // Null when the service does not know its version.

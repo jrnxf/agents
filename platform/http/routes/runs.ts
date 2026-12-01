@@ -34,6 +34,7 @@ import type {
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { toolOutputFormat } from "../tool-output"
+import type { RunExtras } from "./run-extras"
 
 // A manual input is one line or one paragraph of text. The limit keeps one
 // request from storing a large body in the run record.
@@ -65,6 +66,9 @@ export function toApiRun(run: RunRecord): ApiRun {
     pool: run.pool,
     resultSentence: run.resultSentence,
     foldLabel: run.foldLabel,
+    // `createRunExtras` fills these two for a list and for a detail.
+    resultUrl: null,
+    workspace: null,
     failedStep: run.failedStep,
     failureMessage: run.failureMessage,
     failureKind: run.failureKind,
@@ -265,6 +269,8 @@ export function runRoutes(deps: {
   registry: Registry
   db: Db
   executor: Executor
+  /** Adds the result link and the workspace of each run. */
+  runExtras: RunExtras
 }): Route[] {
   async function start(
     agentId: string,
@@ -364,7 +370,7 @@ export function runRoutes(deps: {
             ? (await listAllMissedSlots(deps.db, agentId)).map(toApiMissed)
             : []
         const missed = before === undefined ? allMissed : []
-        const runs = page.runs.map(toApiRun)
+        const runs = await deps.runExtras(page.runs)
         const states = await countAllRunsByState(deps.db, { agentId, trigger })
         const counts = {
           ...emptyCounts(),
@@ -402,8 +408,9 @@ export function runRoutes(deps: {
         if (found === null) {
           throw new HttpError(404, "not_found", `No run with id "${id}".`)
         }
+        const [run] = await deps.runExtras([found.run])
         const body: RunDetailResponse = {
-          run: toApiRun(found.run),
+          run: run ?? toApiRun(found.run),
           steps: found.steps.map((step) =>
             toApiStep(step, deps.registry.getAgent(found.run.agentId))
           ),
@@ -435,7 +442,7 @@ export function runRoutes(deps: {
         const allMissed = (await listMissedSlots(deps.db, id)).map(toApiMissed)
         // The missed entries show on the first page only.
         const missed = before === undefined ? allMissed : []
-        const runs = page.runs.map(toApiRun)
+        const runs = await deps.runExtras(page.runs)
         // The counts cover all runs of the agent, not this page.
         const states = await countRunsByState(deps.db, id)
         const counts = {

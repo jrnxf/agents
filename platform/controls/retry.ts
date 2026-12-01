@@ -40,6 +40,14 @@ import type { Sandbox } from "../sandbox"
 
 const GIB = 1024 ** 3
 
+/**
+ * True for a volume over the disk limit of its agent. Its copy would fail at
+ * the first measure of the new run (M4 6.9).
+ */
+export function overDiskLimit(bytes: number, diskGb: number): boolean {
+  return bytes > diskGb * GIB
+}
+
 export type RetryFrom = "step" | "start"
 
 /** The trigger detail of a retry. The run view reads it for its marker. */
@@ -173,7 +181,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     const diskGb = registry.getAgent(failed.agentId)?.workspace?.limits.diskGb
     if (diskGb === undefined) return
     const bytes = await podman(() => from.volumeBytes(failed.id))
-    if (bytes > diskGb * GIB) {
+    if (overDiskLimit(bytes, diskGb)) {
       throw new RetryError(
         "conflict",
         `The workspace of the run holds ${(bytes / GIB).toFixed(1)} GB, over the disk limit of ${diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`

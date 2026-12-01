@@ -32,6 +32,8 @@ export type Admission = {
   release(runId: string): void
   /** Why a run is held, or undefined. */
   reason(runId: string): string | undefined
+  /** The runs whose sandbox holds memory now, each with its MB. */
+  reserved(): { runId: string; memoryMb: number }[]
 }
 
 export type AdmissionDeps = {
@@ -127,5 +129,8 @@ export function createAdmission(deps: AdmissionDeps): Admission {
     },
 
     reason: (runId) => reasons.get(runId),
+
+    reserved: () =>
+      [...reserved].map(([runId, memoryMb]) => ({ runId, memoryMb })),
   }
 }

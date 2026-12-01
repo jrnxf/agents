@@ -54,6 +54,8 @@ export function history(agentId: string, nowMs: number = Date.now()): History {
     pool: "api",
     resultSentence: null,
     foldLabel: null,
+    resultUrl: null,
+    workspace: null,
     failedStep: null,
     failureMessage: null,
     failureKind: null,

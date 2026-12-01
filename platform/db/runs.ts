@@ -900,6 +900,31 @@ export async function readEventsAfter(
   return rows.map((row) => row.event)
 }
 
+/**
+ * The `url` of the last result of each run, as the model wrote it. A run
+ * with no result, or with a result that has no `url`, is not in the map. The
+ * value is not trusted: the caller checks it before it shows it.
+ */
+export async function readResultUrls(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, string>> {
+  if (runIds.length === 0) return new Map()
+  const rows = await db.query<{ run_id: string; url: string | null }>(
+    `SELECT DISTINCT ON (run_id)
+       run_id, event #>> '{structuredOutput,url}' AS url
+     FROM run_events
+     WHERE run_id = ANY($1::uuid[]) AND type = 'result'
+     ORDER BY run_id, seq DESC`,
+    [runIds]
+  )
+  const urls = new Map<string, string>()
+  for (const row of rows) {
+    if (row.url !== null) urls.set(row.run_id, row.url)
+  }
+  return urls
+}
+
 /** One event of the log with the time that the log took it. */
 export type LoggedEvent = { event: StoredEvent; at: Date }
 
