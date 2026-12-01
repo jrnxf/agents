@@ -254,7 +254,7 @@ const HERO = [
     title: "CPU",
     meta: "12 CPUs",
     value: "0.00",
-    unit: "load, 1 min",
+    unit: "load, 1m",
     note: heroNote.cpu("0.00", "0.00", "0.00"),
   },
   {
@@ -275,7 +275,7 @@ const HERO = [
 
 const SMALL = [
   { title: "Disk", meta: "", value: "00 GiB", unit: "free, 00%" },
-  { title: "Postgres", meta: "version 00", value: "000 MiB", unit: "" },
+  { title: "Postgres", meta: "v00", value: "000 MiB", unit: "" },
   { title: "Job queue", meta: "", value: "0", unit: "jobs wait" },
   { title: "Uptime", meta: "", value: "00d 00h", unit: "v0.0.0" },
 ]
@@ -292,7 +292,7 @@ export function MachineSkeleton() {
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
-      <PageHeader title="Machine" sub={<Ghost>updated 0 s ago</Ghost>} />
+      <PageHeader title="Machine" sub={<Ghost>updated 0s ago</Ghost>} />
       <div className={cn(machinePane, "overflow-hidden")}>
         <div className={heroGrid}>
           {HERO.map((card) => (

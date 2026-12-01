@@ -316,7 +316,7 @@ test.describe("Machine", () => {
       return sparklines.length
     })
     expect(watched).toBeGreaterThan(0)
-    const header = screen.getByText(/^updated \d+ s ago$/)
+    const header = screen.getByText(/^updated \d+s ago$/)
     for (let tick = 0; tick < 2; tick++) {
       const seen = await header.innerText()
       await expect(header).not.toHaveText(seen)

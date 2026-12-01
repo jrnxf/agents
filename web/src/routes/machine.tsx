@@ -60,11 +60,11 @@ export const machineCard = {
 /** The sentences under the hero charts. The skeleton has their length. */
 export const heroNote = {
   cpu: (peak: string, load5: string, load15: string) =>
-    `The peak of 24 h is ${peak}. The load over 5 min is ${load5}, over 15 min ${load15}.`,
+    `The peak of 24h is ${peak}. The load over 5m is ${load5}, over 15m ${load15}.`,
   memory: (low: string, service: string) =>
-    `The lowest of 24 h is ${low}. The service uses ${service}.`,
+    `The lowest of 24h is ${low}. The service uses ${service}.`,
   runs: (peak: string) =>
-    `The peak of 24 h is ${peak}. A run above the limit waits in the queue.`,
+    `The peak of 24h is ${peak}. A run above the limit waits in the queue.`,
 }
 
 const sparkBox = "block size-full text-foreground/70"
@@ -250,7 +250,7 @@ function Flag({
   )
 }
 
-const seconds = (n: number) => (n < 60 ? `${n} s` : `${Math.round(n / 60)} min`)
+const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.round(n / 60)}m`)
 
 /** The age of the data. It keeps its own tick, so the cards do not redraw. */
 function Updated({ at }: { at: number }) {
@@ -318,7 +318,7 @@ function Cards({ data }: { data: MachineResponse }) {
           title="CPU"
           meta={`${data.cpu.cpus} ${data.cpu.cpus === 1 ? "CPU" : "CPUs"}`}
           value={data.cpu.load1.toFixed(2)}
-          unit="load, 1 min"
+          unit="load, 1m"
           // A load under 1 keeps one CPU free, so the line stays low.
           chart={amount((s) => s.load1, "max", 1)}
           note={
@@ -387,7 +387,7 @@ function Cards({ data }: { data: MachineResponse }) {
           title="Postgres"
           meta={
             data.postgres.up ? (
-              `version ${data.postgres.version}`
+              `v${data.postgres.version}`
             ) : (
               <Flag tone="bad">Down</Flag>
             )

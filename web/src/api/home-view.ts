@@ -65,11 +65,11 @@ export function inWords(atMs: number, nowMs: number): string {
   return `in ${rest}m`
 }
 
-/** A typical length in round words: "about 4 min", "about 40 s". */
+/** A typical length in round words: "about 4m", "about 40s". */
 export function aboutDuration(secs: number): string {
   return secs < 90
-    ? `about ${Math.max(1, Math.round(secs))} s`
-    : `about ${Math.round(secs / 60)} min`
+    ? `about ${Math.max(1, Math.round(secs))}s`
+    : `about ${Math.round(secs / 60)}m`
 }
 
 /** The mean length of the finished runs in seconds, or null with none. */
