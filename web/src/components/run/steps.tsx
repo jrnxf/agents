@@ -9,6 +9,7 @@ import {
   CopyIcon,
   CornerDownLeftIcon,
   DatabaseIcon,
+  ExternalLinkIcon,
   FilePenLineIcon,
   GitPullRequestArrowIcon,
   GlobeIcon,
@@ -26,6 +27,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import type { ResultLink } from "@/api/view"
 import { cn } from "@/lib/utils"
 import type { ApiJson } from "@platform/http/api-types"
 import type { StreamStep } from "@/api/sse"
@@ -1233,6 +1235,54 @@ export function MarkerRow({ text }: { text: string }) {
     <Marker variant="separator" className="text-xs">
       <MarkerContent>{text}</MarkerContent>
     </Marker>
+  )
+}
+
+/**
+ * Custom: the end card of a run whose result has a link (M4 8, E4). The
+ * link opens in a new tab, so the run stays open.
+ */
+export function ResultCard({
+  sentence,
+  meta,
+  link,
+}: {
+  sentence: string
+  meta: string
+  link: ResultLink
+}) {
+  return (
+    <div
+      data-slot="result-card"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-xl border bg-card px-3.5 py-3"
+    >
+      <span className="min-w-48 flex-1">
+        <span className="block text-[0.8125rem] leading-5 font-medium wrap-break-word text-foreground">
+          <CodeSpans text={sentence} />
+        </span>
+        <span className="block text-xs leading-5 text-muted-foreground num">
+          {meta}
+        </span>
+      </span>
+      <Button
+        variant="outline"
+        size="sm"
+        nativeButton={false}
+        className="gap-2 px-3"
+        render={
+          <a
+            href={link.url}
+            target="_blank"
+            rel="noreferrer"
+            data-result-link
+          />
+        }
+      >
+        {link.open}
+        <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
+        <span className="sr-only">, opens in a new tab</span>
+      </Button>
+    </div>
   )
 }
 
