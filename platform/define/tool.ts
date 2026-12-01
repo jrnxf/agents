@@ -87,7 +87,12 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // `workspace` can take it (M4 7).
   needsSandbox?: boolean
   input: S
-  approval?: (input: z.output<S>) => ApprovalView
+  // The view of the approval card. It may read the sandbox of the run. A
+  // throw fails the call, and no card opens (M4 6.4).
+  approval?: (
+    input: z.output<S>,
+    context: ToolContext
+  ) => ApprovalView | Promise<ApprovalView>
   // Runs after a crash for a write call that has a start record and no
   // result. It returns the result of the earlier call, or null when the call
   // did not take effect.
@@ -118,7 +123,10 @@ export type AnyTool = Readonly<{
   effect: ToolEffect
   needsSandbox?: boolean
   input: z.ZodType
-  approval?: (input: never) => ApprovalView
+  approval?: (
+    input: never,
+    context: ToolContext
+  ) => ApprovalView | Promise<ApprovalView>
   reconcile?: (context: ToolContext & { input: never }) => unknown
   returnErrors: boolean
   handler: (input: never, context: ToolContext) => unknown

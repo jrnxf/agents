@@ -5,7 +5,7 @@
 
 import { z } from "zod"
 
-import type { Agent, ApprovalView } from "../define"
+import type { Agent, ApprovalView, ToolContext, ToolSandbox } from "../define"
 import {
   listApprovals,
   takeAnswer,
@@ -15,7 +15,9 @@ import {
 import { getToolCall } from "../db/ledger"
 import type { Db } from "../db/pool"
 import { readPendingNotes } from "../db/runs"
+import { createAgentStore } from "../db/store"
 import type { Json, JsonObject } from "../runtime/events"
+import { shortMessage } from "../runtime/ledger"
 import type { MapperState } from "../runtime/map-events"
 import { policyDecision } from "../runtime/policy"
 import type { ToolCall, ToolDecider } from "../runtime/runner"
@@ -55,45 +57,88 @@ function fieldValue(value: Json): string {
   return typeof value === "string" ? value : JSON.stringify(value)
 }
 
-/**
- * What the card shows. A tool with no approval view, or a view that fails,
- * gets a plain view: the tool name, its description, and one field for each
- * top-level input field.
- */
-export function approvalView(agent: Agent, call: ToolCall): ApprovalView {
-  const input = withoutReason(call.input)
+/** What a call of a run needs beyond the store, to run code of its tool. */
+export type CallScope = {
+  /** The run number of the agent, when the caller knows it. */
+  runNumber?: number
+  /** The sandbox of the run, for an agent with a workspace. */
+  sandbox?: ToolSandbox
+  /** Aborts when the service stops for a deploy. */
+  signal?: AbortSignal
+}
+
+/** The context of a call for the code of its tool. */
+export function callContext(
+  db: Db,
+  agent: Agent,
+  call: { runId: string; toolUseId: string },
+  scope: CallScope
+): ToolContext {
+  return {
+    run: { id: call.runId, number: scope.runNumber },
+    agent: { id: agent.id },
+    toolCall: { id: call.toolUseId },
+    store: createAgentStore(db, agent.id),
+    ...(scope.sandbox === undefined ? {} : { sandbox: scope.sandbox }),
+    ...(scope.signal === undefined ? {} : { signal: scope.signal }),
+  }
+}
+
+// The view of a tool with no approval view: the tool name, its description,
+// and one field for each top-level input field.
+function plainView(agent: Agent, call: ToolCall): ApprovalView {
   const tool = agent.tools.find((candidate) => candidate.name === call.toolName)
-  const plain: ApprovalView = {
+  return {
     question: `Allow ${call.toolName}?`,
     effect: tool?.description ?? "",
-    fields: Object.entries(input).map(([label, value]) => ({
+    fields: Object.entries(withoutReason(call.input)).map(([label, value]) => ({
       label,
       value: fieldValue(value),
     })),
   }
-  if (tool?.approval === undefined) return plain
-  const parsed = tool.input.safeParse(input)
-  if (!parsed.success) return plain
-  try {
-    // The view takes the parsed input of its own tool, as the handler does.
-    const view = tool.approval(parsed.data as never)
-    return {
-      question: view.question,
-      effect: view.effect,
-      fields: view.fields.map((field) => ({ ...field })),
-      body: view.body,
-    }
-  } catch {
-    return plain
+}
+
+/**
+ * What the card of a call shows. A tool with no approval view, or an input
+ * that does not fit the tool, gets the plain view. A view that throws
+ * rejects: no other view stands in for it, because the plain view shows the
+ * words of the model and not what the call does (M4 6.4).
+ */
+export async function approvalView(
+  agent: Agent,
+  call: ToolCall,
+  context: ToolContext
+): Promise<ApprovalView> {
+  const tool = agent.tools.find((candidate) => candidate.name === call.toolName)
+  if (tool?.approval === undefined) return plainView(agent, call)
+  const parsed = tool.input.safeParse(withoutReason(call.input))
+  if (!parsed.success) return plainView(agent, call)
+  // The view takes the parsed input of its own tool, as the handler does.
+  const view = await tool.approval(parsed.data as never, context)
+  return {
+    question: view.question,
+    effect: view.effect,
+    fields: view.fields.map((field) => ({ ...field })),
+    body: view.body,
   }
 }
 
-/** The approvals that the deferred calls of one stream open. */
-export function newApprovals(agent: Agent, calls: ToolCall[]): NewApproval[] {
+/**
+ * The approvals that the deferred calls of one stream open. `views` holds
+ * the view of each call, by its call id, as the decider of the stream made
+ * it.
+ */
+export function newApprovals(
+  calls: ToolCall[],
+  views: ReadonlyMap<string, ApprovalView>
+): NewApproval[] {
   const byKey = new Map<string, NewApproval>()
   for (const call of calls) {
     const key = `${call.toolName}\n${matchKey(call.input)}`
-    const view = approvalView(agent, call)
+    const view = views.get(call.toolUseId)
+    if (view === undefined) {
+      throw new Error(`The call ${call.toolUseId} has no approval view.`)
+    }
     const known = byKey.get(key)
     // Calls that cannot be told apart share one answer (spec 5.7). The row
     // shows the last of them.
@@ -130,11 +175,17 @@ export function denyReason(note: string | null): string {
  * that call, and its answer is used up, so without this check the owner
  * would get a second approval for one call. The ledger then gives the
  * replay the recorded or settled result, and the handler does not run.
+ *
+ * The decider makes the view of each call that it defers, and puts it in
+ * `views`. So a view that throws fails its call: the model gets the reason
+ * as a deny, and no card opens. A call with an answer gets no new view.
  */
 export function approvalDecider(
   db: Db,
   agent: Agent,
-  runId: string
+  runId: string,
+  scope: CallScope = {},
+  views: Map<string, ApprovalView> = new Map()
 ): ToolDecider {
   return async (call) => {
     const policy = policyDecision(agent, call.toolName)
@@ -147,10 +198,26 @@ export function approvalDecider(
       matchKey: matchKey(call.input),
       toolUseId: call.toolUseId,
     })
-    if (answer === null) return { decision: "defer" }
-    return answer.state === "approved"
-      ? { decision: "allow" }
-      : { decision: "deny", reason: denyReason(answer.note) }
+    if (answer !== null) {
+      return answer.state === "approved"
+        ? { decision: "allow" }
+        : { decision: "deny", reason: denyReason(answer.note) }
+    }
+    const context = callContext(
+      db,
+      agent,
+      { runId, toolUseId: call.toolUseId },
+      scope
+    )
+    try {
+      views.set(call.toolUseId, await approvalView(agent, call, context))
+    } catch (error) {
+      return {
+        decision: "deny",
+        reason: `The approval card of ${call.toolName} could not be made, so the call did not run: ${shortMessage(error)}`,
+      }
+    }
+    return { decision: "defer" }
   }
 }
 
