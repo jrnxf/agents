@@ -157,7 +157,7 @@ A task changes about five files at most.
   - Open: `result.url` is a field of the type only. `platform/runs/lifecycle.ts` and `platform/db/runs.ts` keep the sentence and the fold label, and no later task lists them for the URL.
   - Open: `platform/runtime/ledger.ts` builds the tool context, so it must set `sandbox`. No later task lists it.
 
-- [ ] **T07: `shell.run`**
+- [x] **T07: `shell.run`**
   Spec: M4 6.3, 6.5. Decisions: D11, D14. Model: `claude-opus-5-5`. Depends: T04, T06. Minutes: 35.
   Files: `platform/tools/shell.ts`, `platform/tools/shell.test.ts`, `platform/tools/output.ts`, `platform/tools/output.test.ts`, `platform/tools/index.ts`.
   Acceptance:
@@ -165,6 +165,14 @@ A task changes about five files at most.
   - The result is cut at 30 000 characters: the first 10 000 and the last 20 000, with a line that names the cut and the log file. Terminal control codes are removed.
   - `reconcile` answers each row of the table in 6.5, against the fake sandbox.
   Verify: `bun test platform/tools/shell.test.ts platform/tools/output.test.ts`.
+  Done (2026-12-01): the verify command passes, 15 tests. `bun run check` passes, with 1102 tests and 180 browser tests.
+  - The result is plain text: a first line says how the command ended, then the clean, cut output. An object would reach the model as JSON with escaped newlines.
+  - The tool runs `cd /work/repo || exit` before the command, because the sandbox starts commands in `/work`. A missing clone fails the command, not the call.
+  - A time limit above `commandSec` is cut to it. A command that still runs 30 s past its limit fails the call. No data supports the 30 s.
+  - A `lost` command says that the host or its container stopped, with no time, because nothing records it.
+  - For the executor task: `createToolCaller` still does not set `ctx.sandbox`.
+  - For the recovery task: `reconcile` throws when the sandbox fails, so `interrupted.ts` gives "unknown" and the run waits for the owner. M4 6.5 says a shell command never makes a run wait. Its wait also starts at the recovery, because the status gives no start time.
+  - For the live output task: the tool sends no live output yet, and a terminal block must read the code and the duration from the first line.
 
 - [ ] **T08: `fs.read`, `fs.search`, `fs.write`, `fs.edit`**
   Spec: M4 6.3, 6.5. Decision: D6. Model: `claude-sonnet-5-5`. Depends: T07. Minutes: 18.
