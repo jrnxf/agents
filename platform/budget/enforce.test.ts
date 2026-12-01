@@ -250,6 +250,15 @@ function budgetNotices(executor: Executor): BudgetNoticeOf[] {
   return seen
 }
 
+// The recordings in tests/fixtures/sdk hold a 7-day plan window that resets
+// at this time (`resetsAt: 1796133600` in their rate_limit_event). On a clock
+// after it, the plan sample of a recording is out of date and does not count.
+const recordedWindowReset = new Date("2026-12-01T14:00:00Z")
+// One day before that reset, so a test clock stays inside the recorded window.
+const insideRecordedWindow = new Date(
+  recordedWindowReset.getTime() - 24 * 60 * 60 * 1000
+)
+
 // A run of the agent that ended with this cost, created now.
 async function seedSpend(db: Db, agent: Agent, costUsd: number) {
   const run = await createRun(db, {
@@ -622,7 +631,12 @@ describe("the global ceiling", () => {
       )
       return decide(call)
     })
-    const executor = makeExecutor(db, watched.runner, { planCeiling: 0.4 })
+    // The clock stays in the recorded week. A reset in the past starts a new,
+    // empty week, and the run never reaches the ceiling.
+    const executor = makeExecutor(db, watched.runner, {
+      planCeiling: 0.4,
+      now: () => insideRecordedWindow,
+    })
     const notices = budgetNotices(executor)
 
     const run = await executor.submit({
@@ -1285,13 +1299,15 @@ describe("the checks at the steps of a live stream", () => {
     const db = await freshDb()
     await seedSpend(db, planAsk, 6)
     const run = await liveRun(db, planAsk)
-    // The first call reads slowly, so the second call decides first.
+    // The read of the first call waits until the second call has decided.
     let slow = true
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
     const lagging = shaky(db, {
       query: async (text) => {
         if (slow && text.includes("usage_samples")) {
           slow = false
-          await Bun.sleep(80)
+          await gate
         }
       },
     })
@@ -1299,7 +1315,7 @@ describe("the checks at the steps of a live stream", () => {
     const stream = enforcer.openStream(run, planAsk, allow)
     const decisions = await Promise.all([
       stream.decide(call("first")),
-      stream.decide(call("second")),
+      Promise.resolve(stream.decide(call("second"))).finally(release),
     ])
     expect(decisions).toEqual([{ decision: "defer" }, { decision: "defer" }])
     const stop = stream.stop({ status: "deferred" } as unknown as RunOutcome)
