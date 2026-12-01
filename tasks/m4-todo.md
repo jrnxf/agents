@@ -300,7 +300,7 @@ A task changes about five files at most.
 
 ## repo
 
-- [ ] **T13: The mirror, the bundle in, the clone with no origin**
+- [x] **T13: The mirror, the bundle in, the clone with no origin**
   Spec: M4 6.7 (Clone). Decision: D12. Model: `claude-sonnet-5-5`. Depends: T09, C9. Minutes: 9.
   Files: `platform/repo/mirror.ts`, `platform/repo/mirror.test.ts`, `platform/runs/workspace.ts`.
   Acceptance:
@@ -308,6 +308,25 @@ A task changes about five files at most.
   - A bundle of the base commit goes into the container. The clone there has an origin that does not exist, so `git push` and `git fetch` fail.
   - The tests use a local bare repository as "GitHub".
   Verify: `bun test platform/repo`.
+  Done (2026-12-01): the verify command passes, 8 tests. The sandbox tests pass, 33 tests. One of them is new and clones in a real container. The typecheck, the lint and the format check pass, with 1185 tests and 180 browser tests. The browser tests ran with 2 workers.
+  - The mirror works in two steps. It first puts the base commit into the mirror, then it clones. The run stores the base commit between the two steps. One clone method lost: a clone that is cut off would then leave no base commit.
+  - Each agent has one bare mirror, and each run has its own ref in it. The ref keeps the base commit, also after the default branch moves.
+  - A sandbox with no repository gets a clone: at the first stream, on a new volume, or after a clone that was cut off. The clone is made next to `/work/repo` and renamed as its last step. It never replaces a repository that is there. A marker file lost (the agent can delete it). A database flag lost (it needs a migration). A clone only on a new volume lost (a cut-off clone would leave an empty workspace).
+  - When a later start makes a new clone, the model learns that its workspace is new, also when the container was there.
+  - A cancel and a stop for a deploy end the fetch and the clone. A cancel ends the run as cancelled. A stop for a deploy leaves it `running`.
+  - The token goes into the env of the fetch only, as a header for the one repository URL. Git follows no redirect with it. The mirror maintenance runs with no token. Error texts hide it.
+  - A service with no mirrors fails the start of a run that has a workspace.
+  - `platform/runs/executor.ts`, `platform/main.ts`, `platform/db/workspaces.ts` and `docs/host.md` changed too, outside the file list.
+  - `close` of the database pool returned before its connections closed, so a test run logged pool errors at times. It now waits for them, in its own commit.
+  Open gaps:
+  - Nothing reads a token yet (the token task), so a private repository fails at its start. No test called GitHub or used a real token. The owner's token check stays open.
+  - A clone with a base commit fails when the mirror is gone and the default branch no longer holds that commit.
+  - Nothing removes the refs of the runs, so a mirror grows with each run.
+  - The service holds the whole bundle in memory.
+  - Submodules and LFS files are not fetched. The clone sets no commit identity.
+  - The time limit and the disk limit of a run start to count down after the workspace opens. Until then only the limits of the fetch and the clone (10 minutes each) apply.
+  - If the agent deletes `.git/HEAD` while a command runs and the service restarts, the next start kills that command.
+  - For the retry task: a copied volume has the repository, so no clone runs. The row of the new run must get the base commit of the old run, or it stays empty.
 
 - [x] **T14: Async approval views with context**
   Spec: M4 6.4. Model: `claude-sonnet-5-5`. Depends: T06. Minutes: 9.
