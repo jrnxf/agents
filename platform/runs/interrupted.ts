@@ -2,8 +2,19 @@
 // open calls of a run before it goes on, the executor runs the reruns that
 // the owner approved, and the first message of the resume tells the model
 // the recorded result of each interrupted call.
+//
+// For an agent with a workspace, the executor settles the calls after the
+// sandbox of the run starts again, so each reconcile reads the record of its
+// call there (M4 6.5).
 
-import type { Agent, AnyTool, ApprovalView, ToolContext } from "../define"
+import {
+  ReconcileError,
+  type Agent,
+  type AnyTool,
+  type ApprovalView,
+  type ToolContext,
+  type ToolSandbox,
+} from "../define"
 import type { NewApproval } from "../db/approvals"
 import {
   abandonToolCall,
@@ -18,7 +29,7 @@ import {
   type ToolCallRecord,
 } from "../db/ledger"
 import type { Db } from "../db/pool"
-import { readEventLog } from "../db/runs"
+import { readEventLog, type RunRecord } from "../db/runs"
 import { createAgentStore } from "../db/store"
 import {
   abandonedText,
@@ -27,17 +38,28 @@ import {
   outputText,
   replayFailure,
   runHandler,
+  shortMessage,
 } from "../runtime/ledger"
+import type { StoredEvent } from "../runtime/events"
 import { approvalView } from "./approvals"
 
 function toolOf(agent: Agent, call: ToolCallRecord): AnyTool | undefined {
   return agent.tools.find((tool) => tool.name === call.toolName)
 }
 
+/** What a reconcile or a rerun of a call of a run needs beyond the store. */
+export type CallScope = {
+  /** The sandbox of the run, for an agent with a workspace. */
+  sandbox?: ToolSandbox
+  /** Aborts when the service stops for a deploy. */
+  signal?: AbortSignal
+}
+
 function contextOf(
   db: Db,
   agent: Agent,
   call: ToolCallRecord,
+  scope: CallScope,
   runNumber?: number
 ): ToolContext {
   return {
@@ -45,6 +67,8 @@ function contextOf(
     agent: { id: agent.id },
     toolCall: { id: call.toolUseId },
     store: createAgentStore(db, agent.id),
+    ...(scope.sandbox === undefined ? {} : { sandbox: scope.sandbox }),
+    ...(scope.signal === undefined ? {} : { signal: scope.signal }),
   }
 }
 
@@ -87,13 +111,18 @@ function rerunApproval(
 }
 
 // Asks the reconcile of the tool. The result is null when the call did not
-// take effect, and "unknown" when the reconcile cannot tell.
+// take effect, "unknown" when the reconcile cannot tell, `failed` when it
+// could not check for a failure that also fails the handler, and "stopped"
+// when the service stops for a deploy during the check.
 async function reconciled(
   db: Db,
   agent: Agent,
   tool: AnyTool,
-  call: ToolCallRecord
-): Promise<{ output: string } | null | "unknown"> {
+  call: ToolCallRecord,
+  scope: CallScope
+): Promise<
+  { output: string } | { failed: string } | null | "unknown" | "stopped"
+> {
   if (tool.reconcile === undefined) return "unknown"
   const parsed = tool.input.safeParse(call.input)
   if (!parsed.success) return "unknown"
@@ -104,49 +133,71 @@ async function reconciled(
   ) => unknown
   try {
     const value = await reconcile({
-      ...contextOf(db, agent, call),
+      ...contextOf(db, agent, call, scope),
       input: parsed.data,
     })
     return value === null ? null : { output: outputText(value) }
-  } catch {
+  } catch (error) {
+    if (scope.signal?.aborted) return "stopped"
+    if (error instanceof ReconcileError) return { failed: shortMessage(error) }
     return "unknown"
   }
 }
 
-export type SettleResult = {
+export type SettleResult =
+  /** Every open call has a known end, and the run can go on. */
+  | { next: "resume" }
   /**
-   * resume: every open call has a known end, and the run can go on.
-   * waiting: the owner must answer if a write call runs again.
+   * The owner must answer if a write call runs again. The run is in
+   * `waiting`, and `events` are the approvals for the live views.
    */
-  next: "resume" | "waiting"
-}
+  | { next: "waiting"; run: RunRecord; events: StoredEvent[] }
+  /**
+   * The service stops for a deploy. The calls that no check settled stay
+   * open, and the next start checks them again.
+   */
+  | { next: "stopped" }
 
 /**
  * Settles each call of a run with a start and no result, for a run that a
  * crash stopped (T31 calls it before the resume). A read becomes
  * `interrupted`, and the model can call it again. A write runs its
  * reconcile. A write with no reconcile, or a reconcile that cannot tell,
- * opens a rerun approval, and the run moves to `waiting`. No write handler
- * runs here.
+ * opens a rerun approval, and the run moves to `waiting`. A reconcile that
+ * could not check fails its call, as the handler would have failed. No
+ * write handler runs here.
  */
 export async function settleInterruptedCalls(
   db: Db,
   agent: Agent,
-  runId: string
+  runId: string,
+  scope: CallScope = {}
 ): Promise<SettleResult> {
   const toAsk: Omit<NewApproval, "kind">[] = []
   for (const call of await listOpenToolCalls(db, runId)) {
+    if (scope.signal?.aborted) return { next: "stopped" }
     const tool = toolOf(agent, call)
     if (call.effect === "read") {
       await settleToolCall(db, runId, call.toolUseId, { state: "interrupted" })
       continue
     }
     const found =
-      tool === undefined ? "unknown" : await reconciled(db, agent, tool, call)
+      tool === undefined
+        ? "unknown"
+        : await reconciled(db, agent, tool, call, scope)
+    if (found === "stopped") return { next: "stopped" }
     if (found === "unknown") {
       toAsk.push(rerunApproval(agent, call))
     } else if (found === null) {
       await settleToolCall(db, runId, call.toolUseId, { state: "not_applied" })
+    } else if ("failed" in found) {
+      await settleToolCall(db, runId, call.toolUseId, {
+        state: "failed",
+        source: "reconcile",
+        output: tool?.returnErrors ? found.failed : failedText,
+        isError: true,
+        error: found.failed,
+      })
     } else {
       await settleToolCall(db, runId, call.toolUseId, {
         state: "done",
@@ -158,8 +209,8 @@ export async function settleInterruptedCalls(
     }
   }
   if (toAsk.length === 0) return { next: "resume" }
-  await askToRerun(db, runId, toAsk)
-  return { next: "waiting" }
+  const asked = await askToRerun(db, runId, toAsk)
+  return { next: "waiting", ...asked }
 }
 
 /**
@@ -176,7 +227,8 @@ export async function runReruns(
    * True when the service stops for a deploy. No rerun starts then: the call
    * stays `asked` with its approval, and the next start runs it.
    */
-  stopped: () => boolean = () => false
+  stopped: () => boolean = () => false,
+  scope: CallScope = {}
 ): Promise<{ failure: string | null }> {
   const runId = run.id
   for (const asked of await listAskedToolCalls(db, runId)) {
@@ -202,7 +254,7 @@ export async function runReruns(
     const end = await runHandler(
       tool,
       parsed.data,
-      contextOf(db, agent, call, run.number)
+      contextOf(db, agent, call, scope, run.number)
     )
     const finished = await finishToolCall(
       db,
@@ -227,7 +279,7 @@ function noteOf(call: ToolCallRecord): string | null {
   switch (call.state) {
     case "done":
       if (call.source === "reconcile") {
-        return `${head} The tool checked, and the call took effect. Its result: ${call.output}`
+        return `${head} The tool checked. Its result: ${call.output}`
       }
       if (call.effect === "write" && call.attempt > 1) {
         return `${head} The owner approved one more run of it. Its result: ${call.output}`

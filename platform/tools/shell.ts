@@ -6,7 +6,7 @@
 
 import { z } from "zod"
 
-import { defineTool, type ToolSandbox } from "../define"
+import { defineTool, ReconcileError, type ToolSandbox } from "../define"
 import { cleanText, cutOutput, outputLimits } from "./output"
 import {
   follow,
@@ -69,16 +69,30 @@ export function createShellTool(options: ShellToolOptions = {}) {
     input,
     // The record of the call tells how the command ended (M4 6.5). With no
     // record, the command did not start, and the model can call it again.
+    // It always answers: a sandbox that fails here fails the call, as it
+    // fails the handler, and no owner is asked.
     reconcile: async (context) => {
       const sandbox = sandboxOf("shell.run", context)
       const callId = context.toolCall.id
-      const status = await sandbox.status(callId)
-      if (status.state === "none") return null
       const limitSec = limitOf(sandbox, context.input.timeoutSec)
-      const ended =
-        status.state === "running"
-          ? await follow(sandbox, callId, limitSec, options)
-          : status
+      let ended: Ended
+      try {
+        const status = await sandbox.status(callId)
+        if (status.state === "none") return null
+        ended =
+          status.state === "running"
+            ? await follow(sandbox, callId, limitSec, {
+                ...options,
+                signal: context.signal,
+              })
+            : status
+      } catch (error) {
+        // A stop for a deploy leaves the call open for the next start.
+        if (context.signal?.aborted) throw error
+        throw new ReconcileError(
+          error instanceof Error ? error.message : String(error)
+        )
+      }
       return resultText(ended, limitSec, callId)
     },
     handler: async (input, context) => {

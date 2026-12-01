@@ -222,19 +222,18 @@ export async function listOpenToolCalls(
 
 /**
  * Ends a call that has no result, after a crash: a read is interrupted, a
- * write took effect (with the result of the reconcile) or did not. Null when
+ * write took effect (with the result of the reconcile) or did not, or its
+ * reconcile could not check and the call failed. Null when
  * the call is not in `started` any more.
  */
 export async function settleToolCall(
   db: Db,
   runId: string,
   toolUseId: string,
-  to:
-    | { state: "interrupted" | "not_applied" }
-    | ({ state: "done" } & Omit<ToolCallEnd, "state">)
+  to: { state: "interrupted" | "not_applied" } | ToolCallEnd
 ): Promise<ToolCallRecord | null> {
   const end =
-    to.state === "done"
+    to.state === "done" || to.state === "failed"
       ? to
       : { source: null, output: null, isError: false, error: null }
   const rows = await db.query<ToolCallRow>(

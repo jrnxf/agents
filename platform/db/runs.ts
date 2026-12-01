@@ -506,6 +506,15 @@ export async function getRunningMs(db: Db, runId: string): Promise<number> {
   return Number(row.running_ms)
 }
 
+/** Marks the start of a stream, for the recovery after a crash. */
+export async function markRunningSince(db: Db, runId: string): Promise<void> {
+  const rows = await db.query(
+    "UPDATE runs SET running_since = now() WHERE id = $1 RETURNING id",
+    [runId]
+  )
+  if (rows.length === 0) throw new RunNotFoundError(runId)
+}
+
 /** Adds the time of one stream to the running time of a run. */
 export async function addRunningMs(
   db: Db,
@@ -513,10 +522,29 @@ export async function addRunningMs(
   ms: number
 ): Promise<void> {
   const rows = await db.query(
-    "UPDATE runs SET running_ms = running_ms + $2 WHERE id = $1 RETURNING id",
+    `UPDATE runs SET running_ms = running_ms + $2, running_since = NULL
+     WHERE id = $1 RETURNING id`,
     [runId, Math.max(0, Math.round(ms))]
   )
   if (rows.length === 0) throw new RunNotFoundError(runId)
+}
+
+/**
+ * Adds the time of a stream that a crash cut off: from its start to the
+ * last event of the run, as the time of the crash is not known. A stream
+ * that ended its own way has no start left, so a second call adds nothing.
+ */
+export async function addCutRunningMs(db: Db, runId: string): Promise<void> {
+  await db.query(
+    `UPDATE runs SET
+       running_ms = running_ms + GREATEST(0, round(1000 * extract(epoch FROM
+         COALESCE((SELECT max(created_at) FROM run_events
+                   WHERE run_id = runs.id), running_since)
+         - running_since)))::bigint,
+       running_since = NULL
+     WHERE id = $1 AND running_since IS NOT NULL`,
+    [runId]
+  )
 }
 
 /**

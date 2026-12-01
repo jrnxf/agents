@@ -55,17 +55,27 @@ export function workspaceBranch(agentId: string, runNumber: number): string {
   return `agent/${agentId}/${runNumber}`
 }
 
+/** The workspace of a run that runs. */
+export type OpenWorkspace = {
+  /** The sandbox for the tools. */
+  sandbox: ToolSandbox
+  /**
+   * True when this open made a new volume: at the first stream, or at a
+   * later one whose volume was gone.
+   */
+  fresh: boolean
+}
+
 export type Workspaces = {
   /**
    * Makes the workspace of a run at its first stream, and starts it again at
-   * each later one. Returns the sandbox for the tools, or undefined for an
-   * agent with no workspace. Throws when the workspace cannot start: the
-   * run then fails with kind `start`.
+   * each later one. Returns undefined for an agent with no workspace. Throws
+   * when the workspace cannot start: the run then fails with kind `start`.
    */
   open(
     run: { id: string; number: number },
     agent: Agent
-  ): Promise<ToolSandbox | undefined>
+  ): Promise<OpenWorkspace | undefined>
   /** Stops the container and the proxy of a run that waits. Never throws. */
   pause(runId: string, agent: Agent): Promise<void>
   /**
@@ -135,8 +145,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         })
       }
       // A row with no container is a run that a crash cut off between the
-      // row and the container.
+      // row and the container, or a container that is gone. Its volume can
+      // be gone too.
+      let fresh = known === null
       if (known === null || !(await startAgain(sandbox, run.id))) {
+        fresh ||= !(await hasVolume(sandbox, run.id))
         const { memoryMb, cpus, pids, diskGb } = workspace.limits
         await sandbox.create(run.id, {
           image: workspace.image,
@@ -144,7 +157,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ...(way === undefined ? {} : { egress: way }),
         })
       }
-      return bindSandbox(sandbox, run.id, workspace.limits.commandSec)
+      return {
+        sandbox: bindSandbox(sandbox, run.id, workspace.limits.commandSec),
+        fresh,
+      }
     },
 
     async pause(runId, agent) {
@@ -204,6 +220,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       }
     },
   }
+}
+
+async function hasVolume(sandbox: Sandbox, runId: string): Promise<boolean> {
+  return (await sandbox.list()).some(
+    (entry) => entry.kind === "volume" && entry.runId === runId
+  )
 }
 
 // True when the container of the run runs now. False when it has none.
