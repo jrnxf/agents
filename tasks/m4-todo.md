@@ -411,7 +411,7 @@ A task changes about five files at most.
   Done (2026-12-01): `bun test web/src/api` passes, 162 tests. `bun test platform/http platform/define platform/tools platform/runtime` passes, 451 tests. Typecheck, lint and the format check pass. `bun run test:e2e` passes, 180 browser tests, in one run. The coordinator has the four screenshots.
   - The stream reducer keeps three new facts of a tool step: `format` (the `output` field of its `step.start` frame), `liveOutput` (the `tool.output` chunks) and `limitSec`. A `snapshot` frame replaces the live output. The result of the call clears it. A chunk after the result is dropped. The page keeps the last 30 000 characters of live output, as the service does.
   - `web/src/api/steps.ts` holds the two view models. The terminal view reads the end of a command from the first sentence that `shell.run` writes, and the cut from the line of `cutOutput`. A text in another form shows whole, with no pill. The diff view reads a unified diff of one file. A result that is not a diff, as "nothing changed", shows in the generic block.
-  - One addition to the platform, in its own commit: a tool definition can have `limitSec(input, limits)`, and the `tool.input` frame carries its value as `limitSec`. Section 9 of the spec does not list it. The reason: the time bar needs the real limit, which is the smaller of the value of the model, the default of the tool and `workspace.limits.commandSec`. The browser knows only the first. Without the field, the bar does not show and the rest works.
+  - One addition to the platform, in its own commit: a tool definition can have `limitSec(input, limits)`, and the `tool.input` frame carries its value as `limitSec`. Section 9 of the spec does not list it. The reason: the time bar needs the real limit, which is the smaller of the value of the model, the default of the tool and `workspace.limits.commandSec`. The browser knows only the first. Without the field, the bar does not show and the rest works. The owner kept the field (2026-12-01).
   - The terminal block is open while its command runs and closes to one line at the end, as a thinking step does. The owner can open or close it at any time. Live output stays at its newest line until the reader scrolls up.
   - The arrow of the header shows when the command has more than one line or is wider than the header. A `ResizeObserver` measures the width.
   - A command of a run that ended before it gets the pill "stopped", not "you cancelled" as in the mock. The step does not say who ended the run.
@@ -476,7 +476,7 @@ A task changes about five files at most.
   Acceptance:
   - `docs/release.md` runs `test:sandbox` before a release, on the development machine and on the host.
   - `docs/criteria.md` maps criteria 29 to 49 to a test or a named manual check.
-  - The `SPEC.md` edits of M4 section 9.
+  - The `SPEC.md` edits of M4 section 9, with the `limitSec` field of a tool definition and of the `tool.input` frame.
   Verify: `bun run check`.
 
 ### Checkpoint: M4 complete
