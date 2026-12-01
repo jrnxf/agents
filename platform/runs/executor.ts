@@ -86,6 +86,7 @@ import {
 import type { Db } from "../db/pool"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
 import { createLedger } from "../runtime/ledger"
 import type { Egress, Sandbox } from "../sandbox"
 import { sandboxDefaults } from "../sandbox/defaults"
@@ -316,6 +317,11 @@ export type ExecutorDeps = {
   sandbox?: Sandbox
   /** The egress proxies of those sandboxes (M4 6.8). */
   egress?: Egress
+  /**
+   * The mirrors that those sandboxes get their repository from (M4 6.7). With
+   * none, such a run fails at its start.
+   */
+  mirrors?: Mirrors
   /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
   sandboxLimits?: {
     memoryTotalMb?: number
@@ -427,6 +433,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     db,
     sandbox: deps.sandbox,
     egress: deps.egress,
+    mirrors: deps.mirrors,
     now: clock,
     log,
     keepDays: limits.keepDays,
@@ -446,6 +453,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   })
   // The live runs whose sandbox runs, for the kill of a cancel.
   const sandboxed = new Set<string>()
+  // The live runs whose workspace opens, for the stop of a cancel: a fetch
+  // and a clone can take minutes.
+  const opening = new Map<string, AbortController>()
   // The runs that passed their time limit or their disk limit, with the
   // message of their failure. Their interrupt is a failure.
   const breached = new Map<string, string>()
@@ -1275,19 +1285,30 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
       let fresh = false
+      const cancel = new AbortController()
+      if (stopRequested.has(runId)) cancel.abort()
+      opening.set(runId, cancel)
       try {
         // A retry from the failed step starts on a copy of the failed
         // workspace (M4 6.5).
-        const opened = await workspaces.open(
-          run,
-          entry,
-          run.retryOf !== null && isStepRetry(run)
+        const opened = await workspaces.open(run, entry, {
+          ...(run.retryOf !== null && isStepRetry(run)
             ? { copyFrom: run.retryOf }
-            : {}
-        )
+            : {}),
+          signal: AbortSignal.any([cancel.signal, suspended.signal]),
+        })
         sandbox = opened?.sandbox
         fresh = opened?.fresh ?? false
       } catch (error) {
+        // A cancel stopped the open, so no stream ends the run. A cancel
+        // wins over a stop for a deploy.
+        if (cancel.signal.aborted) {
+          await settleCancelled(runId, "running")
+          return
+        }
+        // The stop for a deploy cut the open off. The run stays in
+        // `running`, and the next start recovers it.
+        if (suspending) return
         await fail(
           run,
           `The workspace could not start: ${describeError(error)}`,
@@ -1295,6 +1316,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           { kind: "start" }
         )
         return
+      } finally {
+        opening.delete(runId)
       }
       if (sandbox !== undefined) sandboxed.add(runId)
       // The timer starts before the settle and the reruns of a resume, so a
@@ -1620,6 +1643,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const done = active.get(runId)
       if (done === undefined) return false
       stopRequested.add(runId)
+      opening.get(runId)?.abort()
       // A handler that waits for a command returns only when the command
       // ends, so the kill comes first (D15). The stop for a deploy does not
       // come here: its commands must live on.

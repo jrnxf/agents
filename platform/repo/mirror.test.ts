@@ -1,0 +1,355 @@
+// The mirror of a repository and the clone from it (M4 6.7, D12), with real
+// git. A local bare repository is "GitHub". The sandbox of these tests runs
+// each command on this machine, in a temp folder in place of /work. The
+// Podman sandbox tests run the same clone in a real container.
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import type { ToolSandbox } from "../define"
+import type { CommandStatus } from "../sandbox"
+import { createMirrors, hasClone, type Mirrors } from "./mirror"
+
+const repository = "example/repo"
+
+let root = ""
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "mirror-test-"))
+})
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+// No config of this machine changes what git does here.
+const gitEnv = {
+  PATH: process.env.PATH ?? "",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+}
+
+function git(cwd: string, ...args: string[]): string {
+  const result = Bun.spawnSync(["git", ...args], { cwd, env: gitEnv })
+  if (!result.success) {
+    throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`)
+  }
+  return result.stdout.toString().trim()
+}
+
+// A bare repository whose default branch is `trunk`, and a function that adds
+// a commit to that branch and returns its id.
+function github() {
+  const bare = join(root, "github", `${repository}.git`)
+  const work = join(root, "author")
+  git(root, "init", "--quiet", "--bare", "--initial-branch=trunk", bare)
+  git(root, "init", "--quiet", "--initial-branch=trunk", work)
+  async function commit(text: string): Promise<string> {
+    await Bun.write(join(work, "notes.txt"), text)
+    git(work, "add", "notes.txt")
+    git(work, "commit", "--quiet", "-m", text)
+    git(work, "push", "--quiet", bare, "trunk")
+    // The files that a plain HTTP server needs to serve the repository.
+    git(bare, "update-server-info")
+    return git(work, "rev-parse", "HEAD")
+  }
+  const refs = () => git(bare, "for-each-ref")
+  return { bare, commit, refs }
+}
+
+// A sandbox of one run on this machine: a temp folder in place of /work.
+function hostSandbox(name: string) {
+  const dir = join(root, "sandboxes", name)
+  const here = (text: string) => text.replaceAll("/work/", `${dir}/`)
+  const calls = new Map<string, CommandStatus>()
+  const sandbox: ToolSandbox = {
+    commandSec: 60,
+    async exec(callId, command) {
+      const result = Bun.spawnSync(["sh", "-c", `{ ${here(command)}\n} 2>&1`], {
+        cwd: root,
+        env: gitEnv,
+      })
+      calls.set(callId, {
+        state: "ended",
+        exitCode: result.exitCode,
+        timedOut: false,
+        durationMs: 0,
+        output: result.stdout.toString(),
+      })
+    },
+    status: async (callId) => calls.get(callId) ?? { state: "none" },
+    async readFile(path) {
+      const file = Bun.file(here(path))
+      return (await file.exists()) ? await file.bytes() : undefined
+    },
+    async writeFile(path, bytes) {
+      await Bun.write(here(path), bytes)
+    },
+  }
+  const repo = join(dir, "repo")
+  return { sandbox, dir, repo }
+}
+
+const run = (runId: string, baseCommit: string | null = null) => ({
+  agentId: "coder",
+  repository,
+  runId,
+  branch: `agent/coder/${runId}`,
+  baseCommit,
+})
+
+async function cloneRun(
+  mirrors: Mirrors,
+  runId: string,
+  baseCommit: string | null = null
+) {
+  const host = hostSandbox(runId)
+  const checkout = await mirrors.prepare(run(runId, baseCommit))
+  await checkout.clone(host.sandbox)
+  return { ...host, baseCommit: checkout.baseCommit }
+}
+
+const localMirrors = () =>
+  createMirrors({
+    dir: join(root, "mirrors"),
+    remoteUrl: (name) => join(root, "github", `${name}.git`),
+  })
+
+async function failureOf(work: Promise<unknown>): Promise<string> {
+  const error = await work.then(
+    () => undefined,
+    (caught: unknown) => caught
+  )
+  expect(error).toBeInstanceOf(Error)
+  return (error as Error).message
+}
+
+describe("the clone of a run", () => {
+  // Bugs: "a run works on an old state of the default branch", and "a git
+  // push or a git fetch of the agent reaches GitHub from the sandbox".
+  test("holds the default branch as it is now, with an origin that does not work", async () => {
+    const remote = github()
+    const mirrors = localMirrors()
+    const first = await remote.commit("one")
+    const early = await cloneRun(mirrors, "1")
+    const second = await remote.commit("two")
+    const late = await cloneRun(mirrors, "2")
+
+    expect(early.baseCommit).toBe(first)
+    expect(late.baseCommit).toBe(second)
+    expect(git(late.repo, "rev-parse", "HEAD")).toBe(second)
+    expect(git(late.repo, "branch", "--show-current")).toBe("agent/coder/2")
+    expect(git(late.repo, "log", "--format=%H")).toBe(`${second}\n${first}`)
+    expect(await Bun.file(join(late.repo, "notes.txt")).text()).toBe("two")
+    expect(git(late.repo, "status", "--porcelain")).toBe("")
+    // The bundle went away after the clone.
+    expect(await readdir(late.dir)).toEqual(["repo"])
+
+    const origin = git(late.repo, "remote", "get-url", "origin")
+    expect(existsSync(origin)).toBe(false)
+    git(late.repo, "commit", "--quiet", "--allow-empty", "-m", "agent work")
+    const before = remote.refs()
+    for (const args of [["push"], ["push", "origin", "HEAD"], ["fetch"]]) {
+      const result = Bun.spawnSync(["git", ...args], {
+        cwd: late.repo,
+        env: gitEnv,
+      })
+      expect(result.exitCode).not.toBe(0)
+    }
+    expect(remote.refs()).toBe(before)
+  })
+
+  // Bug: after a lost volume, the run clones a newer commit than the base
+  // commit in its record, and its pull request is then compared with the
+  // wrong commit.
+  test("of a run that cloned before holds its base commit again", async () => {
+    const remote = github()
+    const first = await remote.commit("one")
+    await cloneRun(localMirrors(), "1")
+    await remote.commit("two")
+
+    // A new volume: no repository is in the sandbox.
+    await rm(join(root, "sandboxes"), { recursive: true })
+    const again = await cloneRun(localMirrors(), "1", first)
+    expect(git(again.repo, "rev-parse", "HEAD")).toBe(first)
+
+    // The mirror can be gone too.
+    await rm(join(root, "mirrors"), { recursive: true })
+    await rm(again.dir, { recursive: true })
+    const fresh = await cloneRun(localMirrors(), "1", first)
+    expect(git(fresh.repo, "rev-parse", "HEAD")).toBe(first)
+  })
+
+  // Bugs: "the rest of a clone that was cut off blocks the next clone", and
+  // "a clone overwrites the files that the agent changed".
+  test("replaces a cut-off clone, and keeps a repository that is there", async () => {
+    await github().commit("one")
+    const host = hostSandbox("1")
+    await Bun.write(join(host.dir, ".clone", ".git", "HEAD"), "half")
+    await Bun.write(join(host.dir, ".clone.bundle"), "half")
+    expect(await hasClone(host.sandbox)).toBe(false)
+
+    const checkout = await localMirrors().prepare(run("1"))
+    expect(await checkout.clone(host.sandbox)).toBe(true)
+    expect(await hasClone(host.sandbox)).toBe(true)
+    expect(await readdir(host.dir)).toEqual(["repo"])
+
+    await Bun.write(join(host.repo, "notes.txt"), "agent work")
+    expect(await checkout.clone(host.sandbox)).toBe(false)
+    expect(await Bun.file(join(host.repo, "notes.txt")).text()).toBe(
+      "agent work"
+    )
+  })
+
+  // Bug: two runs of one agent start at one time, and one of them fails on a
+  // lock of the mirror.
+  test("works for runs of one agent that start together", async () => {
+    const remote = github()
+    const commit = await remote.commit("one")
+    const mirrors = localMirrors()
+
+    const clones = await Promise.all(
+      ["1", "2", "3", "4"].map((id) => cloneRun(mirrors, id))
+    )
+    expect(clones.map((clone) => clone.baseCommit)).toEqual(
+      Array(4).fill(commit)
+    )
+  })
+})
+
+describe("the token of the mirror", () => {
+  const token = "test-token-4f1c9a"
+  const header = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`
+
+  async function everyFile(folder: string): Promise<string> {
+    const entries = await readdir(folder, {
+      recursive: true,
+      withFileTypes: true,
+    })
+    const texts = await Promise.all(
+      entries
+        .filter((entry) => entry.isFile())
+        .map((entry) => readFile(join(entry.parentPath, entry.name), "latin1"))
+    )
+    return texts.join("\n")
+  }
+
+  // A private repository over plain HTTP.
+  function privateServer(answer?: (authorization: string) => Response) {
+    return Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const authorization = request.headers.get("authorization") ?? ""
+        if (answer !== undefined) return answer(authorization)
+        if (authorization !== header) {
+          return new Response("no", { status: 401 })
+        }
+        const file = Bun.file(
+          join(root, "github", new URL(request.url).pathname)
+        )
+        return (await file.exists())
+          ? new Response(file)
+          : new Response("none", { status: 404 })
+      },
+    })
+  }
+
+  const mirrorsOf = (port: number | undefined, timeoutMs?: number) =>
+    createMirrors({
+      dir: join(root, "mirrors"),
+      token: (agentId) => (agentId === "coder" ? token : undefined),
+      remoteUrl: (name) => `http://127.0.0.1:${port}/${name}.git`,
+      timeoutMs,
+    })
+
+  // Bugs: "the fetch of a private repository fails, as the token does not
+  // reach git", and "the token stays in a file of the mirror or of the
+  // sandbox".
+  test("opens the private repository, and stays in no file", async () => {
+    const commit = await github().commit("one")
+    const server = privateServer()
+    try {
+      const clone = await cloneRun(mirrorsOf(server.port), "1")
+      expect(clone.baseCommit).toBe(commit)
+
+      const files =
+        (await everyFile(join(root, "mirrors"))) + (await everyFile(clone.dir))
+      expect(files).toContain("[core]")
+      expect(files).not.toContain(token)
+      expect(files).not.toContain(header.slice("Basic ".length))
+    } finally {
+      await server.stop(true)
+    }
+  })
+
+  // Bug: a refusal that repeats the credential puts the token into the reason
+  // of the failed run, which the feed shows and the log keeps.
+  test("is in no error text, also when the server repeats it", async () => {
+    const server = privateServer(
+      (authorization) =>
+        new Response(
+          `refused ${authorization} and ${Buffer.from(authorization.slice(6), "base64")}`,
+          { status: 403, headers: { "content-type": "text/plain" } }
+        )
+    )
+    try {
+      const message = await failureOf(mirrorsOf(server.port).prepare(run("1")))
+      expect(message).toContain("refused")
+      expect(message).toContain("403")
+      expect(message).not.toContain(token)
+      expect(message).not.toContain(header.slice("Basic ".length))
+      expect(message).not.toContain("\n")
+    } finally {
+      await server.stop(true)
+    }
+  })
+
+  // Bug: a cancel of a run, or a stop for a deploy, waits for a fetch that
+  // hangs, also for the fetch of another run of the agent.
+  test("fetch ends at a stop, and so does the wait for its turn", async () => {
+    const silent = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: { data() {} },
+    })
+    try {
+      const mirrors = mirrorsOf(silent.port)
+      const first = new AbortController()
+      const second = new AbortController()
+      const hung = failureOf(mirrors.prepare(run("1"), first.signal))
+      const queued = failureOf(mirrors.prepare(run("2"), second.signal))
+      second.abort(new Error("the second stop"))
+      expect(await queued).toBe("the second stop")
+      first.abort(new Error("the first stop"))
+      expect(await hung).toBe("the first stop")
+    } finally {
+      silent.stop(true)
+    }
+  }, 10_000)
+
+  // Bug: a connection to GitHub that hangs holds the start of a run for ever,
+  // with a git process that holds the token.
+  test("fetch that gets no answer fails at its time limit", async () => {
+    const silent = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: { data() {} },
+    })
+    try {
+      const message = await failureOf(
+        mirrorsOf(silent.port, 500).prepare(run("1"))
+      )
+      expect(message).toContain("time limit")
+    } finally {
+      silent.stop(true)
+    }
+  }, 10_000)
+})

@@ -27,6 +27,7 @@ import {
   type RecoverReport,
 } from "./runs/executor"
 import { createSdkRunner } from "./runtime/sdk-runner"
+import { createMirrors } from "./repo/mirror"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
@@ -97,6 +98,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       log,
       sandbox,
       egress,
+      mirrors: createMirrors({
+        dir: join(resolve(config.dataDir), "mirrors"),
+        log,
+      }),
       sandboxLimits: config.sandbox,
       budget: {
         planCeiling: config.planCeiling,

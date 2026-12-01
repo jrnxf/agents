@@ -1,7 +1,8 @@
 // The Podman sandbox against a real container: the contract that the fake
 // also meets, the probes of M4 criteria 29 to 31 from inside the container,
-// the tools of the image (M4 7), and the probes of one command: its record,
-// its time limit and its end (M4 6.5, criteria 32, 35 and 39). Run it with
+// the tools of the image (M4 7), the clone of a run from a bundle (M4 6.7),
+// and the probes of one command: its record, its time limit and its end (M4
+// 6.5, criteria 32, 35 and 39). Run it with
 // `bun run test:sandbox`. It is not part of `bun run check`, because a
 // machine may have no Podman (M4 10).
 //
@@ -46,6 +47,7 @@ import { until } from "../../tests/support/service-process"
 import { migrate } from "../db/migrate"
 import { createDb } from "../db/pool"
 import { ToolError, type ToolContext } from "../define"
+import { createMirrors, hasClone } from "../repo/mirror"
 import { isBlockedAddress } from "../tools/address-guard"
 import { createFsTools } from "../tools/fs"
 import { memoryStore } from "../tools/kv"
@@ -958,3 +960,95 @@ for (;;) {
     TIMEOUT_MS
   )
 })
+
+// The clone of a run, with the git of the image. A local bare repository is
+// "GitHub". The bugs: "the clone from the bundle fails in the real container",
+// and "the clone in the sandbox has an origin that a git push or a git fetch
+// can use".
+test(
+  "a clone from a bundle holds the head of the default branch, and push and fetch fail in it",
+  async () => {
+    const runId = testRunId()
+    const root = await mkdtemp(join(tmpdir(), "m4-clone-"))
+    const git = (...args: string[]) => {
+      const result = Bun.spawnSync(["git", ...args], {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH ?? "",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      })
+      if (!result.success) {
+        throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`)
+      }
+      return result.stdout.toString().trim()
+    }
+    try {
+      const bare = join(root, "example", "repo.git")
+      git("init", "--quiet", "--bare", "--initial-branch=trunk", bare)
+      git("init", "--quiet", "--initial-branch=trunk", "author")
+      await writeFile(join(root, "author", "notes.txt"), "one\n")
+      git("-C", "author", "add", "notes.txt")
+      git("-C", "author", "commit", "--quiet", "-m", "one")
+      git("-C", "author", "push", "--quiet", bare, "trunk")
+      const head = git("-C", "author", "rev-parse", "HEAD")
+
+      await sandbox.create(runId, spec)
+      const bound = toolSandbox(sandbox, runId, 60)
+      expect(await hasClone(bound)).toBe(false)
+      const mirrors = createMirrors({
+        dir: join(root, "mirrors"),
+        remoteUrl: (name) => join(root, `${name}.git`),
+      })
+      const checkout = await mirrors.prepare({
+        agentId: "coder",
+        repository: "example/repo",
+        runId,
+        branch: "agent/coder/1",
+        baseCommit: null,
+      })
+      await checkout.clone(bound)
+      expect(await hasClone(bound)).toBe(true)
+
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          [
+            "cd /work/repo",
+            "git rev-parse HEAD",
+            "git branch --show-current",
+            "cat notes.txt",
+            "git status --porcelain",
+            "ls -d /work/.clone* 2> /dev/null",
+            'test -e "$(git remote get-url origin)" || echo "no origin"',
+            "git -c user.name=Agent -c user.email=agent@example.com commit --quiet --allow-empty -m work",
+            'for args in push "push origin HEAD" fetch; do git $args > /dev/null 2>&1 || echo "failed: $args"; done',
+          ].join("\n")
+        )
+      ).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: [
+          head,
+          "agent/coder/1",
+          "one",
+          "no origin",
+          "failed: push",
+          "failed: push origin HEAD",
+          "failed: fetch",
+          "",
+        ].join("\n"),
+      })
+    } finally {
+      await sandbox.remove(runId)
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  TIMEOUT_MS
+)
