@@ -372,13 +372,21 @@ A task changes about five files at most.
 - [x] **T19: Mocks of E1, E3, E4 and E5**
   Done on 2026-11-30. The picks are in M4 section 8.
 
-- [ ] **T17: The `output` format, `ToolContext.emit`, the live output event**
+- [x] **T17: The `output` format, `ToolContext.emit`, the live output event**
   Spec: M4 6.4, 8 (E1, E2), 9. Decision: D18. Model: `claude-opus-5-5`. Depends: T07. Minutes: 23.
   Files: `platform/define/tool.ts`, `platform/runtime/wrap-tools.ts`, `platform/runs/live-buffer.ts`, `platform/http/api-types.ts`, `platform/http/sse.test.ts`.
   Acceptance:
   - A tool definition has an optional `output: "text" | "terminal" | "diff"`. The API carries it with each tool step.
   - `emit(chunk)` sends output to SSE clients while the call runs, and not into the event log. `shell.run` emits the output as it comes.
   Verify: `bun test platform/http/sse.test.ts platform/runtime`.
+  Done (2026-12-01): the verify command passes, 227 tests. `bun test platform/tools` passes, 131 tests. `bun run check` passes, with 1176 tests and 180 browser tests. No Podman code changed, so `test:sandbox` did not run.
+  - The output rides on the runner stream as a `tool.output` delta with `stored: false` and no `seq`, so it keeps its order with `step.start`, and the executor never stores it. Path: `ToolContext.emit`, the ledger, `wrapTools`, the mapper, the stream. The fake runner sends the same event.
+  - The SSE frame is `{type: "tool.output", step, toolUseId, text, snapshot?: true}` with no id. A client that connects mid-call gets the open output of each step as one frame with `snapshot: true`.
+  - The live buffer keeps the last 30 000 characters of each open tool step and clears them at its `step.end`. The cap matches `outputLimits.maxChars`. No data backs it.
+  - The format comes from the current tool definition when the API answers, not from a stored field. So there is no migration and old logs get it. A changed definition changes the format of old runs. `ApiTool.output` is the format or `"text"`. `ApiStep.output` is null for a text or thinking step. A tool `step.start` frame has `output`.
+  - `shell.run` (`terminal`) emits whole lines only, because `cleanText` cannot clean a split escape code. A progress line with no line end shows only when it ends. `fs.write` and `fs.edit` are `diff`.
+  - The status of a long command gives a head, a cut line and a tail, so the follower finds the last 4 KB it sent in the new tail. When it cannot, it emits a line that says it skipped a part. No data backs the 4 KB key.
+  - Open gaps: a reconcile after a restart emits nothing. A chunk before the mapper opens the step is dropped. The web client does not show `tool.output` yet (T20). No executor test proves that `tool.output` stays out of the log. It holds by `isStored`. The cut path did not run against real Podman.
 
 - [ ] **T18: Recordings of SDK streams with the new tools**
   Spec: M4 10. Model: `claude-sonnet-5-5`. Depends: T15, T17. Minutes: 9.
