@@ -55,6 +55,8 @@ A new agent needs no change to the platform or the UI. It shows in the sidebar a
 ## What you get
 
 - **Three triggers.** A cron schedule that catches up on a slot it missed, a signed webhook, and a start by hand with optional input.
+- **Webhooks with no open port.** A relay, a Cloudflare Worker, takes each delivery from the internet and puts it in a queue. Your machine pulls the queue.
+- **An event watcher.** When a check fails on GitHub, the `event-watcher` agent reads the log and the change. Then it tells you the likely cause on your phone. It needs a GitHub App and the relay ([setup](docs/host.md#github-events)).
 - **Four controls.** Cancel a run, steer it with a message, approve or deny a tool call, and retry from the step that failed.
 - **A live transcript.** Each step streams over SSE, with its time, tokens and cost. A run survives a restart of the service.
 - **Budgets that protect your plan.** Each agent has a weekly or monthly limit. The platform also keeps a ceiling on the Claude plan limits, so your own work always has room.
@@ -81,14 +83,15 @@ Each agent uses one pool, and the service gives its process exactly one credenti
 | Pool | Credential | Use it for |
 |---|---|---|
 | `plan` | `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` | Work that fits in your Claude plan limits |
-| `api` | `ANTHROPIC_API_KEY` | Scheduled work that must not use the plan, such as the digest |
+| `api` | `ANTHROPIC_API_KEY` | Unattended work that must not use the plan, such as the digest and the event watcher |
 
 ## Documentation
 
 - [Spec](SPEC.md): the source of truth for every behaviour
-- [Host](docs/host.md): what the machine must provide, the install, the update and the logs
-- [Release check](docs/release.md): the steps before each merge to `main`
-- [Criteria](docs/criteria.md): each success criterion and the test that proves it
+- [Event watcher spec](docs/specs/m2-event-watcher.md): the relay, the read tools and the agent
+- [Host](docs/host.md): what the machine must provide, the install, the update, the logs and the setup for GitHub events
+- [Release check](docs/release.md): the steps before and after each merge to `main`, and the manual checks
+- [Criteria](docs/criteria.md): the success criteria, each with its test or manual check
 - [Decisions](docs/decisions/0001-plan-decisions.md): the choices made while the plan was written
 
 ## Development
