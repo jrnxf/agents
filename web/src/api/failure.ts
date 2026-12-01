@@ -132,6 +132,22 @@ export function failureView(failure: RunFailure): FailureView {
       short: "A retry starts it again.",
     }
   }
+  if (kind === "process" && step === null) {
+    // The child exited before its first step, so the model never ran. That
+    // is almost always the setup of the run, and the same setup fails the
+    // same way again.
+    return {
+      label: "Failed at startup",
+      heading: "The child exited at startup, before the model ran",
+      said: null,
+      command: null,
+      storeTarget: null,
+      stepError: message,
+      fromStep: false,
+      note: "A retry runs the same setup and will likely fail the same way. Fix the cause, then start the run again.",
+      short: "Fix the cause, then start the run again.",
+    }
+  }
   const fromStep = step !== null
   return {
     label: kind === "tool" ? "Tool failed" : "Failed",

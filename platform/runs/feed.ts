@@ -35,6 +35,9 @@ export function parseFeedFilter(value: string | null): ApiFeedFilter | null {
 }
 
 export function missedReason(entry: ApiMissedSlots): string {
+  if (entry.cause === "skipped") {
+    return "The owner skipped this slot on the Schedule screen."
+  }
   const slots = `${entry.slotCount} ${entry.slotCount === 1 ? "slot" : "slots"}`
   return `The service was down. ${slots} fell outside the catch-up window.`
 }

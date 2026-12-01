@@ -28,9 +28,8 @@ import {
   type Runner,
   type WorkerEvents,
 } from "graphile-worker"
-import { Pool } from "pg"
 
-import type { Db } from "../db/pool"
+import { createDb, type Db } from "../db/pool"
 import {
   forgetWorkers,
   listWorkerIds,
@@ -105,12 +104,11 @@ export async function startTriggers(
     )
   }
   // Five connections are enough: one worker, the cron loop and the listener.
-  const pool = new Pool({
-    connectionString: options.databaseUrl,
-    application_name: QUEUE_APP,
-    max: 5,
+  const queueDb = createDb(options.databaseUrl, {
+    onError: (error) => log(`Queue pool error: ${error.message}`),
+    pool: { application_name: QUEUE_APP, max: 5 },
   })
-  pool.on("error", (error) => log(`Queue pool error: ${error.message}`))
+  const { pool } = queueDb
   // The queue checks for this listener. Without it a client error crashes.
   pool.on("connect", (client) =>
     client.on("error", (error) => log(`Queue client error: ${error.message}`))
@@ -132,7 +130,7 @@ export async function startTriggers(
         await beating
         await runner?.stop()
       } finally {
-        await pool.end()
+        await queueDb.close()
         // The last heartbeat is the moment of the stop, so a short stop
         // shows no gap to the next start. A start that failed has stored no
         // heartbeat, and the stop keeps the old one, so the outage stays.

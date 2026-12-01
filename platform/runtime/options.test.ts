@@ -193,7 +193,9 @@ describe("buildQueryOptions", () => {
     const options = buildQueryOptions(input())
     expect(options.outputFormat?.type).toBe("json_schema")
     // The SDK gets a JSON schema of the object, not the zod schema.
+    // Bug: the CLI exits at startup on a 2020-12 schema, so no run starts.
     expect(options.outputFormat?.schema).toMatchObject({
+      $schema: "http://json-schema.org/draft-07/schema#",
       type: "object",
       properties: { sentence: { type: "string" } },
       required: ["sentence"],

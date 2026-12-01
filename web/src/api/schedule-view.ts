@@ -17,9 +17,13 @@ export type ScheduleRow = {
   countdown: string
   /** The time of the next run: "14:15", "Sat 07:00". Empty while paused. */
   when: string
+  /** The local key of the next run, which Skip next skips. */
+  nextRunKey: string | null
   /** The owner skipped the next slot, so `when` is the slot after it. */
   skipped: boolean
   skipNote: string | null
+  /** The local key of the skipped slot, for Undo. */
+  skippedSlot: string | null
   words: string
   cron: string
 }
@@ -48,11 +52,11 @@ export function scheduleRows(
           ? inWords(Date.parse(s.nextRun.at), nowMs)
           : "Paused",
         when: s.nextRun ? labelOf(s.nextRun.at, nowMs) : "",
+        nextRunKey: s.nextRun?.key ?? null,
         skipped,
         skipNote:
-          skipped && s.next
-            ? `Skipped the slot of ${labelOf(s.next.at, nowMs)}`
-            : null,
+          skipped && s.next ? `Will skip ${labelOf(s.next.at, nowMs)}` : null,
+        skippedSlot: skipped && s.next ? s.next.key : null,
         words: s.words,
         cron: s.cron,
       }
@@ -63,6 +67,8 @@ export type MissedRow = {
   key: string
   kind: ApiMissedSlot["kind"]
   agentId: string
+  /** "Missed", or "Skipped" for a slot that the owner skipped. */
+  label: string
   /** The slot that did not run, in the words of its day: "07:00", "Thu 07:00". */
   slot: string
   title: string
@@ -90,11 +96,25 @@ export function missedRows(
   nowMs: number
 ): MissedRow[] {
   return missed.map((entry) => {
+    if (entry.kind === "skipped") {
+      return {
+        key: `${entry.agentId}-${entry.slot}`,
+        kind: "skipped",
+        agentId: entry.agentId,
+        label: "Skipped",
+        slot: slotWall(entry.slot, nowMs),
+        title: "Skipped by you",
+        note: `Skip set ${labelOf(entry.skippedAt, nowMs)} on the Schedule screen.`,
+        runId: null,
+        runNumber: null,
+      }
+    }
     if (entry.kind === "ran_late") {
       return {
         key: `${entry.agentId}-${entry.runId}`,
         kind: "ran_late",
         agentId: entry.agentId,
+        label: "Missed",
         slot: slotWall(entry.slot, nowMs),
         title: `Ran at restart, ${localTime(new Date(entry.startedAt))}`,
         note: `The run started ${lateWords(Date.parse(entry.startedAt) - Date.parse(entry.slotAt))} late.`,
@@ -107,6 +127,7 @@ export function missedRows(
       key: `${entry.agentId}-${entry.firstSlot}`,
       kind: "not_run",
       agentId: entry.agentId,
+      label: "Missed",
       slot: first,
       title:
         entry.slotCount === 1

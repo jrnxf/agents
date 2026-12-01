@@ -1,0 +1,708 @@
+// The Podman sandbox against a real container: the contract that the fake
+// also meets, the probes of M4 criteria 29 to 31 from inside the container,
+// the tools of the image (M4 7), and the probes of one command: its record,
+// its time limit and its end (M4 6.5, criteria 32, 35 and 39). Run it with
+// `bun run test:sandbox`. It is not part of `bun run check`, because a
+// machine may have no Podman (M4 10).
+//
+// The bugs these probes catch: "a command of an agent reads a secret of the
+// service", reaches a service of the host or of the private network, or
+// takes the memory or the processes of the host; "a deploy kills the test
+// run of an agent"; "a cancelled or timed out command still runs".
+//
+// It needs rootless Podman, the image of `bun run sandbox:build` and the
+// Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
+// probes need HTTPS to the npm registry.
+
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test"
+import { randomUUID } from "node:crypto"
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import {
+  runToEnd,
+  sandboxContract,
+  testRunId,
+  waitForEnd,
+} from "../../tests/support/sandbox"
+import { until } from "../../tests/support/service-process"
+import { isBlockedAddress } from "../tools/address-guard"
+import {
+  createEgress,
+  EGRESS_PREFIX,
+  ENVOY_IMAGE,
+  type Egress,
+  type EgressLogLine,
+} from "./egress"
+import { createPodmanSandbox } from "./podman"
+import { EGRESS_SOCKET, SandboxError, type SandboxSpec } from "./types"
+
+// The name that `bun run sandbox:build` gives the image.
+const image = "agents-sandbox:1"
+
+const spec: SandboxSpec = {
+  image,
+  limits: { memoryMb: 256, cpus: 1, pids: 64, diskMb: 1024 },
+}
+
+const sandbox = createPodmanSandbox()
+const TIMEOUT_MS = 60_000
+
+beforeAll(async () => {
+  const found = Bun.spawnSync(["podman", "image", "exists", image])
+  if (found.exitCode !== 0) {
+    throw new Error(
+      `The image ${image} is not on this machine. Build it with: bun run sandbox:build`
+    )
+  }
+  const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
+  if (envoy.exitCode !== 0) {
+    throw new Error(
+      `The image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`
+    )
+  }
+})
+
+sandboxContract({ name: "podman", sandbox, spec, timeoutMs: TIMEOUT_MS })
+
+// A run turns this error into a failed start, so it must name the fix (M4 7).
+test(
+  "create with an absent image fails with the command that builds it, and leaves nothing",
+  async () => {
+    const runId = testRunId()
+    const error = await sandbox
+      .create(runId, { ...spec, image: "agents-sandbox:absent" })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught
+      )
+    try {
+      expect(error).toBeInstanceOf(SandboxError)
+      expect(error).toMatchObject({ code: "no_image" })
+      expect((error as SandboxError).message).toContain("bun run sandbox:build")
+      expect(
+        (await sandbox.list()).filter((entry) => entry.runId === runId)
+      ).toEqual([])
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// A retry can run on another image than the run it copies, and the old image
+// can leave the machine. The bug: "after the old image is gone, a cancel or a
+// status of the retry fails".
+test(
+  "a sandbox on a copied volume works when the image of the source run is gone",
+  async () => {
+    const old = `agents-sandbox:test-${randomUUID()}`
+    const from = testRunId()
+    const to = testRunId()
+    const copy = testRunId()
+    expect(Bun.spawnSync(["podman", "tag", image, old]).exitCode).toBe(0)
+    try {
+      await sandbox.create(from, { ...spec, image: old })
+      await sandbox.copyVolume(from, to)
+      await sandbox.remove(from)
+      expect(Bun.spawnSync(["podman", "untag", image, old]).exitCode).toBe(0)
+
+      await sandbox.create(to, spec)
+      await sandbox.exec(to, "call_a", "sleep 300", { timeoutSeconds: 600 })
+      await sandbox.exec(to, "call_b", "sleep 300", { timeoutSeconds: 600 })
+      await sandbox.kill(to, "call_a")
+      expect(await sandbox.status(to, "call_a")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+      })
+      await sandbox.stop(to)
+      expect(await sandbox.status(to, "call_b")).toEqual({
+        state: "lost",
+        output: "",
+      })
+      await sandbox.copyVolume(to, copy)
+      await sandbox.create(copy, spec)
+      expect((await sandbox.status(copy, "call_a")).state).toBe("ended")
+    } finally {
+      Bun.spawnSync(["podman", "untag", image, old])
+      for (const runId of [from, to, copy]) await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+describe("the Podman sandbox seen from inside", () => {
+  const runId = testRunId()
+  const canary = `M4-CANARY-${randomUUID()}`
+  // Variables the service has (its database, the proxy of the host) and
+  // variables the claude child gets (spec 5.11). Podman runs with them in
+  // its env, as under the service.
+  const secrets = {
+    DATABASE_URL: `postgres://agents:${canary}@localhost/agents`,
+    CLAUDE_CODE_OAUTH_TOKEN: `${canary}-plan`,
+    ANTHROPIC_API_KEY: `${canary}-api`,
+    CLAUDE_CONFIG_DIR: `/home/user/${canary}`,
+    HTTPS_PROXY: `http://${canary}@proxy.example.com:3128`,
+    https_proxy: `http://${canary}@proxy.example.com:3128`,
+  }
+  const saved: Record<string, string | undefined> = {}
+  let hostDir = ""
+
+  beforeAll(async () => {
+    for (const [name, value] of Object.entries(secrets)) {
+      saved[name] = process.env[name]
+      process.env[name] = value
+    }
+    // A file of the host, in a temp folder and next to the service.
+    hostDir = await mkdtemp(join(tmpdir(), "m4-sandbox-"))
+    await writeFile(join(hostDir, "secret.txt"), canary)
+    await sandbox.create(runId, spec)
+  }, TIMEOUT_MS)
+
+  afterAll(async () => {
+    await sandbox.remove(runId)
+    await rm(hostDir, { recursive: true, force: true })
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }, TIMEOUT_MS)
+
+  test(
+    "a command sees no env of the service or of the claude child (29)",
+    async () => {
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        "env; cat /proc/[0-9]*/environ 2> /dev/null | tr '\\0' '\\n'"
+      )
+      expect(status.state).toBe("ended")
+      if (status.state !== "ended") return
+      expect(status.output).toContain("PATH=")
+      expect(status.output).not.toContain(canary)
+      for (const name of Object.keys(secrets)) {
+        expect(status.output).not.toMatch(new RegExp(`^${name}=`, "m"))
+      }
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "a command finds no file of the host outside its volume (29)",
+    async () => {
+      // The canary is split, so the command line of grep does not hold it.
+      const half = Math.floor(canary.length / 2)
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `a='${canary.slice(0, half)}'; b='${canary.slice(half)}'
+n=$(grep -rlsF --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev "$a$b" / | wc -l)
+echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
+      )
+      expect(status.state).toBe("ended")
+      if (status.state !== "ended") return
+      // Some files of the image are not readable by the user, so grep
+      // exits 2. The count of matches is what counts.
+      expect(status.output).toContain("matches=0")
+      expect(status.output).toContain("No such file or directory")
+      expect(status.output).toContain("user=1000")
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "a command over the memory limit dies, and the container lives (31)",
+    async () => {
+      // The shell holds 400 MiB in a variable, over the limit of 256 MiB.
+      const big = await runToEnd(
+        sandbox,
+        runId,
+        'x=$(head -c 400m /dev/zero | tr "\\0" a); echo "kept=${#x}"'
+      )
+      expect(big.state).toBe("ended")
+      if (big.state !== "ended") return
+      expect(big.exitCode).not.toBe(0)
+      expect(big.timedOut).toBe(false)
+      expect(big.output).not.toContain("kept=")
+
+      const small = await runToEnd(
+        sandbox,
+        runId,
+        'x=$(head -c 40m /dev/zero | tr "\\0" a); echo "kept=${#x}"'
+      )
+      expect(small).toMatchObject({ state: "ended", exitCode: 0 })
+      if (small.state === "ended")
+        expect(small.output).toContain("kept=41943040")
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "a fork loop stops at the process limit, and the container lives (31)",
+    async () => {
+      const loop = await runToEnd(
+        sandbox,
+        runId,
+        // At the limit a fork fails and the shell exits. The trap then ends
+        // the whole process group with the kill built into the shell, else
+        // the sleeps stay and no later command can fork.
+        "trap 'kill -s TERM 0' EXIT; i=0; while [ $i -lt 200 ]; do sleep 300 & i=$((i+1)); done"
+      )
+      expect(loop.state).toBe("ended")
+      if (loop.state !== "ended") return
+      expect(loop.output).toMatch(/fork|resource temporarily unavailable/i)
+
+      // 20 processes at once fit under the limit only when no sleep of the
+      // loop is left.
+      const after = await runToEnd(
+        sandbox,
+        runId,
+        "i=0; while [ $i -lt 20 ]; do sleep 0.2 & i=$((i+1)); done; wait; echo alive"
+      )
+      expect(after).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: "alive\n",
+      })
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "the image label lists each tool at the version that runs in the sandbox",
+    async () => {
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `set -e
+cd /work
+printf '#include <stdio.h>\\nint main(void) { puts("built"); return 0; }\\n' > a.c
+cc a.c -o a && ./a
+git init -q repo && rg --version > /dev/null
+for p in git ripgrep build-essential; do
+  echo "$p $(dpkg-query -W -f='\${Version}' "$p")"
+done
+echo "bun $(bun --version)"
+echo "node $(node --version | tr -d v)"`
+      )
+      expect(status).toMatchObject({ state: "ended", exitCode: 0 })
+      if (status.state !== "ended") return
+      const [built, ...versions] = status.output.trim().split("\n")
+      expect(built).toBe("built")
+
+      const label = Bun.spawnSync([
+        "podman",
+        "image",
+        "inspect",
+        "--format",
+        '{{index .Labels "agents.tools"}}',
+        image,
+      ])
+      expect(JSON.parse(label.stdout.toString())).toEqual(
+        Object.fromEntries(versions.map((line) => line.split(" ")))
+      )
+    },
+    TIMEOUT_MS
+  )
+
+  // The home folder is in /tmp, which counts against the memory limit. An
+  // install of this repository fills 1.28 GiB of cache (M4 3.1).
+  test(
+    "bun and npm keep their caches on the volume, not in memory",
+    async () => {
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `cd /work && echo '{"name":"probe"}' > package.json &&
+bun pm cache && echo && npm config get cache`
+      )
+      expect(status).toMatchObject({ state: "ended", exitCode: 0 })
+      if (status.state !== "ended") return
+      const paths = status.output.split("\n").filter(Boolean)
+      expect(paths).toHaveLength(2)
+      for (const path of paths) expect(path).toStartWith("/work/")
+    },
+    TIMEOUT_MS
+  )
+})
+
+// Each try opens a raw CONNECT, as a tool that ignores HTTPS_PROXY would
+// not, and prints the status line of the answer. Then a fetch goes through
+// HTTPS_PROXY, as a tool makes it.
+const EGRESS_PROBE = `import { connect } from "node:net"
+
+for (const to of process.argv.slice(2)) {
+  const line = await new Promise((resolve) => {
+    let text = ""
+    const socket = connect(3128, "127.0.0.1", () =>
+      socket.write(\`CONNECT \${to} HTTP/1.1\\r\\nHost: \${to}\\r\\n\\r\\n\`)
+    )
+    socket.on("data", (data) => {
+      text += data
+      if (!text.includes("\\r\\n")) return
+      socket.destroy()
+      resolve(text.split("\\r\\n")[0])
+    })
+    socket.on("error", (error) => resolve(String(error)))
+  })
+  console.log(to, line)
+}
+const response = await fetch("https://registry.npmjs.org/-/ping")
+console.log("fetch", response.status)
+`
+
+describe("the egress of the Podman sandbox seen from inside (30)", () => {
+  const runId = testRunId()
+  let dir = ""
+  let egress: Egress
+  // A service on the loopback of the host, which must see no connection.
+  let hits = 0
+  let server: Bun.TCPSocketListener | undefined
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "m4-egress-"))
+    // Names with a fixed address in the proxy. The address rule must refuse
+    // them although they are on the list.
+    egress = createEgress({
+      dir,
+      addHosts: {
+        "private.test": "10.0.0.1",
+        "mapped.test": "::ffff:10.0.0.1",
+      },
+    })
+    server = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          hits++
+          socket.end()
+        },
+        data() {},
+      },
+    })
+    const way = await egress.start(runId, [
+      "registry.npmjs.org",
+      "localhost",
+      "private.test",
+      "mapped.test",
+    ])
+    await sandbox.create(runId, { ...spec, egress: way })
+  }, TIMEOUT_MS)
+
+  afterAll(async () => {
+    await sandbox.remove(runId)
+    await egress.remove(runId)
+    server?.stop(true)
+    await rm(dir, { recursive: true, force: true })
+  }, TIMEOUT_MS)
+
+  test(
+    "a command reaches no address but through the proxy",
+    async () => {
+      const port = server!.port
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `for to in 127.0.0.1:${port} 10.0.0.1:443 192.0.2.1:443; do
+  if socat -u /dev/null "TCP:$to,connect-timeout=3" 2> /dev/null; then echo "open $to"; else echo "closed $to"; fi
+done`
+      )
+      expect(status).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: `closed 127.0.0.1:${port}\nclosed 10.0.0.1:443\nclosed 192.0.2.1:443\n`,
+      })
+      expect(hits).toBe(0)
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "the proxy carries a listed host, refuses the rest and a listed name with a blocked address, and logs each try",
+    async () => {
+      const before = (await egress.log(runId)).length
+      const tries = [
+        "example.com:443",
+        "registry.npmjs.org:8443",
+        "localhost:443",
+        "private.test:443",
+        "mapped.test:443",
+      ]
+      await sandbox.writeFile(
+        runId,
+        "probe.ts",
+        new TextEncoder().encode(EGRESS_PROBE)
+      )
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `bun /work/probe.ts ${tries.join(" ")}`
+      )
+      expect(status).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: [
+          "example.com:443 HTTP/1.1 404 Not Found",
+          "registry.npmjs.org:8443 HTTP/1.1 404 Not Found",
+          "localhost:443 HTTP/1.1 503 Service Unavailable",
+          "private.test:443 HTTP/1.1 503 Service Unavailable",
+          "mapped.test:443 HTTP/1.1 503 Service Unavailable",
+          "fetch 200",
+          "",
+        ].join("\n"),
+      })
+
+      const lines = await until("a log line for each try", async () => {
+        const all = (await egress.log(runId)).slice(before)
+        return all.length >= tries.length + 1 ? all : null
+      })
+      const denied = "dns_resolution_failure{address_denied}"
+      expect(
+        lines.map((line: EgressLogLine) => [
+          line.method,
+          line.authority,
+          line.code,
+          line.details,
+        ])
+      ).toEqual([
+        ["CONNECT", "example.com:443", 404, "route_not_found"],
+        ["CONNECT", "registry.npmjs.org:8443", 404, "route_not_found"],
+        ["CONNECT", "localhost:443", 503, denied],
+        ["CONNECT", "private.test:443", 503, denied],
+        ["CONNECT", "mapped.test:443", 503, denied],
+        ["CONNECT", "registry.npmjs.org:443", 200, expect.any(String)],
+      ])
+      for (const line of lines.slice(0, -1)) expect(line.upstream).toBeNull()
+      const upstream = lines.at(-1)!.upstream!
+      expect(
+        isBlockedAddress(upstream.slice(0, upstream.lastIndexOf(":")))
+      ).toBe(false)
+    },
+    TIMEOUT_MS
+  )
+})
+
+// A run whose agent lost its list must not keep the way out of its last start.
+test(
+  "an egress start with an empty list stops the proxy of the run and removes its socket",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "m4-egress-"))
+    const egress = createEgress({ dir })
+    const runId = testRunId()
+    try {
+      const way = await egress.start(runId, ["registry.npmjs.org"])
+      const socket = join(way!.socketDir, EGRESS_SOCKET)
+      expect((await stat(socket)).isSocket()).toBe(true)
+
+      expect(await egress.start(runId, [])).toBeUndefined()
+      const proxy = Bun.spawnSync([
+        "podman",
+        "container",
+        "exists",
+        `${EGRESS_PREFIX}${runId}`,
+      ])
+      expect(proxy.exitCode).toBe(1)
+      expect(await stat(socket).catch(() => undefined)).toBeUndefined()
+    } finally {
+      await egress.remove(runId)
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TIMEOUT_MS
+)
+
+/** The probe sleeps that run in a sandbox: each `sleep 3NN`, sorted. */
+async function sleeps(runId: string): Promise<string[]> {
+  const status = await runToEnd(
+    sandbox,
+    runId,
+    "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f; echo; done 2> /dev/null"
+  )
+  if (status.state !== "ended") throw new Error(`The list is ${status.state}.`)
+  return status.output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^sleep 3\d\d$/.test(line))
+    .sort()
+}
+
+// Fills the process limit and holds it. Each subshell exits at the first fork
+// that fails, and its sleeps stay. The rounds take the slots that free up as
+// the exec of this command ends, and the last sleep takes the one left over.
+const FILL =
+  "for round in 1 2 3 4 5; do ( while :; do sleep 300 & done ) 2> /dev/null; sleep 0.2; done; sleep 301 & echo full; exec sleep 302"
+
+describe("a command in the Podman sandbox", () => {
+  let runId = ""
+
+  beforeEach(async () => {
+    runId = testRunId()
+    await sandbox.create(runId, spec)
+  }, TIMEOUT_MS)
+
+  afterEach(async () => {
+    await sandbox.remove(runId)
+  }, TIMEOUT_MS)
+
+  test(
+    "goes on after the process that started it was killed, and its time limit holds with nobody there (32, 39)",
+    async () => {
+      // A stand-in for the service. It starts two commands, follows one, and
+      // then dies with every process of its group.
+      const run = JSON.stringify(runId)
+      const starter = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { createPodmanSandbox } from ${JSON.stringify(join(import.meta.dir, "podman.ts"))}
+const sandbox = createPodmanSandbox()
+await sandbox.exec(${run}, "call_works", "until [ -e /work/go ]; do sleep 0.1; done; echo done", { timeoutSeconds: 60 })
+await sandbox.exec(${run}, "call_slow", "echo started; sleep 300", { timeoutSeconds: 3 })
+console.log("both started")
+for (;;) {
+  await sandbox.status(${run}, "call_works")
+  await Bun.sleep(50)
+}`,
+        ],
+        { stdin: "ignore", stdout: "pipe", stderr: "inherit", detached: true }
+      )
+      try {
+        const said = await starter.stdout.getReader().read()
+        expect(new TextDecoder().decode(said.value)).toContain("both started")
+      } finally {
+        process.kill(-starter.pid, "SIGKILL")
+        await starter.exited
+      }
+      expect(starter.signalCode).toBe("SIGKILL")
+
+      expect(await waitForEnd(sandbox, runId, "call_slow")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+        timedOut: true,
+        output: "started\n",
+      })
+      expect((await sandbox.status(runId, "call_works")).state).toBe("running")
+      await sandbox.writeFile(runId, "go", new Uint8Array())
+      expect(await waitForEnd(sandbox, runId, "call_works")).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        timedOut: false,
+        output: "done\n",
+      })
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "leaves no process at its time limit, also none in a process group of its own (32)",
+    async () => {
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          "timeout 100 sleep 311 & echo started; sleep 312",
+          1
+        )
+      ).toMatchObject({
+        state: "ended",
+        timedOut: true,
+        output: "started\n",
+      })
+      expect(await sleeps(runId)).toEqual([])
+    },
+    TIMEOUT_MS
+  )
+
+  test(
+    "dies whole at a kill, and a kill of the run also ends what left its session (35)",
+    async () => {
+      // A shell whose child is killed first must not go on to its next command.
+      await sandbox.exec(
+        runId,
+        "call_kill",
+        "timeout 100 sleep 313 & setsid sleep 314 & sleep 315; echo went on",
+        { timeoutSeconds: 600 }
+      )
+      await until("3 sleeps", async () =>
+        (await sleeps(runId)).length === 3 ? true : null
+      )
+      await sandbox.kill(runId, "call_kill")
+      expect(await sandbox.status(runId, "call_kill")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+        timedOut: false,
+        output: "",
+      })
+      expect(await sleeps(runId)).toEqual(["sleep 314"])
+      await sandbox.kill(runId)
+      expect(await sleeps(runId)).toEqual([])
+    },
+    TIMEOUT_MS
+  )
+
+  // At the limit no exec starts, so a status or a cancel must find another way.
+  test(
+    "that fills the process limit still has a status, and a kill ends it (31, 35)",
+    async () => {
+      await sandbox.exec(runId, "call_full", FILL, { timeoutSeconds: 600 })
+      await until("full sandbox", async () => {
+        const status = await sandbox.status(runId, "call_full")
+        return status.state === "running" && status.output === "full\n"
+          ? true
+          : null
+      })
+      // A script in the sandbox can start no process of its own, so the next
+      // calls prove the other way in.
+      expect(
+        await sandbox.writeFile(runId, "full.txt", new Uint8Array()).then(
+          () => "written",
+          () => "no process"
+        )
+      ).toBe("no process")
+      expect(await sandbox.status(runId, "call_full")).toEqual({
+        state: "running",
+        output: "full\n",
+      })
+
+      await sandbox.kill(runId, "call_full")
+      expect(await sandbox.status(runId, "call_full")).toMatchObject({
+        state: "ended",
+        exitCode: 137,
+      })
+      expect(await sleeps(runId)).toEqual([])
+    },
+    TIMEOUT_MS
+  )
+
+  // The service keeps a status in memory, so a log of any size must not fill it.
+  test(
+    "that floods its output gives the start and the end of it, and the log keeps all",
+    async () => {
+      await sandbox.exec(
+        runId,
+        "call_flood",
+        "echo first; head -c 5000000 /dev/zero | tr '\\0' a; echo; echo last",
+        { timeoutSeconds: 60 }
+      )
+      const status = await waitForEnd(sandbox, runId, "call_flood")
+      if (status.state !== "ended") throw new Error(`It is ${status.state}.`)
+      expect(status.output.length).toBeLessThan(400_000)
+      expect(status.output).toStartWith("first\naaa")
+      expect(status.output).toEndWith("aaa\nlast\n")
+      expect(status.output).toContain("/work/logs/call_flood/output")
+      const log = await sandbox.readFile(runId, "logs/call_flood/output")
+      expect(log?.length).toBe(5_000_012)
+    },
+    TIMEOUT_MS
+  )
+})

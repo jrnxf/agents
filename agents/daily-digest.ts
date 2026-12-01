@@ -24,16 +24,22 @@ function formatDay(now: Date): string {
 
 // The sentence is "Digest sent, N items" with a whole number N (spec 8). A
 // run with no new item sends no mail and says so, so it is not a sent digest.
-const digestResult: z.ZodType<AgentResult> = z.union([
-  z.object({
-    sentence: z.string().regex(/^Digest sent, \d+ items$/),
-    foldLabel: z.literal(digestFoldLabel),
-  }),
-  z.object({
-    sentence: z.literal(quietSentence),
-    foldLabel: z.literal(quietFoldLabel),
-  }),
-])
+// The API needs one object at the root, so the refine keeps each sentence
+// with its own fold label.
+const digestResult: z.ZodType<AgentResult> = z
+  .object({
+    sentence: z.union([
+      z.string().regex(/^Digest sent, \d+ items$/),
+      z.literal(quietSentence),
+    ]),
+    foldLabel: z.enum([digestFoldLabel, quietFoldLabel]),
+  })
+  .refine(
+    (result) =>
+      (result.sentence === quietSentence) ===
+      (result.foldLabel === quietFoldLabel),
+    { message: "The sentence and the fold label do not match." }
+  )
 
 /**
  * The definition of the digest. The default export uses the real mail tool and
