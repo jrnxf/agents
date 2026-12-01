@@ -109,6 +109,7 @@ export interface Sandbox {
   removeContainer(runId: string): Promise<void>
   /** Deletes the container and the volume. Nothing to delete is not an error. */
   remove(runId: string): Promise<void>
+  /** Each container and volume of this service instance, for the sweeper. */
   list(): Promise<SandboxEntry[]>
   /**
    * The bytes that the volume of a run holds on the disk, for its disk limit
@@ -121,6 +122,35 @@ export interface Sandbox {
 
 /** The prefix that the sweeper finds orphans by (M4 6.6). */
 export const SANDBOX_PREFIX = "agents-run-"
+
+/**
+ * The label that names the service instance of each container, volume and
+ * egress proxy. Two services can share one Podman account, and the sweeper of
+ * one must not take the sandboxes of the other for orphans. A list shows only
+ * the objects with the label of its own instance, so an object with no such
+ * label is never removed as an orphan.
+ */
+export const INSTANCE_LABEL = "agents.instance"
+
+const INSTANCE = /^[a-z0-9][a-z0-9_.-]{0,62}$/
+
+/** Throws for an instance that is not a plain label value. */
+export function checkInstance(instance: string): string {
+  if (!INSTANCE.test(instance)) {
+    throw new Error(
+      `The sandbox instance ${JSON.stringify(instance)} is not valid: use 1 to 63 lower case letters, digits, '.', '_' or '-'.`
+    )
+  }
+  return instance
+}
+
+/** True when the labels of a listed object name `instance`. */
+export function hasInstance(
+  labels: Record<string, string> | null | undefined,
+  instance: string
+): boolean {
+  return labels?.[INSTANCE_LABEL] === instance
+}
 
 /** The name of the container and of the volume of a run. */
 export function sandboxName(runId: string): string {

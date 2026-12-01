@@ -170,15 +170,16 @@ The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, 
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. `bun run test:sandbox` needs HTTPS to `registry.npmjs.org`.
 
-The env file can set three limits of the sandboxes. Each has a default.
+The env file can set three limits and the instance of the sandboxes. Each has a default.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. |
 | `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of a failed or cancelled run stays. |
 | `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run needs. 0 turns the check off. |
+| `SANDBOX_INSTANCE` | `db-` and a hash of the host, port and name of the database | The value of the label `agents.instance` on each container, volume and egress proxy of this service. |
 
-The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy of the account, with the prefix `agents-run-` or `agents-egress-`, that its database does not know. So only one service, with one database, can use Podman in this account.
+The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
 A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 

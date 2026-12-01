@@ -2,6 +2,8 @@
 // workspace of a run at its end. The sweeper finds what is still there: after
 // a stop of the service at a bad moment, after a removal that failed, and
 // after the keep time of a volume. It runs at the start and then each hour.
+// It sees only the objects with the instance label of this service, so it
+// leaves the sandboxes of another service on the same Podman account.
 //
 //   a run with no row                   containers, volume and proxy go
 //   a queued, running or waiting run    nothing goes

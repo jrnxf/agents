@@ -37,6 +37,7 @@ import {
 import {
   runToEnd,
   sandboxContract,
+  testInstance,
   testRunId,
   toolSandbox,
   waitForEnd,
@@ -67,7 +68,9 @@ const spec: SandboxSpec = {
   limits: { memoryMb: 256, cpus: 1, pids: 64, diskMb: 1024 },
 }
 
-const sandbox = createPodmanSandbox()
+// One instance for the tests of this file, which no real service uses.
+const instance = testInstance()
+const sandbox = createPodmanSandbox({ instance })
 const TIMEOUT_MS = 60_000
 
 beforeAll(async () => {
@@ -552,6 +555,7 @@ describe("the egress of the Podman sandbox seen from inside (30)", () => {
     // them although they are on the list.
     egress = createEgress({
       dir,
+      instance,
       addHosts: {
         "private.test": "10.0.0.1",
         "mapped.test": "::ffff:10.0.0.1",
@@ -675,7 +679,7 @@ test(
   "an egress start with an empty list stops the proxy of the run and removes its socket",
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "m4-egress-"))
-    const egress = createEgress({ dir })
+    const egress = createEgress({ dir, instance })
     const runId = testRunId()
     try {
       const way = await egress.start(runId, ["registry.npmjs.org"])
@@ -699,29 +703,34 @@ test(
   TIMEOUT_MS
 )
 
+// The bug: "the sweeper of one service removes the sandboxes of another
+// service on the same Podman account", as neither has a row for the runs of
+// the other (45).
 test(
-  "the sweeper removes the container, the volume and the proxy of a run with no row (45)",
+  "the sweeper removes the container, the volume and the proxy of a run with no row, and leaves those of another service (45)",
   async () => {
     const postgres = await startPostgres()
     await migrate(postgres.url)
     const db = createDb(postgres.url)
     const dir = await mkdtemp(join(tmpdir(), "m4-sweeper-"))
-    const egress = createEgress({ dir })
+    const otherDir = await mkdtemp(join(tmpdir(), "m4-sweeper-other-"))
+    // An instance of its own: the machine can hold the sandboxes of other
+    // tests, which have no row in this database either.
+    const instance = testInstance()
+    const own = createPodmanSandbox({ instance })
+    const ownEgress = createEgress({ dir, instance })
+    const other = createPodmanSandbox({ instance: testInstance() })
+    const otherEgress = createEgress({
+      dir: otherDir,
+      instance: testInstance(),
+    })
     const runId = testRunId()
-    // The sweep sees only this run: the machine can hold the sandboxes of
-    // other tests, which have no row in this database either.
-    const own = {
-      ...sandbox,
-      list: async () =>
-        (await sandbox.list()).filter((entry) => entry.runId === runId),
-    }
-    const ownEgress: Egress = {
-      ...egress,
-      list: async () => (await egress.list()).filter((id) => id === runId),
-    }
+    const otherId = testRunId()
     try {
-      const way = await egress.start(runId, ["registry.npmjs.org"])
-      await sandbox.create(runId, { ...spec, egress: way })
+      const way = await ownEgress.start(runId, ["registry.npmjs.org"])
+      await own.create(runId, { ...spec, egress: way })
+      const otherWay = await otherEgress.start(otherId, ["registry.npmjs.org"])
+      await other.create(otherId, { ...spec, egress: otherWay })
       expect(await ownEgress.list()).toEqual([runId])
       const logs: string[] = []
 
@@ -740,10 +749,23 @@ test(
       expect(await own.list()).toEqual([])
       expect(await ownEgress.list()).toEqual([])
       expect(await stat(way!.socketDir).catch(() => undefined)).toBeUndefined()
+      expect(
+        (await other.list()).map((entry) => `${entry.kind} ${entry.runId}`)
+      ).toEqual([`container ${otherId}`, `volume ${otherId}`])
+      const proxy = Bun.spawnSync([
+        "podman",
+        "container",
+        "exists",
+        `${EGRESS_PREFIX}${otherId}`,
+      ])
+      expect(proxy.exitCode).toBe(0)
     } finally {
-      await sandbox.remove(runId)
-      await egress.remove(runId)
+      await own.remove(runId)
+      await ownEgress.remove(runId)
+      await other.remove(otherId)
+      await otherEgress.remove(otherId)
       await rm(dir, { recursive: true, force: true })
+      await rm(otherDir, { recursive: true, force: true })
       await db.close()
       await postgres.stop()
     }
@@ -795,7 +817,7 @@ describe("a command in the Podman sandbox", () => {
           process.execPath,
           "-e",
           `import { createPodmanSandbox } from ${JSON.stringify(join(import.meta.dir, "podman.ts"))}
-const sandbox = createPodmanSandbox()
+const sandbox = createPodmanSandbox({ instance: ${JSON.stringify(instance)} })
 await sandbox.exec(${run}, "call_works", "until [ -e /work/go ]; do sleep 0.1; done; echo done", { timeoutSeconds: 60 })
 await sandbox.exec(${run}, "call_slow", "echo started; sleep 300", { timeoutSeconds: 3 })
 console.log("both started")

@@ -127,7 +127,11 @@ test.each([
 ])(
   "refuses the IP address %p on an egress list, before any Podman call",
   async (address) => {
-    const egress = createEgress({ dir: "/nonexistent", binary: "/nonexistent" })
+    const egress = createEgress({
+      dir: "/nonexistent",
+      instance: "test",
+      binary: "/nonexistent",
+    })
     await expect(egress.start("run-1", [address])).rejects.toThrow(
       /host names only/
     )
@@ -137,7 +141,11 @@ test.each([
 test("an empty egress list starts no proxy and gives the sandbox no way out", async () => {
   // Each Podman call succeeds with this binary and does nothing, so a start
   // of a proxy would wait for a socket that never comes, and fail.
-  const egress = createEgress({ dir: "/nonexistent", binary: "true" })
+  const egress = createEgress({
+    dir: "/nonexistent",
+    instance: "test",
+    binary: "true",
+  })
   expect(await egress.start("run-1", [])).toBeUndefined()
 })
 
@@ -154,7 +162,11 @@ test("the log skips a line that a forced stop cut, and reads the lines after it"
       join(dir, "run-1", "access.log"),
       `${line("a.example.com:443")}\n{"method":"CONN${line("b.example.com:443")}\n${line("c.example.com:443")}\n{"meth`
     )
-    const egress = createEgress({ dir, binary: "/nonexistent" })
+    const egress = createEgress({
+      dir,
+      instance: "test",
+      binary: "/nonexistent",
+    })
     expect((await egress.log("run-1")).map((entry) => entry.authority)).toEqual(
       ["a.example.com:443", "c.example.com:443"]
     )
