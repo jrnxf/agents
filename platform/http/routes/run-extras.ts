@@ -25,6 +25,12 @@ const SIZE_MS = 5 * 60_000
 // One measure runs Podman commands, and one of them reads each file of a
 // volume. A list can hold many failed runs, so only this many run at one time.
 const MEASURES_AT_ONCE = 4
+// The longest time of one Podman command of a measure, before it is killed.
+// Measured: 120 ms for a volume of 40,000 files that is in the file cache.
+const MEASURE_LIMIT_MS = 20_000
+// The longest time that a screen waits for the measures. A run with no answer
+// by then offers its retry, and the measure goes on for the next load.
+const LIST_WAIT_MS = 5_000
 
 const hasUrl = new WeakMap<Agent, boolean>()
 
@@ -48,6 +54,8 @@ export type RunExtrasDeps = {
   db: Db
   /** With none, the size of a volume is not checked. */
   sandbox?: Sandbox
+  /** Default: `LIST_WAIT_MS`. */
+  listWaitMs?: number
 }
 
 /** Turns run rows into API runs with their result link and workspace. */
@@ -61,7 +69,9 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   const measure = async (runId: string) => {
     if (sandbox === undefined) return null
     try {
-      return await sandbox.volumeBytes(runId)
+      return await sandbox.volumeBytes(runId, {
+        timeLimitMs: MEASURE_LIMIT_MS,
+      })
     } catch (error) {
       if (error instanceof SandboxError && error.code === "no_sandbox") {
         return "gone" as const
@@ -75,14 +85,19 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   )
 
   // Only a failed run has a retry, so only its volume is measured. A Podman
-  // error is no answer: the retry then shows, and the API has the last word.
+  // error, or no answer before `late`, is no answer: the retry then shows,
+  // and the API has the last word.
   async function copyOf(
     run: RunRecord,
-    row: RunWorkspace
+    row: RunWorkspace,
+    late: Promise<null>
   ): Promise<ApiRunWorkspace["copy"]> {
     if (row.state === "removed") return "gone"
     if (run.state !== "failed") return "ok"
-    const bytes = await volumeBytes(run.id).catch(() => null)
+    const bytes = await Promise.race([
+      volumeBytes(run.id).catch(() => null),
+      late,
+    ])
     if (bytes === "gone") return "gone"
     const diskGb = registry.getAgent(run.agentId)?.workspace?.limits.diskGb
     if (bytes === null || diskGb === undefined) return "ok"
@@ -104,7 +119,13 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         runs.map((run) => run.id)
       ),
     ])
-    return Promise.all(
+    // One wait for the whole list, so the measures that queue do not add up.
+    const late = Promise.withResolvers<null>()
+    const timer = setTimeout(
+      () => late.resolve(null),
+      deps.listWaitMs ?? LIST_WAIT_MS
+    )
+    const filled = Promise.all(
       runs.map(async (run) => {
         const row = rows.get(run.id)
         return {
@@ -116,10 +137,11 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
               : {
                   state: row.state,
                   keepUntil: row.keepUntil?.toISOString() ?? null,
-                  copy: await copyOf(run, row),
+                  copy: await copyOf(run, row, late.promise),
                 },
         }
       })
     )
+    return filled.finally(() => clearTimeout(timer))
   }
 }

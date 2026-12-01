@@ -16,7 +16,7 @@ import { z } from "zod"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { appendEvents, createRun, moveRun } from "../db/runs"
+import { appendEvents, createRun, getRunWithSteps, moveRun } from "../db/runs"
 import {
   insertWorkspace,
   keepWorkspace,
@@ -33,6 +33,7 @@ import type {
   RunDetailResponse,
   RunListResponse,
 } from "./api-types"
+import { createRunExtras } from "./routes/run-extras"
 import { startServer, type HttpServer } from "./server"
 
 const GIB = 1024 ** 3
@@ -295,4 +296,23 @@ test("the run lists measure only a few workspaces at one time", async () => {
   } finally {
     sandbox.volumeBytes = measure
   }
+})
+
+// The bug: a list of runs waited for each measure to end, so a hung Podman
+// made the screen spin.
+test("a run list answers when no measure ends", async () => {
+  const found = await getRunWithSteps(db, await failedRun())
+  if (found === null) throw new Error("The run is gone.")
+  const runExtras = createRunExtras({
+    registry,
+    db,
+    sandbox: {
+      ...sandbox,
+      volumeBytes: () => new Promise<number>(() => undefined),
+    },
+    listWaitMs: 50,
+  })
+  const [run] = await runExtras([found.run])
+  // With no answer the retry shows, and the API has the last word.
+  expect(run?.workspace?.copy).toBe("ok")
 })

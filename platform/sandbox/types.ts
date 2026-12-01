@@ -113,21 +113,27 @@ export interface Sandbox {
   list(): Promise<SandboxEntry[]>
   /**
    * The bytes that the volume of a run holds on the disk, for its disk limit
-   * (M4 6.9). The volume needs no container.
+   * (M4 6.9). The volume needs no container. With `timeLimitMs`, for a screen
+   * that waits, a command that takes longer is killed and the read fails.
    */
-  volumeBytes(runId: string): Promise<number>
+  volumeBytes(
+    runId: string,
+    options?: { timeLimitMs?: number }
+  ): Promise<number>
   /** The free bytes of the disk that holds the volumes. */
   freeDiskBytes(): Promise<number>
   /**
    * The disk of the container storage, for the Machine screen (M4 8, E5).
    * `usedBytes` is what the storage holds: its images, its containers and
    * its volumes. The other two are those of the disk that it sits on.
+   * Only a screen reads it, so it fails and does not wait for a hung Podman.
    */
   storage(): Promise<SandboxStorage>
   /**
    * The names of the tools in an image, from the label that the image build
    * writes (M4 8, E3). Undefined when the image is not on the machine, or
-   * when it has no such label.
+   * when it has no such label. Only a screen reads it, so it fails and does
+   * not wait for a hung Podman.
    */
   imageTools(image: string): Promise<string[] | undefined>
 }
