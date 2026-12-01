@@ -401,13 +401,27 @@ A task changes about five files at most.
   - [ ] The `pr.open` recording is still open. It waits for the `pr.open` task (T15).
   - Open gaps: an agent plays the two new recordings only with exactly these five tools and no `result`, because of the `system:init` check. Both use the same tool use ids, so one run cannot play both. The command results and the search result are scripted, not from real commands.
 
-- [ ] **T20: E1 and E2: the terminal block, the diff block, live output**
+- [x] **T20: E1 and E2: the terminal block, the diff block, live output**
   Spec: M4 8, E1 and E2 picks. Criterion: 36. Model: `claude-fable-5-2`. Depends: T17, T18. Minutes: 23.
   Files: `web/src/components/run/steps.tsx`, `web/src/components/run/terminal-block.tsx`, `web/src/components/run/diff-block.tsx`, `web/src/api/steps.ts`, `web/src/api/steps.test.ts`.
   Acceptance:
   - The UI picks the block from the `output` field, never from a tool name.
   - The look follows the picks of section 8: the header, the pill, the footer, the cut line, the wrap toggle, the line numbers of the new file, the time bar while running.
   Verify: `bun test web/src/api` and a screenshot of each block in both themes.
+  Done (2026-12-01): `bun test web/src/api` passes, 162 tests. `bun test platform/http platform/define platform/tools platform/runtime` passes, 451 tests. Typecheck, lint and the format check pass. `bun run test:e2e` passes, 180 browser tests, in one run. The coordinator has the four screenshots.
+  - The stream reducer keeps three new facts of a tool step: `format` (the `output` field of its `step.start` frame), `liveOutput` (the `tool.output` chunks) and `limitSec`. A `snapshot` frame replaces the live output. The result of the call clears it. A chunk after the result is dropped. The page keeps the last 30 000 characters of live output, as the service does.
+  - `web/src/api/steps.ts` holds the two view models. The terminal view reads the end of a command from the first sentence that `shell.run` writes, and the cut from the line of `cutOutput`. A text in another form shows whole, with no pill. The diff view reads a unified diff of one file. A result that is not a diff, as "nothing changed", shows in the generic block.
+  - One addition to the platform, in its own commit: a tool definition can have `limitSec(input, limits)`, and the `tool.input` frame carries its value as `limitSec`. Section 9 of the spec does not list it. The reason: the time bar needs the real limit, which is the smaller of the value of the model, the default of the tool and `workspace.limits.commandSec`. The browser knows only the first. Without the field, the bar does not show and the rest works.
+  - The terminal block is open while its command runs and closes to one line at the end, as a thinking step does. The owner can open or close it at any time. Live output stays at its newest line until the reader scrolls up.
+  - The arrow of the header shows when the command has more than one line or is wider than the header. A `ResizeObserver` measures the width.
+  - A command of a run that ended before it gets the pill "stopped", not "you cancelled" as in the mock. The step does not say who ended the run.
+  - The cut footer reads "The agent got the first 10,000 and the last 20,000 characters", with the log path. The result does not hold the full size, so the block cannot show "of 91 480" as the mock did.
+  - The wrap toggle is on the diff block too. The pick names long lines of E1, and the mock had the toggle only on the terminal block.
+  - A diff with two changed parts shows a dashed line between them, and the numbers go on at the next part. A line after a cut of the service has no number, and a cut diff shows no counts.
+  - The mock coloured lines with "fail", "error" and a check mark. The build does not: the service removes the colour codes, and a guess from words would colour lines wrongly.
+  - A tool with the format `text` or `diff` that sends live output shows it in a plain block while it runs.
+  - The icon of a step with a block comes from its format. Other tool steps keep the icon that `toolIcon` picks from the tool name. That code is from V1.
+  - Open gaps: the screenshots come from a throwaway page that plays invented frames through the real reducer and the real step rows, not from a run. The browser flow task (T22) proves the blocks in a run. After a reload, the clock of a live step starts at the reload, so the time bar shows less time than the command used. The events hold no time. The view model matches the sentences of `shell.run` by text, and only the cut line has a test against the real function. No browser test covers the blocks. The header arrow, the wrap toggle and the follow of live output have no test.
 
 - [ ] **T21: E3, E4, E5: the Workspace card, the result link, the Sandboxes card**
   Spec: M4 8, E3 to E5 picks, 9. Model: `claude-fable-5-2`. Depends: T03, T11, T20. Minutes: 23.
