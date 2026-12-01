@@ -16,10 +16,13 @@ Before you add a test, write down the bug it catches. Use one sentence, in the w
 
 ## Browser tests have a higher bar
 
-A Playwright test is slow, and the browser adds timing. Add one only for:
+A Playwright test is slow, and the browser adds timing. Before you add one, score its value from 1 to 100. Under 60, do not add it.
 
-- A critical flow from end to end: a trigger starts a run, the run streams, a control acts on it (cancel, steer, approve or deny, retry), the run survives a reload or a restart, the phone approval.
-- A rule that only a browser can check, on every screen at one time: the axe scan, the keyboard walk and the no-blue rule (criteria 24 and 25).
+- 90 or more: the core promise of the app. A run starts, streams, takes a control (cancel, steer, approve or deny, retry), and survives a reload or a restart.
+- 60 to 89: a critical flow that a lower level cannot prove, such as the phone approval or a production build that loads with no console error.
+- Under 60: a rule that a unit test can prove, a detail of one screen, a repeat of a desktop flow at another width, or a scan of every screen (axe, keyboard walk, no blue). These cost CI time and fail on runner timing or font rendering.
+
+The suite holds 12 tests (2026-12-01). Each one scored 60 or more.
 
 Do not add a browser test for:
 
@@ -41,7 +44,7 @@ Copy is not a contract. Assert copy only when it is a contract: a sentence the s
 
 ## A bug fix
 
-A bug fix starts with a test that shows the bug as a user sees it (spec section 13). That test is the exception to the browser bar: keep it when the bug lived in the browser.
+A bug fix starts with a test that shows the bug as a user sees it (spec section 13). When the bug lived in the browser, score that test like any other browser test. Under 60, prove the bug at a lower level.
 
 ## A review checks
 

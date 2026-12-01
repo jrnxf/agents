@@ -1,4 +1,4 @@
-import { Pool, type QueryResultRow } from "pg"
+import { Pool, type PoolConfig, type QueryResultRow } from "pg"
 
 export type Db = {
   pool: Pool
@@ -15,9 +15,12 @@ export type Db = {
 // wrap this helper.
 export function createDb(
   databaseUrl: string,
-  options: { onError?: (error: Error) => void } = {}
+  options: {
+    onError?: (error: Error) => void
+    pool?: Pick<PoolConfig, "application_name" | "max">
+  } = {}
 ): Db {
-  const pool = new Pool({ connectionString: databaseUrl })
+  const pool = new Pool({ ...options.pool, connectionString: databaseUrl })
   // An idle client can fail when the server restarts. Without a listener the
   // process would crash. Log the message only: the error text of some drivers
   // can include the connection string.
