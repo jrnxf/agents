@@ -382,6 +382,7 @@ runnerContract("SdkRunner", contractRun)
 
 // What the SDK runner tells the CLI in the cases of the contract. Only the
 // log of the child shows it.
+// Each test starts a child, so each has the 10 s limit of the contract cases.
 describe("SdkRunner and the CLI", () => {
   test("a start gives the CLI the prompt of the agent and no session to resume, and closes its input at the result", async () => {
     const { runner, input, claude } = contractRun("answer")
@@ -393,7 +394,7 @@ describe("SdkRunner and the CLI", () => {
     const argv = log[0]?.argv as string[]
     expect(argv).toContain("--input-format")
     expect(argv.some((arg) => arg.startsWith("--resume"))).toBe(false)
-  })
+  }, 10_000)
 
   test("a defer runs no handler and closes the input, and the resume names the session, sends an empty prompt and runs the call that the owner allowed", async () => {
     calls.length = 0
@@ -419,7 +420,7 @@ describe("SdkRunner and the CLI", () => {
     const argv = log[0]?.argv as string[]
     expect(argv).toContain(`--resume=${fixtureSession}`)
     expect(userTexts(log)).toEqual([""])
-  })
+  }, 10_000)
 
   test("a steer goes to the CLI as a user message with the priority next", async () => {
     const { runner, input, claude } = contractRun("tool-steered")
@@ -434,7 +435,7 @@ describe("SdkRunner and the CLI", () => {
       priority: "next",
       message: { content: [{ type: "text", text: "Also the sea." }] },
     })
-  })
+  }, 10_000)
 
   test.each([
     ["the last result", "answer-steered-late", () => null],
@@ -456,7 +457,8 @@ describe("SdkRunner and the CLI", () => {
         log.filter((entry) => entry.kind === "control").map((e) => e.subtype)
       ).toContain("cancel_async_message")
       expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
-    }
+    },
+    10_000
   )
 
   test("two interrupts at once send the child one interrupt request and start one grace timer, and the child ends with no abort", async () => {
@@ -490,7 +492,7 @@ describe("SdkRunner and the CLI", () => {
     } finally {
       globalThis.setTimeout = realSetTimeout
     }
-  })
+  }, 10_000)
 })
 
 describe("SdkRunner", () => {
