@@ -199,7 +199,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - The triage quality check runs the fixture failures with a known answer and prints the answer, the turns and the cost of each run.
   Verify: `bun run test:live event-watcher`. The report of the triage quality check goes into spec section 2.1.
 
-- [ ] **The operator notes task: operator notes, the criteria map and the spec edits**
+- [x] **The operator notes task: operator notes, the criteria map and the spec edits**
   Spec: 12, 17. Criterion: 68. Model: `claude-sonnet-5-5`. Depends: the agent task.
   Files: `docs/host.md`, `docs/release.md`, `docs/criteria.md`, `SPEC.md`, `README.md`.
   Acceptance:
@@ -224,6 +224,12 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - Step 1 of spec 7.2 calls a failure "fixed since" only when the head commit is green. A green commit above the failing one, with a head that still runs, gives a "new failure" push for a failure that is fixed.
   - `failedSuite` drops the conclusions `startup_failure` and `action_required` (spec 7.1, the conclusions assumption). A broken workflow file then gives no run.
   - The puller writes the error text of a failed receive into `lastError` and the log (`platform/triggers/relay.ts`, the catch in `handle`). No path found puts body text in it, but nothing stops one.
+- [ ] Open from the operator notes task (2026-12-01):
+  - GitHub redelivers for only 3 days, and the queue keeps a message for 4 days by default. A redelivery cannot bring back a message that the queue deleted by age. `docs/host.md` and `SPEC.md` say so. Spec section 8 still suggests that it can.
+  - `scripts/checks/m2/c14-public-path.sh` expects a 404 for other paths, but the Worker route does not cover them. The script also cannot prove criterion 52. Fix it before the public path check runs.
+  - `scripts/checks/m2/c17-github-deliveries.sh` does not print the numeric id that its `--redeliver` option needs.
+  - The delivery page risk (spec section 15) claims a log line for each outcome. The code logs only rejected messages and failures.
+  - `SPEC.md` section 5.12 still calls iPhone push "Not verified". The Web Push risk row says it closed on 2026-11-30.
 - [ ] The public path check and the delivery check ran, and their results are in spec section 2.1.
 - [ ] The owner ran the host trial (criterion 67).
 
