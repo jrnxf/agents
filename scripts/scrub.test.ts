@@ -80,6 +80,16 @@ describe("createScrubber", () => {
     })
   })
 
+  // Bug: a recording made on Linux keeps the user id of the machine in the
+  // path of the messaging socket.
+  test("replaces and reports the runtime folder of a Linux user", () => {
+    const socket = ["", "run", "user", "1000", "cc-socks", "1.sock"].join("/")
+    expect(findLeaks(JSON.stringify({ socket }))).toHaveLength(1)
+    expect(createScrubber({ paths: [] })({ socket })).toEqual({
+      socket: "/home/user/tmp/cc-socks/1.sock",
+    })
+  })
+
   test("replaces the whole encoded form of a home with a dash in its name and of the temp dir", () => {
     const local = {
       home: ["", "Users", "some-one"].join("/"),
