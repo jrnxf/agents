@@ -16,6 +16,8 @@ export type RunWorkspace = {
   branch: string
   /** The time the sweeper may remove a kept volume. */
   keepUntil: Date | null
+  /** True while the volume is a copy for a retry that has not ended. */
+  copyPending: boolean
 }
 
 type WorkspaceRow = {
@@ -25,9 +27,11 @@ type WorkspaceRow = {
   base_commit: string | null
   branch: string
   keep_until: Date | null
+  copy_pending: boolean
 }
 
-const columns = "run_id, state, volume, base_commit, branch, keep_until"
+const columns =
+  "run_id, state, volume, base_commit, branch, keep_until, copy_pending"
 
 function toWorkspace(row: WorkspaceRow): RunWorkspace {
   return {
@@ -37,6 +41,7 @@ function toWorkspace(row: WorkspaceRow): RunWorkspace {
     baseCommit: row.base_commit,
     branch: row.branch,
     keepUntil: row.keep_until,
+    copyPending: row.copy_pending,
   }
 }
 
@@ -48,17 +53,20 @@ export async function insertWorkspace(
     volume: string
     branch: string
     baseCommit?: string
+    /** True when the volume will be a copy for a retry. */
+    copyPending?: boolean
   }
 ): Promise<RunWorkspace> {
   const rows = await db.query<WorkspaceRow>(
-    `INSERT INTO workspaces (run_id, volume, branch, base_commit)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO workspaces (run_id, volume, branch, base_commit, copy_pending)
+     VALUES ($1, $2, $3, $4, $5)
      RETURNING ${columns}`,
     [
       workspace.runId,
       workspace.volume,
       workspace.branch,
       workspace.baseCommit ?? null,
+      workspace.copyPending ?? false,
     ]
   )
   return toWorkspace(rows[0] as WorkspaceRow)
@@ -89,6 +97,17 @@ export async function keepWorkspace(
     `UPDATE workspaces SET state = 'kept', keep_until = $2
      WHERE run_id = $1 AND state <> 'removed'`,
     [runId, keepUntil]
+  )
+}
+
+/** Records that the copy of the volume of a retry has ended. */
+export async function markWorkspaceCopied(
+  db: Db,
+  runId: string
+): Promise<void> {
+  await db.query(
+    `UPDATE workspaces SET copy_pending = false WHERE run_id = $1`,
+    [runId]
   )
 }
 

@@ -26,6 +26,7 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
+  createRun,
   getRun,
   getRunWithSteps,
   listRetries,
@@ -42,6 +43,7 @@ import { getWorkspace, markWorkspaceRemoved } from "../db/workspaces"
 import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
+import { createWorkspaces } from "../runs/workspace"
 import {
   createFakeSandbox,
   type Egress,
@@ -794,6 +796,73 @@ describe("retry of a run with a workspace", () => {
     expect((await mustGet(queued.id)).state).toBe("succeeded")
     expect(seen.get(queued.id)).toBe(`made by ${failed.id}`)
     await executor.close()
+  })
+
+  // A retry from the step whose first open copies the volume of the failed
+  // run, and a sandbox whose copy stops halfway, as a crash or a deploy stop
+  // would leave it.
+  async function cutCopy() {
+    const setup = workspaceSetup()
+    const failed = await failedWorkspaceRun(setup.executor)
+    await setup.executor.close()
+    const retry = await createRun(db, {
+      agentId: workspaceAgent.id,
+      trigger: { kind: "retry", detail: { from: "step" } },
+      input: failed.input,
+      title: "Retry",
+      pool: "api",
+      retryOf: failed.id,
+    })
+    const cut: Sandbox = {
+      ...setup.sandbox,
+      // The new volume holds a part of the work, and no container.
+      async copyVolume(_from, to, image) {
+        await setup.fake.create(to, {
+          image,
+          limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+        })
+        await setup.fake.writeFile(to, work, new TextEncoder().encode("half"))
+        await setup.fake.removeContainer(to)
+        throw new Error("The service stopped.")
+      },
+    }
+    const workspacesOn = (sandbox: Sandbox) =>
+      createWorkspaces({
+        db,
+        sandbox,
+        egress: setup.egress,
+        now: () => new Date(),
+        log: () => undefined,
+        keepDays: 7,
+      })
+    const open = (sandbox: Sandbox) =>
+      workspacesOn(sandbox).open(retry, workspaceAgent, {
+        copyFrom: failed.id,
+      })
+    await expect(open(cut)).rejects.toThrow("The service stopped.")
+    return { ...setup, failed, retry, open }
+  }
+
+  // Bug: a stop during the copy of a retry leaves a part of the copy, and
+  // the next start goes on in it as if it held the work of the failed run.
+  test("a copy that a stop cut off is made again at the next start", async () => {
+    const { fake, sandbox, failed, retry, open } = await cutCopy()
+
+    const opened = await open(sandbox)
+
+    expect(opened?.fresh).toBe(false)
+    expect(text(await fake.readFile(retry.id, work))).toBe(
+      `made by ${failed.id}`
+    )
+  })
+
+  // Bug: a copy that a stop cut off goes on in the part of the copy when the
+  // volume of the failed run is gone by the next start.
+  test("a copy that a stop cut off fails the next start when the failed volume is gone", async () => {
+    const { fake, sandbox, failed, open } = await cutCopy()
+    await fake.remove(failed.id)
+
+    await expect(open(sandbox)).rejects.toThrow("Retry it from the start.")
   })
 
   // Bug: after the volume is gone, a retry from the step starts on an empty

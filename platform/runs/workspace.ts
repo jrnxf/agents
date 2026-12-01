@@ -14,7 +14,9 @@
 // A retry from the failed step starts on a copy of the volume of the failed
 // run (M4 6.5). The copy is made at the first open of the retry, so the run
 // row is there and `running`, and the workspace row comes before the copy:
-// the sweeper takes a volume with neither for an orphan.
+// the sweeper takes a volume with neither for an orphan. The row marks the
+// copy as pending until it ends, so an open after a crash during the copy
+// makes it again.
 //
 // The sweeper (platform/sandbox/sweeper.ts) removes what is left. The clone
 // of the repository (T13) is a later task.
@@ -25,6 +27,7 @@ import {
   getWorkspace,
   insertWorkspace,
   keepWorkspace,
+  markWorkspaceCopied,
   markWorkspaceRemoved,
 } from "../db/workspaces"
 import {
@@ -145,11 +148,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // no network.
       const way = await egress?.start(run.id, workspace.egress)
       const known = await getWorkspace(db, run.id)
-      const source =
-        known === null && options.copyFrom !== undefined
-          ? await getWorkspace(db, options.copyFrom)
-          : null
+      const { copyFrom } = options
       if (known === null) {
+        const source =
+          copyFrom === undefined ? null : await getWorkspace(db, copyFrom)
         await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
@@ -158,16 +160,24 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ...(source?.baseCommit == null
             ? {}
             : { baseCommit: source.baseCommit }),
+          copyPending: copyFrom !== undefined,
         })
-        if (options.copyFrom !== undefined) {
-          await copyVolume(sandbox, options.copyFrom, run.id, workspace.image)
-        }
+      }
+      const copying =
+        copyFrom !== undefined && (known === null || known.copyPending)
+      if (copying) {
+        // A crash or a stop during the copy left a part of it, which the
+        // model would take for the work of the failed run. It goes, and the
+        // copy starts again.
+        if (known !== null) await sandbox.remove(run.id)
+        await copyVolume(sandbox, copyFrom, run.id, workspace.image)
+        await markWorkspaceCopied(db, run.id)
       }
       // A row with no container is a run that a crash cut off between the
       // row and the container, or a container that is gone. Its volume can
       // be gone too. A copy is not fresh: it holds the work of the failed run.
-      let fresh = known === null && options.copyFrom === undefined
-      if (known === null || !(await startAgain(sandbox, run.id))) {
+      let fresh = known === null && copyFrom === undefined
+      if (copying || known === null || !(await startAgain(sandbox, run.id))) {
         fresh ||= !(await hasVolume(sandbox, run.id))
         const { memoryMb, cpus, pids, diskGb } = workspace.limits
         await sandbox.create(run.id, {
