@@ -83,3 +83,4 @@ One line for each finished task (runbook section 7).
 | M4 T17 | `claude-opus-5-5` | high | about 40 | no | none |
 | M4 T18a | `claude-sonnet-5-5` | not recorded | about 10 | yes | none |
 | M4 T20 | `claude-fable-5-2` | high | about 16 | yes | none |
+| M4 T21 | `claude-fable-5-2` | medium | about 30 | no | none |
