@@ -38,6 +38,23 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+// A sender can choose an agent id and a delivery id with no signature. The log
+// takes one only in this shape, so no sender can add words to a line.
+const loggable = /^[A-Za-z0-9._:-]{1,200}$/
+
+/**
+ * The line of one outcome (M2 spec 5.2). It takes the two ids and the outcome,
+ * and no body, no other header and no secret.
+ */
+function outcomeLine(
+  agentId: string,
+  deliveryId: string | null,
+  outcome: ReceiveOutcome["kind"] | "error"
+): string {
+  const shown = (id: string) => (loggable.test(id) ? id : "(not shown)")
+  return `Delivery: agent ${shown(agentId)}, id ${shown(deliveryId ?? "")}, outcome ${outcome}.`
+}
+
 export function signBody(secret: string, body: Uint8Array): string {
   return prefix + createHmac("sha256", secret).update(body).digest("hex")
 }
@@ -179,25 +196,57 @@ export async function deliver(deps: {
   return { kind: "started", run }
 }
 
+type ReceiveDeps = {
+  registry: Pick<Registry, "getAgent">
+  db: Db
+  executor: Pick<Executor, "submit">
+  webhookSecrets: Readonly<Record<string, string>>
+  log?: (message: string) => void
+}
+
+type Delivery = {
+  agentId: string
+  headers: Headers
+  // The bytes as sent: the signature covers them.
+  body: Uint8Array
+  receivedAt: Date
+}
+
 /**
  * The receive steps (M2 spec 5.2, 5.3): signature, delivery id, JSON, schema,
- * `select`, claim, run. The caller limits the size of the body.
+ * `select`, claim, run. The caller limits the size of the body. Each call
+ * writes one log line with its outcome, or with `error` when it throws.
  */
 export async function receiveDelivery(
-  deps: {
-    registry: Pick<Registry, "getAgent">
-    db: Db
-    executor: Pick<Executor, "submit">
-    webhookSecrets: Readonly<Record<string, string>>
-    log?: (message: string) => void
-  },
-  delivery: {
-    agentId: string
-    headers: Headers
-    // The bytes as sent: the signature covers them.
-    body: Uint8Array
-    receivedAt: Date
+  deps: ReceiveDeps,
+  delivery: Delivery
+): Promise<ReceiveOutcome> {
+  const log = deps.log ?? warn
+  const { agentId, headers } = delivery
+  const agent = deps.registry.getAgent(agentId)
+  const trigger = agent && webhookTrigger(agent)
+  // An agent with no webhook trigger names no header, so the line takes the
+  // default of `webhook()` or the name that GitHub uses.
+  const deliveryId =
+    trigger === undefined
+      ? (headers.get("x-delivery-id") ?? headers.get("x-github-delivery"))
+      : headers.get(trigger.deliveryIdHeader)
+  const line = (outcome: ReceiveOutcome["kind"] | "error") =>
+    log(outcomeLine(agentId, deliveryId, outcome))
+  let outcome: ReceiveOutcome
+  try {
+    outcome = await receiveSteps(deps, delivery)
+  } catch (error) {
+    line("error")
+    throw error
   }
+  line(outcome.kind)
+  return outcome
+}
+
+async function receiveSteps(
+  deps: ReceiveDeps,
+  delivery: Delivery
 ): Promise<ReceiveOutcome> {
   const { agentId, headers, receivedAt } = delivery
   const log = deps.log ?? warn

@@ -273,6 +273,8 @@ The steps that the V1 route does (route step order) move into one function in `p
 | `busy` | The first request of this delivery has not set its run yet | 409, as today | Asks for a retry in 330 seconds: the time after which the claim expires, plus 30 seconds |
 | error | The database is down, or the service is stopping | 503 or 500, as today | Does not acknowledge. See below |
 
+The receive steps write one log line for each outcome, `error` included. The line holds the agent id, the delivery id and the outcome only. A queue message that the puller cannot read does not reach the receive steps, and it has only the line of the `rejected` row.
+
 The puller is `platform/triggers/relay.ts`. It runs in the service, beside the queue worker.
 
 - It pulls a batch from the queue API (pull consumer), handles each message with the receive steps, and acknowledges the batch in one call.

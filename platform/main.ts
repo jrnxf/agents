@@ -185,6 +185,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         executor,
         version,
         relay: () => relay?.state() ?? relayOff,
+        log,
       },
       staticDir: options.staticDir,
     })

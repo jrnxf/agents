@@ -140,6 +140,14 @@ Configuration errors name the variable and never print a value. The run history,
 
 A line of the relay puller starts with `Relay:`. A line of a relay notice starts with `Relay notice:`.
 
+Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent event-watcher, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it.
+
+To find a delivery that GitHub shows, search the journal for its GUID.
+
+```
+journalctl -u agents --since "3 days ago" | grep "id 00000000-0000-0000-0000-000000000001,"
+```
+
 ## GitHub events
 
 The `event-watcher` agent starts a run when a check suite fails. GitHub cannot reach the host, so a relay takes each delivery.
