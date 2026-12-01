@@ -60,6 +60,17 @@ export const machineCard = {
     "h-5 shrink-0 basis-full @[12.5rem]/card:ml-auto @[12.5rem]/card:w-18 @[12.5rem]/card:basis-auto",
 }
 
+// The parts of the Sandboxes card: two halves, side by side, or one under
+// the other in a narrow card. The skeleton uses them too.
+export const sandboxesCard = {
+  card: "@container/sandboxes col-span-2 rounded-xl border bg-card px-3.5 py-3",
+  halves: "grid grid-cols-1 gap-x-3.5 @md/sandboxes:grid-cols-2",
+  second:
+    "mt-2.5 border-t pt-1 @md/sandboxes:mt-0 @md/sandboxes:border-t-0 @md/sandboxes:border-l @md/sandboxes:pt-0 @md/sandboxes:pl-3.5",
+  // The meter has its own line in both halves, so the halves agree.
+  meter: "mt-1 mb-0.5 basis-full",
+}
+
 /** The sentences under the hero charts. The skeleton has their length. */
 export const heroNote = {
   cpu: (peak: string, load5: string, load15: string) =>
@@ -262,8 +273,7 @@ function SandboxValue({
       <span className="text-xs whitespace-nowrap text-muted-foreground num">
         {unit}
       </span>
-      {/* The meter has its own line in both halves, so the halves agree. */}
-      <Meter value={percent} label={label} className="mt-1 mb-0.5 basis-full" />
+      <Meter value={percent} label={label} className={sandboxesCard.meter} />
     </div>
   )
 }
@@ -281,14 +291,13 @@ function SandboxesCard({ sandboxes }: { sandboxes: ApiSandboxes }) {
       data-card="sandboxes"
       data-slot="machine-card"
       aria-label="Sandboxes"
-      className="@container/sandboxes col-span-2 rounded-xl border bg-card px-3.5 py-3"
+      className={sandboxesCard.card}
     >
       <div className={machineCard.head}>
         <h4 className={machineCard.title}>Sandboxes</h4>
         <span className={machineCard.meta}>{card.meta}</span>
       </div>
-      {/* Side by side, or one under the other in a narrow card. */}
-      <div className="grid grid-cols-1 gap-x-3.5 @md/sandboxes:grid-cols-2">
+      <div className={sandboxesCard.halves}>
         <div>
           <SandboxValue
             name="sandboxes-live"
@@ -298,7 +307,7 @@ function SandboxesCard({ sandboxes }: { sandboxes: ApiSandboxes }) {
             label="Sandboxes that run"
           />
         </div>
-        <div className="mt-2.5 border-t pt-1 @md/sandboxes:mt-0 @md/sandboxes:border-t-0 @md/sandboxes:border-l @md/sandboxes:pt-0 @md/sandboxes:pl-3.5">
+        <div className={sandboxesCard.second}>
           {card.disk === null ? (
             <div className={machineCard.smallValue}>
               <span className="text-lg leading-6 font-medium whitespace-nowrap">
