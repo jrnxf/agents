@@ -530,7 +530,7 @@ The coding agent milestone depends on the public path (the coding agent spec, se
 |---|---|---|
 | Unit | `bun test` | `failedSuite` on fixture events. The relay handler with a queue in memory: each row of 4.3. The app token: the signed claim, the cache, the one-repository scope. Each read tool against a GitHub server on the test machine: the cut, the missing log, the redirect, a repository with no installation. The `notify` rule of the notifier |
 | Integration | `bun test` with Postgres and the fake runner | The receive steps through the route and through the puller, with a queue API server on the test machine: each outcome of 5.2, a message that comes two times, a stop in the middle of a batch, the back-off, the notification after 15 minutes. A whole run of the event watcher from a fixture event to a push at a push endpoint on the test machine |
-| Browser | The screen tests of V1 | The Relay card of the Relay card decision is the only screen change of this milestone. The screen, keyboard, accessibility and no-blue tests of V1 cover it |
+| Browser | The screen tests of V1 | The Relay card of the Relay card decision is the only screen change of this milestone. It gets no browser test: it scores under 60 (`docs/testing.md`) |
 | Live | `bun run test:live event-watcher` | One run on the real model against the GitHub server on the test machine, with a fixture of a real-shaped failure. It checks that the result has a sentence, a known fold label and a signature in the store |
 | Manual | the public path check, the delivery check, and criterion 67 | The real path from GitHub to the phone |
 

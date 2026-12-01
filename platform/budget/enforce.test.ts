@@ -203,12 +203,15 @@ function spy(
   }
 }
 
+// The recording that a run of planAsk starts with.
+const planAskStart = "defer-allow.start"
+
 function fakeRunner(fixtureDir = defaultFixtureDir): Runner {
   return createFakeRunner({
     fixtureDir,
     recordings: (agent) =>
       agent.id === planAsk.id
-        ? { start: "defer-allow.start", resumes: ["defer-allow.resume"] }
+        ? { start: planAskStart, resumes: ["defer-allow.resume"] }
         : { start: "text", resumes: ["text"] },
   })
 }
@@ -250,10 +253,35 @@ function budgetNotices(executor: Executor): BudgetNoticeOf[] {
   return seen
 }
 
-// The 7-day window of the recordings in tests/fixtures/sdk resets at this
-// unix time, in seconds.
-const recordedResetsAt = 1796133600
-const dayS = 24 * 60 * 60
+// The reset time of the 7-day plan window in a recording, as its
+// rate_limit_event holds it. A recording is a real session, so this time is
+// fixed in the past. On a clock after it, the plan sample of the recording is
+// out of date and does not count.
+async function recordedWindowReset(recording: string): Promise<Date> {
+  const text = await readFile(
+    join(defaultFixtureDir, `${recording}.jsonl`),
+    "utf8"
+  )
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue
+    const event = JSON.parse(line) as {
+      type?: string
+      rate_limit_info?: { resetsAt?: number }
+    }
+    const resetsAt = event.rate_limit_info?.resetsAt
+    if (event.type === "rate_limit_event" && resetsAt !== undefined) {
+      return new Date(resetsAt * 1000)
+    }
+  }
+  throw new Error(`The recording ${recording} has no rate_limit_event.`)
+}
+
+// One day before the reset of a recording, so a test clock stays inside its
+// recorded window.
+async function insideRecordedWindow(recording: string): Promise<Date> {
+  const reset = await recordedWindowReset(recording)
+  return new Date(reset.getTime() - 24 * 60 * 60 * 1000)
+}
 
 // A run of the agent that ended with this cost, created now.
 async function seedSpend(db: Db, agent: Agent, costUsd: number) {
@@ -627,11 +655,12 @@ describe("the global ceiling", () => {
       )
       return decide(call)
     })
-    // The clock stays in the recorded week: its 7-day window resets at
-    // recordedResetsAt, and a reset in the past starts a new, empty week.
+    // The clock stays in the recorded week. A reset in the past starts a new,
+    // empty week, and the run never reaches the ceiling.
+    const clock = await insideRecordedWindow(planAskStart)
     const executor = makeExecutor(db, watched.runner, {
       planCeiling: 0.4,
-      now: () => new Date((recordedResetsAt - dayS) * 1000),
+      now: () => clock,
     })
     const notices = budgetNotices(executor)
 
