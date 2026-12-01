@@ -36,6 +36,9 @@ import {
   EGRESS_SOCKET,
   SandboxError,
   sandboxName,
+  checkInstance,
+  hasInstance,
+  INSTANCE_LABEL,
   SANDBOX_PREFIX,
   type CommandStatus,
   type Sandbox,
@@ -123,14 +126,19 @@ type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
 type Container = { pid: number; image: string }
 
 export type PodmanSandboxOptions = {
+  /**
+   * The service instance, for the label of each container and volume. The
+   * list shows only the objects with this label (INSTANCE_LABEL).
+   */
+  instance: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
 }
 
-export function createPodmanSandbox(
-  options: PodmanSandboxOptions = {}
-): Sandbox {
+export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const binary = options.binary ?? "podman"
+  const instance = checkInstance(options.instance)
+  const instanceLabel = `${INSTANCE_LABEL}=${instance}`
 
   async function podman(args: string[], stdin?: Uint8Array): Promise<Result> {
     const child = Bun.spawn([binary, ...args], {
@@ -348,6 +356,8 @@ export function createPodmanSandbox(
           "create",
           "--label",
           `${IMAGE_LABEL}=${spec.image}`,
+          "--label",
+          instanceLabel,
           name,
         ])
       }
@@ -356,6 +366,8 @@ export function createPodmanSandbox(
         "run",
         "--detach",
         `--name=${name}`,
+        "--label",
+        instanceLabel,
         // A reaper as process 1: a detached command outlives its exec and
         // must not stay a zombie that counts against the process limit.
         "--init",
@@ -494,6 +506,8 @@ export function createPodmanSandbox(
         "create",
         "--label",
         `${IMAGE_LABEL}=${image}`,
+        "--label",
+        instanceLabel,
         to,
       ])
       // The new volume is empty, so Podman gives it to the user of the
@@ -554,11 +568,13 @@ export function createPodmanSandbox(
 
     async list() {
       const [containers, volumes] = await Promise.all([
+        // One filter each: `volume ls` of Podman 5.4 shows an object that
+        // meets any one of two filters, so the prefix is checked below.
         podman([
           "ps",
           "--all",
           "--filter",
-          `name=^${SANDBOX_PREFIX}`,
+          `label=${instanceLabel}`,
           "--format",
           "json",
         ]),
@@ -566,7 +582,7 @@ export function createPodmanSandbox(
           "volume",
           "ls",
           "--filter",
-          `name=^${SANDBOX_PREFIX}`,
+          `label=${instanceLabel}`,
           "--format",
           "json",
         ]),
@@ -582,9 +598,11 @@ export function createPodmanSandbox(
       for (const item of decode(containers.stdout) as {
         Names: string[]
         Created: number
+        Labels: Record<string, string> | null
       }[]) {
         const name = item.Names[0] ?? ""
         if (!name.startsWith(SANDBOX_PREFIX)) continue
+        if (!hasInstance(item.Labels, instance)) continue
         entries.push({
           kind: "container",
           runId: name.slice(SANDBOX_PREFIX.length),
@@ -594,8 +612,10 @@ export function createPodmanSandbox(
       for (const item of decode(volumes.stdout) as {
         Name: string
         CreatedAt: string
+        Labels: Record<string, string> | null
       }[]) {
         if (!item.Name.startsWith(SANDBOX_PREFIX)) continue
+        if (!hasInstance(item.Labels, instance)) continue
         entries.push({
           kind: "volume",
           runId: item.Name.slice(SANDBOX_PREFIX.length),

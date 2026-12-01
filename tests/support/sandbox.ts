@@ -76,6 +76,11 @@ export function toolSandbox(
   }
 }
 
+/** A service instance of a test, which no real service uses. */
+export function testInstance(): string {
+  return `test-${randomUUID().slice(0, 8)}`
+}
+
 /** A run id that a person can tell apart from a real one. */
 export function testRunId(): string {
   return `test-${randomUUID()}`

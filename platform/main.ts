@@ -85,9 +85,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // folders must outlive a reboot, so they sit in the data dir.
-    const sandbox = createPodmanSandbox()
+    const sandbox = createPodmanSandbox({ instance: config.sandbox.instance })
     const egress = createEgress({
       dir: join(resolve(config.dataDir), "egress"),
+      instance: config.sandbox.instance,
     })
     executor = createExecutor({
       db,

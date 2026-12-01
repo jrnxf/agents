@@ -24,7 +24,14 @@ import { join } from "node:path"
 
 import { blockedV4Ranges, blockedV6Ranges } from "../tools/address-guard"
 import { isEgressHost } from "./hosts"
-import { EGRESS_SOCKET, SandboxError, type SandboxEgress } from "./types"
+import {
+  checkInstance,
+  EGRESS_SOCKET,
+  hasInstance,
+  INSTANCE_LABEL,
+  SandboxError,
+  type SandboxEgress,
+} from "./types"
 
 /** Envoy 1.40.2, the image index of the release, pinned by its digest. */
 export const ENVOY_IMAGE =
@@ -228,6 +235,11 @@ export type EgressOptions = {
    * clears while a sandbox mounts a folder in it.
    */
   dir: string
+  /**
+   * The service instance, for the label of each proxy. The list shows only
+   * the proxies with this label (INSTANCE_LABEL).
+   */
+  instance: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
   /** The Envoy image. Default: ENVOY_IMAGE. */
@@ -256,7 +268,10 @@ export interface Egress {
   remove(runId: string): Promise<void>
   /** The access log of a run, one entry for each request, oldest first. */
   log(runId: string): Promise<EgressLogLine[]>
-  /** Each run that has a proxy container or a folder, for the sweeper. */
+  /**
+   * Each run that has a proxy container of this service instance or a folder
+   * in `dir`, for the sweeper.
+   */
   list(): Promise<string[]>
 }
 
@@ -265,6 +280,7 @@ type Result = { exitCode: number; stdout: string; stderr: string }
 export function createEgress(options: EgressOptions): Egress {
   const binary = options.binary ?? "podman"
   const image = options.image ?? ENVOY_IMAGE
+  const instanceLabel = `${INSTANCE_LABEL}=${checkInstance(options.instance)}`
 
   async function podman(args: string[]): Promise<Result> {
     const child = Bun.spawn([binary, ...args], {
@@ -367,6 +383,8 @@ export function createEgress(options: EgressOptions): Egress {
         "run",
         "--detach",
         `--name=${name(runId)}`,
+        "--label",
+        instanceLabel,
         "--network=host",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -436,16 +454,21 @@ export function createEgress(options: EgressOptions): Egress {
       const result = await podman([
         "ps",
         "--all",
-        `--filter=name=^${EGRESS_PREFIX}`,
-        "--format={{.Names}}",
+        `--filter=label=${instanceLabel}`,
+        "--format=json",
       ])
       if (result.exitCode !== 0) {
         throw new Error(
           `The list of the egress proxies failed (${result.exitCode}): ${result.stderr.trim()}`
         )
       }
-      const containers = result.stdout
-        .split("\n")
+      const listed = JSON.parse(result.stdout || "[]") as {
+        Names: string[]
+        Labels: Record<string, string> | null
+      }[]
+      const containers = listed
+        .filter((item) => hasInstance(item.Labels, options.instance))
+        .map((item) => item.Names[0] ?? "")
         .filter((line) => line.startsWith(EGRESS_PREFIX))
         .map((line) => line.slice(EGRESS_PREFIX.length))
       const entries = await readdir(options.dir, { withFileTypes: true }).catch(

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 import { z } from "zod"
 
 import { agentIdPattern } from "./define/ids"
@@ -92,6 +94,16 @@ const schema = z.object({
   SANDBOX_MIN_FREE_DISK_GB: integer
     .pipe(z.number().int())
     .default(sandboxDefaults.minFreeDiskGb),
+  // The label value of the Podman objects of this service. The default comes
+  // from the database, so two services on one Podman account with their own
+  // databases need no setting.
+  SANDBOX_INSTANCE: z
+    .string()
+    .regex(
+      /^[a-z0-9][a-z0-9_.-]{0,62}$/,
+      "must be 1 to 63 lower case letters, digits, '.', '_' or '-'"
+    )
+    .optional(),
   CLAUDE_CODE_OAUTH_TOKEN: text.optional(),
   ANTHROPIC_API_KEY: text.optional(),
   SMTP_HOST: text.optional(),
@@ -123,6 +135,24 @@ const pushVariables = [
 // One secret per agent id: WEBHOOK_SECRET_DAILY_DIGEST belongs to the agent
 // `daily-digest`. Agent ids are kebab-case, so `_` maps back to `-`.
 const webhookPrefix = "WEBHOOK_SECRET_"
+
+/**
+ * The default instance of the sandboxes: a hash of the host, the port and the
+ * name of the database. The user and the password stay out, so a new password
+ * keeps the instance.
+ */
+export function databaseInstance(databaseUrl: string): string {
+  const url = new URL(databaseUrl)
+  const place = [
+    url.hostname,
+    url.port,
+    url.pathname,
+    // A Unix socket of libpq: postgres:///agents?host=/run/postgresql
+    url.searchParams.get("host") ?? "",
+  ].join("\n")
+  const hash = createHash("sha256").update(place).digest("hex")
+  return `db-${hash.slice(0, 12)}`
+}
 
 export function loadConfig(source: Env) {
   // An empty value counts as unset, so `.env.example` can be copied as is.
@@ -215,6 +245,8 @@ export function loadConfig(source: Env) {
       memoryTotalMb: values.SANDBOX_MEMORY_TOTAL_MB,
       keepDays: values.SANDBOX_KEEP_DAYS,
       minFreeDiskGb: values.SANDBOX_MIN_FREE_DISK_GB,
+      instance:
+        values.SANDBOX_INSTANCE ?? databaseInstance(values.DATABASE_URL),
     },
     planToken: values.CLAUDE_CODE_OAUTH_TOKEN,
     apiKey: values.ANTHROPIC_API_KEY,
