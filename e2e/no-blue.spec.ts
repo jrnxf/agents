@@ -401,7 +401,15 @@ for (const theme of themes) {
       await seedScreens(page)
       await openScreen(page, screens[0]!, ids)
       // The highlight of a selection has no stable computed style, so the
-      // test reads the pixels of the selected line.
+      // test reads the pixels of the selected line. The letters are hidden
+      // for this read. Some Linux systems (Ubuntu is one) smooth text for the
+      // colour stripes of a screen, which puts blue edges on black letters,
+      // and those come from the font settings of the machine. The scans above
+      // read the colour of the letters. A text colour of ::selection still
+      // shows, because it wins over this rule.
+      await page.addStyleTag({
+        content: "main :is(h1, h2, h3) { color: transparent !important }",
+      })
       const box = await page.evaluate(() => {
         const heading = document.querySelector("main h1, main h2, main h3")!
         const range = document.createRange()
