@@ -20,19 +20,18 @@ import {
   workspaceAgent,
 } from "../../tests/fixtures/workspace-repo"
 
-import { isStored, type PlatformEvent, type ResultEvent } from "./events"
-import { createFakeRunner, type FakeRunnerDeps } from "./fake-runner"
+import type { PlatformEvent } from "./events"
 import { memoryLedger, type ToolLedger } from "./ledger"
-import { createEventMapper, type MapperState } from "./map-events"
 import {
-  RunNotLiveError,
-  type RunHandle,
-  type RunOutcome,
-  type ToolCall,
-} from "./runner"
+  createFakeRunner,
+  type FakeRecordings,
+  type FakeRunnerDeps,
+} from "./fake-runner"
+import { createEventMapper, type MapperState } from "./map-events"
+import type { RunHandle, RunOutcome, ToolCall } from "./runner"
+import { runnerContract, type Scenario } from "./runner-contract"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
-const fixtureSession = "00000000-0000-4000-8000-000000000001"
 const now = () => 1_000
 const context = { now: new Date("2026-11-28T07:00:00Z"), input: null }
 
@@ -95,62 +94,40 @@ async function drain(
   return { events, outcome: await handle.outcome }
 }
 
-function lastResult(events: PlatformEvent[]): ResultEvent {
-  const last = events.filter((event) => event.type === "result").at(-1)
-  if (last?.type !== "result") throw new Error("no result event")
-  return last
+// The recording and the agent of each scenario of the contract. The fake
+// gives the reader of its events a turn between two messages, so an act of a
+// test on an event lands before the next message, and no scenario needs a
+// point to wait at.
+const scenarios: Record<
+  Scenario,
+  { agent: typeof demoAgent; recordings: FakeRecordings }
+> = {
+  answer: { agent: plainAgent, recordings: { start: "text" } },
+  "answer-steered-late": { agent: plainAgent, recordings: { start: "text" } },
+  "answer-cut": { agent: plainAgent, recordings: { start: "text" } },
+  "tool-steered": { agent: demoAgent, recordings: { start: "tool-call" } },
+  "tool-steer-removed": {
+    agent: demoAgent,
+    recordings: { start: "tool-call" },
+  },
+  defer: {
+    agent: demoAgent,
+    recordings: {
+      start: "defer-allow.start",
+      resumes: ["defer-allow.resume"],
+    },
+  },
 }
 
-// The events without the steer events, with the seq numbers that they have
-// when no steer is in the stream.
-const steerTypes = new Set(["steer", "steer.read", "steer.remove"])
-
-function withoutSteers(events: PlatformEvent[]): PlatformEvent[] {
-  let removed = 0
-  return events.flatMap((event): PlatformEvent[] => {
-    if (steerTypes.has(event.type)) {
-      removed++
-      return []
-    }
-    return isStored(event) ? [{ ...event, seq: event.seq - removed }] : [event]
-  })
-}
+runnerContract("FakeRunner", (scenario) => {
+  const { agent, recordings } = scenarios[scenario]
+  return {
+    runner: runner({ recordings }),
+    input: { agent, run: { id: "run-0001" }, context },
+  }
+})
 
 describe("FakeRunner", () => {
-  test("a recording plays through the mapper of the SDK runner and finishes", async () => {
-    const { events, outcome } = await drain(
-      runner({ recordings: "text" }).start({
-        agent: plainAgent,
-        run: { id: "run-0001" },
-        context,
-      })
-    )
-    const expected = mapped("text")
-    expect(events).toEqual(expected)
-    expect(events.some((event) => event.type === "text.delta")).toBe(true)
-    expect(outcome.status).toBe("finished")
-    expect(outcome.sessionId).toBe(fixtureSession)
-    if (outcome.status === "finished") {
-      expect(outcome.result).toEqual(lastResult(expected))
-    }
-    const last = expected.at(-1)
-    expect(last && isStored(last) ? outcome.mapperState.nextSeq : 0).toBe(
-      last && isStored(last) ? last.seq + 1 : -1
-    )
-  })
-
-  test("an interrupt after the end changes nothing", async () => {
-    const handle = runner({ recordings: "text" }).start({
-      agent: plainAgent,
-      run: { id: "run-0012" },
-      context,
-    })
-    const { outcome } = await drain(handle)
-    await handle.interrupt()
-    expect(outcome.status).toBe("finished")
-    expect(await handle.outcome).toEqual(outcome)
-  })
-
   test("the decider sees each call of an agent tool in the recording", async () => {
     const calls: ToolCall[] = []
     const { outcome } = await drain(
@@ -229,7 +206,7 @@ describe("FakeRunner", () => {
     expect(first).toBeLessThan(result)
   })
 
-  test("a defer ends the stream, and each resume plays the next recording from the saved state", async () => {
+  test("each resume of a run plays the next recording of its list", async () => {
     const fake = runner({
       recordings: {
         start: "ask-two.start",
@@ -238,17 +215,13 @@ describe("FakeRunner", () => {
     })
     const run = { id: "run-0003" }
     const first = await drain(fake.start({ agent: demoAgent, run, context }))
-    expect(first.events).toEqual(mapped("ask-two.start"))
-    expect(first.outcome.status).toBe("deferred")
-    if (first.outcome.status !== "deferred") return
+    if (first.outcome.status !== "deferred") throw new Error("No defer.")
     // The policy of the agent asks for both write tools, so both wait for
     // the owner, also the call that the SDK dropped.
     expect(first.outcome.deferred.map((call) => call.toolUseId)).toEqual([
       "toolu_fixture_01",
       "toolu_fixture_02",
     ])
-    expect(first.outcome.result.status).toBe("deferred")
-
     // The state goes through JSON, as the service stores it with the run.
     const savedFirst = JSON.parse(
       JSON.stringify(first.outcome.mapperState)
@@ -265,7 +238,6 @@ describe("FakeRunner", () => {
     )
     expect(second.events).toEqual(mapped("ask-two.resume", savedFirst))
     expect(second.outcome.status).toBe("deferred")
-
     const third = await drain(
       fake.resume({
         agent: demoAgent,
@@ -279,7 +251,6 @@ describe("FakeRunner", () => {
       mapped("ask-two.resume-2", second.outcome.mapperState)
     )
     expect(third.outcome.status).toBe("finished")
-    expect(third.outcome.sessionId).toBe(fixtureSession)
   })
 
   test("a resume asks the decider about the replayed deferred call first", async () => {
@@ -335,187 +306,25 @@ describe("FakeRunner", () => {
     expect(plain.events).toEqual(mapped("text"))
   })
 
-  test("a steer during a tool call is queued at once, read before the next model call, and the run goes on", async () => {
-    const handle = runner({ recordings: "tool-call" }).start({
-      agent: demoAgent,
-      run: { id: "run-0009" },
-      context,
-    })
-    let steered: { id: string } | null = null
-    const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "tool.input") {
-        steered = handle.steer("Also add the weather.")
-      }
-    })
-    expect(outcome.status).toBe("finished")
-    const id = (steered as { id: string } | null)?.id ?? ""
-    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
-      {
-        type: "steer",
-        id,
-        text: "Also add the weather.",
-        seq: expect.any(Number),
-      },
-      { type: "steer.read", id, seq: expect.any(Number) },
-    ])
-    const types = events.map((event) => event.type)
-    expect(types.indexOf("steer")).toBeGreaterThan(types.indexOf("tool.input"))
-    const read = types.indexOf("steer.read")
-    expect(types.indexOf("tool.result")).toBeLessThan(read)
-    expect(types.lastIndexOf("step.start")).toBeGreaterThan(read)
-    // The steer events take two seq numbers, and the rest of the stream is
-    // the recording as it was.
-    expect(withoutSteers(events)).toEqual(mapped("tool-call"))
-    const seqs = events.filter(isStored).map((event) => event.seq)
-    expect(seqs).toEqual(seqs.map((_, i) => i + 1))
-    expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
-    expect(outcome.undeliveredSteers).toEqual([])
-    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-  })
-
-  test("a steer with no model call after it is queued and reported as not delivered, as in the SDK runner", async () => {
-    const handle = runner({ recordings: "text" }).start({
-      agent: plainAgent,
-      run: { id: "run-0010" },
-      context,
-    })
-    let steered: { id: string } | null = null
-    const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "text.delta" && steered === null) {
-        steered = handle.steer("Make it short.")
-      }
-    })
-    const id = (steered as { id: string } | null)?.id ?? ""
-    expect(outcome.status).toBe("finished")
-    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
-      { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
-    ])
-    expect(outcome.undeliveredSteers).toEqual([{ id, text: "Make it short." }])
-    expect(withoutSteers(events)).toEqual(mapped("text"))
-    expect(await handle.removeSteer(id)).toBe("dropped")
-  })
-
-  test("a queued steer can be removed before the read, and the model never gets it", async () => {
-    const handle = runner({ recordings: "tool-call" }).start({
-      agent: demoAgent,
-      run: { id: "run-0017" },
-      context,
-    })
-    let id = ""
-    const removal: { current: Promise<unknown> | null } = { current: null }
-    const again: { current: Promise<unknown> | null } = { current: null }
-    const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "tool.input" && id === "") {
-        id = handle.steer("Never mind.").id
-        removal.current = handle.removeSteer(id)
-        again.current = removal.current.then(() => handle.removeSteer(id))
-      }
-    })
-    expect(await removal.current).toBe("removed")
-    expect(await again.current).toBe("removed")
-    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
-      { type: "steer", id, text: "Never mind.", seq: expect.any(Number) },
-      { type: "steer.remove", id, seq: expect.any(Number) },
-    ])
-    expect(withoutSteers(events)).toEqual(mapped("tool-call"))
-    expect(outcome.undeliveredSteers).toEqual([])
-    expect(await handle.removeSteer("no-such-steer")).toBe("not_found")
-  })
-
-  test("a steer that the model read cannot be removed", async () => {
-    const handle = runner({ recordings: "tool-call" }).start({
-      agent: demoAgent,
-      run: { id: "run-0018" },
-      context,
-    })
-    let id = ""
-    const removal: { current: Promise<unknown> | null } = { current: null }
-    const { events } = await drain(handle, (event) => {
-      if (event.type === "tool.input" && id === "") {
-        id = handle.steer("Also the sea.").id
-      }
-      if (event.type === "steer.read") removal.current = handle.removeSteer(id)
-    })
-    expect(await removal.current).toBe("read")
-    expect(events.some((event) => event.type === "steer.remove")).toBe(false)
-  })
-
-  test("an interrupt does not drop a queued steer: the outcome names it", async () => {
-    const handle = runner({ recordings: "tool-call" }).start({
-      agent: demoAgent,
-      run: { id: "run-0015" },
-      context,
-    })
-    let steered: { id: string } | null = null
-    let interrupt: Promise<void> | null = null
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "tool.input" && steered === null) {
-        steered = handle.steer("Stop and say hi.")
-        interrupt = handle.interrupt()
-      }
-    })
-    await interrupt
-    expect(outcome.status).toBe("interrupted")
-    expect(outcome.undeliveredSteers).toEqual([
-      {
-        id: (steered as { id: string } | null)?.id ?? "",
-        text: "Stop and say hi.",
-      },
-    ])
-  })
-
-  test("two interrupts at once give the same promise", async () => {
-    const handle = runner({ recordings: "text", delayMs: 60_000 }).start({
-      agent: plainAgent,
-      run: { id: "run-0016" },
-      context,
-    })
-    let first: Promise<void> | null = null
-    let second: Promise<void> | null = null
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") {
-        first = handle.interrupt()
-        second = handle.interrupt()
-      }
-    })
-    expect(first).not.toBeNull()
-    expect(second).toBe(first)
-    expect(outcome.status).toBe("interrupted")
-  })
-
-  test("an interrupt stops the playback and ends the run as interrupted", async () => {
+  test("an interrupt stops the playback at the next message, and the cut model call costs nothing", async () => {
     const handle = runner({ recordings: "text" }).start({
       agent: plainAgent,
       run: { id: "run-0011" },
       context,
     })
-    let interrupt: Promise<void> | null = null
+    let interrupted: Promise<void> | null = null
     const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "text.delta" && interrupt === null) {
-        interrupt = handle.interrupt()
-      }
+      if (event.type === "text.delta") interrupted ??= handle.interrupt()
     })
-    await interrupt
+    await interrupted
     expect(outcome.status).toBe("interrupted")
-    expect(outcome.sessionId).toBe(fixtureSession)
-    const full = mapped("text")
     const deltas = (list: PlatformEvent[]) =>
       list.filter((event) => event.type === "text.delta").length
     expect(deltas(events)).toBe(1)
-    expect(deltas(full)).toBeGreaterThan(1)
-    // The open text step ends as stopped, and the result says why.
-    expect(events.filter((event) => event.type === "step.end")).toEqual([
-      expect.objectContaining({ kind: "text", status: "stopped" }),
-    ])
-    expect(outcome.result).toMatchObject({
-      status: "error",
-      subtype: "error_during_execution",
-      terminalReason: "aborted_streaming",
-      totalCostUsd: 0,
-    })
-    expect(outcome.result).toEqual(lastResult(events))
-    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-    await handle.interrupt()
+    expect(deltas(mapped("text"))).toBeGreaterThan(1)
+    // The fake has no bill for the cut call, so the total stays at the cost
+    // of the streams before.
+    expect(outcome.result).toMatchObject({ totalCostUsd: 0 })
   })
 
   test("an interrupt does not wait for the delay between messages", async () => {
