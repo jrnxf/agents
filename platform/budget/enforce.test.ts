@@ -203,12 +203,15 @@ function spy(
   }
 }
 
+// The recording that a run of planAsk starts with.
+const planAskStart = "defer-allow.start"
+
 function fakeRunner(fixtureDir = defaultFixtureDir): Runner {
   return createFakeRunner({
     fixtureDir,
     recordings: (agent) =>
       agent.id === planAsk.id
-        ? { start: "defer-allow.start", resumes: ["defer-allow.resume"] }
+        ? { start: planAskStart, resumes: ["defer-allow.resume"] }
         : { start: "text", resumes: ["text"] },
   })
 }
@@ -248,6 +251,36 @@ function budgetNotices(executor: Executor): BudgetNoticeOf[] {
     if (notice.type === "budget") seen.push(notice)
   })
   return seen
+}
+
+// The reset time of the 7-day plan window in a recording, as its
+// rate_limit_event holds it. A recording is a real session, so this time is
+// fixed in the past. On a clock after it, the plan sample of the recording is
+// out of date and does not count.
+async function recordedWindowReset(recording: string): Promise<Date> {
+  const text = await readFile(
+    join(defaultFixtureDir, `${recording}.jsonl`),
+    "utf8"
+  )
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue
+    const event = JSON.parse(line) as {
+      type?: string
+      rate_limit_info?: { resetsAt?: number }
+    }
+    const resetsAt = event.rate_limit_info?.resetsAt
+    if (event.type === "rate_limit_event" && resetsAt !== undefined) {
+      return new Date(resetsAt * 1000)
+    }
+  }
+  throw new Error(`The recording ${recording} has no rate_limit_event.`)
+}
+
+// One day before the reset of a recording, so a test clock stays inside its
+// recorded window.
+async function insideRecordedWindow(recording: string): Promise<Date> {
+  const reset = await recordedWindowReset(recording)
+  return new Date(reset.getTime() - 24 * 60 * 60 * 1000)
 }
 
 // A run of the agent that ended with this cost, created now.
@@ -615,18 +648,20 @@ describe("the global ceiling", () => {
     const db = await freshDb()
     // The recording samples the 7-day window at 0.43 before its tool call.
     // The decider waits for that sample, as the consumer lags the runner.
-    const fixtures = await futureWindowFixtures()
-    const watched = spy(
-      fakeRunner(fixtures),
-      (decide, runId) => async (call) => {
-        await waitFor(
-          async () => (await listRunSamples(db, runId)).length > 0,
-          "the sample of the run"
-        )
-        return decide(call)
-      }
-    )
-    const executor = makeExecutor(db, watched.runner, { planCeiling: 0.4 })
+    const watched = spy(fakeRunner(), (decide, runId) => async (call) => {
+      await waitFor(
+        async () => (await listRunSamples(db, runId)).length > 0,
+        "the sample of the run"
+      )
+      return decide(call)
+    })
+    // The clock stays in the recorded week. A reset in the past starts a new,
+    // empty week, and the run never reaches the ceiling.
+    const clock = await insideRecordedWindow(planAskStart)
+    const executor = makeExecutor(db, watched.runner, {
+      planCeiling: 0.4,
+      now: () => clock,
+    })
     const notices = budgetNotices(executor)
 
     const run = await executor.submit({
@@ -917,51 +952,6 @@ async function rejectionFixtures(resetsAt: number): Promise<string> {
     rejected.map((line) => JSON.stringify(line)).join("\n")
   )
   await writeFile(join(dir, "text.jsonl"), text)
-  return dir
-}
-
-// A copy of the defer-allow recordings with each reset time 2 days from now.
-// A sample of a window that has reset is old and does not count, so the
-// recorded reset time (2026-12-01 14:00 UTC) cannot stay.
-async function futureWindowFixtures(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "budget-"))
-  opened.dirs.push(dir)
-  const resetsAt = Math.floor(Date.now() / 1000) + 2 * 24 * 60 * 60
-  for (const name of ["defer-allow.start", "defer-allow.resume"]) {
-    const text = await readFile(
-      join(defaultFixtureDir, `${name}.jsonl`),
-      "utf8"
-    )
-    const lines = text
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .map((line) => {
-        if (line.type !== "rate_limit_event") return line
-        const info = line.rate_limit_info as Record<string, unknown>
-        const windows = (info.unifiedWindows ?? {}) as Record<
-          string,
-          Record<string, unknown>
-        >
-        return {
-          ...line,
-          rate_limit_info: {
-            ...info,
-            resetsAt,
-            unifiedWindows: Object.fromEntries(
-              Object.entries(windows).map(([key, window]) => [
-                key,
-                { ...window, resetsAt },
-              ])
-            ),
-          },
-        }
-      })
-    await writeFile(
-      join(dir, `${name}.jsonl`),
-      lines.map((line) => JSON.stringify(line)).join("\n")
-    )
-  }
   return dir
 }
 
@@ -1334,13 +1324,15 @@ describe("the checks at the steps of a live stream", () => {
     const db = await freshDb()
     await seedSpend(db, planAsk, 6)
     const run = await liveRun(db, planAsk)
-    // The first call reads slowly, so the second call decides first.
+    // The read of the first call waits until the second call has decided.
     let slow = true
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
     const lagging = shaky(db, {
       query: async (text) => {
         if (slow && text.includes("usage_samples")) {
           slow = false
-          await Bun.sleep(80)
+          await gate
         }
       },
     })
@@ -1348,7 +1340,7 @@ describe("the checks at the steps of a live stream", () => {
     const stream = enforcer.openStream(run, planAsk, allow)
     const decisions = await Promise.all([
       stream.decide(call("first")),
-      stream.decide(call("second")),
+      Promise.resolve(stream.decide(call("second"))).finally(release),
     ])
     expect(decisions).toEqual([{ decision: "defer" }, { decision: "defer" }])
     const stop = stream.stop({ status: "deferred" } as unknown as RunOutcome)

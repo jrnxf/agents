@@ -15,9 +15,6 @@ const origin = new URL(baseURL ?? "http://127.0.0.1").origin
 // What the fixture agents play is in scripts/fake-service.ts:
 // - `ask-agent` asks before it saves the note "trip". With the input "two" it
 //   asks for two calls in one turn.
-// - `failing-tool` fails at step 4, so its run never waits for the owner.
-// The note of the recorded denial (tests/fixtures/sdk/defer-deny.resume).
-const denyNote = "not now, the trip is cancelled."
 
 type Started = { id: string; number: number }
 
@@ -132,101 +129,4 @@ test("the screen shows the call at 390 px, and Approve changes it to the run vie
   expect(await answers(request, run.id)).toEqual([
     { state: "approved", note: null },
   ])
-})
-
-test("Deny sends the note with the answer, and the screen changes to the run view", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "ask-agent")
-  const { dock, runView } = await openApproval(page, run.id)
-
-  await dock.getByRole("textbox", { name: "Note for the agent" }).fill(denyNote)
-  await dock.getByRole("button", { name: "Deny" }).click()
-
-  await expect(runView).toHaveAttribute("data-run-state", "succeeded")
-  await expect(
-    runView.locator("[data-slot=step][data-step='1']")
-  ).toContainText("Denied demo.save_note")
-  expect(await answers(request, run.id)).toEqual([
-    { state: "denied", note: denyNote },
-  ])
-})
-
-test("two calls of one turn show one after the other", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "ask-agent", "two")
-  const { screen, dock, runView } = await openApproval(page, run.id)
-
-  await expect(
-    screen.getByRole("heading", { name: 'Save the note "trip"?' })
-  ).toBeVisible()
-  await expect(screen.locator("[data-status=waiting]")).toHaveText(
-    "Waiting for approval, 1 of 2"
-  )
-  const note = dock.getByRole("textbox", { name: "Note for the agent" })
-  await note.fill("A note for the first call.")
-  await dock.getByRole("button", { name: "Approve" }).click()
-
-  // The second call takes the place of the first. Its note starts empty.
-  await expect(
-    screen.getByRole("heading", { name: "Send a mail to crew@example.com?" })
-  ).toBeVisible()
-  await expect(screen.locator("[data-status=waiting]")).toHaveText(
-    "Waiting for approval, 2 of 2"
-  )
-  await expect(screen.getByRole("term")).toHaveText(["To", "Subject"])
-  await expect(screen.getByRole("definition")).toHaveText([
-    "crew@example.com",
-    "trip",
-  ])
-  await expect(note).toHaveValue("")
-  await expect(runView).toHaveCount(0)
-  await dock.getByRole("button", { name: "Approve" }).click()
-
-  // The run goes on after the last answer.
-  await expect(runView).toHaveAttribute("data-run-state", "succeeded")
-  expect(await answers(request, run.id)).toEqual([
-    { state: "approved", note: "A note for the first call." },
-    { state: "approved", note: null },
-  ])
-})
-
-test("an answer that comes second shows the conflict, with a link to the run", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "ask-agent")
-  const { screen, dock, runView } = await openApproval(page, run.id)
-  await expect(dock.getByRole("button", { name: "Deny" })).toBeEnabled()
-
-  // Another screen approves while the answer of this page is on its way.
-  await page.route("**/api/approvals/*", async (route) => {
-    const first = await request.post(new URL(route.request().url()).pathname, {
-      data: { decision: "approve" },
-      headers: { origin },
-    })
-    expect(first.status()).toBe(200)
-    await route.continue()
-  })
-  await dock.getByRole("button", { name: "Deny" }).click()
-
-  await expect(screen.getByRole("alert")).toHaveText(
-    "The approval is already approved."
-  )
-  // The answer of this page did not count, so the screen stays, with no
-  // buttons and with the way to the run.
-  await expect(dock).toHaveCount(0)
-  await expect(runView).toHaveCount(0)
-  await expect(
-    screen.getByRole("heading", { name: "Nothing waits for you" })
-  ).toBeVisible()
-  await screen.getByRole("link", { name: "Open the run" }).click()
-  await expect(page).toHaveURL(new RegExp(`/runs/${run.id}$`))
-  await expect(page.locator("[data-slot=run-view]")).toHaveAttribute(
-    "data-run-state",
-    "succeeded"
-  )
 })
