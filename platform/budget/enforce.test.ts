@@ -250,10 +250,14 @@ function budgetNotices(executor: Executor): BudgetNoticeOf[] {
   return seen
 }
 
-// The 7-day window of the recordings in tests/fixtures/sdk resets at this
-// unix time, in seconds.
-const recordedResetsAt = 1796133600
-const dayS = 24 * 60 * 60
+// The recordings in tests/fixtures/sdk hold a 7-day plan window that resets
+// at this time (`resetsAt: 1796133600` in their rate_limit_event). On a clock
+// after it, the plan sample of a recording is out of date and does not count.
+const recordedWindowReset = new Date("2026-12-01T14:00:00Z")
+// One day before that reset, so a test clock stays inside the recorded window.
+const insideRecordedWindow = new Date(
+  recordedWindowReset.getTime() - 24 * 60 * 60 * 1000
+)
 
 // A run of the agent that ended with this cost, created now.
 async function seedSpend(db: Db, agent: Agent, costUsd: number) {
@@ -627,11 +631,11 @@ describe("the global ceiling", () => {
       )
       return decide(call)
     })
-    // The clock stays in the recorded week: its 7-day window resets at
-    // recordedResetsAt, and a reset in the past starts a new, empty week.
+    // The clock stays in the recorded week. A reset in the past starts a new,
+    // empty week, and the run never reaches the ceiling.
     const executor = makeExecutor(db, watched.runner, {
       planCeiling: 0.4,
-      now: () => new Date((recordedResetsAt - dayS) * 1000),
+      now: () => insideRecordedWindow,
     })
     const notices = budgetNotices(executor)
 
