@@ -94,7 +94,11 @@ function input(overrides: Partial<QueryOptionsInput> = {}): QueryOptionsInput {
   return {
     agent,
     run: { id: "run-0001" },
-    context: { now: new Date("2026-11-28T07:00:00Z"), input: null },
+    context: {
+      now: new Date("2026-11-28T07:00:00Z"),
+      input: null,
+      runNumber: 1,
+    },
     dirs,
     credentials: { planToken: "plan-token-for-tests", apiKey: "api-key" },
     sourceEnv: source,

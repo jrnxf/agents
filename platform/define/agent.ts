@@ -18,7 +18,14 @@ export type AgentResult = {
   notify?: boolean
 }
 
-export type PromptContext = { now: Date; input: unknown }
+/** What the title of a run gets. It is made before the run has a number. */
+export type TitleContext = { now: Date; input: unknown }
+
+/**
+ * What the prompt of a run gets. The run number lets an agent name a run in its
+ * store and in a result, such as "as run #12" (M2 spec 7.2).
+ */
+export type PromptContext = TitleContext & { runNumber: number }
 
 // Plan pool: dollars at API prices for each 7-day window (spec 5.10).
 // API pool: dollars for each month.
@@ -33,7 +40,7 @@ type AgentShape = {
   tools: readonly AnyTool[]
   policy?: Partial<Record<ToolName, PolicyRule>>
   limits: { maxTurns: number }
-  title: (context: PromptContext) => string
+  title: (context: TitleContext) => string
   prompt: (context: PromptContext) => string
   result?: z.ZodType<AgentResult>
 }

@@ -48,7 +48,7 @@ export function createEventWatcher(
     limits: { maxTurns: 30 },
     result: watcherResult,
     title: ({ input }) => watcherTitle(input),
-    prompt: ({ input, now }) => watcherPrompt(input, now),
+    prompt: ({ input, now, runNumber }) => watcherPrompt(input, now, runNumber),
   })
 }
 

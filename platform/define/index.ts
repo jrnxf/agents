@@ -15,6 +15,7 @@ export {
   type PolicyRule,
   type Pool,
   type PromptContext,
+  type TitleContext,
 } from "./agent"
 export { fromSdkName, toSdkName, type ToolName } from "./names"
 export {

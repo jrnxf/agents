@@ -1084,7 +1084,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const input = {
           agent: entry,
           run: { id: run.id, number: run.number },
-          context: { now: clock(), input: run.input },
+          context: { now: clock(), input: run.input, runNumber: run.number },
           decide: budget?.decide ?? decide,
           ledger,
           store: createAgentStore(db, entry.id),
