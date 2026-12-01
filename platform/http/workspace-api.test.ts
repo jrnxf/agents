@@ -263,3 +263,36 @@ test("a failed run says if a retry from its step can copy its workspace", async 
     (await get<RunDetailResponse>(`/api/runs/${plain}`)).run.workspace
   ).toBeNull()
 })
+
+// The bug: one load of a list started the Podman commands of each failed run
+// at one time, so 40 failed runs made more than 40 processes at once.
+test("the run lists measure only a few workspaces at one time", async () => {
+  const failed: string[] = []
+  for (let count = 0; count < 10; count += 1) failed.push(await failedRun())
+  const measure = sandbox.volumeBytes
+  let running = 0
+  let most = 0
+  sandbox.volumeBytes = async (runId) => {
+    running += 1
+    most = Math.max(most, running)
+    await Bun.sleep(20)
+    running -= 1
+    return measure(runId)
+  }
+  try {
+    // Two screens at one moment share the limit.
+    const lists = await Promise.all([
+      get<RunListResponse>("/api/runs"),
+      get<RunListResponse>("/api/agents/coder/runs"),
+    ])
+    for (const list of lists) {
+      const copies = list.runs
+        .filter((run) => failed.includes(run.id))
+        .map((run) => run.workspace?.copy)
+      expect(copies).toEqual(failed.map(() => "ok"))
+    }
+    expect(most).toBe(4)
+  } finally {
+    sandbox.volumeBytes = measure
+  }
+})

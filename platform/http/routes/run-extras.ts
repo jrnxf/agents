@@ -3,6 +3,8 @@
 // runs fill them. The reads cost one query each for a page of runs, and none
 // for an agent that has no result link and no workspace.
 
+import pLimit from "p-limit"
+
 import type { Agent } from "@/platform/define"
 import { resultJsonSchema } from "@/platform/define/agent"
 import type { Registry } from "@/platform/registry"
@@ -20,6 +22,9 @@ import { toApiRun } from "./runs"
 // The volume of an ended run does not change, so its size is read once in
 // this time, and not at each load of a list.
 const SIZE_MS = 5 * 60_000
+// One measure runs Podman commands, and one of them reads each file of a
+// volume. A list can hold many failed runs, so only this many run at one time.
+const MEASURES_AT_ONCE = 4
 
 const hasUrl = new WeakMap<Agent, boolean>()
 
@@ -50,8 +55,10 @@ export type RunExtras = (runs: readonly RunRecord[]) => Promise<ApiRun[]>
 
 export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   const { registry, db, sandbox } = deps
+  // All requests share the limit.
+  const inTurn = pLimit(MEASURES_AT_ONCE)
   // `gone` for a volume that Podman does not have.
-  const volumeBytes = remember(async (runId: string) => {
+  const measure = async (runId: string) => {
     if (sandbox === undefined) return null
     try {
       return await sandbox.volumeBytes(runId)
@@ -61,7 +68,11 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
       }
       throw error
     }
-  }, SIZE_MS)
+  }
+  const volumeBytes = remember(
+    (runId: string) => inTurn(measure, runId),
+    SIZE_MS
+  )
 
   // Only a failed run has a retry, so only its volume is measured. A Podman
   // error is no answer: the retry then shows, and the API has the last word.
