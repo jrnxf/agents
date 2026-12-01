@@ -605,8 +605,11 @@ describe("the live run limit", () => {
       ids.push(run.id)
     }
 
-    // Right after the submits, 2 runs hold a slot and 3 wait.
-    while (executor.slots().live < 2) await Bun.sleep(1)
+    // Right after the submits, 2 runs hold a slot and 3 wait. A run takes its
+    // slot before its claim moves it, so the wait is for the second claim.
+    while ((await getRun(db, ids[1] ?? ""))?.state !== "running") {
+      await Bun.sleep(1)
+    }
     const states = await Promise.all(ids.map((id) => getRun(db, id)))
     expect(states.map((run) => run?.state)).toEqual([
       "running",
