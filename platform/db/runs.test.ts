@@ -29,6 +29,7 @@ import {
   storeRunResult,
   upsertStep,
   type NewRun,
+  type RunRecord,
 } from "./runs"
 
 let postgres: TestPostgres
@@ -49,6 +50,18 @@ function newRun(agentId: string, extra: Partial<NewRun> = {}): NewRun {
     title: "Morning digest",
     pool: "api",
     ...extra,
+  }
+}
+
+/** Waits until this many queries of the test database wait for a lock. */
+async function lockWaiters(count: number): Promise<void> {
+  for (;;) {
+    const [row] = await db.query<{ waiting: number }>(
+      `SELECT count(*)::int AS waiting FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`
+    )
+    if (row?.waiting === count) return
+    await Bun.sleep(5)
   }
 }
 
@@ -191,11 +204,27 @@ describe("moveRun", () => {
   test("of two writers, one moves the run and the other throws", async () => {
     const run = await createRun(db, newRun(freshAgent()))
     await moveRun(db, run.id, "running")
-    const results = await Promise.allSettled([
-      moveRun(db, run.id, "succeeded"),
-      moveRun(db, run.id, "cancelled"),
-      moveRun(db, run.id, "waiting"),
-    ])
+    // A third transaction holds the row until both moves wait for a lock. So
+    // the two moves are open at the same time. Without this, the first move can
+    // end before the second one has a connection, and no lock is tested. Both
+    // moves go to a final state, so neither can follow the other.
+    const holder = await db.pool.connect()
+    let moves: Promise<PromiseSettledResult<RunRecord>[]>
+    try {
+      await holder.query("BEGIN")
+      await holder.query("SELECT 1 FROM runs WHERE id = $1 FOR UPDATE", [
+        run.id,
+      ])
+      moves = Promise.allSettled([
+        moveRun(db, run.id, "succeeded"),
+        moveRun(db, run.id, "cancelled"),
+      ])
+      await lockWaiters(2)
+    } finally {
+      await holder.query("COMMIT")
+      holder.release()
+    }
+    const results = await moves
     const fulfilled = results.filter((r) => r.status === "fulfilled")
     expect(fulfilled).toHaveLength(1)
     for (const result of results) {
