@@ -106,3 +106,22 @@ describe("failureView", () => {
     }
   })
 })
+
+// The bug: the web offers "Retry from step" for a run whose volume is gone
+// or over its disk limit, and the owner gets a 409 from the API.
+describe("a failed run with a workspace", () => {
+  test("offers the retry from the step only when its volume can be copied", () => {
+    expect(failureView(failure({ kind: "tool", copy: "ok" })).fromStep).toBe(
+      true
+    )
+    for (const copy of ["gone", "over_limit"] as const) {
+      const view = failureView(failure({ kind: "tool", copy }))
+      expect(view.fromStep).toBe(false)
+      expect(view.stepError).toBe("timed out")
+    }
+    // A kind that never offers the step keeps its own words.
+    expect(failureView(failure({ kind: "result", copy: "gone" })).label).toBe(
+      "No valid result"
+    )
+  })
+})
