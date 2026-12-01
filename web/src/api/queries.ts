@@ -366,8 +366,10 @@ export function useStartRun() {
   return useMutation({
     mutationFn: (request: StartRunRequest) =>
       api.post<RunResponse>("/api/runs", request),
-    onSuccess: ({ run }) =>
-      runChanged(client, { runId: run.id, agentId: run.agentId }),
+    // A refused start (409) means the screen is out of date, so a failure
+    // refreshes too. With no answer, any run of any agent may have changed.
+    onSettled: (data) =>
+      runChanged(client, { runId: data?.run.id, agentId: data?.run.agentId }),
   })
 }
 
@@ -452,6 +454,9 @@ export function useRetryRun(runId: string) {
         request
       ),
     // The run that changed is the failed run. The new run has the same agent.
-    onSuccess: ({ run }) => runChanged(client, { runId, agentId: run.agentId }),
+    // A refused retry (409) means the screen is out of date, so a failure
+    // refreshes too.
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
   })
 }
