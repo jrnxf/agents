@@ -290,7 +290,13 @@ A task changes about five files at most.
   - Open, not from this task: the test "a live plan-pool run at the ceiling stops at its next step and asks" in `platform/budget/enforce.test.ts` fails on the base commit too. The 7-day window in 18 fixtures under `tests/fixtures/sdk/` has `resetsAt` 1796133600, which passed on 2026-12-01 at 14:00 UTC. So the sample is old and the run does not reach the ceiling.
 
 ### Checkpoint: workspace
-- [ ] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+- [x] `bun run check` and `bun run test:sandbox` pass. `/code-review` on the module diff, findings fixed. Minutes: 22.
+  Result (2026-12-01): main merged in with no conflict. The review found 10 problems. 8 are fixed, 1 needs no change, and 1 stays as the owner accepted it. 1179 unit tests, 180 browser tests and 34 sandbox tests pass.
+  - A cancel no longer answers 409 after it worked. A retry copy that a crash cut off is made again, or the retry fails.
+  - The sweeper removes only the sandboxes and proxies with the instance label of its own service (`SANDBOX_INSTANCE`, default a hash of the database host, port and name). Unlabelled ones from before stay, and need a removal by hand on the host.
+  - The time limit also stops a recovery that waits for an interrupted command. The kill and the interrupt of a passed limit end before the stream of the run ends.
+  - A run that needs more memory than `SANDBOX_MEMORY_TOTAL_MB` fails at its start. The config refuses values under the minimums. A Podman error at the retry check gives a 503.
+  - New migration `0023_workspace_copy`. Kept as the owner accepted it: the 60-minute run limit for all agents (spec 6.9).
 
 ## repo
 
