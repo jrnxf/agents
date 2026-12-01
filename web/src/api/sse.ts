@@ -10,11 +10,15 @@ import type {
   ApiJson,
   ApiLiveFrame,
   ApiLiveRun,
+  ApiOutputFormat,
   ApiRunDelta,
   ApiRunEnd,
   ApiRunState,
   ApiStep,
+  ApiStepStart,
   ApiTokens,
+  ApiToolInput,
+  ApiToolOutput,
   ApprovalState,
   StoredEvent,
 } from "@platform/http/api-types"
@@ -42,6 +46,20 @@ export type StreamStep = {
   input: ApiJsonObject | null
   /** The text of the tool result. Null until the tool returns. */
   output: string | null
+  /**
+   * How the UI shows the result of a tool call (M4 8, E1): the format of its
+   * tool, never its name. Null for a text or thinking step, and for a call
+   * whose step.start frame gave none.
+   */
+  format: ApiOutputFormat | null
+  /**
+   * The output that the tool sent while the call runs (M4 8, E2): at most
+   * its last `LIVE_OUTPUT_CHARS` characters. Null before the first chunk, and
+   * after the result, which holds the output.
+   */
+  liveOutput: string | null
+  /** The time limit of the call in seconds. Null when its tool states none. */
+  limitSec: number | null
   isError: boolean
   /**
    * The browser clock when the step started, for the duration of a step that
@@ -156,7 +174,15 @@ export function initialRunView(): RunView {
    The run stream: frames
 ------------------------------------------------------------------ */
 
-export type RunStreamData = StoredEvent | ApiRunDelta | ApiRunEnd
+/**
+ * A stored event as the stream sends it. The service adds the output format
+ * to the step.start frame of a tool call, and the time limit to a tool.input
+ * frame.
+ */
+type StoredFrame = StoredEvent | ApiStepStart | ApiToolInput
+
+export type RunStreamData =
+  StoredFrame | ApiRunDelta | ApiToolOutput | ApiRunEnd
 
 /**
  * One SSE frame of the run stream. `id` is the `id:` line: set for a stored
@@ -183,7 +209,12 @@ function parseObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-const unstoredTypes = new Set(["text.delta", "thinking.delta", "end"])
+const unstoredTypes = new Set([
+  "text.delta",
+  "thinking.delta",
+  "tool.output",
+  "end",
+])
 
 /** Reads the `data:` line of a run frame. Null when it is not a frame. */
 // The id comes from the event and not from `lastEventId` of EventSource,
@@ -230,6 +261,9 @@ function newStep(
     text: "",
     input: null,
     output: null,
+    format: null,
+    liveOutput: null,
+    limitSec: null,
     isError: false,
     startedAt,
     durationMs: null,
@@ -291,7 +325,7 @@ function patchSteer(
 
 function applyStored(
   view: RunView,
-  event: StoredEvent,
+  event: StoredFrame,
   at: number | null
 ): RunView {
   switch (event.type) {
@@ -307,16 +341,19 @@ function applyStored(
     }
     case "step.start": {
       if (indexOfStep(view.steps, event.step) !== -1) return view
-      const step = newStep(
-        event.step,
-        event.kind,
-        event.toolName === undefined
-          ? null
-          : definitionToolName(event.toolName),
-        event.toolUseId ?? null,
-        at,
-        event.reused === true
-      )
+      const step = {
+        ...newStep(
+          event.step,
+          event.kind,
+          event.toolName === undefined
+            ? null
+            : definitionToolName(event.toolName),
+          event.toolUseId ?? null,
+          at,
+          event.reused === true
+        ),
+        format: ("output" in event ? event.output : undefined) ?? null,
+      }
       return {
         ...view,
         steps: [...view.steps, step],
@@ -339,10 +376,13 @@ function applyStored(
     case "tool.input": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const toolName = definitionToolName(event.toolName)
+      const limitSec =
+        ("limitSec" in event ? event.limitSec : undefined) ?? null
       if (index === -1) {
         const step = {
           ...newStep(event.step, "tool", toolName, event.toolUseId, at),
           input: event.input,
+          limitSec,
         }
         return { ...view, steps: [...view.steps, step] }
       }
@@ -350,13 +390,15 @@ function applyStored(
         input: event.input,
         toolName,
         toolUseId: event.toolUseId,
+        limitSec,
       })
     }
     case "tool.result":
       return patchStep(
         view,
         indexOfStep(view.steps, event.step, event.toolUseId),
-        { output: event.output, isError: event.isError }
+        // The result holds the output, so the live copy goes.
+        { output: event.output, isError: event.isError, liveOutput: null }
       )
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
@@ -499,9 +541,30 @@ function applyDelta(view: RunView, delta: ApiRunDelta): RunView {
   return { ...patchStep(view, index, { text }), openStep: delta.step }
 }
 
+/**
+ * The most characters of live output that a step keeps. It is the cap of the
+ * service for the output of one call, so a long command cannot fill the
+ * memory of the page.
+ */
+export const LIVE_OUTPUT_CHARS = 30_000
+
+function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
+  const index = indexOfStep(view.steps, frame.step, frame.toolUseId)
+  const step = view.steps[index]
+  if (step === undefined || step.kind !== "tool") return view
+  // Output of a call that ended is late. The result of the call holds it.
+  if (step.status !== "running" || step.output !== null) return view
+  // A snapshot is the output so far, for a client that connects during the
+  // call. It replaces what the step has.
+  const text = frame.snapshot
+    ? frame.text
+    : (step.liveOutput ?? "") + frame.text
+  return patchStep(view, index, { liveOutput: text.slice(-LIVE_OUTPUT_CHARS) })
+}
+
 // A delta has no seq. The type check narrows by literal, which a union of two
 // literals in one member does not do, so a guard states it.
-function isDelta(data: StoredEvent | ApiRunDelta): data is ApiRunDelta {
+function isDelta(data: StoredFrame | ApiRunDelta): data is ApiRunDelta {
   return data.type === "text.delta" || data.type === "thinking.delta"
 }
 
@@ -514,6 +577,7 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
   if (data.type === "end") {
     return { ...view, state: data.state, ended: true, openStep: null }
   }
+  if (data.type === "tool.output") return applyToolOutput(view, data)
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
   return { ...applyStored(view, data, frame.at ?? null), lastSeq: data.seq }
@@ -593,6 +657,7 @@ const runEventNames = [
   "run.cancel",
   "text.delta",
   "thinking.delta",
+  "tool.output",
   "end",
 ] as const
 

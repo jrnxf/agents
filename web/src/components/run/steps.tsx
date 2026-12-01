@@ -9,6 +9,7 @@ import {
   CopyIcon,
   CornerDownLeftIcon,
   DatabaseIcon,
+  FilePenLineIcon,
   GitPullRequestArrowIcon,
   GlobeIcon,
   LoaderCircleIcon,
@@ -19,6 +20,7 @@ import {
   ShieldCheckIcon,
   ShieldQuestionIcon,
   ShieldXIcon,
+  SquareTerminalIcon,
   UnfoldVerticalIcon,
   WorkflowIcon,
   WrenchIcon,
@@ -28,6 +30,7 @@ import { cn } from "@/lib/utils"
 import type { ApiJson } from "@platform/http/api-types"
 import type { StreamStep } from "@/api/sse"
 import { failureView, type RunFailure } from "@/api/failure"
+import { commandLine, commandOf, diffView, terminalView } from "@/api/steps"
 import {
   formatCount,
   formatStepCost,
@@ -73,9 +76,12 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
+import { useElapsedMs } from "@/hooks/use-elapsed-ms"
 import { CodeSpans } from "./code-spans"
 import { useRunControls } from "./controls"
+import { DiffBlock, DiffCounts } from "./diff-block"
 import type { AnchorRef } from "./pinned-bar"
+import { TerminalBlock, TerminalEndNote } from "./terminal-block"
 
 function toolIcon(tool: string) {
   if (tool.includes("search")) return <SearchIcon />
@@ -88,21 +94,15 @@ function toolIcon(tool: string) {
   return <WrenchIcon />
 }
 
-/* ------------------------------------------------------------------
-   The clock of a step that runs now. The stream sends no time while a
-   step is open, so the browser counts from the start of the step.
------------------------------------------------------------------- */
-
-function useElapsedMs(startedAt: number | null): number | null {
-  const [now, setNow] = React.useState(() => Date.now())
-  React.useEffect(() => {
-    if (startedAt === null) return
-    const timer = setInterval(() => setNow(Date.now()), 100)
-    return () => clearInterval(timer)
-  }, [startedAt])
-  return startedAt === null ? null : Math.max(0, now - startedAt)
+// A step with a block has the icon of its block. The format of the tool
+// picks it, as it picks the block (M4 8, E1).
+function stepIcon(step: StreamStep) {
+  if (step.format === "terminal") return <SquareTerminalIcon />
+  if (step.format === "diff") return <FilePenLineIcon />
+  return toolIcon(step.toolName ?? "tool")
 }
 
+/** The clock of a step that runs now. */
 function LiveDuration({ startedAt }: { startedAt: number | null }) {
   const elapsed = useElapsedMs(startedAt)
   return elapsed === null ? null : formatStepDuration(elapsed)
@@ -141,7 +141,10 @@ function StepMeta({ meta }: { meta: Meta }) {
           <span className={cn("w-16 text-right", live && "text-live")}>
             {live ? <LiveDuration startedAt={live.startedAt} /> : meta.duration}
           </span>
-          <span className="w-16 text-right">{live ? "" : meta.cost}</span>
+          {/* The word of a live step sits beside its time (M4 8, E2). */}
+          <span className={cn("w-16 text-right", live && "shimmer text-live")}>
+            {live ? live.word : meta.cost}
+          </span>
         </div>
       )}
       {meta.tokens && !live && !meta.onToggle && (
@@ -164,11 +167,6 @@ function StepMeta({ meta }: { meta: Meta }) {
             )}
           />
         </button>
-      )}
-      {live && (
-        <span className="shimmer text-[0.6875rem] leading-4 text-live">
-          {live.word}
-        </span>
       )}
     </div>
   )
@@ -339,16 +337,23 @@ function inputText(step: StreamStep): string | null {
   return step.input === null ? null : JSON.stringify(step.input, null, 2)
 }
 
-function ToolTitle({ step, verb }: { step: StreamStep; verb?: string }) {
+function ToolTitle({
+  step,
+  verb,
+  argument = toolArgument(step.input),
+}: {
+  step: StreamStep
+  verb?: string
+  /** What shows after the tool name. The first plain input value if not set. */
+  argument?: string
+}) {
   return (
     <TraceTitle>
       {verb && <span>{verb} </span>}
       <span className="font-mono text-[0.8125rem] font-medium text-foreground in-data-[status=error]:text-destructive">
         {step.toolName}
       </span>{" "}
-      <span className="font-mono text-[0.8125rem]">
-        {toolArgument(step.input)}
-      </span>
+      <span className="font-mono text-[0.8125rem]">{argument}</span>
     </TraceTitle>
   )
 }
@@ -769,7 +774,6 @@ function ToolStep({
   failureMessage: string | null
   anchorRef?: AnchorRef
 }) {
-  const tool = step.toolName ?? "tool"
   const input = inputText(step)
   if (card) return <ApprovalCard step={step} anchorRef={anchorRef} />
   if (step.approval?.state === "cancelled") {
@@ -779,7 +783,7 @@ function ToolStep({
         <TraceCollapsible>
           <TraceCollapsibleTrigger>
             <TraceLine>
-              <TraceIcon>{toolIcon(tool)}</TraceIcon>
+              <TraceIcon>{stepIcon(step)}</TraceIcon>
               <ToolTitle step={step} verb="Not run" />
               <TraceDescription>
                 the run ended before your answer
@@ -802,7 +806,7 @@ function ToolStep({
         <TraceCollapsible>
           <TraceCollapsibleTrigger>
             <TraceLine>
-              <TraceIcon>{toolIcon(tool)}</TraceIcon>
+              <TraceIcon>{stepIcon(step)}</TraceIcon>
               <ToolTitle step={step} verb="Denied" />
               <TraceDescription>you denied this call</TraceDescription>
             </TraceLine>
@@ -821,13 +825,36 @@ function ToolStep({
       </Trace>
     )
   }
+  // A command shows in its terminal block from its start: live, then with
+  // its result, and with what came when the run ended before it. A failed
+  // call and a dropped call have no command result, so they show as any tool.
+  if (
+    step.format === "terminal" &&
+    !showsError(step) &&
+    (step.output !== null ||
+      step.status === "running" ||
+      step.status === "stopped")
+  ) {
+    return <TerminalStep step={step} />
+  }
   if (step.status === "running") {
-    return (
+    const line = (
+      <TraceLine status="running">
+        <TraceIcon>{stepIcon(step)}</TraceIcon>
+        <ToolTitle step={step} verb="Running" />
+      </TraceLine>
+    )
+    // Any tool can send output while it runs (M4 6.4).
+    return step.liveOutput === null ? (
+      <Trace>{line}</Trace>
+    ) : (
       <Trace>
-        <TraceLine status="running">
-          <TraceIcon>{toolIcon(tool)}</TraceIcon>
-          <ToolTitle step={step} verb="Running" />
-        </TraceLine>
+        <TraceCollapsible defaultOpen>
+          <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+          <TraceCollapsibleContent className="flex flex-col gap-2">
+            <IoBlock label="Output so far" value={step.liveOutput} />
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
       </Trace>
     )
   }
@@ -871,31 +898,87 @@ function ToolStep({
       </Trace>
     )
   }
+  // A result that is not a diff, as "nothing changed", shows as plain text.
+  const diff = step.format === "diff" ? diffView(step) : null
   const result = toolResultLine(step.output)
   return (
     <Trace>
       <TraceCollapsible>
         <TraceCollapsibleTrigger>
           <TraceLine>
-            <TraceIcon>{toolIcon(tool)}</TraceIcon>
+            <TraceIcon>{stepIcon(step)}</TraceIcon>
             <ToolTitle step={step} verb={STOPPED_VERB[step.status]} />
-            {result && (
-              <TraceDescription className="hidden @md/tr:inline">
-                {result}
+            {diff !== null ? (
+              <TraceDescription>
+                <DiffCounts view={diff} className="text-xs" />
               </TraceDescription>
+            ) : (
+              result && (
+                <TraceDescription className="hidden @md/tr:inline">
+                  {result}
+                </TraceDescription>
+              )
             )}
-            {step.reused && (
-              <TraceDescription className="rounded-full border px-1.5 text-[0.6875rem] leading-4">
-                reused
-              </TraceDescription>
-            )}
+            {step.reused && <ReusedChip />}
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="flex flex-col gap-2">
-          {input && <IoBlock label="Input" value={input} />}
-          {step.output !== null && (
-            <IoBlock label="Output" value={step.output} />
+          {diff !== null && step.output !== null ? (
+            <DiffBlock view={diff} text={step.output} />
+          ) : (
+            <>
+              {input && <IoBlock label="Input" value={input} />}
+              {step.output !== null && (
+                <IoBlock label="Output" value={step.output} />
+              )}
+            </>
           )}
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  )
+}
+
+function ReusedChip() {
+  return (
+    <TraceDescription className="rounded-full border px-1.5 text-[0.6875rem] leading-4">
+      reused
+    </TraceDescription>
+  )
+}
+
+/**
+ * A call of a tool with the terminal format (M4 8, E1 and E2). Open while
+ * the command runs, so its output shows as it comes, then one line with how
+ * the command ended.
+ */
+function TerminalStep({ step }: { step: StreamStep }) {
+  const running = step.status === "running"
+  const [open, setOpen] = React.useState<boolean>()
+  const view = terminalView(step)
+  return (
+    <Trace>
+      <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
+        <TraceCollapsibleTrigger>
+          <TraceLine status={running ? "running" : undefined}>
+            <TraceIcon>{stepIcon(step)}</TraceIcon>
+            <ToolTitle
+              step={step}
+              verb={running ? "Running" : STOPPED_VERB[step.status]}
+              argument={commandLine(commandOf(step.input))}
+            />
+            <TraceDescription className="font-mono text-xs empty:hidden">
+              <TerminalEndNote end={view.end} />
+            </TraceDescription>
+            {step.reused && <ReusedChip />}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          <TerminalBlock
+            view={view}
+            startedAt={step.startedAt}
+            limitSec={step.limitSec}
+          />
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
