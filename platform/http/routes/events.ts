@@ -2,7 +2,7 @@ import type { Db } from "../../db/pool"
 import {
   getRun,
   listLiveRuns,
-  readEventsAfter,
+  readEventLog,
   type RunRecord,
 } from "../../db/runs"
 import type { Executor, ExecutorNotice } from "../../runs/executor"
@@ -16,6 +16,7 @@ import type { PlatformEvent, StoredEvent } from "../../runtime/events"
 import type {
   ApiLiveFrame,
   ApiLiveRun,
+  ApiReplayed,
   ApiRunDelta,
   ApiRunEnd,
   ApiStepStart,
@@ -118,12 +119,18 @@ function streamRun(
     return event
   }
 
-  function sendEvent(event: PlatformEvent): void {
+  // `loggedAt` is set for an event of the replay.
+  function sendEvent(event: PlatformEvent, loggedAt?: Date): void {
     if ("seq" in event) {
       if (event.seq <= lastSent) return
       lastSent = event.seq
       if (event.type === "step.end") ended.add(event.step)
-      stream.send({ event: event.type, data: withFormat(event), id: event.seq })
+      const age: ApiReplayed =
+        loggedAt === undefined
+          ? {}
+          : { ageMs: Math.max(0, Date.now() - loggedAt.getTime()) }
+      const data = { ...withFormat(event), ...age }
+      stream.send({ event: event.type, data, id: event.seq })
     } else if (ended.has(event.step)) {
       return
     } else if (event.type === "tool.output") {
@@ -181,10 +188,11 @@ function streamRun(
     const finalAtStart = endState(run.state)
 
     for (;;) {
-      const page = await readEventsAfter(db, runId, lastSent, {
+      const page = await readEventLog(db, runId, {
+        afterSeq: lastSent,
         limit: replayPage,
       })
-      for (const event of page) sendEvent(event)
+      for (const { event, at } of page) sendEvent(event, at)
       if (page.length < replayPage) break
     }
 

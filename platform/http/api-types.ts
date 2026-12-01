@@ -485,6 +485,7 @@ export type {
 //   A `step.start` of a tool step also has `output` (see ApiStepStart), and
 //   a `tool.input` can have `limitSec` (see ApiToolInput). The event log
 //   stores neither.
+//   A stored event of the replay also has `ageMs` (see ApiReplayed).
 // - `text.delta` and `thinking.delta`: a delta, with no `id:`.
 // - `tool.output`: the output of a running tool call, with no `id:` (see
 //   ApiToolOutput).
@@ -500,6 +501,12 @@ export type ApiRunDelta = {
   // so the client replaces what it has for this step and does not append.
   snapshot?: true
 }
+
+// How long ago the log took a stored event, on the clock of the service. Only
+// a frame of the replay has it. The UI counts the clock of an open step from
+// this age, so a reload does not start the clock again, and the clock of the
+// browser does not have to match the clock of the service.
+export type ApiReplayed = { ageMs?: number }
 
 // The step.start frame. A tool step has the format of its tool, from the
 // current definition, so the UI can open the right block before the result.

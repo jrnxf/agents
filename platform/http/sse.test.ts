@@ -36,6 +36,7 @@ import type {
 import type {
   ApiError,
   ApiLiveFrame,
+  ApiReplayed,
   ApiRunDelta,
   ApiStepStart,
   ApiToolInput,
@@ -551,6 +552,28 @@ describe("GET /api/runs/:id/events", () => {
       .filter((frame) => frame.event === "step.start")
       .map((frame) => dataOf<ApiStepStart>(frame).output)
     expect(formats).toEqual(["terminal", "text", "text", "terminal"])
+  })
+
+  // Bug: after a reload during a command, its clock and its time bar start
+  // again at zero.
+  test("a replayed event says how old it is, and a live one does not", async () => {
+    const run = await newRun("running", "builder")
+    await publish(run, toolStart(1, "mcp__shell__run"), 1)
+    await db.query(
+      `UPDATE run_events SET created_at = created_at - interval '90 seconds'
+       WHERE run_id = $1`,
+      [run.id]
+    )
+    const client = await connect(base, `/api/runs/${run.id}/events`)
+    const [replayed] = await client.until((frame) => frame.id === "1")
+    await publish(run, toolEnd(1), 2)
+    const [live] = await client.until((frame) => frame.id === "2")
+
+    const age = dataOf<ApiReplayed>(replayed!).ageMs
+    expect(age).toBeGreaterThanOrEqual(90_000)
+    expect(age).toBeLessThan(150_000)
+    expect(dataOf<ApiReplayed>(live!).ageMs).toBeUndefined()
+    client.close()
   })
 
   // Bug: the time bar of a live command shows the time that the model

@@ -723,6 +723,15 @@ describe("reduceRunView step clock", () => {
     expect(input.steps[0]?.startedAt).toBe(2_000)
   })
 
+  // Bug: after a reload during a command, its clock and its time bar start
+  // again at zero.
+  test("a replayed step counts from its start, not from the reload", () => {
+    const replayed = (event: StoredEvent, ageMs: number) =>
+      at({ ...stored(event), data: { ...event, ageMs } }, 100_000)
+    const view = play([replayed(runStart, 95_000), replayed(toolStart, 90_000)])
+    expect(view.steps[0]?.startedAt).toBe(10_000)
+  })
+
   test("a resumed run starts the clock of its open step again", () => {
     // The wait for the owner is not part of the step duration (step.end
     // counts from the resume), so the live clock does the same.
