@@ -22,10 +22,14 @@ export function DiffCounts({
   className?: string
 }) {
   if (view.added === null || view.removed === null) return null
+  // A zero count says nothing, so only a count above zero shows.
+  if (view.added === 0 && view.removed === 0) return null
   return (
-    <span className={cn("font-mono num", className)}>
-      <span className="text-live">+{view.added}</span>{" "}
-      <span className="text-destructive">−{view.removed}</span>
+    <span className={cn("inline-flex gap-1 font-mono num", className)}>
+      {view.added > 0 && <span className="text-live">+{view.added}</span>}
+      {view.removed > 0 && (
+        <span className="text-destructive">−{view.removed}</span>
+      )}
     </span>
   )
 }
@@ -99,7 +103,11 @@ export function DiffBlock({ view, text }: { view: DiffView; text: string }) {
           />
         </CodeBlockActions>
       </CodeBlockHeader>
-      <CodeBlockContent lineNumbers wrap={wrap} className="max-h-72">
+      <CodeBlockContent
+        lineNumbers
+        wrap={wrap}
+        className="max-h-72 scroll-fade-y"
+      >
         {view.lines.map((line, index) => (
           <Line key={index} line={line} />
         ))}
