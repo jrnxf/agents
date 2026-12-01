@@ -11,6 +11,7 @@ import type {
   ApiLiveFrame,
   ApiLiveRun,
   ApiOutputFormat,
+  ApiReplayed,
   ApiRunDelta,
   ApiRunEnd,
   ApiRunState,
@@ -62,9 +63,9 @@ export type StreamStep = {
   limitSec: number | null
   isError: boolean
   /**
-   * The browser clock when the step started, for the duration of a step that
-   * runs now. Null when the frame had no time. The events hold no time, so
-   * after a reload this is the time of the reload.
+   * The start of the step on the browser clock, for the duration of a step
+   * that runs now: the time its frame came, less the age that the replay
+   * gives. Null when the frame had no time.
    */
   startedAt: number | null
   durationMs: number | null
@@ -176,10 +177,10 @@ export function initialRunView(): RunView {
 
 /**
  * A stored event as the stream sends it. The service adds the output format
- * to the step.start frame of a tool call, and the time limit to a tool.input
- * frame.
+ * to the step.start frame of a tool call, the time limit to a tool.input
+ * frame, and its age to a frame of the replay.
  */
-type StoredFrame = StoredEvent | ApiStepStart | ApiToolInput
+type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) & ApiReplayed
 
 export type RunStreamData =
   StoredFrame | ApiRunDelta | ApiToolOutput | ApiRunEnd
@@ -580,7 +581,9 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
   if (data.type === "tool.output") return applyToolOutput(view, data)
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
-  return { ...applyStored(view, data, frame.at ?? null), lastSeq: data.seq }
+  // When the event happened, on the browser clock.
+  const at = frame.at === undefined ? null : frame.at - (data.ageMs ?? 0)
+  return { ...applyStored(view, data, at), lastSeq: data.seq }
 }
 
 /* ------------------------------------------------------------------

@@ -883,21 +883,15 @@ export async function readPendingNotesIn(
   return rows.map((row) => row.event)
 }
 
-/** The events with a seq above `afterSeq`, in order. The replay of SSE (T15). */
+/** The events with a seq above `afterSeq`, in order. */
 export async function readEventsAfter(
   db: Db,
   runId: string,
   afterSeq: number,
   options: { limit?: number } = {}
 ): Promise<StoredEvent[]> {
-  const rows = await db.query<{ event: StoredEvent }>(
-    `SELECT event FROM run_events
-     WHERE run_id = $1 AND seq > $2
-     ORDER BY seq
-     LIMIT $3`,
-    [runId, afterSeq, options.limit ?? null]
-  )
-  return rows.map((row) => row.event)
+  const log = await readEventLog(db, runId, { ...options, afterSeq })
+  return log.map((entry) => entry.event)
 }
 
 /**
@@ -928,16 +922,21 @@ export async function readResultUrls(
 /** One event of the log with the time that the log took it. */
 export type LoggedEvent = { event: StoredEvent; at: Date }
 
-/** The whole log of a run with the time of each event, for recovery (T31). */
+/**
+ * The log of a run with the time of each event, in order: for recovery (T31)
+ * and the replay of SSE (T15). With no options it is the whole log.
+ */
 export async function readEventLog(
   db: Db,
-  runId: string
+  runId: string,
+  options: { afterSeq?: number; limit?: number } = {}
 ): Promise<LoggedEvent[]> {
   const rows = await db.query<{ event: StoredEvent; created_at: Date }>(
     `SELECT event, created_at FROM run_events
-     WHERE run_id = $1
-     ORDER BY seq`,
-    [runId]
+     WHERE run_id = $1 AND seq > $2
+     ORDER BY seq
+     LIMIT $3`,
+    [runId, options.afterSeq ?? 0, options.limit ?? null]
   )
   return rows.map((row) => ({ event: row.event, at: row.created_at }))
 }
