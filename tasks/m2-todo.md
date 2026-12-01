@@ -172,7 +172,7 @@ The GitHub credential check comes first, if the owner made the App. With no App 
   - The scrub test covers `tests/fixtures/github/`.
   Verify: `bun test scripts/scrub.test.ts`.
 
-- [ ] **The agent task: the `event-watcher` agent**
+- [x] **The agent task: the `event-watcher` agent**
   Spec: 7. Criteria: 53, 59, 61, 65. Risks: the wrong signature risk, the secret in a log risk. Model: `claude-sonnet-5-5`. Depends: the receive steps task, the notify task, the check tools task, the log and diff tools task, the fixtures task, the delivery check. With the Cloudflare tool decision: the Cloudflare build log task.
   Files: `agents/event-watcher.ts`, `agents/event-watcher-event.ts`, `agents/event-watcher-prompt.ts`, `tests/event-watcher.test.ts`, `platform/tools/index.ts`.
   Acceptance:
