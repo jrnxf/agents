@@ -907,9 +907,9 @@ describe("SdkRunner", () => {
     const { outcome } = await drain(handle, (event) => {
       if (event.type === "run.start") void handle.interrupt({ now: true })
     })
-    // The SDK sends SIGTERM 2 s after the abort.
     expect(outcome.status).toBe("interrupted")
     expect(outcome.result).toBeNull()
+    // The SDK sends SIGTERM 2 s after the abort.
     await claude.gone()
     // No interrupt request, so the CLI writes no end of the turn into the
     // transcript, and the next start resumes the session as it was.
