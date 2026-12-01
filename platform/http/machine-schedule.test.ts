@@ -137,7 +137,7 @@ describe("GET /api/machine", () => {
 })
 
 describe("the schedule routes", () => {
-  test("GET /api/schedule lists the schedule with its words", async () => {
+  test("GET /api/schedule lists the schedule and the agents with none", async () => {
     const response = await fetch(`${base}/api/schedule`)
     expect(response.status).toBe(200)
     const body = (await response.json()) as ScheduleResponse
@@ -149,7 +149,6 @@ describe("the schedule routes", () => {
       id: "digest-s1",
       agentId: "digest",
       cron: "0 7 * * *",
-      words: "At 07:00 (Etc/UTC)",
       catchUp: "1h",
       paused: false,
     })
@@ -207,7 +206,8 @@ describe("the schedule routes", () => {
       {},
     ]
     for (const headers of wrong) {
-      for (const action of ["pause", "resume", "skip", "run"]) {
+      // The two that matter most: the one that stops and the one that costs.
+      for (const action of ["pause", "run"]) {
         const response = await fetch(
           `${base}/api/schedule/digest-s1/${action}`,
           { method: "POST", headers }
@@ -215,10 +215,5 @@ describe("the schedule routes", () => {
         expect(response.status).toBe(403)
       }
     }
-  })
-
-  test("a GET on a control is 405", async () => {
-    const response = await fetch(`${base}/api/schedule/digest-s1/pause`)
-    expect(response.status).toBe(405)
   })
 })

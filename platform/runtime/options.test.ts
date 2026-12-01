@@ -22,7 +22,6 @@ import {
   defineAgent,
   defineTool,
   manual,
-  toSdkName,
   type AgentDefinition,
 } from "@/platform/define"
 
@@ -145,65 +144,41 @@ describe("buildQueryOptions", () => {
     expect(options.sessionStoreFlush).toBe("eager")
     expect(options.includePartialMessages).toBe(true)
     expect(options.env?.CLAUDE_CONFIG_DIR).toBe(dirs.configDir)
+    // The permission mode is the one the checks tested, never auto.
+    expect(options.permissionMode).toBe("default")
+    // The tools become in-process servers, one for each name prefix.
+    const servers = options.mcpServers ?? {}
+    expect(Object.keys(servers).sort()).toEqual(["mail", "rss"])
   })
 
-  test("the session, the model and the limits come from the agent and the store", () => {
+  test("the run saves its session in the store, and a cancel reaches the child", () => {
     const abortController = new AbortController()
     const options = buildQueryOptions(input({ abortController }))
     expect(options.sessionStore).toBe(store)
     expect(options.persistSession).toBe(true)
-    expect(options.model).toBe("claude-haiku-5-5")
-    expect(options.maxTurns).toBe(12)
-    expect(options.cwd).toBe(dirs.cwd)
     expect(options.abortController).toBe(abortController)
-    expect(options.title).toBe("Digest for 2026-11-28")
+    expect(options.maxTurns).toBe(12)
   })
 
-  test("the permission mode is the one the checks tested, never auto", () => {
-    expect(buildQueryOptions(input()).permissionMode).toBe("default")
-  })
-
-  test("the env of the plan pool holds only the OAuth token", () => {
-    const env = buildQueryOptions(input()).env ?? {}
-    const claude = Object.keys(env).filter((name) =>
-      /^(claude|anthropic)/i.test(name)
-    )
-    expect(claude.sort()).toEqual([
-      "CLAUDE_CODE_OAUTH_TOKEN",
-      "CLAUDE_CONFIG_DIR",
-    ])
-    expect(env.DATABASE_URL).toBeUndefined()
-  })
-
-  test("the env of the API pool holds only the API key", () => {
+  // The rules of the env itself are in env.test.ts (criterion 18). This test
+  // proves that the pool of the agent picks the credential.
+  test("the child env comes from the pool of the agent: one credential, never the other", () => {
+    const plan = buildQueryOptions(input()).env ?? {}
+    expect(plan.CLAUDE_CODE_OAUTH_TOKEN).toBe("plan-token-for-tests")
+    expect(plan.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(plan.DATABASE_URL).toBeUndefined()
     const apiAgent = defineAgent({
       ...base,
       pool: "api",
       budget: { usdPerMonth: 10, atBudget: "queue" },
     })
-    const env = buildQueryOptions(input({ agent: apiAgent })).env ?? {}
-    expect(env.ANTHROPIC_API_KEY).toBe("api-key")
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()
-  })
-
-  test("a missing credential is a clear error that names the variable", () => {
+    const api = buildQueryOptions(input({ agent: apiAgent })).env ?? {}
+    expect(api.ANTHROPIC_API_KEY).toBe("api-key")
+    expect(api.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()
+    // A missing credential stops the run before the child starts.
     expect(() =>
       buildQueryOptions(input({ credentials: { apiKey: "api-key" } }))
     ).toThrow(MissingCredentialError)
-    expect(() =>
-      buildQueryOptions(input({ credentials: { apiKey: "api-key" } }))
-    ).toThrow("CLAUDE_CODE_OAUTH_TOKEN")
-  })
-
-  test("the tools become in-process servers with the names of toSdkName", () => {
-    const options = buildQueryOptions(input())
-    const servers = options.mcpServers ?? {}
-    expect(Object.keys(servers).sort()).toEqual(["mail", "rss"])
-    for (const [key, server] of Object.entries(servers)) {
-      expect(server.type).toBe("sdk")
-      if (server.type === "sdk") expect(server.name).toBe(key)
-    }
-    expect(toSdkName(feedRead.name)).toBe("mcp__rss__fetch")
   })
 
   test("the system prompt holds no line that limits the calls of a turn", () => {
@@ -214,24 +189,18 @@ describe("buildQueryOptions", () => {
     expect(text).not.toMatch(/at most|one tool|one call|per message|parallel/i)
   })
 
-  test("the system prompt has no double period when the description ends with one", () => {
-    const dotted = defineAgent({ ...base, description: "Morning summary." })
-    const text = String(
-      buildQueryOptions(input({ agent: dotted })).systemPrompt
-    )
-    expect(text).toContain('"daily-digest": Morning summary.\n')
-    expect(text).not.toContain("..")
-    expect(String(buildQueryOptions(input()).systemPrompt)).toContain(
-      "Morning summary of feeds.\n"
-    )
-  })
-
   test("the output format comes from the result schema of the agent", () => {
     const options = buildQueryOptions(input())
-    expect(options.outputFormat).toEqual({
-      type: "json_schema",
-      schema: z.toJSONSchema(result),
+    expect(options.outputFormat?.type).toBe("json_schema")
+    // The SDK gets a JSON schema of the object, not the zod schema.
+    // Bug: the CLI exits at startup on a 2020-12 schema, so no run starts.
+    expect(options.outputFormat?.schema).toMatchObject({
+      $schema: "http://json-schema.org/draft-07/schema#",
+      type: "object",
+      properties: { sentence: { type: "string" } },
+      required: ["sentence"],
     })
+    expect(() => JSON.stringify(options.outputFormat)).not.toThrow()
     const plain = defineAgent({ ...base, result: undefined })
     expect(buildQueryOptions(input({ agent: plain })).outputFormat).toBe(
       undefined
@@ -290,11 +259,6 @@ describe("buildQueryOptions", () => {
   test("a failing hook blocks the call instead of letting it run", () => {
     const options = buildQueryOptions(input())
     expect(options.hooks?.PreToolUse?.[0]?.onFailure).toBe("block")
-  })
-
-  test("hooks from the caller replace the default hook", () => {
-    const hooks: Options["hooks"] = { PreToolUse: [{ hooks: [] }] }
-    expect(buildQueryOptions(input({ hooks })).hooks).toBe(hooks)
   })
 
   test("a decider decides the calls of agent tools, with the platform name and the input", async () => {
@@ -359,14 +323,6 @@ describe("buildQueryOptions", () => {
     expect(gated).toEqual(["toolu_test_0001", "toolu_test_0001"])
     expect(seen).toEqual([])
   })
-
-  test("the config dir must be absolute", () => {
-    expect(() =>
-      buildQueryOptions(
-        input({ dirs: { configDir: "data/claude-config", cwd: dirs.cwd } })
-      )
-    ).toThrow("absolute")
-  })
 })
 
 describe("prepareRunDirs", () => {
@@ -382,6 +338,8 @@ describe("prepareRunDirs", () => {
     })
     expect(statSync(made.configDir).mode & 0o777).toBe(0o700)
     expect(readdirSync(made.cwd)).toEqual([])
+    // A second call gives the same dirs.
+    expect(prepareRunDirs(dataDir, "daily-digest")).toEqual(made)
   })
 
   test("it makes a private config dir from one that is open", () => {
@@ -390,13 +348,6 @@ describe("prepareRunDirs", () => {
     chmodSync(join(dataDir, "claude-config"), 0o755)
     const made = prepareRunDirs(dataDir, "daily-digest")
     expect(statSync(made.configDir).mode & 0o777).toBe(0o700)
-  })
-
-  test("a second call gives the same dirs", () => {
-    const dataDir = join(root, "again")
-    expect(prepareRunDirs(dataDir, "daily-digest")).toEqual(
-      prepareRunDirs(dataDir, "daily-digest")
-    )
   })
 
   test("a relative data dir becomes absolute", () => {

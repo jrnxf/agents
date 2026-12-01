@@ -203,12 +203,15 @@ function spy(
   }
 }
 
+// The recording that a run of planAsk starts with.
+const planAskStart = "defer-allow.start"
+
 function fakeRunner(fixtureDir = defaultFixtureDir): Runner {
   return createFakeRunner({
     fixtureDir,
     recordings: (agent) =>
       agent.id === planAsk.id
-        ? { start: "defer-allow.start", resumes: ["defer-allow.resume"] }
+        ? { start: planAskStart, resumes: ["defer-allow.resume"] }
         : { start: "text", resumes: ["text"] },
   })
 }
@@ -248,6 +251,36 @@ function budgetNotices(executor: Executor): BudgetNoticeOf[] {
     if (notice.type === "budget") seen.push(notice)
   })
   return seen
+}
+
+// The reset time of the 7-day plan window in a recording, as its
+// rate_limit_event holds it. A recording is a real session, so this time is
+// fixed in the past. On a clock after it, the plan sample of the recording is
+// out of date and does not count.
+async function recordedWindowReset(recording: string): Promise<Date> {
+  const text = await readFile(
+    join(defaultFixtureDir, `${recording}.jsonl`),
+    "utf8"
+  )
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue
+    const event = JSON.parse(line) as {
+      type?: string
+      rate_limit_info?: { resetsAt?: number }
+    }
+    const resetsAt = event.rate_limit_info?.resetsAt
+    if (event.type === "rate_limit_event" && resetsAt !== undefined) {
+      return new Date(resetsAt * 1000)
+    }
+  }
+  throw new Error(`The recording ${recording} has no rate_limit_event.`)
+}
+
+// One day before the reset of a recording, so a test clock stays inside its
+// recorded window.
+async function insideRecordedWindow(recording: string): Promise<Date> {
+  const reset = await recordedWindowReset(recording)
+  return new Date(reset.getTime() - 24 * 60 * 60 * 1000)
 }
 
 // A run of the agent that ended with this cost, created now.
@@ -622,7 +655,13 @@ describe("the global ceiling", () => {
       )
       return decide(call)
     })
-    const executor = makeExecutor(db, watched.runner, { planCeiling: 0.4 })
+    // The clock stays in the recorded week. A reset in the past starts a new,
+    // empty week, and the run never reaches the ceiling.
+    const clock = await insideRecordedWindow(planAskStart)
+    const executor = makeExecutor(db, watched.runner, {
+      planCeiling: 0.4,
+      now: () => clock,
+    })
     const notices = budgetNotices(executor)
 
     const run = await executor.submit({
@@ -1193,9 +1232,17 @@ describe("the end of a pause that fails", () => {
     const { run, approval } = await pausedRun(db)
     // The stream of the run has not ended yet, as at recover().
     await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [run.id])
-    const { enforcer, answered } = enforcerOf(db, { retryBaseMs: 10 })
+    // Each try of the end of the pause opens a connection: count them.
+    let tries = 0
+    const counted = shaky(db, {
+      connectFails: () => {
+        tries += 1
+        return false
+      },
+    })
+    const { enforcer, answered } = enforcerOf(counted, { retryBaseMs: 10 })
     enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    await Bun.sleep(80)
+    await waitFor(async () => tries >= 3, "three tries while the run runs")
     expect(answered).toEqual([])
     await db.query("UPDATE runs SET state = 'waiting' WHERE id = $1", [run.id])
     await waitFor(async () => answered.length === 1, "the pause ended")
@@ -1224,10 +1271,23 @@ describe("the end of a pause that fails", () => {
       [approval.id]
     )
     await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [run.id])
-    const { enforcer, answered } = enforcerOf(db, { retryBaseMs: 10 })
+    let tries = 0
+    const counted = shaky(db, {
+      connectFails: () => {
+        tries += 1
+        return false
+      },
+    })
+    const { enforcer, answered } = enforcerOf(counted, { retryBaseMs: 10 })
     enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    await Bun.sleep(100)
+    // Wait for the try, and for its connection to go back to the pool.
+    await waitFor(
+      async () =>
+        tries >= 1 && counted.pool.idleCount === counted.pool.totalCount,
+      "the try ended"
+    )
     expect(answered).toEqual([])
+    expect(tries).toBe(1)
     enforcer.close()
   })
 })
@@ -1264,13 +1324,15 @@ describe("the checks at the steps of a live stream", () => {
     const db = await freshDb()
     await seedSpend(db, planAsk, 6)
     const run = await liveRun(db, planAsk)
-    // The first call reads slowly, so the second call decides first.
+    // The read of the first call waits until the second call has decided.
     let slow = true
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
     const lagging = shaky(db, {
       query: async (text) => {
         if (slow && text.includes("usage_samples")) {
           slow = false
-          await Bun.sleep(80)
+          await gate
         }
       },
     })
@@ -1278,7 +1340,7 @@ describe("the checks at the steps of a live stream", () => {
     const stream = enforcer.openStream(run, planAsk, allow)
     const decisions = await Promise.all([
       stream.decide(call("first")),
-      stream.decide(call("second")),
+      Promise.resolve(stream.decide(call("second"))).finally(release),
     ])
     expect(decisions).toEqual([{ decision: "defer" }, { decision: "defer" }])
     const stop = stream.stop({ status: "deferred" } as unknown as RunOutcome)
@@ -1448,8 +1510,21 @@ describe("review findings of the budget", () => {
     const { enforcer, answered } = enforcerOf(db, {
       now: () => new Date(Date.now() - 3_600_000),
     })
-    enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    await Bun.sleep(150)
+    // Read the delay of the timer that arm sets: the real clock would give 0.
+    const delays: number[] = []
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((handler: () => void, delay?: number) => {
+      delays.push(delay ?? 0)
+      return realSetTimeout(handler, delay)
+    }) as unknown as typeof setTimeout
+    try {
+      enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+    expect(delays).toHaveLength(1)
+    expect(delays[0]).toBeGreaterThan(0)
+    expect(delays[0]).toBeLessThanOrEqual(400)
     expect(answered).toEqual([])
     await waitFor(async () => answered.length === 1, "the pause ended")
     enforcer.close()

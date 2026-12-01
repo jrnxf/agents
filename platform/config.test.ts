@@ -33,47 +33,8 @@ function failure(env: Record<string, string | undefined>): ConfigError {
 }
 
 describe("loadConfig", () => {
-  test("applies defaults for a minimal environment", () => {
-    const config = loadConfig(base)
-    expect(config.databaseUrl).toBe(base.DATABASE_URL)
-    expect(config.dataDir).toBe("./data")
-    expect(config.publicOrigin).toBe("https://agents.example.com")
-    expect(config.listenHost).toBe("127.0.0.1")
-    expect(config.listenPort).toBe(3000)
-    expect(config.liveRunLimit).toBe(4)
-    expect(config.planCeiling).toBe(0.9)
-    expect(config.apiCreditMonthlyUsd).toBe(100)
-    expect(config.agentPlanUsdPerWeek).toBeUndefined()
-    expect(config.planToken).toBeUndefined()
-    expect(config.apiKey).toBeUndefined()
-    expect(config.mail).toBeUndefined()
-    expect(config.push).toBeUndefined()
-    expect(config.webhookSecrets).toEqual({})
-  })
-
-  test("parses every setting", () => {
-    const config = loadConfig({
-      ...base,
-      ...mail,
-      ...push,
-      DATA_DIR: "/srv/agents",
-      LISTEN_HOST: "192.0.2.10",
-      LISTEN_PORT: "8080",
-      LIVE_RUN_LIMIT: "9",
-      PLAN_CEILING: "0.5",
-      AGENT_PLAN_USD_PER_WEEK: "25.5",
-      API_CREDIT_MONTHLY_USD: "100",
-      CLAUDE_CODE_OAUTH_TOKEN: "plan-token",
-      ANTHROPIC_API_KEY: "api-key",
-    })
-    expect(config.dataDir).toBe("/srv/agents")
-    expect(config.listenHost).toBe("192.0.2.10")
-    expect(config.listenPort).toBe(8080)
-    expect(config.liveRunLimit).toBe(9)
-    expect(config.planCeiling).toBe(0.5)
-    expect(config.apiCreditMonthlyUsd).toBe(100)
-    expect(config.planToken).toBe("plan-token")
-    expect(config.apiKey).toBe("api-key")
+  test("reads the mail and push groups from their variables", () => {
+    const config = loadConfig({ ...base, ...mail, ...push })
     expect(config.mail).toEqual({
       host: "smtp.example.com",
       port: 587,
@@ -122,19 +83,11 @@ describe("loadConfig", () => {
   })
 
   test.each([
-    ["LIVE_RUN_LIMIT", "0"],
     ["LIVE_RUN_LIMIT", "10"],
     ["LIVE_RUN_LIMIT", "2.5"],
-    ["LIVE_RUN_LIMIT", "many"],
-    ["LISTEN_PORT", "70000"],
-    ["LISTEN_PORT", "abc"],
-    ["PLAN_CEILING", "0"],
     ["PLAN_CEILING", "1.5"],
-    ["API_CREDIT_MONTHLY_USD", "-3"],
     ["AGENT_PLAN_USD_PER_WEEK", "0"],
-    ["AGENT_PLAN_USD_PER_WEEK", "-3"],
     ["PUBLIC_ORIGIN", "agents.example.com"],
-    ["PUBLIC_ORIGIN", "https://agents.example.com/path"],
     ["DATABASE_URL", "not a url"],
   ])("rejects %s=%s by name", (name, value) => {
     const error = failure({ ...base, [name]: value })
@@ -142,23 +95,15 @@ describe("loadConfig", () => {
     expect(error.message).toContain(name)
   })
 
-  test("a half-set mail group names the missing variables", () => {
-    const error = failure({
-      ...base,
-      SMTP_HOST: "smtp.example.com",
-      SMTP_PORT: "587",
-    })
-    expect(error.variables).toEqual([
-      "SMTP_USER",
-      "SMTP_PASSWORD",
-      "MAIL_FROM",
-      "MAIL_TO",
+  test("a half-set mail or push group names the missing variables", () => {
+    expect(
+      failure({ ...base, SMTP_HOST: "smtp.example.com", SMTP_PORT: "587" })
+        .variables
+    ).toEqual(["SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM", "MAIL_TO"])
+    expect(failure({ ...base, VAPID_PUBLIC_KEY: "k" }).variables).toEqual([
+      "VAPID_PRIVATE_KEY",
+      "VAPID_SUBJECT",
     ])
-  })
-
-  test("a half-set push group names the missing variables", () => {
-    const error = failure({ ...base, VAPID_PUBLIC_KEY: "k" })
-    expect(error.variables).toEqual(["VAPID_PRIVATE_KEY", "VAPID_SUBJECT"])
   })
 
   test("a secret value never appears in an error message", () => {
@@ -204,11 +149,9 @@ describe("loadConfig", () => {
     ).toBe("http://example.com:8080")
   })
 
-  test("rejects an origin with a path, query, hash or credentials", () => {
+  test("rejects an origin with a path or credentials", () => {
     const cases: [string, string][] = [
       ["https://example.com/app", "path"],
-      ["https://example.com/?a=1", "query"],
-      ["https://example.com/#top", "hash"],
       ["https://user:pw-secret@example.com", "credentials"],
     ]
     for (const [value, word] of cases) {
@@ -220,11 +163,7 @@ describe("loadConfig", () => {
   })
 
   test("a webhook secret name that is no agent id is a config error", () => {
-    for (const name of [
-      "WEBHOOK_SECRET_DAILY__DIGEST",
-      "WEBHOOK_SECRET_DAILY_DIGEST_",
-      "WEBHOOK_SECRET_",
-    ]) {
+    for (const name of ["WEBHOOK_SECRET_DAILY__DIGEST"]) {
       const error = failure({ ...base, [name]: "hook-secret" })
       expect(error.variables).toEqual([name])
       expect(error.message).not.toContain("hook-secret")

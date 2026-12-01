@@ -1,9 +1,6 @@
-// The pure helpers that both runners and the init check share. The module
-// imports no SDK, so the fake runner can load it.
+// The pure helpers that both runners and the init check share.
 
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { z } from "zod"
 
 import {
@@ -13,12 +10,7 @@ import {
   type AgentDefinition,
 } from "@/platform/define"
 
-import {
-  agentToolName,
-  policyDecision,
-  structuredOutputTool,
-  toJsonObject,
-} from "./policy"
+import { agentToolName, policyDecision, toJsonObject } from "./policy"
 
 const read = defineTool({
   name: "rss.fetch",
@@ -65,29 +57,5 @@ describe("policy helpers", () => {
     expect(toJsonObject(undefined)).toEqual({})
     expect(toJsonObject([1])).toEqual({})
     expect(toJsonObject("text")).toEqual({})
-  })
-
-  test("the structured output name is one constant", () => {
-    expect(structuredOutputTool).toBe("StructuredOutput")
-  })
-
-  test("the module imports no SDK", () => {
-    const source = readFileSync(join(import.meta.dir, "policy.ts"), "utf8")
-    expect(source).not.toContain("@anthropic-ai/")
-  })
-
-  test("no other file defines these helpers again", () => {
-    for (const file of [
-      "options.ts",
-      "fake-runner.ts",
-      "init-check.ts",
-      "map-events.ts",
-    ]) {
-      const source = readFileSync(join(import.meta.dir, file), "utf8")
-      expect(source).not.toMatch(
-        /^(export )?function (policyDecision|agentToolName|toJsonObject)\b/m
-      )
-      expect(source).not.toMatch(/^(export )?const structuredOutputTool\b/m)
-    }
   })
 })

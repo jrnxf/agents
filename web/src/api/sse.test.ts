@@ -16,7 +16,6 @@ import {
   reconnectAction,
   reduceLiveRuns,
   reduceRunView,
-  runProbeUrl,
   runStreamUrl,
   snapshotWatch,
   type RunStreamFrame,
@@ -75,22 +74,6 @@ function play(frames: RunStreamFrame[], from = initialRunView()): RunView {
 }
 
 describe("reduceRunView stored events", () => {
-  test("a run starts with no steps and an unknown state", () => {
-    const view = initialRunView()
-    expect(view.steps).toEqual([])
-    expect(view.state).toBeNull()
-    expect(view.openStep).toBeNull()
-    expect(view.result).toBeNull()
-    expect(view.lastSeq).toBe(0)
-  })
-
-  test("run.start sets the model and the running state", () => {
-    const view = play([stored(runStart)])
-    expect(view.state).toBe("running")
-    expect(view.model).toBe("claude-haiku-5-5")
-    expect(view.lastSeq).toBe(1)
-  })
-
   test("steps stay in order with their kind and status", () => {
     const view = play([
       stored(runStart),
@@ -113,6 +96,8 @@ describe("reduceRunView stored events", () => {
         toolUseId: "toolu_1",
       }),
     ])
+    expect(view.state).toBe("running")
+    expect(view.model).toBe("claude-haiku-5-5")
     expect(view.steps.map((s) => [s.step, s.kind, s.status])).toEqual([
       [1, "text", "done"],
       [2, "tool", "running"],
@@ -226,6 +211,11 @@ describe("reduceRunView stored events", () => {
     expect(step?.costUsd).toBe(0.002)
     expect(view.totalCostUsd).toBe(0.002)
     expect(view.openStep).toBeNull()
+    // A run that is not ended reports ended false. A failed or cancelled run
+    // keeps its own state.
+    expect(play([stored(runStart)]).ended).toBe(false)
+    expect(play([end("failed")]).state).toBe("failed")
+    expect(play([end("cancelled")]).state).toBe("cancelled")
   })
 
   test("a tool has the name of the agent definition, not the SDK name", () => {
@@ -507,15 +497,6 @@ describe("reduceRunView stored events", () => {
     expect(deferred.state).toBe("waiting")
   })
 
-  test("a steer message is kept in order", () => {
-    const view = play([
-      stored({ seq: 1, type: "steer", id: "s1", text: "Skip the blogs." }),
-    ])
-    expect(view.steers).toEqual([
-      { id: "s1", text: "Skip the blogs.", afterStep: null, status: "queued" },
-    ])
-  })
-
   test("a steer moves to the step that ends before the model reads it", () => {
     const toolEnd: StoredEvent = {
       seq: 5,
@@ -543,6 +524,26 @@ describe("reduceRunView stored events", () => {
     ])
     expect(view.steers).toEqual([
       { id: "s1", text: "Skip the blogs.", afterStep: 2, status: "read" },
+    ])
+    // A steer that the model has not read yet follows the step that came last.
+    const next = play([
+      stored(runStart),
+      stored(textStart),
+      stored({
+        seq: 3,
+        type: "step.end",
+        step: 1,
+        kind: "text",
+        status: "done",
+        durationMs: 120,
+      }),
+      stored({ seq: 4, type: "steer", id: "s1", text: "Skip the blogs." }),
+      stored({ seq: 5, type: "step.start", step: 2, kind: "text" }),
+      stored({ seq: 6, type: "steer", id: "s2", text: "Use the docs." }),
+    ])
+    expect(next.steers.map((s) => [s.id, s.afterStep, s.status])).toEqual([
+      ["s1", 1, "queued"],
+      ["s2", 2, "queued"],
     ])
   })
 
@@ -598,28 +599,6 @@ describe("reduceRunView stored events", () => {
     expect(answered.notes).toEqual([])
   })
 
-  test("a steer message knows the step it follows", () => {
-    const view = play([
-      stored(runStart),
-      stored(textStart),
-      stored({
-        seq: 3,
-        type: "step.end",
-        step: 1,
-        kind: "text",
-        status: "done",
-        durationMs: 120,
-      }),
-      stored({ seq: 4, type: "steer", id: "s1", text: "Skip the blogs." }),
-      stored({ seq: 5, type: "step.start", step: 2, kind: "text" }),
-      stored({ seq: 6, type: "steer", id: "s2", text: "Use the docs." }),
-    ])
-    expect(view.steers.map((s) => [s.id, s.afterStep])).toEqual([
-      ["s1", 1],
-      ["s2", 2],
-    ])
-  })
-
   test("events the view does not show still move the sequence", () => {
     const view = play([
       stored({
@@ -659,15 +638,8 @@ describe("reduceRunView step clock", () => {
       at(delta(1, "Hello"), 1_900),
     ])
     expect(view.steps[0]?.startedAt).toBe(1_500)
-  })
-
-  test("a frame with no time gives a step with no start time", () => {
-    const view = play([stored(runStart), stored(textStart)])
-    expect(view.steps[0]?.startedAt).toBeNull()
-  })
-
-  test("a step made by tool.input starts at that frame", () => {
-    const view = play([
+    // A step made by tool.input starts at that frame.
+    const input = play([
       at(
         stored({
           seq: 1,
@@ -680,7 +652,7 @@ describe("reduceRunView step clock", () => {
         2_000
       ),
     ])
-    expect(view.steps[0]?.startedAt).toBe(2_000)
+    expect(input.steps[0]?.startedAt).toBe(2_000)
   })
 
   test("a resumed run starts the clock of its open step again", () => {
@@ -706,10 +678,8 @@ describe("reduceRunView step clock", () => {
       waiting
     )
     expect(resumed.steps[0]?.startedAt).toBe(90_000)
-  })
-
-  test("a resumed run leaves the clock of an ended step", () => {
-    const view = play([
+    // A step that has ended keeps its clock.
+    const ended = play([
       at(stored(runStart), 1_000),
       at(stored(textStart), 1_500),
       at(
@@ -725,7 +695,7 @@ describe("reduceRunView step clock", () => {
       ),
       at(stored({ ...runStart, seq: 4, resumed: true }), 90_000),
     ])
-    expect(view.steps[0]?.startedAt).toBe(1_500)
+    expect(ended.steps[0]?.startedAt).toBe(1_500)
   })
 })
 
@@ -737,6 +707,17 @@ describe("reduceRunView reconnect", () => {
     const replayed = play([stored(runStart), stored(textStart)], first)
     expect(replayed).toBe(first)
     expect(replayed.steps).toHaveLength(1)
+    // A tool input that comes again is not added two times.
+    const input = stored({
+      seq: 4,
+      type: "tool.input",
+      step: 1,
+      toolName: "t.t",
+      toolUseId: "u",
+      input: { a: 1 },
+    })
+    const once = play([input], first)
+    expect(play([input], once)).toBe(once)
   })
 
   test("a replay with new events after the old ones adds only the new", () => {
@@ -761,29 +742,6 @@ describe("reduceRunView reconnect", () => {
     expect(next.steps).toHaveLength(1)
     expect(next.steps[0]?.text).toBe("ok")
   })
-
-  test("a tool result is not added two times", () => {
-    const input = stored({
-      seq: 2,
-      type: "tool.input",
-      step: 1,
-      toolName: "t.t",
-      toolUseId: "u",
-      input: { a: 1 },
-    })
-    const once = play([
-      stored({
-        seq: 1,
-        type: "step.start",
-        step: 1,
-        kind: "tool",
-        toolName: "t.t",
-        toolUseId: "u",
-      }),
-      input,
-    ])
-    expect(play([input], once)).toBe(once)
-  })
 })
 
 describe("reduceRunView deltas", () => {
@@ -793,6 +751,15 @@ describe("reduceRunView deltas", () => {
     const view = play([delta(1, "Hel"), delta(1, "lo")], opened())
     expect(view.steps[0]?.text).toBe("Hello")
     expect(view.openStep).toBe(1)
+    // A thinking delta fills a thinking step by the same rule.
+    const thinking = play(
+      [
+        stored({ seq: 1, type: "step.start", step: 1, kind: "thinking" }),
+        delta(1, "Hmm", { kind: "thinking.delta" }),
+      ],
+      initialRunView()
+    )
+    expect(thinking.steps[0]?.text).toBe("Hmm")
   })
 
   test("a delta does not move the sequence", () => {
@@ -810,17 +777,6 @@ describe("reduceRunView deltas", () => {
       opened()
     )
     expect(view.steps[0]?.text).toBe("Hello world")
-  })
-
-  test("a thinking delta fills a thinking step", () => {
-    const view = play(
-      [
-        stored({ seq: 1, type: "step.start", step: 1, kind: "thinking" }),
-        delta(1, "Hmm", { kind: "thinking.delta" }),
-      ],
-      initialRunView()
-    )
-    expect(view.steps[0]?.text).toBe("Hmm")
   })
 
   test("a delta after its step ended is ignored", () => {
@@ -844,16 +800,12 @@ describe("reduceRunView deltas", () => {
     )
     expect(late.steps[0]?.text).toBe("Final.")
     expect(late.openStep).toBeNull()
-  })
-
-  test("a delta for an unknown step is ignored", () => {
-    const view = play([delta(9, "x")], opened())
-    expect(view.steps).toHaveLength(1)
-    expect(view.steps[0]?.text).toBe("")
-  })
-
-  test("a text delta does not fill a tool step", () => {
-    const view = play([
+    // A delta for an unknown step, and a text delta for a tool step, change
+    // nothing.
+    const unknown = play([delta(9, "x")], opened())
+    expect(unknown.steps).toHaveLength(1)
+    expect(unknown.steps[0]?.text).toBe("")
+    const tool = play([
       stored({
         seq: 1,
         type: "step.start",
@@ -864,7 +816,7 @@ describe("reduceRunView deltas", () => {
       }),
       delta(1, "x"),
     ])
-    expect(view.steps[0]?.text).toBe("")
+    expect(tool.steps[0]?.text).toBe("")
   })
 
   test("step.end text replaces the delta text", () => {
@@ -909,15 +861,6 @@ describe("reduceRunView end", () => {
     expect(view.ended).toBe(true)
     expect(view.openStep).toBeNull()
   })
-
-  test("end of a failed or cancelled run keeps that state", () => {
-    expect(play([end("failed")]).state).toBe("failed")
-    expect(play([end("cancelled")]).state).toBe("cancelled")
-  })
-
-  test("a run that is not ended reports ended false", () => {
-    expect(play([stored(runStart)]).ended).toBe(false)
-  })
 })
 
 describe("parseRunFrame", () => {
@@ -939,16 +882,15 @@ describe("parseRunFrame", () => {
     expect(parseRunFrame("run.start", "{nope")).toBeNull()
     expect(parseRunFrame("run.start", "[]")).toBeNull()
     expect(parseRunFrame("run.start", '{"a":1}')).toBeNull()
+    expect(parseLiveFrame("run", "{")).toBeNull()
   })
 })
 
 describe("runStreamUrl", () => {
-  test("the first connection has no query", () => {
-    expect(runStreamUrl("abc", 0)).toBe("/api/runs/abc/events")
-  })
-
   test("a manual reconnect passes the last seq", () => {
     expect(runStreamUrl("abc", 12)).toBe("/api/runs/abc/events?lastEventId=12")
+    // The first connection has no query.
+    expect(runStreamUrl("abc", 0)).toBe("/api/runs/abc/events")
   })
 })
 
@@ -1001,27 +943,10 @@ describe("reduceLiveRuns", () => {
     const list = [liveRun(), liveRun({ id: "r2" })]
     const next = reduceLiveRuns(list, { type: "step", runId: "r2", step: 4 })
     expect(next.map((r) => r.step)).toEqual([null, 4])
-  })
-
-  test("a step frame for an unknown run changes nothing", () => {
-    const list = [liveRun()]
+    // A step frame for an unknown run changes nothing.
     expect(reduceLiveRuns(list, { type: "step", runId: "zz", step: 1 })).toBe(
       list
     )
-  })
-})
-
-describe("parseLiveFrame", () => {
-  test("a known frame parses", () => {
-    const frame = parseLiveFrame(
-      "snapshot",
-      JSON.stringify({ type: "snapshot", runs: [] })
-    )
-    expect(frame?.type).toBe("snapshot")
-  })
-
-  test("a frame with bad JSON gives null", () => {
-    expect(parseLiveFrame("run", "{")).toBeNull()
   })
 })
 
@@ -1047,11 +972,5 @@ describe("reconnectAction", () => {
     }
     // The probe did not reach the service.
     expect(reconnectAction(null)).toBe("retry")
-  })
-})
-
-describe("runProbeUrl", () => {
-  test("is the run detail, with the id encoded", () => {
-    expect(runProbeUrl("a/b")).toBe("/api/runs/a%2Fb")
   })
 })

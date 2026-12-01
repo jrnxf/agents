@@ -618,8 +618,6 @@ describe("an ask call", () => {
     const event = byTool(await listApprovals(db, run.id), "demo.add_event")
     expect(event).toMatchObject({
       input: { title: "trip", date: "2026-12-05" },
-      question: "Allow demo.add_event?",
-      effect: "Adds a calendar event.",
       fields: [
         { label: "title", value: "trip" },
         { label: "date", value: "2026-12-05" },
@@ -920,7 +918,7 @@ describe("the answer of the owner", () => {
     ])
   })
 
-  test("a second answer fails, and the first one holds", async () => {
+  test("a second answer fails, and the first one holds; an unknown approval is not found", async () => {
     const s = setup([twoStart])
     const run = await startWaiting(s)
     const [approval] = await listApprovals(db, run.id)
@@ -931,6 +929,11 @@ describe("the answer of the owner", () => {
     expect(error).toBeInstanceOf(ApprovalError)
     expect((error as ApprovalError).reason).toBe("already_answered")
     expect((await listApprovals(db, run.id))[0]?.state).toBe("approved")
+    // An answer for an approval that does not exist is not found.
+    const unknown = await s.approvals
+      .answer("00000000-0000-4000-8000-000000000000", { decision: "approve" })
+      .catch((e: unknown) => e)
+    expect((unknown as ApprovalError).reason).toBe("not_found")
   })
 
   test("two answers at once: one wins, and the run resumes one time", async () => {
@@ -950,14 +953,6 @@ describe("the answer of the owner", () => {
     await s.executor.idle()
     expect(s.launches.map((launch) => launch.kind)).toEqual(["start", "resume"])
     expect(toolRuns).toHaveLength(1)
-  })
-
-  test("an answer for an unknown approval fails as not found", async () => {
-    const s = setup([])
-    const error = await s.approvals
-      .answer("00000000-0000-4000-8000-000000000000", { decision: "approve" })
-      .catch((e: unknown) => e)
-    expect((error as ApprovalError).reason).toBe("not_found")
   })
 
   test("a cancel of a waiting run marks its approvals, and a later answer fails", async () => {

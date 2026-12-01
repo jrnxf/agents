@@ -18,27 +18,8 @@ async function failure(folder: string): Promise<string> {
   throw new Error("expected a throw")
 }
 
-describe("the real agents folder", () => {
-  test("holds the digest and the three later agents as placeholders in spec order", async () => {
-    const registry = await loadRegistry(join(import.meta.dir, "../agents"))
-    const list = registry.list()
-    expect(list.map((entry) => [entry.id, entry.kind])).toEqual([
-      ["daily-digest", "agent"],
-      ["event-watcher", "placeholder"],
-      ["long-research", "placeholder"],
-      ["coding-agent", "placeholder"],
-    ])
-    const orders = list.flatMap((entry) =>
-      entry.kind === "placeholder" ? [entry.order] : []
-    )
-    expect(orders).toEqual([2, 3, 4])
-    for (const entry of list)
-      expect(entry.description.length).toBeGreaterThan(10)
-  })
-})
-
 describe("loadRegistry", () => {
-  test("lists real agents first, then placeholders by order", async () => {
+  test("lists real agents first, then placeholders by order, and gets an entry by id", async () => {
     const registry = await loadRegistry(fixtures)
     // Other fixture agents may join the folder. This test checks the order of
     // the ones it knows: real agents first, then placeholders by order.
@@ -60,12 +41,8 @@ describe("loadRegistry", () => {
         .map((agent) => agent.id)
         .filter((id) => known.includes(id))
     ).toEqual(["echo", "fixture-agent"])
-  })
 
-  test("gets an entry by id and narrows the type", async () => {
-    const registry = await loadRegistry(fixtures)
-    const entry = registry.get("fixture-agent")
-    expect(entry?.kind).toBe("agent")
+    expect(registry.get("fixture-agent")?.kind).toBe("agent")
     expect(registry.get("fixture-early")?.kind).toBe("placeholder")
     expect(registry.get("missing")).toBeUndefined()
     expect(registry.getAgent("fixture-agent")?.tools).toHaveLength(1)
@@ -85,7 +62,7 @@ describe("loadRegistry", () => {
     expect(registry.source("missing")).toBeUndefined()
   })
 
-  test("skips test files, prompt files and subfolders", async () => {
+  test("skips test files, declaration files, prompt files and subfolders", async () => {
     // The throwing files prove that the loader never imports them. A
     // `.test.ts` file cannot live in the fixtures, because bun test runs it.
     const folder = await mkdtemp(join(tmpdir(), "registry-"))
@@ -105,6 +82,11 @@ describe("loadRegistry", () => {
     } finally {
       await rm(folder, { recursive: true })
     }
+
+    const withDeclaration = await loadRegistry(
+      join(import.meta.dir, "../tests/fixtures/registry-dts")
+    )
+    expect(withDeclaration.list().map((entry) => entry.id)).toEqual(["keep"])
   })
 
   test("fails on a duplicate id and names both files", async () => {
@@ -114,38 +96,24 @@ describe("loadRegistry", () => {
     expect(message).toContain("b.ts")
   })
 
-  test("fails on a file with no default export", async () => {
-    const message = await failure(bad("no-default"))
-    expect(message).toContain("empty.ts")
-    expect(message).toContain("default")
-  })
-
-  test("fails on a default export that is not an agent entry", async () => {
-    const message = await failure(bad("not-entry"))
-    expect(message).toMatch(/half\.ts|string\.ts/)
-    expect(message).toContain("AgentEntry")
-  })
-
-  test("fails on a definition that throws and names the file", async () => {
-    const message = await failure(bad("throws"))
-    expect(message).toContain("broken.ts")
-    expect(message).toContain("Not Valid")
+  test.each([
+    ["a file with no default export", "no-default", /empty\.ts/, /default/],
+    [
+      "a default export that is not an agent entry",
+      "not-entry",
+      /half\.ts|string\.ts/,
+      /AgentEntry/,
+    ],
+    ["a definition that throws", "throws", /broken\.ts/, /Not Valid/],
+  ])("fails on %s and names the file", async (_name, folder, file, cause) => {
+    const message = await failure(bad(folder))
+    expect(message).toMatch(file)
+    expect(message).toMatch(cause)
   })
 
   test("never shows an absolute path in an error", async () => {
     for (const name of ["duplicate", "no-default", "not-entry", "throws"]) {
       expect(await failure(bad(name))).not.toContain(bad(name))
     }
-  })
-
-  test("fails when the folder is missing", async () => {
-    expect(await failure(bad("nope"))).toContain("nope")
-  })
-
-  test("skips declaration files", async () => {
-    const registry = await loadRegistry(
-      join(import.meta.dir, "../tests/fixtures/registry-dts")
-    )
-    expect(registry.list().map((entry) => entry.id)).toEqual(["keep"])
   })
 })

@@ -1,56 +1,71 @@
-import { describe, expect, mock, test } from "bun:test"
-import type { QueryKey } from "@tanstack/react-query"
+import { describe, expect, test } from "bun:test"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { createElement } from "react"
+import { renderToString } from "react-dom/server"
 
-// The hooks need a React tree. These tests need only the options that each
-// mutation hook builds, so the two hooks of TanStack Query give them back.
-const invalidated: QueryKey[] = []
-const fakeClient = {
-  invalidateQueries: ({ queryKey }: { queryKey: QueryKey }) => {
-    invalidated.push(queryKey)
-    return Promise.resolve()
-  },
-}
-const real = await import("@tanstack/react-query")
-void mock.module("@tanstack/react-query", () => ({
-  ...real,
-  useQueryClient: () => fakeClient,
-  useMutation: (options: unknown) => options,
-}))
+// A real QueryClient and the real hooks, with the service faked at fetch.
+let status = 200
+const run = { id: "r1", agentId: "echo" }
+globalThis.fetch = (async () =>
+  new Response(
+    JSON.stringify(
+      status === 200
+        ? { run }
+        : { error: { code: "conflict", message: "The run ended first." } }
+    ),
+    { status, headers: { "Content-Type": "application/json" } }
+  )) as unknown as typeof fetch
 const queries = await import("./queries")
 
-type Options = {
-  onSuccess?: (data: unknown) => void
-  onSettled?: (data: unknown) => void
+const feedKey = ["runs", "feed", "all", "all"]
+
+type Mutate = { mutateAsync: (variables: never) => Promise<unknown> }
+
+/** Renders the hook in a real client, and gives back the client and the hook. */
+function mount(hook: () => unknown) {
+  const client = new QueryClient()
+  let mutation: Mutate | undefined
+  const Probe = () => {
+    mutation = hook() as Mutate
+    return null
+  }
+  renderToString(
+    createElement(QueryClientProvider, { client }, createElement(Probe))
+  )
+  if (!mutation) throw new Error("the hook did not render")
+  return { client, mutation }
 }
 
-const answer = { run: { id: "r1", agentId: "echo" } }
-
-function settle(options: Options, data: unknown) {
-  invalidated.length = 0
-  options.onSuccess?.(data)
-  options.onSettled?.(data)
-  return invalidated.map((key) => key.join("/"))
+async function feedStale(hook: () => unknown, variables: unknown) {
+  const { client, mutation } = mount(hook)
+  client.setQueryData(feedKey, { pages: [] })
+  expect(client.getQueryState(feedKey)?.isInvalidated).toBe(false)
+  await mutation.mutateAsync(variables as never).catch(() => undefined)
+  return client.getQueryState(feedKey)?.isInvalidated
 }
 
+// Bug: a run control leaves the feed of all agents stale, so a cancelled or
+// retried run keeps its old state in the feed until a reload.
 describe("the run mutations refresh the feed of all agents", () => {
-  const cases: [string, () => Options][] = [
-    ["start", () => queries.useStartRun() as Options],
-    ["cancel", () => queries.useCancelRun("r1") as Options],
-    ["approval", () => queries.useAnswerApproval("r1") as Options],
-    ["retry", () => queries.useRetryRun("r1") as Options],
+  const approve = { approvalId: "a1", decision: "approve" }
+  const cases: [string, number, () => unknown, unknown][] = [
+    [
+      "start",
+      200,
+      () => queries.useStartRun(),
+      { agentId: "echo", input: "a" },
+    ],
+    ["cancel", 200, () => queries.useCancelRun("r1"), undefined],
+    ["approval", 200, () => queries.useAnswerApproval("r1"), approve],
+    ["retry", 200, () => queries.useRetryRun("r1"), { fromStep: null }],
+    // A failed cancel and a failed answer change the lists too.
+    ["a failed cancel", 409, () => queries.useCancelRun("r1"), undefined],
+    ["a failed answer", 409, () => queries.useAnswerApproval("r1"), approve],
   ]
-  for (const [name, hook] of cases) {
-    test(name, () => {
-      expect(settle(hook(), answer)).toContain("runs/feed")
+  for (const [name, code, hook, variables] of cases) {
+    test(name, async () => {
+      status = code
+      expect(await feedStale(hook, variables)).toBe(true)
     })
   }
-
-  test("a failed cancel and a failed answer refresh it too", () => {
-    expect(settle(queries.useCancelRun("r1") as Options, undefined)).toContain(
-      "runs/feed"
-    )
-    expect(
-      settle(queries.useAnswerApproval("r1") as Options, undefined)
-    ).toContain("runs/feed")
-  })
 })

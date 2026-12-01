@@ -206,12 +206,25 @@ export async function pendingJobPayloads(
   return rows.map((row) => row.payload)
 }
 
+/**
+ * Why a slot made no run: the service was down past the catch-up window, or
+ * the owner skipped it on the Schedule screen.
+ */
+export type MissedCause = "down" | "skipped"
+
 export type MissedSlots = {
   id: string
   agentId: string
-  /** The last heartbeat before the stop. */
+  cause: MissedCause
+  /**
+   * The last heartbeat before the stop. For a skipped slot, the time the
+   * owner set the skip.
+   */
   from: Date
-  /** The start of the service that found the slots. */
+  /**
+   * The start of the service that found the slots. For a skipped slot, the
+   * time of the slot.
+   */
   to: Date
   slotCount: number
   /** The first and the last slot, as local slot keys. */
@@ -220,11 +233,15 @@ export type MissedSlots = {
   createdAt: Date
 }
 
-export type NewMissedSlots = Omit<MissedSlots, "id" | "createdAt">
+export type NewMissedSlots = Omit<MissedSlots, "id" | "createdAt" | "cause"> & {
+  /** The default is "down". */
+  cause?: MissedCause
+}
 
 type MissedRow = {
   id: string
   agent_id: string
+  cause: MissedCause
   from_at: Date
   to_at: Date
   slot_count: number
@@ -237,6 +254,7 @@ function toMissed(row: MissedRow): MissedSlots {
   return {
     id: row.id,
     agentId: row.agent_id,
+    cause: row.cause,
     from: row.from_at,
     to: row.to_at,
     slotCount: row.slot_count,
@@ -252,8 +270,8 @@ export async function insertMissedSlots(
 ): Promise<MissedSlots> {
   const rows = await db.query<MissedRow>(
     `INSERT INTO missed_slots
-       (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
-     VALUES ($1, $2, $3, $4, $5, $6)
+       (agent_id, from_at, to_at, slot_count, first_slot, last_slot, cause)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING *`,
     [
       entry.agentId,
@@ -262,6 +280,7 @@ export async function insertMissedSlots(
       entry.slotCount,
       entry.firstSlot,
       entry.lastSlot,
+      entry.cause ?? "down",
     ]
   )
   const row = rows[0]

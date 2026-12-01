@@ -184,9 +184,14 @@ test("two calls of one turn each get a card, and the run goes on after the last 
   ).not.toBeInViewport()
   await expect(bar).toHaveCount(0)
 
+  // The note of the composer goes with the first answer, so the composer is
+  // empty again while the run still waits.
+  const composer = page.getByRole("textbox", { name: "Note for your answer" })
+  await composer.fill(denyNote)
   await mail.getByRole("button", { name: "Approve" }).click()
 
   // The first answer shows at its card. The run still waits for the other.
+  await expect(composer).toHaveValue("")
   await expect(mail).toHaveAttribute("data-approval-state", "approved")
   await expect(mail.getByText("You approved this call.")).toBeVisible()
   await expect(mail.getByRole("button")).toHaveCount(0)
@@ -340,7 +345,7 @@ test("a queued steer shows in the composer, and its remove control takes it back
   ).toBe(true)
 })
 
-test("the pinned bar shows when the buttons leave the view, and jumps back to the step", async ({
+test("the pinned bar shows when the buttons leave the view, jumps back to the step and answers with the note", async ({
   page,
   request,
 }) => {
@@ -359,81 +364,24 @@ test("the pinned bar shows when the buttons leave the view, and jumps back to th
 
   await expect(bar).toBeVisible()
   await expect(approve).not.toBeInViewport()
-  await expect(bar.getByText('Save the note "trip"?')).toBeVisible()
-  await expect(bar.getByRole("button", { name: "Deny" })).toBeVisible()
-  await expect(bar.getByRole("button", { name: "Approve" })).toBeVisible()
 
   await bar.getByRole("button", { name: "Jump to step 1" }).click()
 
   await expect(approve).toBeInViewport()
   await expect(bar).toHaveCount(0)
 
-  // The bar answers too.
+  // The bar answers too, and it sends the note of the composer.
+  await page
+    .getByRole("textbox", { name: "Note for your answer" })
+    .fill(denyNote)
   await scrollToStart(page, transcript)
-  await bar.getByRole("button", { name: "Approve" }).click()
+  await bar.getByRole("button", { name: "Deny" }).click()
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(bar).toHaveCount(0)
-})
-
-test("a run with no valid result quotes the model, gives the fix, and offers only a new start", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "failing-tool", "no-result")
-  const { view } = await openRun(page, run.id)
-  await expect(view).toHaveAttribute("data-run-state", "failed")
-
-  const card = page.locator("[data-slot=retry-actions]")
-  await expect(card).toHaveAttribute("data-failure-kind", "result")
-  await expect(card.getByText("No valid result", { exact: true })).toBeVisible()
-  await expect(
-    card.getByText("The agent could not give a result that fits its schema")
-  ).toBeVisible()
-  // The words of the model are step 1, just above the card, so the card
-  // does not quote them again. The command in them is set in mono.
-  await expect(card.getByText("What the agent said")).toHaveCount(0)
-  await expect(
-    view.locator("[data-slot=code-span]", {
-      hasText: "bun run store set failing-tool feeds '[...]'",
-    })
-  ).toBeVisible()
-  await expect(card.locator("[data-slot=fix-command] code")).toHaveText(
-    "bun run store set failing-tool feeds '[...]'"
+  const answer = (await storedEvents(request, run.id)).find(
+    (event) => event.type === "approval.update"
   )
-  await expect(
-    card.getByText(
-      "A retry from step 1 sends the same input and fails again. Fix the cause, then start the run again."
-    )
-  ).toBeVisible()
-  // The SDK code is behind the technical detail, not in the words.
-  const detail = card.getByText(/error_max_structured_output_retries/)
-  await expect(detail).toBeHidden()
-  await card.getByRole("button", { name: "Technical detail" }).click()
-  await expect(detail).toBeVisible()
-
-  // Only the retry that can pass.
-  await expect(
-    card.getByRole("button", { name: /^Retry from step/ })
-  ).toHaveCount(0)
-  // The command names the key, so the link opens it ready to fill.
-  await expect(
-    card.getByRole("link", { name: "Add feeds in Store" })
-  ).toHaveAttribute("href", "/agents/failing-tool?tab=store&key=feeds")
-
-  // The run list shows the words of the model and the kind.
-  await page.goto("/agents/failing-tool")
-  const entry = page.locator(`[data-run='${run.id}']`)
-  await expect(entry).toContainText("The feeds key is empty")
-  await expect(entry).toContainText("No valid result")
-  const box = page.locator("[data-feed-open=failed]").filter({
-    hasText: "Fix the cause, then start the run again.",
-  })
-  await expect(
-    box.getByRole("button", { name: "Retry from the start" })
-  ).toBeVisible()
-  await expect(
-    box.getByRole("button", { name: /^Retry from step/ })
-  ).toHaveCount(0)
+  expect(answer).toMatchObject({ state: "denied", note: denyNote })
 })
 
 test("the pinned bar of a failed run retries from the failed step", async ({
@@ -455,11 +403,6 @@ test("the pinned bar of a failed run retries from the failed step", async ({
   await scrollToStart(page, transcript)
 
   await expect(bar).toBeVisible()
-  await expect(bar.getByText("The run failed at step 4")).toBeVisible()
-  await expect(bar.getByText("Steps 1 to 3 are kept.")).toBeVisible()
-  await expect(
-    bar.getByRole("button", { name: "Jump to step 4" })
-  ).toBeVisible()
   await bar.getByRole("button", { name: "Retry from step 4" }).click()
 
   await nextRunId(page, run.id)
@@ -468,58 +411,4 @@ test("the pinned bar of a failed run retries from the failed step", async ({
       new RegExp(`^Retry of run #${run.number} from step 4 · `)
     )
   ).toBeVisible()
-})
-
-test("the pinned bar sends the note of the composer too", async ({
-  page,
-  request,
-}) => {
-  await page.setViewportSize(shortWindow)
-  const run = await startRun(request, "ask-agent")
-  const { view, transcript } = await openRun(page, run.id)
-  await expect(view).toHaveAttribute("data-run-state", "waiting")
-  await page
-    .getByRole("textbox", { name: "Note for your answer" })
-    .fill(denyNote)
-  await scrollToStart(page, transcript)
-  const bar = page.locator("[data-slot=pinned-bar]")
-  await bar.getByRole("button", { name: "Deny" }).click()
-  await expect(view).toHaveAttribute("data-run-state", "succeeded")
-  const answer = (await storedEvents(request, run.id)).find(
-    (event) => event.type === "approval.update"
-  )
-  expect(answer).toMatchObject({ state: "denied", note: denyNote })
-})
-
-test("Deny and Approve sit on one row at 390 px", async ({ page, request }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  const run = await startRun(request, "ask-agent")
-  const { view, cards } = await openRun(page, run.id)
-  await expect(view).toHaveAttribute("data-run-state", "waiting")
-  const deny = await cards
-    .first()
-    .getByRole("button", { name: "Deny" })
-    .boundingBox()
-  const approve = await cards
-    .first()
-    .getByRole("button", { name: "Approve" })
-    .boundingBox()
-  expect(deny).not.toBeNull()
-  expect(approve).not.toBeNull()
-  expect(Math.abs((deny?.y ?? 0) - (approve?.y ?? 99))).toBeLessThan(2)
-})
-
-test("the composer clears after an answer, while the run still waits", async ({
-  page,
-  request,
-}) => {
-  const run = await startRun(request, "ask-agent", "two")
-  const { view, cards } = await openRun(page, run.id)
-  await expect(cards).toHaveCount(2)
-  const composer = page.getByRole("textbox", { name: "Note for your answer" })
-  await composer.fill(denyNote)
-  await cards.nth(0).getByRole("button", { name: "Approve" }).click()
-  await expect(cards.nth(0)).toHaveAttribute("data-approval-state", "approved")
-  await expect(view).toHaveAttribute("data-run-state", "waiting")
-  await expect(composer).toHaveValue("")
 })

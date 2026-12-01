@@ -29,7 +29,7 @@ V1 is a success when both of these are true:
 | M3 | Long research: a run of 30 to 60 minutes with sources | A web search tool. The Plan and Sources parts of the transcript |
 | M4 | Coding agent that opens a pull request | A sandbox and shell tools. Possibly a second runner |
 
-The order is fixed. Each later milestone gets its own delta spec.
+The order was fixed as listed. On 2026-11-30 the owner moved M4 before M2 and M3 (decision D8 of the M4 spec). Each later milestone gets its own delta spec. The delta spec of M4 is `docs/specs/m4-coding-agent.md`. The delta spec of M2 is `docs/specs/m2-event-watcher.md`.
 
 V1 builds every platform capability, also those that the digest does not use (webhook trigger, approvals, steer). Fixture agents in the test suite prove them. See section 13.
 
@@ -556,6 +556,7 @@ Rules:
 - No coverage number is set. No data supports a specific number for this project.
 - A test that fails some of the time is a defect. It gets a fix, not a retry.
 - Test data uses invented values: `example.com`, documentation IP ranges, invented names.
+- Each test meets the bar in `docs/testing.md`. A browser test needs a critical flow or a rule that only a browser can check.
 
 ## 14. Boundaries
 
