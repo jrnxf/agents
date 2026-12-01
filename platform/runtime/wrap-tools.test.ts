@@ -7,6 +7,7 @@ import {
   defineAgent,
   defineTool,
   manual,
+  ToolError,
   toSdkName,
   type ToolContext,
 } from "@/platform/define"
@@ -61,6 +62,16 @@ const kvGet = defineTool({
   },
 })
 
+const kvCheck = defineTool({
+  name: "kv.check",
+  description: "A write that refuses its input.",
+  effect: "write",
+  input: z.object({}),
+  handler: async () => {
+    throw new ToolError("The text is not in the file.\nRead the file first.")
+  },
+})
+
 const kvSet = defineTool({
   name: "kv.set",
   description: "Write one key.",
@@ -75,8 +86,8 @@ const agent = defineAgent({
   model: "claude-haiku-5-5",
   pool: "plan",
   triggers: [manual({ input: { label: "Note", required: false } })],
-  tools: [rssFetch, mailSend, mailFail, kvGet, kvSet],
-  policy: { "kv.set": "auto", "mail.fail": "auto" },
+  tools: [rssFetch, mailSend, mailFail, kvGet, kvCheck, kvSet],
+  policy: { "kv.set": "auto", "kv.check": "auto", "mail.fail": "auto" },
   budget: { usdPerWeek: 5, atBudget: "ask" },
   limits: { maxTurns: 10 },
   title: () => "Digest",
@@ -110,13 +121,12 @@ function setup() {
     return client
   }
   // The CLI sends the tool_use_id of the model call in _meta (U1).
-  async function call(
-    name: string,
+  async function callOn(
+    client: Client,
+    tool: string,
     args: Record<string, unknown>,
-    toolUseId: string | null = "toolu_test_0001"
+    toolUseId: string | null
   ) {
-    const [server, tool] = name.split(".") as [string, string]
-    const client = await connect(server)
     const result = await client.callTool({
       name: tool,
       arguments: args,
@@ -130,7 +140,15 @@ function setup() {
       text: content.map((part) => part.text).join(""),
     }
   }
-  return { servers, connect, call, failures }
+  async function call(
+    name: string,
+    args: Record<string, unknown>,
+    toolUseId: string | null = "toolu_test_0001"
+  ) {
+    const [server, tool] = name.split(".") as [string, string]
+    return callOn(await connect(server), tool, args, toolUseId)
+  }
+  return { servers, connect, call, callOn, failures }
 }
 
 describe("wrapTools", () => {
@@ -239,6 +257,21 @@ describe("wrapTools", () => {
     const { call, failures } = setup()
     const result = await call("kv.get", { key: "seen" })
     expect(result).toEqual({ isError: true, text: 'no key "seen"' })
+    expect(failures).toEqual([])
+  })
+
+  // Bug: an edit whose text is not in the file stops the run, and a repeat of
+  // the same call id stops it too.
+  test("a ToolError goes to the model in full, and the run goes on", async () => {
+    const { connect, callOn, failures } = setup()
+    const kv = await connect("kv")
+    const expected = {
+      isError: true,
+      text: "The text is not in the file.\nRead the file first.",
+    }
+    expect(await callOn(kv, "check", {}, "toolu_check")).toEqual(expected)
+    // The same call id again gets the recorded result.
+    expect(await callOn(kv, "check", {}, "toolu_check")).toEqual(expected)
     expect(failures).toEqual([])
   })
 

@@ -78,8 +78,21 @@ export interface Sandbox {
   status(runId: string, callId: string): Promise<CommandStatus>
   /** Stops one command, or with no callId every command of the run. */
   kill(runId: string, callId?: string): Promise<void>
-  /** The bytes of a file in the volume, or undefined when it does not exist. */
-  readFile(runId: string, path: string): Promise<Uint8Array | undefined>
+  /**
+   * The bytes of a file in the volume, or undefined when it does not exist. A
+   * file over `maxBytes` is a `too_large` error, and the service takes no more
+   * of it than that.
+   */
+  readFile(
+    runId: string,
+    path: string,
+    maxBytes?: number
+  ): Promise<Uint8Array | undefined>
+  /**
+   * Replaces a file, and makes its folders. The file keeps its mode, and a
+   * symbolic link stays one: the write goes to the file that it names. A path
+   * that cannot hold a file is a `bad_path` error.
+   */
   writeFile(runId: string, path: string, bytes: Uint8Array): Promise<void>
   /** Copies the volume of one run into a new run, for a retry (M4 6.5). */
   copyVolume(fromRunId: string, toRunId: string): Promise<void>
@@ -98,10 +111,32 @@ export function sandboxName(runId: string): string {
 
 export class SandboxError extends Error {
   constructor(
-    readonly code: "no_sandbox" | "exists" | "stopped" | "no_image",
+    readonly code:
+      | "no_sandbox"
+      | "exists"
+      | "stopped"
+      | "no_image"
+      | "bad_path"
+      | "too_large",
     message: string
   ) {
     super(message)
     this.name = "SandboxError"
   }
+}
+
+/** The error of a write to a path that cannot hold a file. */
+export function badPath(path: string): SandboxError {
+  return new SandboxError(
+    "bad_path",
+    `Cannot write ${JSON.stringify(path)}: it is a folder, a part of it is a file, or it is a link that leaves /work.`
+  )
+}
+
+/** The error of a read of a file over the size that the caller takes. */
+export function tooLarge(path: string, maxBytes: number): SandboxError {
+  return new SandboxError(
+    "too_large",
+    `${JSON.stringify(path)} is larger than ${maxBytes} bytes.`
+  )
 }

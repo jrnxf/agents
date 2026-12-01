@@ -9,7 +9,13 @@
 
 import { z } from "zod"
 
-import type { Agent, AnyTool, ToolContext, ToolStore } from "../define"
+import {
+  ToolError,
+  type Agent,
+  type AnyTool,
+  type ToolContext,
+  type ToolStore,
+} from "../define"
 import { memoryStore } from "../tools/kv"
 import {
   beginToolCall,
@@ -223,6 +229,15 @@ export async function runHandler(
       error: null,
     }
   } catch (error) {
+    if (error instanceof ToolError) {
+      return {
+        state: "done",
+        source: "handler",
+        output: error.message,
+        isError: true,
+        error: null,
+      }
+    }
     const message = shortMessage(error)
     return {
       state: "failed",

@@ -9,6 +9,8 @@
 
 import { inVolume } from "./paths"
 import {
+  badPath,
+  tooLarge,
   SandboxError,
   type CommandStatus,
   type ExecLimits,
@@ -166,9 +168,10 @@ export function createFakeSandbox(
     },
 
     // Files by their absolute path, as Podman resolves them.
-    async readFile(runId, path) {
+    async readFile(runId, path, maxBytes = Infinity) {
       const absolute = inVolume(path)
       const bytes = running(runId).files.get(absolute)
+      if (bytes && bytes.length > maxBytes) throw tooLarge(path, maxBytes)
       return bytes && new Uint8Array(bytes)
     },
 
@@ -176,8 +179,12 @@ export function createFakeSandbox(
       const absolute = inVolume(path)
       const run = running(runId)
       for (const file of run.files.keys()) {
-        if (file.startsWith(`${absolute}/`)) {
-          throw new Error(`The path ${JSON.stringify(path)} is a folder.`)
+        // The path is a folder, or goes through a file.
+        if (
+          file.startsWith(`${absolute}/`) ||
+          absolute.startsWith(`${file}/`)
+        ) {
+          throw badPath(path)
         }
       }
       run.files.set(absolute, new Uint8Array(bytes))

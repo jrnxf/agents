@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
+import { toolSandbox } from "../../tests/support/sandbox"
 import type { ToolContext, ToolSandbox } from "../define"
 import {
   createFakeSandbox,
@@ -13,23 +14,21 @@ import { createShellTool } from "./shell"
 const runId = "run-1"
 const callId = "toolu_1"
 
-// The sandbox of the run, as the platform binds it for a tool. It keeps the
-// state of each status that the tool reads.
+// The sandbox of the run, which keeps the state of each status that the tool
+// reads.
 function bound(
   fake: FakeSandbox,
   commandSec: number,
   seen: string[]
 ): ToolSandbox {
+  const sandbox = toolSandbox(fake, runId, commandSec)
   return {
-    commandSec,
-    exec: (id, command, limits) => fake.exec(runId, id, command, limits),
+    ...sandbox,
     status: async (id) => {
-      const status = await fake.status(runId, id)
+      const status = await sandbox.status(id)
       seen.push(status.state)
       return status
     },
-    readFile: (path) => fake.readFile(runId, path),
-    writeFile: (path, bytes) => fake.writeFile(runId, path, bytes),
   }
 }
 

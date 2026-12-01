@@ -23,8 +23,21 @@ export type ToolSandbox = {
   commandSec: number
   exec: (callId: string, command: string, limits: ExecLimits) => Promise<void>
   status: (callId: string) => Promise<CommandStatus>
-  readFile: (path: string) => Promise<Uint8Array | undefined>
+  readFile: (path: string, maxBytes?: number) => Promise<Uint8Array | undefined>
   writeFile: (path: string, bytes: Uint8Array) => Promise<void>
+}
+
+/**
+ * A handler throws this when the model can act on the failure, such as a text
+ * that is not in a file. The model gets the whole message as an error result,
+ * and the run goes on. Every other throw is a failure of the call, which
+ * `returnErrors` rules.
+ */
+export class ToolError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "ToolError"
+  }
 }
 
 // A later task adds the logger.

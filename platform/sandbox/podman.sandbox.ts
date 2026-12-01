@@ -32,10 +32,14 @@ import {
   runToEnd,
   sandboxContract,
   testRunId,
+  toolSandbox,
   waitForEnd,
 } from "../../tests/support/sandbox"
 import { until } from "../../tests/support/service-process"
+import { ToolError, type ToolContext } from "../define"
 import { isBlockedAddress } from "../tools/address-guard"
+import { createFsTools } from "../tools/fs"
+import { memoryStore } from "../tools/kv"
 import {
   createEgress,
   EGRESS_PREFIX,
@@ -92,6 +96,129 @@ test(
       expect(
         (await sandbox.list()).filter((entry) => entry.runId === runId)
       ).toEqual([])
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// The file tools write through writeFile. The bugs: "an edit of a script
+// takes away its execute bit", "an edit of CLAUDE.md turns the link to
+// AGENTS.md into a second file", and "a link writes outside the volume".
+test(
+  "a write keeps the mode of a file, goes through a link, and stays in /work",
+  async () => {
+    const runId = testRunId()
+    const text = (value: string) => new TextEncoder().encode(value)
+    try {
+      await sandbox.create(runId, spec)
+      await sandbox.writeFile(runId, "repo/run.sh", text("echo one\n"))
+      await sandbox.writeFile(runId, "repo/AGENTS.md", text("one\n"))
+      await runToEnd(
+        sandbox,
+        runId,
+        "cd /work/repo && chmod 755 run.sh && ln -s AGENTS.md CLAUDE.md && ln -s /tmp/out out"
+      )
+
+      await sandbox.writeFile(runId, "repo/run.sh", text("echo two\n"))
+      await sandbox.writeFile(runId, "repo/CLAUDE.md", text("two\n"))
+      await expect(
+        sandbox.writeFile(runId, "repo/out", text("x"))
+      ).rejects.toMatchObject({ code: "bad_path" })
+
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          "cd /work/repo && ./run.sh && stat -c %a run.sh && readlink CLAUDE.md && cat AGENTS.md && test ! -e /tmp/out && ls -A"
+        )
+      ).toMatchObject({
+        exitCode: 0,
+        output: "two\n755\nAGENTS.md\ntwo\nAGENTS.md\nCLAUDE.md\nout\nrun.sh\n",
+      })
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// The bugs: "a file tool works against the fake and not in a real sandbox",
+// "a search lists every installed package", and "a search pattern or path of
+// the model runs as a command".
+test(
+  "the file tools write, edit, search and read the files of a real sandbox",
+  async () => {
+    const runId = testRunId()
+    const fs = createFsTools({ pollMs: 100 })
+    let calls = 0
+    // Each call has an id of its own, and so a record of its own.
+    const context = (): ToolContext => ({
+      run: { id: runId },
+      agent: { id: "coder" },
+      toolCall: { id: `call_${++calls}` },
+      store: memoryStore(),
+      sandbox: toolSandbox(sandbox, runId, 30),
+    })
+    const search = async (input: Parameters<typeof fs.search.handler>[0]) =>
+      fs.search.handler(input, context())
+    try {
+      await sandbox.create(runId, spec)
+      await runToEnd(
+        sandbox,
+        runId,
+        "git init -q /work/repo && printf 'node_modules\\nbuild.txt\\n' > /work/repo/.gitignore"
+      )
+      for (const [path, content] of [
+        ["src/run.sh", "echo one\n"],
+        ["my dir/it's.txt", "one more\n"],
+        [".github/ci.yml", "run: two\n"],
+        ["node_modules/pkg/run.sh", "echo two\n"],
+        ["build.txt", "two\n"],
+      ] as const) {
+        await fs.write.handler({ path, content }, context())
+      }
+      await runToEnd(sandbox, runId, "chmod 755 /work/repo/src/run.sh")
+      expect(
+        await fs.edit.handler(
+          { path: "src/run.sh", oldString: "one", newString: "two" },
+          context()
+        )
+      ).toContain("-echo one\n+echo two\n")
+      expect(
+        await runToEnd(sandbox, runId, "/work/repo/src/run.sh")
+      ).toMatchObject({ exitCode: 0, output: "two\n" })
+
+      // Hidden files count, and .git and what .gitignore names do not.
+      expect(await search({ pattern: "two" })).toBe(
+        ".github/ci.yml:1:run: two\nsrc/run.sh:1:echo two\n"
+      )
+      expect(await search({ pattern: "one", path: "my dir/it's.txt" })).toBe(
+        "my dir/it's.txt:1:one more\n"
+      )
+      expect(await search({ pattern: "**/*.sh", target: "names" })).toBe(
+        "src/run.sh\n"
+      )
+      expect(
+        await search({ pattern: "*", path: "my dir", target: "names" })
+      ).toBe("my dir/it's.txt\n")
+
+      const hostile = "'; touch /work/pwned; echo '$(touch /work/pwned)"
+      expect(await search({ pattern: hostile })).toBe("No match.")
+      expect(await search({ pattern: hostile, target: "names" })).toBe(
+        "No match."
+      )
+      await expect(search({ pattern: "x", path: hostile })).rejects.toThrow(
+        ToolError
+      )
+      await expect(search({ pattern: "(" })).rejects.toThrow("regex")
+      expect(await sandbox.readFile(runId, "pwned")).toBeUndefined()
+      expect(await sandbox.readFile(runId, "repo/pwned")).toBeUndefined()
+
+      expect(await fs.read.handler({ path: "src/run.sh" }, context())).toBe(
+        "1\techo two"
+      )
     } finally {
       await sandbox.remove(runId)
     }

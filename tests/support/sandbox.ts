@@ -12,6 +12,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 
+import type { ToolSandbox } from "../../platform/define"
 import {
   SandboxError,
   type CommandStatus,
@@ -57,6 +58,22 @@ export type ContractTarget = {
   spec: SandboxSpec
   /** The time limit of one test. Podman needs seconds, the fake none. */
   timeoutMs: number
+}
+
+/** The sandbox of one run, as the platform binds it for a tool. */
+export function toolSandbox(
+  sandbox: Sandbox,
+  runId: string,
+  commandSec: number
+): ToolSandbox {
+  return {
+    commandSec,
+    exec: (callId, command, limits) =>
+      sandbox.exec(runId, callId, command, limits),
+    status: (callId) => sandbox.status(runId, callId),
+    readFile: (path, maxBytes) => sandbox.readFile(runId, path, maxBytes),
+    writeFile: (path, bytes) => sandbox.writeFile(runId, path, bytes),
+  }
 }
 
 /** A run id that a person can tell apart from a real one. */
@@ -177,16 +194,41 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
-    // A write that reports success must have written the file.
+    // The file tools keep a huge file out of the memory of the service with
+    // this limit, so both sandboxes must hold it.
     test(
-      "a write to a path that is a folder fails and leaves the folder as it was",
+      "a read with a size limit gives a file up to that size, and fails with too_large above it",
+      async () => {
+        const runId = await created()
+        await sandbox.writeFile(runId, "repo/four.txt", bytes("four"))
+        expect(await sandbox.readFile(runId, "repo/four.txt", 4)).toEqual(
+          bytes("four")
+        )
+        await rejectsWith(
+          sandbox.readFile(runId, "repo/four.txt", 3),
+          "too_large"
+        )
+        expect(
+          await sandbox.readFile(runId, "repo/none.txt", 3)
+        ).toBeUndefined()
+      },
+      timeoutMs
+    )
+
+    // A write that reports success must have written the file. The file
+    // tools give this error to the model, so both sandboxes use its code.
+    test(
+      "a write to a folder, or below a file, fails with bad_path and changes nothing",
       async () => {
         const runId = await created()
         await sandbox.writeFile(runId, "repo/dir/a.txt", bytes("a"))
-        await expect(
-          sandbox.writeFile(runId, "repo/dir", bytes("b"))
-        ).rejects.toThrow()
-        expect(await sandbox.readFile(runId, "repo/dir")).toBeUndefined()
+        for (const path of ["repo/dir", "repo/dir/a.txt/b.txt"]) {
+          await rejectsWith(
+            sandbox.writeFile(runId, path, bytes("b")),
+            "bad_path"
+          )
+          expect(await sandbox.readFile(runId, path)).toBeUndefined()
+        }
         expect(await sandbox.readFile(runId, "repo/dir/a.txt")).toEqual(
           bytes("a")
         )
