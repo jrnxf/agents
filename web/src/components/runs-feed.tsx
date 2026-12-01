@@ -350,7 +350,7 @@ function ResultChip({ link }: { link: ResultLink }) {
       rel="noreferrer"
       data-result-link
       className={cn(
-        "relative z-10 inline-flex h-6 shrink-0 items-center gap-2 self-center rounded-full border bg-background px-2.5 text-xs font-medium whitespace-nowrap hover:bg-muted",
+        "relative z-10 -mt-px inline-flex h-6 shrink-0 items-center gap-2 self-start rounded-full border bg-background px-2.5 text-xs font-medium whitespace-nowrap hover:bg-muted",
         focusRing
       )}
     >
