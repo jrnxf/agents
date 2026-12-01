@@ -251,9 +251,12 @@ describe("FakeRunner", () => {
       run: { id: "run-0011" },
       context,
     })
+    let interrupted: Promise<void> | null = null
     const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "text.delta") void handle.interrupt()
+      if (event.type === "text.delta") interrupted ??= handle.interrupt()
     })
+    await interrupted
+    expect(outcome.status).toBe("interrupted")
     const deltas = (list: PlatformEvent[]) =>
       list.filter((event) => event.type === "text.delta").length
     expect(deltas(events)).toBe(1)
