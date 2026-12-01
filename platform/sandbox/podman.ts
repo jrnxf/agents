@@ -42,6 +42,7 @@ import {
   SANDBOX_PREFIX,
   TOOLS_LABEL,
   toolsOfLabel,
+  type CommandOutput,
   type CommandStatus,
   type Sandbox,
   type SandboxEntry,
@@ -369,14 +370,40 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     return `${LOGS}/${callId}`
   }
 
+  // The status script prints the state, the place of the log, and the log.
   function parseStatus(stdout: Uint8Array): CommandStatus {
-    const text = new TextDecoder().decode(stdout)
-    const newline = text.indexOf("\n")
-    const head = newline === -1 ? text : text.slice(0, newline)
-    const output = newline === -1 ? "" : text.slice(newline + 1)
+    const decoder = new TextDecoder()
+    const lineEnd = (start: number) => {
+      const end = stdout.indexOf(0x0a, start)
+      return end === -1 ? stdout.length : end
+    }
+    const headEnd = lineEnd(0)
+    const placeEnd = lineEnd(headEnd + 1)
+    const head = decoder.decode(stdout.subarray(0, headEnd))
+    // A record with no log has no place.
+    const [from = 0, count = 0] = decoder
+      .decode(stdout.subarray(headEnd + 1, placeEnd))
+      .split(" ")
+      .map(Number)
+    const rest = stdout.subarray(placeEnd + 1)
+    const output = decoder.decode(rest)
+    // The decoder replaces what is not UTF-8, and drops a byte order mark.
+    const exact =
+      from === 0 &&
+      !output.includes("\uFFFD") &&
+      Buffer.byteLength(output) === rest.length
+    const found: CommandOutput = {
+      output,
+      ...(!exact && {
+        log: {
+          from,
+          bytes: rest.subarray(Math.max(0, rest.length - count)),
+        },
+      }),
+    }
     if (head === "none") return { state: "none" }
-    if (head === "running") return { state: "running", output }
-    if (head === "lost") return { state: "lost", output }
+    if (head === "running") return { state: "running", ...found }
+    if (head === "lost") return { state: "lost", ...found }
     const ended = /^ended (\d+) ([01]) (\d+)$/.exec(head)
     if (ended) {
       return {
@@ -384,7 +411,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         exitCode: Number(ended[1]),
         timedOut: ended[2] === "1",
         durationMs: Number(ended[3]),
-        output,
+        ...found,
       }
     }
     throw new Error(`The status script printed ${JSON.stringify(head)}.`)

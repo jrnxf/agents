@@ -3,7 +3,7 @@
 // the end of that command.
 
 import type { ToolContext, ToolSandbox } from "../define"
-import type { CommandStatus } from "../sandbox/types"
+import type { CommandOutput, CommandStatus } from "../sandbox/types"
 
 /** Where the clone of the repository is in the sandbox (M4 6.6). */
 export const REPO = "/work/repo"
@@ -23,7 +23,7 @@ export type FollowOptions = {
   /** Stops the wait: follow then throws the reason of the abort. */
   signal?: AbortSignal
   /** Gets the output so far of each status of the running command. */
-  onOutput?: (output: string) => void
+  onOutput?: (status: CommandOutput) => void
 }
 
 export type Ended = Extract<CommandStatus, { state: "ended" | "lost" }>
@@ -66,7 +66,7 @@ export async function follow(
     if (status.state === "none") {
       throw new Error(`The sandbox has no record of the command ${callId}.`)
     }
-    onOutput?.(status.output)
+    onOutput?.(status)
     if (now() > deadline) {
       throw new Error(
         `The command still runs ${GRACE_MS / 1000} s past its time limit of ${limitSec} s.`
