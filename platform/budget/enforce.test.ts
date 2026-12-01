@@ -615,13 +615,17 @@ describe("the global ceiling", () => {
     const db = await freshDb()
     // The recording samples the 7-day window at 0.43 before its tool call.
     // The decider waits for that sample, as the consumer lags the runner.
-    const watched = spy(fakeRunner(), (decide, runId) => async (call) => {
-      await waitFor(
-        async () => (await listRunSamples(db, runId)).length > 0,
-        "the sample of the run"
-      )
-      return decide(call)
-    })
+    const fixtures = await futureWindowFixtures()
+    const watched = spy(
+      fakeRunner(fixtures),
+      (decide, runId) => async (call) => {
+        await waitFor(
+          async () => (await listRunSamples(db, runId)).length > 0,
+          "the sample of the run"
+        )
+        return decide(call)
+      }
+    )
     const executor = makeExecutor(db, watched.runner, { planCeiling: 0.4 })
     const notices = budgetNotices(executor)
 
@@ -913,6 +917,51 @@ async function rejectionFixtures(resetsAt: number): Promise<string> {
     rejected.map((line) => JSON.stringify(line)).join("\n")
   )
   await writeFile(join(dir, "text.jsonl"), text)
+  return dir
+}
+
+// A copy of the defer-allow recordings with each reset time 2 days from now.
+// A sample of a window that has reset is old and does not count, so the
+// recorded reset time (2026-12-01 14:00 UTC) cannot stay.
+async function futureWindowFixtures(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "budget-"))
+  opened.dirs.push(dir)
+  const resetsAt = Math.floor(Date.now() / 1000) + 2 * 24 * 60 * 60
+  for (const name of ["defer-allow.start", "defer-allow.resume"]) {
+    const text = await readFile(
+      join(defaultFixtureDir, `${name}.jsonl`),
+      "utf8"
+    )
+    const lines = text
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .map((line) => {
+        if (line.type !== "rate_limit_event") return line
+        const info = line.rate_limit_info as Record<string, unknown>
+        const windows = (info.unifiedWindows ?? {}) as Record<
+          string,
+          Record<string, unknown>
+        >
+        return {
+          ...line,
+          rate_limit_info: {
+            ...info,
+            resetsAt,
+            unifiedWindows: Object.fromEntries(
+              Object.entries(windows).map(([key, window]) => [
+                key,
+                { ...window, resetsAt },
+              ])
+            ),
+          },
+        }
+      })
+    await writeFile(
+      join(dir, `${name}.jsonl`),
+      lines.map((line) => JSON.stringify(line)).join("\n")
+    )
+  }
   return dir
 }
 
