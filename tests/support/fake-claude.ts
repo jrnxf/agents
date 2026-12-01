@@ -14,6 +14,8 @@
 // "cancelled" when a cancel_async_message request takes it back. Each model
 // call that a fixture plays after such a message carries its uuid in
 // user_message_uuids, as the CLI stamps the frames of a turn.
+//
+// tests/support/fake-claude-steps.ts makes the steps of a recording.
 
 import { appendFileSync, readFileSync, writeSync } from "node:fs"
 import { join } from "node:path"
@@ -21,6 +23,16 @@ import { join } from "node:path"
 export type FakeStep =
   /** Wait for the next user message on stdin. */
   | { type: "wait_user" }
+  /**
+   * Wait until a user message is in the queue, and leave it there, as a CLI
+   * that gets a message while its model call runs.
+   */
+  | { type: "wait_queued" }
+  /**
+   * Wait until a cancel_async_message request took a message back. Each
+   * step waits for a take-back of its own.
+   */
+  | { type: "wait_cancel" }
   /** Print lines of a recording, from line `from` (0-based) up to `to`. */
   | { type: "fixture"; file: string; from?: number; to?: number }
   /** Print one message. */
@@ -88,9 +100,12 @@ function print(message: unknown): void {
 // The pid lets a test check that the child is gone.
 log({ kind: "argv", argv: process.argv.slice(3), pid: process.pid })
 
-// Waiters for the next user message, the interrupt and the end of stdin.
+// Waiters for the next user message, the take-back of one, the interrupt and
+// the end of stdin.
 const users: Json[] = []
 let userWaiter: (() => void) | null = null
+let withdrawals = 0
+let withdrawWaiter: (() => void) | null = null
 let interrupted = false
 let interruptWaiter: (() => void) | null = null
 let ended = false
@@ -177,9 +192,12 @@ function onLine(line: string): void {
   }
   if (request.subtype === "cancel_async_message") {
     const at = users.findIndex((user) => user.uuid === request.message_uuid)
-    const [withdrawn] = at === -1 ? [] : users.splice(at, 1)
-    respond(requestId, { cancelled: withdrawn !== undefined })
-    if (withdrawn !== undefined) lifecycle(withdrawn, "cancelled")
+    const [message] = at === -1 ? [] : users.splice(at, 1)
+    respond(requestId, { cancelled: message !== undefined })
+    if (message === undefined) return
+    lifecycle(message, "cancelled")
+    withdrawals++
+    withdrawWaiter?.()
     return
   }
   if (request.subtype === "interrupt") {
@@ -223,10 +241,14 @@ function request(body: Json): Promise<Json> {
   })
 }
 
-async function waitUser(): Promise<void> {
+async function waitQueued(): Promise<void> {
   while (users.length === 0 && !ended) {
     await new Promise<void>((resolve) => (userWaiter = resolve))
   }
+}
+
+async function waitUser(): Promise<void> {
+  await waitQueued()
   const message = users.shift()
   if (message === undefined) return
   if (typeof message.uuid === "string") taken.push(message.uuid)
@@ -292,6 +314,15 @@ async function play(): Promise<void> {
     switch (step.type) {
       case "wait_user":
         await waitUser()
+        break
+      case "wait_queued":
+        await waitQueued()
+        break
+      case "wait_cancel":
+        while (withdrawals === 0) {
+          await new Promise<void>((resolve) => (withdrawWaiter = resolve))
+        }
+        withdrawals--
         break
       case "fixture":
         for (const line of fixtureLines(step.file).slice(step.from, step.to)) {
