@@ -95,7 +95,8 @@ describe("failedSuite", () => {
   })
 
   // Bug: a check that timed out starts no run. The first push of a branch can
-  // have no commit before it, and its failure must start a run too.
+  // have no commit before it, and its failure must start a run too, with no
+  // base that makes the diff fail.
   test("takes a time-out and a suite with no commit before it", () => {
     expect(
       failedSuite(
@@ -104,6 +105,14 @@ describe("failedSuite", () => {
         receivedAt
       )
     ).toEqual({ ...input, conclusion: "timed_out", commitBefore: null })
+    // A new branch has the zero commit before it, which no diff can read.
+    expect(
+      failedSuite(
+        "check_suite",
+        withSuite({ before: "0".repeat(40) }),
+        receivedAt
+      )
+    ).toEqual({ ...input, commitBefore: null })
   })
 
   // Bug: a green check, a push to a fork (text of a stranger) or an event of
