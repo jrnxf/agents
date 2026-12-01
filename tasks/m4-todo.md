@@ -2,7 +2,7 @@
 
 Plan: `tasks/plan.md`, section "M4". Spec: `docs/specs/m4-coding-agent.md` ("M4 6.5" means section 6.5 of it). Runbook: `tasks/coordinator.md`.
 
-Each task: the test first, then the code. Each task ends with its verify command and `bun run check`. A task that touches Podman also ends with `bun run test:sandbox`. "Criteria" are the success criteria of M4 section 11. Models and effort come from runbook section 2. Sonnet 5.5 runs at its default effort. Opus 5.5 and Fable 5.2 run at high. Minutes are agent wall-clock minutes from M4 section 16.
+Each task: the test first, then the code. Each task ends with its verify command and `bun run check`. A task that touches Podman also ends with `bun run test:sandbox`. "Criteria" are the success criteria of M4 section 11. Models and effort come from runbook section 2. Sonnet 5.5 runs at its default effort. Opus 5.5 runs at high. Fable 5.2 runs at medium, never high (owner, 2026-12-01). Minutes are agent wall-clock minutes from M4 section 16.
 
 A task changes about five files at most.
 
