@@ -168,6 +168,61 @@ describe("FakeRunner", () => {
     ])
   })
 
+  // Bug: a long command shows nothing in the run view until it ends.
+  test("the output that a tool emits while it runs comes as deltas of its step, before its result", async () => {
+    const reader = defineTool({
+      name: "demo.read_note",
+      description: "Reads a note, and tells what it does.",
+      effect: "read",
+      input: z.object({ name: z.string() }),
+      handler: async ({ name }, context) => {
+        context.emit?.(`opening ${name}\n`)
+        context.emit?.("done\n")
+        return "milk"
+      },
+    })
+    const agent = defineAgent({
+      ...base,
+      tools: base.tools.map((tool) =>
+        tool.name === "demo.read_note" ? reader : tool
+      ),
+    })
+    const { events } = await drain(
+      runner({ recordings: "tool-call", runTools: true }).start({
+        agent,
+        run: { id: "run-0013" },
+        context,
+        decide: () => ({ decision: "allow" }),
+      })
+    )
+    const start = events.findIndex(
+      (event) => event.type === "step.start" && event.kind === "tool"
+    )
+    const step = events[start]
+    if (step?.type !== "step.start") throw new Error("no tool step")
+    const outputs = events.filter((event) => event.type === "tool.output")
+    expect(outputs).toEqual([
+      {
+        type: "tool.output",
+        step: step.step,
+        toolUseId: "toolu_fixture_01",
+        text: "opening groceries\n",
+        stored: false,
+      },
+      {
+        type: "tool.output",
+        step: step.step,
+        toolUseId: "toolu_fixture_01",
+        text: "done\n",
+        stored: false,
+      },
+    ])
+    const first = events.indexOf(outputs[0]!)
+    const result = events.findIndex((event) => event.type === "tool.result")
+    expect(first).toBeGreaterThan(start)
+    expect(first).toBeLessThan(result)
+  })
+
   test("a defer ends the stream, and each resume plays the next recording from the saved state", async () => {
     const fake = runner({
       recordings: {

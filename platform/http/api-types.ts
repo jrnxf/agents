@@ -1,7 +1,7 @@
 // Plain types only. The web app imports this file with `import type`, so
 // nothing here may pull in server code.
 
-import type { ApprovalState } from "../runtime/events"
+import type { ApprovalState, StepStartEvent } from "../runtime/events"
 
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
@@ -39,11 +39,16 @@ export type ApiTrigger =
       input: { label: string; required: boolean } | null
     }
 
+// How the UI shows the result and the live output of a tool (M4 8, D18).
+// The UI picks the block from this field, never from the name of the tool.
+export type ApiOutputFormat = "text" | "terminal" | "diff"
+
 export type ApiTool = {
   // The `server.tool` form, never the SDK form.
   name: string
   description: string
   effect: "read" | "write"
+  output: ApiOutputFormat
 }
 
 export type ApiAtBudget = "ask" | "queue"
@@ -141,6 +146,10 @@ export type ApiStep = {
   status: "running" | "done" | "error" | "dropped" | "stopped"
   toolName: string | null
   toolUseId: string | null
+  // The format of a tool step, from the current definition of its tool.
+  // "text" for a tool that the agent no longer has. Null for a text or
+  // thinking step.
+  output: ApiOutputFormat | null
   durationMs: number | null
   tokens: ApiTokens | null
   costUsd: number | null
@@ -422,7 +431,11 @@ export type {
 // data shapes:
 // - a stored event (`run.start`, `step.start`, `step.end`, `tool.input`, ...):
 //   the event with its `seq`, and `id:` is the seq.
+//   A `step.start` of a tool step also has `output` (see ApiStepStart). The
+//   event log does not store it.
 // - `text.delta` and `thinking.delta`: a delta, with no `id:`.
+// - `tool.output`: the output of a running tool call, with no `id:` (see
+//   ApiToolOutput).
 // - `end`: the last frame. The run reached `succeeded`, `failed` or
 //   `cancelled`, and the server closes the stream after it. A client that
 //   sees `end` must not connect again.
@@ -433,6 +446,28 @@ export type ApiRunDelta = {
   // True on the one frame that follows the replay when the client connects
   // in the middle of a block. Its text is the whole text of the block so far,
   // so the client replaces what it has for this step and does not append.
+  snapshot?: true
+}
+
+// The step.start frame. A tool step has the format of its tool, from the
+// current definition, so the UI can open the right block before the result.
+export type ApiStepStart = StepStartEvent & {
+  seq: number
+  output?: ApiOutputFormat
+}
+
+// Output that a tool sends while its call runs (M4 6.4). The frames of one
+// step are in order, and the client appends each text to the output of the
+// step. The result of the call holds the final output, so a client may drop
+// these frames once the step ends.
+export type ApiToolOutput = {
+  type: "tool.output"
+  step: number
+  toolUseId: string
+  text: string
+  // True on the one frame that follows the replay when the client connects
+  // during the call. Its text is the output so far (at most the last 30 000
+  // characters), so the client replaces what it has for this step.
   snapshot?: true
 }
 

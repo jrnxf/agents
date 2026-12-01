@@ -125,6 +125,27 @@ describe("shell.run", () => {
     expect(await call).toBe("Exit code 0 after 61.0 s.\nstep 1\nstep 2\n")
   })
 
+  // Bug: a test suite of 10 minutes shows nothing in the run view until it
+  // ends.
+  test("emits the clean output of a running command as it comes, in whole lines", async () => {
+    const { fake, context, tool } = await setup({
+      script: () => ({
+        state: "running",
+        output: "\x1b[32mstep 1\x1b[0m\nstep 2 is ha",
+      }),
+    })
+    const chunks: string[] = []
+    const call = tool.handler(
+      { command: "make" },
+      { ...context, emit: (chunk) => chunks.push(chunk) }
+    )
+    await until(async () => chunks.length > 0)
+    expect(chunks).toEqual(["step 1\n"])
+    fake.finish(runId, callId, 0, "lf done\n")
+    await call
+    expect(chunks.join("")).toBe("step 1\nstep 2 is half done\n")
+  })
+
   // Bug: a flood of output reaches the model as no output at all (C6).
   test("cuts a long output and names the log file with the full output", async () => {
     const { context, tool } = await setup({
