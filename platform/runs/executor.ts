@@ -1231,10 +1231,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     let began: number | null = null
     let timeLimit: ReturnType<typeof setTimeout> | null = null
     let disk: DiskWatch | null = null
+    // A limit also stops the settle and the reruns of a resume.
+    const limitStop = new AbortController()
     // A limit stops the run one time: its commands first, then its stream.
     const breach = (message: string) => {
       if (breached.has(runId)) return
       breached.set(runId, message)
+      limitStop.abort()
       void (async () => {
         await workspaces.kill(runId)
         await handles
@@ -1284,6 +1287,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       if (sandbox !== undefined) sandboxed.add(runId)
+      // The timer starts before the settle and the reruns of a resume, so a
+      // command that the recovery waits for cannot pass the limit.
+      timeLimit = setTimeout(
+        () => breach(timeLimitMessage(entry.limits.maxMinutes)),
+        Math.max(0, limitMs - usedMs - (performance.now() - began))
+      )
+      timeLimit.unref?.()
       const diskGb = entry.workspace?.limits.diskGb
       if (diskGb !== undefined && deps.sandbox !== undefined) {
         disk = watchDisk({
@@ -1301,11 +1311,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (resume !== null && resume.forkSession !== true) {
         const scope = {
           ...(sandbox === undefined ? {} : { sandbox }),
-          signal: suspended.signal,
+          signal: AbortSignal.any([suspended.signal, limitStop.signal]),
         }
         const settled = await settleInterruptedCalls(db, entry, runId, scope)
-        // The calls that no check settled stay open for the next start.
-        if (settled.next === "stopped") return
+        if (settled.next === "stopped") {
+          // A limit stopped the settle: the run fails with it.
+          const limit = breached.get(runId)
+          if (limit !== undefined) await fail(run, limit, null)
+          // Else a stop for a deploy: the calls that no check settled stay
+          // open for the next start.
+          return
+        }
         if (settled.next === "waiting") {
           for (const event of settled.events) notifyEvent(settled.run, event)
           notifyState(settled.run)
@@ -1316,7 +1332,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           db,
           entry,
           { id: runId, number: run.number },
-          () => suspending,
+          () => suspending || breached.has(runId),
           scope
         )
         if (reran.failure !== null) {
@@ -1397,11 +1413,6 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       handles.set(runId, handle)
       starting.get(runId)?.()
-      timeLimit = setTimeout(
-        () => breach(timeLimitMessage(entry.limits.maxMinutes)),
-        Math.max(0, limitMs - usedMs - (performance.now() - began))
-      )
-      timeLimit.unref?.()
       // A limit that passed while the runner made the handle did not stop it.
       if (stopRequested.has(runId) || breached.has(runId)) {
         await handle.interrupt().catch(() => undefined)

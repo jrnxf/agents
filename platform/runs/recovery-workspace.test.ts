@@ -52,7 +52,7 @@ import {
 } from "../sandbox"
 import { createFsTools } from "../tools/fs"
 import { createShellTool } from "../tools/shell"
-import { createExecutor, type Executor } from "./executor"
+import { createExecutor, timeLimitMessage, type Executor } from "./executor"
 import { recoveryPrompt, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
 
@@ -619,6 +619,47 @@ describe("the workspace at a recovery", () => {
     await nextStart(sandbox)
 
     expect(await getRunningMs(db, runId)).toBeGreaterThanOrEqual(600_000)
+  })
+
+  test("the time limit stops a recovery that waits for a command, and the run fails with the limit", async () => {
+    await freshDb()
+    const { sandbox } = fakeSandbox({ state: "running", output: "slow\n" })
+    const { runId, bound } = await crashedRun(
+      sandbox,
+      "shell.run",
+      "toolu_long"
+    )
+    await killedCall(
+      runId,
+      bound,
+      "shell.run",
+      { command: "sleep 600" },
+      "toolu_long",
+      "status"
+    )
+    // The run has 200 ms of running time left, and its command never ends.
+    await db.query("UPDATE runs SET running_ms = $2 WHERE id = $1", [
+      runId,
+      60 * 60_000 - 200,
+    ])
+    const script = scriptedRunner()
+    const executor = executorWith(script.runner, sandbox)
+    try {
+      await executor.recover()
+      const ended = await Promise.race([
+        executor.idle().then(() => true),
+        new Promise<false>((done) => setTimeout(() => done(false), 3000)),
+      ])
+
+      expect(ended).toBe(true)
+      expect(await getRun(db, runId)).toMatchObject({
+        state: "failed",
+        failureMessage: timeLimitMessage(60),
+      })
+      expect(script.resumes).toEqual([])
+    } finally {
+      await executor.suspend()
+    }
   })
 
   test("a resume whose volume is gone tells the model that the workspace is new", async () => {
