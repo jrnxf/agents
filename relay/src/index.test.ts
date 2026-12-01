@@ -14,16 +14,18 @@ const text = new TextEncoder()
 
 function setup(overrides: Partial<Env> = {}) {
   const messages: RelayMessage[] = []
+  const contentTypes: string[] = []
   const env: Env = {
     QUEUE: {
-      send: async (message) => {
+      send: async (message, options) => {
         messages.push(message)
+        contentTypes.push(options.contentType)
       },
     },
     WEBHOOK_SECRET_EVENT_WATCHER: secret,
     ...overrides,
   }
-  return { env, messages }
+  return { env, messages, contentTypes }
 }
 
 // A delivery as GitHub sends it. A header of `null` is left out.
@@ -340,7 +342,7 @@ describe("queue", () => {
   // Bug: the service cannot check the message again (the bytes changed, or a
   // header is gone), or a header off the list leaves the relay.
   test("answers 202 and queues the id, time, headers and bytes", async () => {
-    const { env, messages } = setup()
+    const { env, messages, contentTypes } = setup()
     // Every byte value, so a text decode on the way changes the bytes.
     const body = Uint8Array.from({ length: 1024 }, (_, index) => index % 256)
     const signature = signBody(secret, body)
@@ -360,6 +362,8 @@ describe("queue", () => {
     )
     expect(response.status).toBe(202)
     expect(messages).toHaveLength(1)
+    // Bug: the default v8 type gives the service bytes that it cannot parse.
+    expect(contentTypes).toEqual(["json"])
     const message = messages[0]!
     expect(message).toEqual({
       agentId: "event-watcher",
