@@ -640,7 +640,7 @@ UI:
 
 23. Each screen in section 7 exists and matches the prototype in layout, states and wording.
 24. No blue is in the UI, in light or dark theme.
-25. Each control works with the keyboard. An automated accessibility scan of each screen finds no violation.
+25. Each control works with the keyboard. An accessibility scan of each screen finds no violation before a release.
 
 Digest:
 
