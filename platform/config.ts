@@ -89,10 +89,10 @@ const schema = z.object({
     .default(sandboxDefaults.memoryTotalMb),
   // The maximum keeps the end of the keep time a valid date.
   SANDBOX_KEEP_DAYS: integer
-    .pipe(z.number().int().max(3650))
+    .pipe(z.number().int().min(1).max(3650))
     .default(sandboxDefaults.keepDays),
   SANDBOX_MIN_FREE_DISK_GB: integer
-    .pipe(z.number().int())
+    .pipe(z.number().int().min(0))
     .default(sandboxDefaults.minFreeDiskGb),
   // The label value of the Podman objects of this service. The default comes
   // from the database, so two services on one Podman account with their own
