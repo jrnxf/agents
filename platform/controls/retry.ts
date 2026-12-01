@@ -53,9 +53,13 @@ export type RetryDetail = {
 }
 
 export class RetryError extends Error {
-  readonly reason: "not_found" | "conflict"
+  /** `unavailable`: Podman failed, and a later try can work. */
+  readonly reason: "not_found" | "conflict" | "unavailable"
 
-  constructor(reason: "not_found" | "conflict", message: string) {
+  constructor(
+    reason: "not_found" | "conflict" | "unavailable",
+    message: string
+  ) {
     super(message)
     this.name = "RetryError"
     this.reason = reason
@@ -149,13 +153,26 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace."
     )
     if (row.state === "removed" || sandbox === undefined) throw gone
-    const found = (await sandbox.list()).some(
+    const from = sandbox
+    // A Podman error is no answer about the volume.
+    async function podman<T>(work: () => Promise<T>): Promise<T> {
+      try {
+        return await work()
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error)
+        throw new RetryError(
+          "unavailable",
+          `The workspace of the failed run could not be checked: ${text.split("\n")[0]}`
+        )
+      }
+    }
+    const found = (await podman(() => from.list())).some(
       (entry) => entry.kind === "volume" && entry.runId === failed.id
     )
     if (!found) throw gone
     const diskGb = registry.getAgent(failed.agentId)?.workspace?.limits.diskGb
     if (diskGb === undefined) return
-    const bytes = await sandbox.volumeBytes(failed.id)
+    const bytes = await podman(() => from.volumeBytes(failed.id))
     if (bytes > diskGb * GIB) {
       throw new RetryError(
         "conflict",

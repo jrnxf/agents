@@ -143,6 +143,9 @@ export function controlRoutes(deps: {
           return json(body, { status: 201 })
         } catch (error) {
           if (error instanceof RetryError) {
+            if (error.reason === "unavailable") {
+              throw new HttpError(503, "unavailable", error.message)
+            }
             throw error.reason === "not_found"
               ? new HttpError(404, "not_found", error.message)
               : new HttpError(409, "conflict", error.message)
