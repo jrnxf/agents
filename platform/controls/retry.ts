@@ -191,6 +191,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         agentId: failed.agentId,
         trigger: { kind: "retry", detail: detail satisfies Json },
         input: failed.input,
+        groupKey: failed.groupKey ?? undefined,
         retryOf: failed.id,
         fork,
       })

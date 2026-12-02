@@ -308,7 +308,7 @@ webhook({
 | Field | Rule |
 |---|---|
 | `eventHeader` | The name of the header that holds the event name. The receive steps read it and give it to `select` as `event`. Without it, `event` is `null` |
-| `select` | A pure function with no I/O. It gets the event name, the body that passed the schema, and the time the delivery was received. It returns the input of the run as JSON, or `null`. `null` means: no run, no delivery row, outcome `ignored` |
+| `select` | A pure function with no I/O. It gets the event name, the body that passed the schema, and the time the delivery was received. It returns the input of the run as JSON, the input with a group key from `withGroupKey`, or `null`. `null` means: no run, no delivery row, outcome `ignored` |
 
 Rules:
 
@@ -318,6 +318,30 @@ Rules:
 - Without `select`, the input is the body, as in V1.
 - Why not the input schema as the filter: a schema that rejects gives a 400 (the route check). On a direct path GitHub would show a failed delivery for every check that passed. On the relay path nothing would say why no run started.
 - Why not a filter in the relay: the relay would need the rules of each agent, and a change of a rule would be a second deploy.
+
+#### The group key
+
+Runs of one agent are parallel. Two runs that read and write one store key must not be: both can read it as empty, and both can send a push. So `select` can give a run a group key.
+
+```ts
+import { withGroupKey } from "@/platform/define"
+
+// In `select`: the input of the run, with its key.
+return withGroupKey(input, `${repository}:${branch}`)
+```
+
+| Rule | Detail |
+|---|---|
+| Shape | `withGroupKey(input, key)`. A plain JSON value stays the input of a run with no key, so an agent with no key works as before |
+| Key | 1 to 500 characters, with no NUL. A bad key makes `select` throw, so the outcome is `rejected` |
+| Scope | One agent. Two agents with one key do not wait for each other |
+| Wait | While a run with the key is `running` or `waiting`, a later run with that key stays `queued`. It takes no live run slot and no sandbox memory, and it blocks no other run |
+| Waiting run | A run that waits for an approval or for the plan keeps its key until it ends |
+| Start | The end or the cancel of the run that holds the key starts the next one at once. When another worker ends it, the next one starts in 5s at most, if a slot is free |
+| Order | The queue keeps the order of the held runs. A run that arrives at the moment when the key becomes free can start before an older one |
+| Other runs | Runs with different keys, or with no key, stay parallel |
+| Retry | A retry keeps the key of the failed run |
+| Two workers | A unique index of the database allows one started run for each agent and key. The second start fails, and that run goes back to its wait |
 
 ### 5.4 The GitHub App and its token
 
@@ -462,7 +486,7 @@ export default defineAgent({
 })
 ```
 
-`failedSuite` returns the input of the run, or `null`:
+`failedSuite` returns the input of the run with the group key `<repository>:<branch>` (5.3), or `null`. So two runs about one failure never run at one time:
 
 | Rule | Evidence |
 |---|---|
@@ -539,6 +563,7 @@ The coding agent milestone depends on the public path (the coding agent spec, se
 | The signature scheme | HMAC-SHA256 of the raw body, `sha256=<hex>`, in `x-hub-signature-256` or `x-signature-256`. A delivery id in `x-github-delivery` or `x-delivery-id` |
 | Setup of a new webhook agent | The definition file, `WEBHOOK_SECRET_<AGENT_ID>` in the env of the service, and the same value as a secret of the Worker. No code change in `relay/` or `platform/` |
 | `eventHeader` and `select` | The agent picks its events and makes its own small input. An issue label or a review comment is one more `select` |
+| The group key | `withGroupKey` in `select` makes the runs of one thing, for example one branch, run one after the other (5.3) |
 | Delivery | At least once, with no order, 64 KiB at most, 10 seconds late by default, and up to the keep time of the queue when the host was down. One delivery id starts one run |
 | What the sender sees | 202 for every signed request. It never sees if a run started |
 | The GitHub App token provider | `platform/github/app.ts`, read-only, and its client sends GET only. A tool gets a token for one repository |
@@ -609,7 +634,7 @@ Engineering:
 
 ### 13.1 Made
 
-The first seven rows are the picks of the owner, made on 2026-11-30 on the review page. Each took the recommendation of the draft, and the paid plan decision is a fact about the account. The other rows were made by this spec, and each is open to the owner's correction.
+The first seven rows are the picks of the owner, made on 2026-11-30 on the review page. Each took the recommendation of the draft, and the paid plan decision is a fact about the account. The group key decision is a pick of the owner, made on 2026-12-02. The other rows were made by this spec, and each is open to the owner's correction.
 
 | Name | Decision | Evidence |
 |---|---|---|
@@ -631,6 +656,7 @@ The first seven rows are the picks of the owner, made on 2026-11-30 on the revie
 | The no rate limit decision | this milestone adds no rate limit of its own | the route check, the GitHub objects check, the no public request guarantee, the budget guarantee |
 | The body limit decision | The body limit stays 64 KiB | the GitHub objects check, queue size and retention |
 | The fork decision | A push to a fork starts no run | fork push, outside text |
+| The group key decision | `select` can give a run a group key, and runs with one key run one after the other. All other runs stay parallel. Not a compare-and-set in the store, and not one live run for each agent | The owner, 2026-12-02. Two runs about one failure could both read an empty store key (5.3) |
 
 ### 13.2 Open for the owner
 
@@ -666,6 +692,8 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 | The Cloudflare token risk | A Cloudflare token beside untrusted text could change what a deploy runs | Closed on 2026-11-30: the Cloudflare log check read a build and its log with a user token at a read level, and a change of a trigger got 403 |
 | The commit comment risk | The GitHub credential can create a commit comment: Contents: read allows it (commit comment permission, the GitHub credential check), and the agent needs Contents: read for the diff | Accepted. The model gets no built-in tool, its tools send fixed GET requests, the token never enters the `claude` child, and the client throws on any method other than GET (5.4). A leaked token could comment for at most one hour |
 | The wrong signature risk | A model that obeys text in a log writes a broad signature, and a later real failure stays silent as a "repeat" | A repeat is still a run in the feed with its sentence. A signature counts only with no green run after it (7.2). The owner can delete the key in the Store tab. No guarantee: the model makes the signature |
+| The two runs at one time risk | Two runs about one failure can both read an empty store key, and both send a push. The store has no compare-and-set | The group key `<repository>:<branch>` (5.3). It covers each store key of 7.2, which holds the repository and the branch. It protects only an agent whose `select` gives a key |
+| The long wait for a key risk | A run that waits for an approval or for the plan keeps its key, so each later run with that key waits too. The UI does not say why such a run is queued. The event watcher asks for no approval (`kv.set` is `auto`) | The owner can cancel the run that holds the key. A reason in the UI is a later change |
 | The live run slots risk | A burst of failures takes the 4 live run slots, and a schedule of another agent starts late | The catch-up window of a schedule covers a late start (V1 5.9). The triage quality check gives the time of one run. If it is a problem, a limit of live runs for each agent is a later platform change |
 | The secret in a log risk | A log can hold a secret that a job printed. The diagnosis can quote it, and the first 200 characters go into the notification | GitHub hides the secrets that it knows in a log. Web Push encrypts the payload. The prompt says to quote no value that looks like a credential. No guarantee |
 | The Web Push risk | Web Push on the phone of the owner is not verified: the V1 phone check never ran | Closed on 2026-11-30: the V1 phone check passed on an iPhone, so the notify decision stands. Pushover (the V1 Web Push risk) stays the fallback if a later phone fails |

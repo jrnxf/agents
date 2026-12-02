@@ -41,6 +41,8 @@ export {
   parseDuration,
   schedule,
   webhook,
+  withGroupKey,
+  type GroupedInput,
   type ManualInput,
   type ManualTrigger,
   type ScheduleOptions,
