@@ -14,17 +14,14 @@ import {
 } from "@jrnxf/agents/mail"
 
 import { digestSentence } from "../digest-prompt"
+import {
+  condenseDigest,
+  type CondensedDigest,
+  type DigestContent,
+  type ListRow,
+} from "./condense"
 
-/** One new item, with its one-line summary. */
-export type DigestItem = { title: string; link: string; summary: string }
-
-/** One of the items that matter most, with the reason in one sentence. */
-export type DigestTopItem = { title: string; link: string; why: string }
-
-export type DigestContent = {
-  top: readonly DigestTopItem[]
-  items: readonly DigestItem[]
-}
+export type { DigestContent, DigestItem, DigestTopItem } from "./condense"
 
 export type DigestMailProps = DigestContent & {
   agentId: string
@@ -43,23 +40,51 @@ export function hostOf(link: string): string {
   }
 }
 
-function frameOf(props: DigestMailProps): AgentMailFrame {
+/** The distinct hosts of a link and its other sources, in order. */
+function hostsOf(link: string, sources: readonly string[] = []): string[] {
+  return [...new Set([link, ...sources].map(hostOf))]
+}
+
+function frameOf(
+  props: DigestMailProps,
+  digest: CondensedDigest
+): AgentMailFrame {
   const iso = props.sentAt.toISOString()
   return {
     agentId: props.agentId,
     runNumber: props.runNumber,
     runUrl: props.runUrl,
-    headline: digestSentence(props.items.length),
+    headline: digestSentence(digest.count),
     meta: `${iso.slice(0, 10)} · ${iso.slice(11, 16)} UTC`,
   }
 }
 
+/** The second line of a list row, or null when the row has none. */
+function rowDetail(row: ListRow): string | null {
+  if (row.kind === "item") return row.summary ?? null
+  const newest = `Newest: ${row.newest}.`
+  return row.breakdown === null ? newest : `${row.breakdown}. ${newest}`
+}
+
+function rowTitle(row: ListRow): string {
+  return row.kind === "item" ? row.title : `${row.title} (${row.count})`
+}
+
+const smallMeta = {
+  margin: "3px 0 0 16px",
+  fontFamily: monoFont,
+  fontSize: 11,
+  lineHeight: "16px",
+  color: mailColors.faint,
+} as const
+
 export function DigestMail(props: DigestMailProps) {
+  const digest = condenseDigest(props)
   const preview = props.top.map((item) => item.title).join(" · ")
   return (
-    <AgentMail {...frameOf(props)} preview={preview}>
+    <AgentMail {...frameOf(props, digest)} preview={preview}>
       <MailHeading first>matters most</MailHeading>
-      {props.top.map((item, index) => (
+      {digest.top.map((item, index) => (
         <Section key={index} style={{ marginBottom: 16 }}>
           <Link
             href={item.link}
@@ -86,68 +111,127 @@ export function DigestMail(props: DigestMailProps) {
           >
             {item.why}
           </Text>
-        </Section>
-      ))}
-      <MailHeading>all new</MailHeading>
-      {props.items.map((item, index) => (
-        <Row key={index}>
-          <Column style={{ padding: "7px 0", verticalAlign: "top" }}>
-            <Link
-              href={item.link}
-              style={{
-                fontSize: 14,
-                lineHeight: "20px",
-                color: mailColors.ink,
-                textDecoration: "underline",
-                textDecorationColor: "#d1d5db",
-              }}
-            >
-              {item.title}
-            </Link>
+          {item.older.length === 0 ? null : (
             <Text
               style={{
-                margin: "2px 0 0",
+                margin: "3px 0 0 16px",
                 fontSize: 13,
                 lineHeight: "19px",
                 color: mailColors.muted,
               }}
             >
-              {item.summary}
+              Also new: {item.older.join(", ")}.
             </Text>
-          </Column>
-          <Column
-            style={{
-              width: 140,
-              padding: "10px 0 7px 12px",
-              textAlign: "right",
-              verticalAlign: "top",
-              fontFamily: monoFont,
-              fontSize: 11,
-              color: mailColors.faint,
-            }}
-          >
-            {hostOf(item.link)}
-          </Column>
-        </Row>
+          )}
+          {item.sources === undefined || item.sources.length === 0 ? null : (
+            <Text style={smallMeta}>
+              {hostsOf(item.link, item.sources).join(" · ")}
+            </Text>
+          )}
+        </Section>
       ))}
+      {digest.rows.length === 0 ? null : <MailHeading>also new</MailHeading>}
+      {digest.rows.map((row, index) => {
+        const detail = rowDetail(row)
+        const hosts =
+          row.kind === "item"
+            ? hostsOf(row.link, row.sources)
+            : [hostOf(row.link)]
+        return (
+          <Row key={index}>
+            <Column style={{ padding: "7px 0", verticalAlign: "top" }}>
+              <Link
+                href={row.link}
+                style={{
+                  fontSize: 14,
+                  lineHeight: "20px",
+                  color: mailColors.ink,
+                  textDecoration: "underline",
+                  textDecorationColor: "#d1d5db",
+                }}
+              >
+                {row.title}
+              </Link>
+              {row.kind === "releases" ? (
+                <span
+                  style={{
+                    marginLeft: 6,
+                    fontFamily: monoFont,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: mailColors.muted,
+                  }}
+                >
+                  {row.count}
+                </span>
+              ) : null}
+              {detail === null ? null : (
+                <Text
+                  style={{
+                    margin: "2px 0 0",
+                    fontSize: 13,
+                    lineHeight: "19px",
+                    color: mailColors.muted,
+                  }}
+                >
+                  {detail}
+                </Text>
+              )}
+            </Column>
+            <Column
+              style={{
+                width: 140,
+                padding: "10px 0 7px 12px",
+                textAlign: "right",
+                verticalAlign: "top",
+                fontFamily: monoFont,
+                fontSize: 11,
+                color: mailColors.faint,
+              }}
+            >
+              {hosts.map((host, hostIndex) => (
+                <div key={hostIndex}>{host}</div>
+              ))}
+            </Column>
+          </Row>
+        )
+      })}
     </AgentMail>
   )
 }
 
-/** The digest as plain text, without the frame. The approval card shows it. */
-export function digestBodyText(content: DigestContent): string {
+function bodyText(digest: CondensedDigest): string {
   const lines = ["## matters most", ""]
-  for (const item of content.top) {
-    lines.push(`+ ${item.title}`, `  ${item.why}`, `  ${item.link}`, "")
+  for (const item of digest.top) {
+    lines.push(`+ ${item.title}`, `  ${item.why}`)
+    if (item.older.length > 0) {
+      lines.push(`  Also new: ${item.older.join(", ")}.`)
+    }
+    lines.push(`  ${item.link}`)
+    for (const source of item.sources ?? []) lines.push(`  ${source}`)
+    lines.push("")
   }
-  lines.push("## all new", "")
-  for (const item of content.items) {
-    lines.push(`- ${item.title}`, `  ${item.summary}`, `  ${item.link}`, "")
+  if (digest.rows.length > 0) lines.push("## also new", "")
+  for (const row of digest.rows) {
+    lines.push(`- ${rowTitle(row)}`)
+    const detail = rowDetail(row)
+    if (detail !== null) lines.push(`  ${detail}`)
+    lines.push(`  ${row.link}`)
+    if (row.kind === "item") {
+      for (const source of row.sources ?? []) lines.push(`  ${source}`)
+    }
+    lines.push("")
   }
   return lines.join("\n")
 }
 
+/** The digest as plain text, without the frame. The approval card shows it. */
+export function digestBodyText(content: DigestContent): string {
+  return bodyText(condenseDigest(content))
+}
+
 /** The text part of the digest mail, in the same frame as the HTML part. */
 export function digestMailText(props: DigestMailProps): string {
-  return agentMailText(frameOf(props), digestBodyText(props))
+  const digest = condenseDigest(props)
+  return agentMailText(frameOf(props, digest), bodyText(digest))
 }

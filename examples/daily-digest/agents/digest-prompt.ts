@@ -34,8 +34,8 @@ export function digestPrompt(input: unknown, now: Date): string {
 3. Call rss.fetch once for each feed URL. If a feed fails, skip it and go on. Use web.fetch only when a feed item needs more text.
 4. An item is new when its id is not in the seen list. Drop every other item. Never send an item twice.
 5. If no item is new, send no mail and write nothing to the store. Give the result sentence "${quietSentence}" and the fold label "${quietFoldLabel}".
-6. Otherwise write one short summary line for each new item. Then name the one to three items that matter most, and say why in one sentence each.
-7. Call mail.send once, with the subject "Digest for <date>". Give "top" as the one to three items that matter most, each with its title, link and the reason in one sentence ("why"). Give "items" as every new item, each with its title, link and the one summary line ("summary"). Do not write HTML: the platform lays out the mail. Send only one mail.
+6. Otherwise find the stories that more than one feed carries, and keep each story once. Then name the one to three items that matter most, and say why in one sentence each. Write a summary line for an item only when it adds a fact that the title does not give.
+7. Call mail.send once, with the subject "Digest for <date>". Give "top" as the one to three items that matter most, each with its title, link and the reason in one sentence ("why"). Give "items" as every other new item, in feed order, each with its title, its link and its summary line ("summary") when it has one. When feeds carry the same story, give it once and put the other links in "sources". Give every release as its own item: the platform groups the releases of one project into one row. Do not write HTML: the platform lays out the mail. Send only one mail.
 8. After the mail is sent, call kv.set with the key "${digestKeys.seen}" and the old seen ids plus the new ids. Keep at most the newest ${seenLimit} ids.
 9. Call kv.set with the key "${digestKeys.lastMail}" and the current time as an ISO 8601 string.
 10. Give the result sentence "${digestSentence("N")}" with N the number of new items, and the fold label "${digestFoldLabel}".${note}`
