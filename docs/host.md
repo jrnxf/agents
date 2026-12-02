@@ -181,7 +181,7 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 
 The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
-A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
+The deploy on the host builds the image and pulls the proxy image by itself (see [Update](#update)), so steps 5 and 7 are for a host with no deploy timer. Step 2 stays a manual step on every host: the deploy does not check the sub-id range. A host with no deploy timer builds the image again after a merge that changes a file in `sandbox/`, and pulls the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
 The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
 
@@ -197,14 +197,15 @@ A merge to `main` deploys itself. Never deploy a branch that is not merged.
 2. When the check passes, the workflow moves the `deploy` branch to that commit. The move is fast-forward only. The workflow never reaches the host.
 3. The host pulls `deploy` on a timer, with its read-only deploy key. It installs the commit only if the commit is on `main` and descends from the commit that runs now.
 4. The host builds the commit in a new folder: `bun install --frozen-lockfile`, then `bun run build`. A failed build leaves the running version up.
-5. The host switches to the new folder and restarts the service. The service applies new migrations at start.
-6. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
+5. The host makes the images of the commit ready, as the account. It builds the sandbox image with `bun platform/cli.ts sandbox build` when the image is absent or its label `agents.sandbox-tree` does not match the git tree of the `sandbox/` folder of the commit. It pulls `ENVOY_IMAGE` when that image is absent. A failed build or pull leaves the running version up.
+6. The host switches to the new folder and restarts the service. The service applies new migrations at start.
+7. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
 
 Two rulesets guard the branches. "Protect main and deploy" refuses a deletion or a force push of `main` and `deploy`. "Restrict updates on main" lets only a repository admin update `main`, so a writer with no admin role, such as a GitHub App token, cannot push or merge to it. `deploy` stays open to fast-forward moves, so the workflow's token can still move it, but the host installs only a commit that is on `main`.
 
 The workflow cannot see the host, so its run is green once `deploy` moves. The result of the deploy is in the journal of the host. The host side lives outside this repository.
 
-A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
+A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 to 6, then open the UI. Check that live runs resumed and the Agents list shows.
 
 ## Reset the database
 
