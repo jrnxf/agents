@@ -4,7 +4,7 @@
 
 <h1 align="center">Agents that work while you don't.</h1>
 
-<p align="center">agents is a small, self-hosted platform that runs Claude agents for one person. You write an agent in one TypeScript file. It runs on a schedule, on a webhook or when you start it, and you watch, steer and approve each run from a browser or your phone.</p>
+<p align="center">agents is a small, self-hosted app that runs your own Claude agents. Anyone can install it, and each install serves one user. You write an agent in one TypeScript file. It runs on a schedule, on a webhook or when you start it, and you watch, steer and approve each run from a browser or your phone.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Bun-1.4.3%2B-171717" alt="Bun 1.4.3 or later">
