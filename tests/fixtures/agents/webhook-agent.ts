@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import { defineAgent, webhook } from "@/platform/define"
+import { defineAgent, webhook } from "@jrnxf/agents/define"
 
 // Started by a signed POST to /hooks/webhook-agent. The secret comes from
 // WEBHOOK_SECRET_WEBHOOK_AGENT.
