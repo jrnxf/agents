@@ -1,4 +1,4 @@
-// The prompt of the daily digest (spec 8). The store keys are named here once
+// The prompt of the daily digest. The store keys are named here once
 // and the agent file imports them, so the prompt and the tests agree.
 
 /** The keys of the store of the daily-digest agent. */

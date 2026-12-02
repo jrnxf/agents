@@ -1,4 +1,4 @@
-// The `rss.fetch` tool of the daily digest (spec 8). It reads one RSS 2.0 or
+// The `rss.fetch` tool of the daily digest. It reads one RSS 2.0 or
 // Atom feed and returns its items with a stable id, a title, a link and a
 // date. It has a read effect and shares the size and time limits of `fetch`.
 

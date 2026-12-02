@@ -4,7 +4,7 @@ import type { ToolContext } from "@jrnxf/agents/define"
 
 import { createRssFetchTool, rssFetch } from "./rss"
 
-const fixtures = `${import.meta.dir}/../../tests/fixtures/feeds`
+const fixtures = `${import.meta.dir}/../../fixtures/feeds`
 
 const context: ToolContext = {
   run: { id: "run-1" },
