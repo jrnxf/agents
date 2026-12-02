@@ -79,7 +79,12 @@ export type ApiPlaceholder = {
 
 export type ApiAgentEntry = ApiAgent | ApiPlaceholder
 
-export type AgentListResponse = { agents: ApiAgentEntry[] }
+export type AgentListResponse = {
+  agents: ApiAgentEntry[]
+  // The agents folder, relative to the working folder of the service when it
+  // is inside it, such as "agents/". Null when the registry has no folder.
+  folder: string | null
+}
 export type AgentResponse = ApiAgentEntry
 export type AgentSourceResponse = {
   path: string

@@ -17,6 +17,7 @@ const usage = `Usage: agents <command>
 
 Commands:
   start                  Run the service with the agents of ./agents
+  check                  Load the agents of ./agents and print their ids
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
   reset [--all] [--yes]  Delete the run history, or every table with --all
@@ -40,6 +41,24 @@ async function start(): Promise<void> {
   })
   console.log(`Service at ${service.url}`)
   stopOnSignals(service)
+}
+
+// Loads the agents as `start` does, with no database and no key, so a
+// project can check its agent files in CI.
+async function check(): Promise<number> {
+  const { loadRegistry } = await import("./registry")
+  const dir = agentsDirOf(process.cwd())
+  const entries = (await loadRegistry(dir)).list()
+  if (entries.length === 0) {
+    console.log(`No agents in ${dir}`)
+    return 0
+  }
+  for (const entry of entries) {
+    console.log(
+      entry.kind === "placeholder" ? `${entry.id} (placeholder)` : entry.id
+    )
+  }
+  return 0
 }
 
 async function migrateCommand(): Promise<number> {
@@ -123,22 +142,31 @@ async function dev(): Promise<void> {
         .optional(),
     })
     .parse(process.env)
-  const service = await startFakeService({
+  // The signal handlers come first. A stop that arrives while the service
+  // starts waits for the start, then stops it, so the exit code stays 0.
+  let stopping = false
+  type FakeService = Awaited<ReturnType<typeof startFakeService>>
+  const state: { service?: FakeService } = {}
+  const stopAndExit = async (service: FakeService) => {
+    await service.stop()
+    process.exit(0)
+  }
+  const stop = () => {
+    if (stopping) return
+    stopping = true
+    if (state.service) void stopAndExit(state.service)
+  }
+  process.on("SIGINT", stop)
+  process.on("SIGTERM", stop)
+  const started = await startFakeService({
     port: env.LISTEN_PORT,
     recording: env.FAKE_RECORDING,
     delayMs: env.FAKE_DELAY_MS,
     deltaDelayMs: env.FAKE_DELTA_DELAY_MS,
   })
-  console.log(`Service at ${service.url}`)
-  let stopping = false
-  const stop = async () => {
-    if (stopping) return
-    stopping = true
-    await service.stop()
-    process.exit(0)
-  }
-  process.on("SIGINT", () => void stop())
-  process.on("SIGTERM", () => void stop())
+  state.service = started
+  if (stopping) return stopAndExit(started)
+  console.log(`Service at ${started.url}`)
 }
 
 /**
@@ -153,6 +181,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
     return 0
   }
   if (command === "start" && none) return start().then(() => null)
+  if (command === "check" && none) return check()
   if (command === "migrate" && none) return migrateCommand()
   if (command === "store") return store(rest)
   if (command === "reset") return reset(rest)
