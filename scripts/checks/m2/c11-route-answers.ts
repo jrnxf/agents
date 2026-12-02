@@ -12,7 +12,7 @@
 // Usage: bun run scripts/checks/m2/c11-route-answers.ts
 //
 // This is a check, not a test. It starts the real route with the fake runner
-// and a throwaway Postgres cluster (tests/support/postgres.ts), so it needs
+// and a throwaway Postgres cluster (platform/testing/postgres.ts), so it needs
 // the PostgreSQL 17 binaries on PATH or in PG_BIN. It needs no network, no
 // credential and no owner input, and it costs no tokens.
 
@@ -28,7 +28,7 @@ import { startServer } from "@/platform/http/server"
 import type { Registry } from "@/platform/registry"
 import { createExecutor } from "@/platform/runs/executor"
 import { createFakeRunner } from "@/platform/runtime/fake-runner"
-import { startPostgres } from "@/tests/support/postgres"
+import { startPostgres } from "@/platform/testing/postgres"
 
 const privateOrigin = "https://agents.example.com"
 const publicHost = "hooks.example.net"
