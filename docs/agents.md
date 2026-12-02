@@ -171,7 +171,7 @@ A placeholder is an agent that you plan and have not written yet. The console li
 
 ## Tests
 
-`@jrnxf/agents/testing` runs a tool as the platform runs it, with no model and no service:
+`@jrnxf/agents/testing` has two levels of test. The first runs one tool as the platform runs it, with no model and no service:
 
 - `createToolCaller({ ledger, run, agent, store })` gives a function that runs one prepared call through the ledger, as a real run does. Without `store`, the caller uses a store in memory.
 - `prepareCall(agent, tool, callId, input)` checks the input against the schema that the model sees for that agent. It gives `{ call }`, or `{ error }` with the text the model would get.
@@ -180,6 +180,29 @@ A placeholder is an agent that you plan and have not written yet. The console li
 - `startSmtpServer()`, `smtpTestAuth` and `decodedMail` give a local SMTP server for a test of a mail tool.
 - `startPostgres()` starts a throwaway PostgreSQL 17. It needs `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`. Give the hook `POSTGRES_START_TIMEOUT_MS`.
 
-`agents/hello.test.ts` of the starter is a short example. `agents/daily-digest.test.ts` of the daily digest runs the whole agent with a scripted model, a local feed server and a local SMTP server.
+The second runs a whole agent. `startTestPlatform({ postgres, agents, model })` starts the platform on a new empty database of a cluster from `startPostgres()`. The trigger code, the executor, the ledger and the store are real. Only the model is a script:
+
+```ts
+const platform = await startTestPlatform({
+  postgres,
+  agents: [agent],
+  // The script calls the tools of the agent and gives the final answer.
+  model: async ({ call }) => {
+    const notes = await call("kv.get", { key: "notes" })
+    return { sentence: `Read ${JSON.stringify(notes)}` }
+  },
+})
+const { outcome, run } = await platform.runSlot(agent.id, "2026-11-28T08:00:00Z")
+expect(outcome).toBe("started")
+expect(run?.state).toBe("succeeded")
+await platform.close()
+```
+
+- `model` gets `{ agent, run, prompt, call }`. `call(tool, input)` runs one tool through the ledger and gives its result. It throws for a tool that asks for approval, because a script cannot give one. The script returns an object for an agent with a `result`, or a text. A throw fails the run.
+- `runSlot(agentId, at, index?)` fires one slot of a schedule and waits for the run. The run sees `at` as its time. A second call with the same slot gives `"duplicate"` and no run.
+- `start(agentId, input?)` starts a run by hand and waits for its end.
+- `store(agentId)` reads and writes the store of an agent, for example to set its config before a run.
+
+`agents/hello.test.ts` of the starter tests one tool. `agents/daily-digest.test.ts` of the daily digest runs the whole agent from a schedule slot, with a local feed server and a local SMTP server.
 
 Run the tests with `bun test`. Run `bunx agents check` in CI too, so a broken agent file fails before a deploy. The workflow of the starter does both.
