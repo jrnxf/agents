@@ -299,11 +299,15 @@ export async function startTestPlatform(options: {
       // The same check as a start in the console: a manual trigger, and an
       // input that fits it.
       const text = manualInput(agent, input)
-      const run = await executor.submit({
-        agentId,
-        trigger: { kind: "manual" },
-        ...(text === undefined ? {} : { input: text }),
-      })
+      // A start from inside the script of a slot run must not take the time
+      // of that slot for its title.
+      const run = await slotClock.exit(() =>
+        executor.submit({
+          agentId,
+          trigger: { kind: "manual" },
+          ...(text === undefined ? {} : { input: text }),
+        })
+      )
       return ended(run.id)
     },
     store(agentId) {
