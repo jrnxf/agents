@@ -115,7 +115,7 @@ export function StartDialog() {
             <div
               role="radiogroup"
               aria-label="Agent"
-              className="grid gap-1.5"
+              className="grid grid-cols-1 gap-1.5"
               onKeyDown={(e) => {
                 // The arrow keys move the choice, and the end keys go to the
                 // first and the last agent. The choice has the one tab stop.
