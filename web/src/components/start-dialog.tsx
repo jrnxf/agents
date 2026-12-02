@@ -5,7 +5,7 @@ import { PlayIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/api/client"
 import { useAgents, useStartRun } from "@/api/queries"
-import { toViewAgent } from "@/api/view"
+import { startableAgents, toViewAgent } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
 import { Button } from "@/components/ui/button"
 import {
@@ -26,14 +26,7 @@ export function StartDialog() {
   const { state, close } = useStartDialog()
   const apiAgents = useAgents().data
   const agents = React.useMemo(
-    () =>
-      (apiAgents ?? [])
-        .filter(
-          (entry) =>
-            entry.kind === "agent" &&
-            entry.triggers.some((trigger) => trigger.kind === "manual")
-        )
-        .map(toViewAgent),
+    () => startableAgents(apiAgents ?? []).map(toViewAgent),
     [apiAgents]
   )
   // A placeholder shows after the agents, as a disabled row.

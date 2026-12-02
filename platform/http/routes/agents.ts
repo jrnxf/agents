@@ -1,3 +1,5 @@
+import { isAbsolute, relative, sep } from "node:path"
+
 import { z } from "zod"
 
 import type { Agent, AgentEntry, Trigger } from "../../define"
@@ -138,6 +140,20 @@ export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
       }
 }
 
+/**
+ * The agents folder as the console shows it: relative to the working folder
+ * when it is inside it ("agents/"), or else the full path.
+ */
+export function folderLabel(
+  folder: string | undefined,
+  cwd = process.cwd()
+): string | null {
+  if (folder === undefined) return null
+  const path = relative(cwd, folder)
+  const inside = path !== "" && !path.startsWith("..") && !isAbsolute(path)
+  return `${inside ? path : folder}${sep}`
+}
+
 export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
   const toApi = (entry: AgentEntry) =>
     toApiEntry(entry, deps.registry.source(entry.id)?.path ?? "")
@@ -155,6 +171,7 @@ export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
       handler: () => {
         const body: AgentListResponse = {
           agents: deps.registry.list().map(toApi),
+          folder: folderLabel(deps.registry.folder),
         }
         return json(body)
       },
