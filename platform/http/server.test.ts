@@ -111,16 +111,16 @@ afterAll(async () => {
 describe("agent routes", () => {
   // The Home screen of an empty registry names this folder, so the owner
   // must see where to add a file, never a path that climbs out with "../".
+  // A folder outside it gives null, so no full server path reaches a browser.
   test("the agents folder shows relative to the working folder only when it is inside it", () => {
     expect(folderLabel("/home/user/project/agents", "/home/user/project")).toBe(
       "agents/"
     )
-    expect(folderLabel("/srv/agents", "/home/user/project")).toBe(
-      "/srv/agents/"
-    )
-    expect(folderLabel("/home/user/project", "/home/user/project")).toBe(
-      "/home/user/project/"
-    )
+    expect(
+      folderLabel("/home/user/project/..agents", "/home/user/project")
+    ).toBe("..agents/")
+    expect(folderLabel("/home/user/project", "/home/user/project")).toBe("./")
+    expect(folderLabel("/srv/agents", "/home/user/project")).toBeNull()
     expect(folderLabel(undefined)).toBeNull()
   })
 

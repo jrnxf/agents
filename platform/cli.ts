@@ -142,22 +142,31 @@ async function dev(): Promise<void> {
         .optional(),
     })
     .parse(process.env)
-  const service = await startFakeService({
+  // The signal handlers come first. A stop that arrives while the service
+  // starts waits for the start, then stops it, so the exit code stays 0.
+  let stopping = false
+  type FakeService = Awaited<ReturnType<typeof startFakeService>>
+  const state: { service?: FakeService } = {}
+  const stopAndExit = async (service: FakeService) => {
+    await service.stop()
+    process.exit(0)
+  }
+  const stop = () => {
+    if (stopping) return
+    stopping = true
+    if (state.service) void stopAndExit(state.service)
+  }
+  process.on("SIGINT", stop)
+  process.on("SIGTERM", stop)
+  const started = await startFakeService({
     port: env.LISTEN_PORT,
     recording: env.FAKE_RECORDING,
     delayMs: env.FAKE_DELAY_MS,
     deltaDelayMs: env.FAKE_DELTA_DELAY_MS,
   })
-  console.log(`Service at ${service.url}`)
-  let stopping = false
-  const stop = async () => {
-    if (stopping) return
-    stopping = true
-    await service.stop()
-    process.exit(0)
-  }
-  process.on("SIGINT", () => void stop())
-  process.on("SIGTERM", () => void stop())
+  state.service = started
+  if (stopping) return stopAndExit(started)
+  console.log(`Service at ${started.url}`)
 }
 
 /**
