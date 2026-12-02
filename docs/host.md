@@ -204,6 +204,16 @@ The workflow cannot see the host, so its run is green once `deploy` moves. The r
 
 A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
 
+## Private agents
+
+An agent with personal details, such as names, addresses or private hosts, does not go in this repository. It goes in a private repository, and the host copies it into the app.
+
+- The service loads `agents/` and, when it exists, `private-agents/` at the root of the app. This repository ignores `private-agents/`.
+- A private agent is written like a public one. It imports the platform with `@/platform/...`, because it sits inside the app.
+- An agent id must be unique across both folders. The service does not start if a private agent takes the id of a public one, and the error names both files.
+- The host copies the private repository into `private-agents/` of each release before the build. A change in either repository makes a new release.
+- Values that change, such as a feed list, still belong in the store of the agent, and secrets still belong in the environment.
+
 ## Reset the database
 
 Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, with the service environment loaded.
@@ -230,5 +240,5 @@ Configuration errors name the variable and never print a value. The run history,
 - Provisioning of the host.
 - Backups of Postgres.
 - The process supervisor unit as a managed file.
-- The timer and the script that pull `deploy` on the host.
+- The timer and the script that pull `deploy` on the host, and the copy of the private agents.
 - The reverse proxy and the certificate.
