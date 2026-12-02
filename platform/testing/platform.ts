@@ -531,6 +531,8 @@ export async function startTestPlatform(options: {
         signalClose()
         await executor.suspend()
         await Promise.allSettled([...pending])
+        // A run that close stopped or left in the queue may get no end notice.
+        unended.clear()
         await db.close()
         await postgres.dropDatabase(url)
       })()
