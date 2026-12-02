@@ -187,9 +187,10 @@ const platform = await startTestPlatform({
   postgres,
   agents: [agent],
   // The script calls the tools of the agent and gives the final answer.
+  // weekly-notes has no `result`, so the answer is a text.
   model: async ({ call }) => {
     const notes = await call("kv.get", { key: "notes" })
-    return { sentence: `Read ${JSON.stringify(notes)}` }
+    return `Read ${JSON.stringify(notes)}`
   },
 })
 // Monday 08:00 in Berlin, a slot of the schedule of weekly-notes.
@@ -199,10 +200,12 @@ expect(run?.state).toBe("succeeded")
 await platform.close()
 ```
 
-- `model` gets `{ agent, run, prompt, call }`. `call(tool, input)` runs one tool through the ledger and gives its result. It throws for a tool that asks for approval, because a script cannot give one. The script returns an object for an agent with a `result`, or a text. A throw fails the run.
+- `model` gets `{ agent, run, prompt, call }`. `call(tool, input)` runs one tool through the ledger and gives its result. It throws for a tool that asks for approval, because a script cannot give one. The script returns an object for an agent with a `result`, or a text. An answer that the `result` schema rejects fails the run with `error_max_structured_output_retries`, as a real run does. A throw fails the run too.
 - `runSlot(agentId, at, index?)` fires one slot of a schedule and waits for the run. The run sees `at` as its time. A second call with the same slot gives `"duplicate"` and no run.
-- `start(agentId, input?)` starts a run by hand and waits for its end.
+- `start(agentId, input?)` starts a run by hand and waits for its end. It throws, as the console does, for an agent with no `manual` trigger or an input that does not fit it.
 - `store(agentId)` reads and writes the store of an agent, for example to set its config before a run.
+- `close()` stops a run that is still live, as at a deploy, and drops the database. Call it in a `finally` block or in `afterEach`.
+- At the time limit of the agent, the run fails as in production. Each later `call` of the script throws.
 
 `agents/hello.test.ts` of the starter tests one tool. `agents/daily-digest.test.ts` of the daily digest runs the whole agent from a schedule slot, with a local feed server and a local SMTP server.
 
