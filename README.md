@@ -68,6 +68,37 @@ A new agent needs no change to the app or the console. It shows in the sidebar a
 
 ## Install
 
+### Let your coding agent do it
+
+To let your coding agent do the install, paste this prompt into Claude Code, Codex or a similar tool. The steps below are the same install by hand.
+
+```text
+Install "agents" for me. It is a self-hosted app that runs my own Claude agents: https://github.com/jrnxf/agents
+
+Read the README of that repository first, then follow its "Install" section step by step. Take every command from the README. Do not guess one.
+
+Rules:
+- Use Bun 1.4.3 or later and PostgreSQL 17. Check what I have first.
+- Ask me before you install a system package (Bun, PostgreSQL) or run `sudo`.
+- Run `npm view @jrnxf/agents dist-tags`. If the package is on npm, use `bun add --exact @jrnxf/agents@next`. If it is not, use the tarball steps in the README (clone, `bun pm pack`, `bun add` the tarball).
+- Start my project from `examples/starter`. Ask me where to put it.
+- Run the app only as `./node_modules/.bin/agents`. Never run `bunx agents`, which is a different package.
+- Never print, log or commit a secret. Never ask me for one in chat.
+- Copy `.env.example` to `.env` and set the values that are not secret. Then stop and ask me to add the database password and my Claude credential (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) to `.env` myself. Do not read `.env` after that.
+- Let me run the commands that ask for the database password.
+- Keep `LISTEN_HOST` at `127.0.0.1`. The console has no login.
+- If a step fails, stop and show me the error. Do not work around it.
+- If I want it to run all the time on a server, follow `docs/host.md`. Do not write your own systemd setup.
+
+You are done when all four are true:
+1. `agents check` prints `hello`.
+2. `agents migrate` succeeds.
+3. `agents start` runs.
+4. `GET /api/agents` answers on `PUBLIC_ORIGIN`.
+
+Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and start a run.
+```
+
 ### What you need
 
 | Item | Requirement |
