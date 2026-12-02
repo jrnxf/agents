@@ -12,7 +12,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { endRun } from "../db/approvals"
 import { migrate } from "../db/migrate"

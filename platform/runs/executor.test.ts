@@ -13,7 +13,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
 import { migrate } from "../db/migrate"
