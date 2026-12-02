@@ -3,7 +3,7 @@
 // left in `running`, and then serves the API and the UI. From the start, the
 // sweeper removes what runs left in Podman (M4 6.6).
 //
-//   agents start           (platform/cli.ts; `bun run start` in this repository)
+//   agents start           (platform/cli.ts)
 //
 // SIGTERM and SIGINT are the stop for a deploy: the queue stops, the live
 // streams die at once and their runs stay in `running`, and the next start

@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 // The `agents` command. An installer runs it in their own project, which holds
-// the agent files in ./agents. In this repository, the `bun run` scripts of
-// package.json run it, and `bun run` starts in the folder of package.json, so
-// ./agents is the agents/ folder of this repository.
+// the agent files in ./agents. This repository holds no agents, so `start`
+// and `check` fail here. Run them in a project such as examples/starter.
 //
 // The agents come from the working folder. Every file of the app itself
 // (the migrations, the built UI, the sandbox image files, the recordings of

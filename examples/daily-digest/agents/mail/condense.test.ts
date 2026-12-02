@@ -77,4 +77,27 @@ describe("condenseDigest", () => {
       },
     ])
   })
+
+  // Bug: a release link that ends in a bare % fits the mail input, then the
+  // decode of its tag throws, and the whole digest fails to send.
+  test("keeps a release whose tag does not decode", () => {
+    const digest = condenseDigest({
+      top: [],
+      items: [
+        { title: "tool 2.0", link: rel("acme/tool", "v2.0-nightly.1%") },
+        { title: "tool 1.9", link: rel("acme/tool", "v1.9") },
+      ],
+    })
+
+    expect(digest.rows).toEqual([
+      {
+        kind: "releases",
+        title: "acme/tool releases",
+        link: "https://github.com/acme/tool/releases",
+        count: 2,
+        breakdown: "1 nightly · 1 stable",
+        newest: "tool 2.0",
+      },
+    ])
+  })
 })
