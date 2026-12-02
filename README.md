@@ -25,8 +25,8 @@
 An agent is one file in `agents/`. It names its model, its triggers, its tools, the tools that need your approval, and its budget. The platform does the rest.
 
 ```ts
-import { defineAgent, manual, schedule } from "@/platform/define"
-import { fetchPage, kv } from "@/platform/tools"
+import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
+import { fetchPage, kv } from "@jrnxf/agents/tools"
 
 import { digestPrompt } from "./digest-prompt"
 import { mailSend } from "./tools/mail"
