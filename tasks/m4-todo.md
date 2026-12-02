@@ -24,7 +24,7 @@ A task changes about five files at most.
   - The machine has Podman and `uidmap`, a sub-id range for the build account inside the 65 536 ids that the container maps, and linger for the account. Today the range is `100000:65536`, outside the map.
   - The steps match those of the host role.
   Verify: the change is merged and deployed.
-  Result (2026-11-30): Podman 5.4.2, `newuidmap` and `newgidmap`, the sub-id range `31000:34534` (inside the map of 65 536 ids), and linger on. The sandbox check of this machine and the Podman sandbox, image and command wrapper tasks ran on it.
+  Result (2026-11-30): Podman 5.4.2, `newuidmap` and `newgidmap`, a sub-id range inside the map of 65 536 ids, and linger on. The sandbox check of this machine and the Podman sandbox, image and command wrapper tasks ran on it.
 - [x] **G2: C8 on the development machine**
   Who: this coordinator. Model: `claude-sonnet-5-5` for the record. Depends: G1. Minutes: 9.
   Acceptance:
@@ -33,7 +33,7 @@ A task changes about five files at most.
   Verify: the report of the script.
   Result (2026-11-30): Podman 5.4.2, crun 1.21, cgroup v2 with the systemd manager, rootless. The script took 57 s. Every probe passed except the cgroup probe:
   - Same as the host: the overlay storage driver, the cpu, memory and pids controllers, and the run of one exec in 129 ms.
-  - Different: the container storage is on ext4 in an unprivileged LXC, with a sub-uid range of 34534 ids. The root of a container maps to host uid 31999.
+  - Different: the container storage is on ext4 in an unprivileged container, with a smaller sub-id range.
   - The cgroup probe failed: the container monitor stays in the cgroup of its starter. Here the starter is an agent session inside the user manager of the account. On the host the starter was a login session outside the user manager, and the probe passed. So rootless Podman seems to keep the monitor in a cgroup that the account owns. No source confirms this rule yet. Two runs match it. The probe matters only to the service, so it does not block `test:sandbox`. The service is a system unit (`docs/host.md`), and no probe has run from one, so the M4 checkpoint now checks S7 on the host.
   - The machine has no `/dev/net/tun`, so the default rootless network (pasta) fails. `--network none` works, and so does `--network host`. The image task builds the image with `--network host` here.
 - [x] **G3: the development machine runs `bun run check`**
