@@ -16,6 +16,7 @@ import type {
   ApiError,
   ApiPlaceholder,
 } from "./api-types"
+import { folderLabel } from "./routes/agents"
 import { json } from "./router"
 import { startServer, type HttpServer } from "./server"
 
@@ -108,6 +109,21 @@ afterAll(async () => {
 })
 
 describe("agent routes", () => {
+  // The Home screen of an empty registry names this folder, so the owner
+  // must see where to add a file, never a path that climbs out with "../".
+  test("the agents folder shows relative to the working folder only when it is inside it", () => {
+    expect(folderLabel("/home/user/project/agents", "/home/user/project")).toBe(
+      "agents/"
+    )
+    expect(folderLabel("/srv/agents", "/home/user/project")).toBe(
+      "/srv/agents/"
+    )
+    expect(folderLabel("/home/user/project", "/home/user/project")).toBe(
+      "/home/user/project/"
+    )
+    expect(folderLabel(undefined)).toBeNull()
+  })
+
   test("GET /api/agents lists agents with a kind, and /api/agents/:id returns the fields the UI reads", async () => {
     const list = await fetch(`${base}/api/agents`)
     expect(list.status).toBe(200)

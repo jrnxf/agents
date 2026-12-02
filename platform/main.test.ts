@@ -229,7 +229,12 @@ test("a service with an empty agents folder starts and lists no agent", async ()
   try {
     const response = await fetch(`${service.url}/api/agents`)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ agents: [] })
+    // The folder is outside the working folder of the test, so it shows in
+    // full. Home names it.
+    expect(await response.json()).toEqual({
+      agents: [],
+      folder: `${agentsDir}/`,
+    })
   } finally {
     await service.stop()
   }
