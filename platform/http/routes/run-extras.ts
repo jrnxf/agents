@@ -5,9 +5,9 @@
 
 import pLimit from "p-limit"
 
-import type { Agent } from "@/platform/define"
-import { resultJsonSchema } from "@/platform/define/agent"
-import type { Registry } from "@/platform/registry"
+import type { Agent } from "../../define"
+import { resultJsonSchema } from "../../define/agent"
+import type { Registry } from "../../registry"
 
 import { MEASURE_LIMIT_MS, overDiskLimit } from "../../controls/retry"
 import type { Db } from "../../db/pool"
