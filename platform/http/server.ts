@@ -1,8 +1,8 @@
 import { stat } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 
-import type { Config } from "@/platform/config"
-import type { Registry } from "@/platform/registry"
+import type { Config } from "../config"
+import type { Registry } from "../registry"
 
 import type { Db } from "../db/pool"
 import type { Executor } from "../runs/executor"

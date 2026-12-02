@@ -3,9 +3,9 @@
 // runs fill them. The reads cost one query each for a page of runs, and none
 // for an agent that has no result link and no workspace.
 
-import type { Agent } from "@/platform/define"
-import { resultJsonSchema } from "@/platform/define/agent"
-import type { Registry } from "@/platform/registry"
+import type { Agent } from "../../define"
+import { resultJsonSchema } from "../../define/agent"
+import type { Registry } from "../../registry"
 
 import { overDiskLimit } from "../../controls/retry"
 import type { Db } from "../../db/pool"

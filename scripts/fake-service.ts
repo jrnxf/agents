@@ -39,9 +39,9 @@ import {
 import type { Sandbox } from "@/platform/sandbox"
 import { startTriggers, type Triggers } from "@/platform/triggers/queue"
 
+import { startPostgres } from "../platform/testing/postgres"
 import { workspaceFiles } from "../tests/fixtures/workspace-repo"
 import { fakeMirrors } from "../tests/support/mirrors"
-import { startPostgres } from "../tests/support/postgres"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */

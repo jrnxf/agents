@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 
-import type { Registry } from "@/platform/registry"
+import type { Registry } from "../../registry"
 
 import type { Json } from "../../runtime/events"
 import type { Db } from "../../db/pool"

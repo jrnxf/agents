@@ -23,12 +23,12 @@ import type { Registry } from "@/platform/registry"
 import { createExecutor, type Executor } from "@/platform/runs/executor"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
 import {
   smtpTestAuth,
   startSmtpServer,
   type TestSmtpServer,
-} from "@/tests/support/smtp"
+} from "@/platform/testing/smtp"
 import { removeClaudeProject } from "./support"
 
 const apiVariable = "ANTHROPIC_API_KEY"

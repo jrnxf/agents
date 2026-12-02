@@ -7,16 +7,14 @@ import { createHash } from "node:crypto"
 import { parseFeed } from "feedsmith"
 import { z } from "zod"
 
-import { defineTool } from "@/platform/define"
+import { defineTool } from "@jrnxf/agents/define"
 import {
   createGuardedFetch,
-  type Resolver,
-} from "@/platform/tools/address-guard"
-import {
   type FetchFunction,
   fetchLimits,
   readBody,
-} from "@/platform/tools/fetch"
+  type Resolver,
+} from "@jrnxf/agents/tools"
 
 export const rssLimits = {
   defaultItems: 20,
