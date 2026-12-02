@@ -65,7 +65,7 @@ export type TestPlatform = {
   start(agentId: string, input?: string): Promise<TestRun>
   /** The store of an agent, in Postgres. */
   store(agentId: string): ToolStore & { list(): Promise<StoreEntry[]> }
-  /** Stops the runs that are still live, then closes the database. */
+  /** Stops the runs that are still live, then drops the database. */
   close(): Promise<void>
 }
 
@@ -204,15 +204,22 @@ function result(agent: Agent, answer: Json): ResultEvent {
 /**
  * Starts the platform with `agents` and a scripted model, on a new empty
  * database of a cluster from `startPostgres`. So each platform starts with no
- * runs and empty stores. Call `close` at the end of the test.
+ * runs and empty stores. Call `close` at the end of the test: it drops the
+ * database.
  */
 export async function startTestPlatform(options: {
   postgres: TestPostgres
   agents: readonly Agent[]
   model: ModelScript
 }): Promise<TestPlatform> {
-  const url = await options.postgres.createDatabase()
-  await migrate(url)
+  const { postgres } = options
+  const url = await postgres.createDatabase()
+  try {
+    await migrate(url)
+  } catch (error) {
+    await postgres.dropDatabase(url).catch(() => undefined)
+    throw error
+  }
   const db = createDb(url)
   const agents = [...options.agents]
   const find = (id: string) => agents.find((agent) => agent.id === id)
@@ -299,6 +306,7 @@ export async function startTestPlatform(options: {
     async close() {
       await executor.suspend()
       await db.close()
+      await postgres.dropDatabase(url)
     },
   }
 }
