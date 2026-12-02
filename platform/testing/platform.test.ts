@@ -1,0 +1,70 @@
+import { afterAll, beforeAll, expect, test } from "bun:test"
+
+import { defineAgent, manual, schedule } from "../define"
+import { startTestPlatform } from "./platform"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "./postgres"
+
+let postgres: TestPostgres
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await postgres.stop()
+})
+
+const dated = defineAgent({
+  id: "dated",
+  description: "Writes the day of its run",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  triggers: [
+    schedule({ cron: "0 7 * * *", timeZone: "Etc/UTC", catchUp: "1h" }),
+    manual({}),
+  ],
+  tools: [],
+  policy: {},
+  budget: { usdPerMonth: 1, atBudget: "queue" },
+  limits: { maxTurns: 2 },
+  title: ({ now }) => `Day ${now.toISOString().slice(0, 10)}`,
+  prompt: ({ now }) => `Today is ${now.toISOString().slice(0, 10)}.`,
+})
+
+// Bug: two slots that a test fires at once, and a start by hand beside them,
+// all see the time of the last slot, so a test of a dated prompt passes or
+// fails by chance.
+test("each run sees the time of its own slot, and a start by hand the real time", async () => {
+  const prompts = new Map<string, string>()
+  const platform = await startTestPlatform({
+    postgres,
+    agents: [dated],
+    model: ({ run, prompt }) => {
+      prompts.set(run.id, prompt)
+      return "done"
+    },
+  })
+  try {
+    const today = new Date().toISOString().slice(0, 10)
+    const [first, second, byHand] = await Promise.all([
+      platform.runSlot(dated.id, "2026-11-30T07:00:00Z"),
+      platform.runSlot(dated.id, "2026-12-01T07:00:00Z"),
+      platform.start(dated.id),
+    ])
+    const seen = [first.run, second.run, byHand].map((run) => [
+      run?.title,
+      prompts.get(run?.id ?? ""),
+    ])
+    expect(seen).toEqual([
+      ["Day 2026-11-30", "Today is 2026-11-30."],
+      ["Day 2026-12-01", "Today is 2026-12-01."],
+      [`Day ${today}`, `Today is ${today}.`],
+    ])
+  } finally {
+    await platform.close()
+  }
+})

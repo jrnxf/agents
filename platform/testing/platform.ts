@@ -3,6 +3,8 @@
 // executor, the ledger and the store in Postgres. Only the model is fake: the
 // script calls the tools of the agent and gives the final answer.
 
+import { AsyncLocalStorage } from "node:async_hooks"
+
 import type { Agent, StoreEntry, ToolStore } from "../define"
 import { createDb } from "../db/pool"
 import { migrate } from "../db/migrate"
@@ -59,7 +61,10 @@ export type TestPlatform = {
   close(): Promise<void>
 }
 
-function scriptedRunner(script: ModelScript): Runner {
+function scriptedRunner(
+  script: ModelScript,
+  timeOf: (runId: string) => Promise<Date>
+): Runner {
   const start = (input: StartRunInput): RunHandle => {
     const channel = createEventChannel<never>()
     const callTool = createToolCaller({
@@ -87,12 +92,12 @@ function scriptedRunner(script: ModelScript): Runner {
       }
     }
     const end = { sessionId: "scripted", deferred: [], interrupted: false }
-    const outcome = Promise.resolve()
-      .then(() =>
+    const outcome = timeOf(input.run.id)
+      .then((now) =>
         script({
           agent: input.agent,
           run: input.run,
-          prompt: input.agent.prompt(input.context),
+          prompt: input.agent.prompt({ ...input.context, now }),
           call,
         })
       )
@@ -171,15 +176,31 @@ export async function startTestPlatform(options: {
     getAgent: find,
     source: () => undefined,
   }
-  // A run of a slot sees the time of its slot, as a run on time does.
-  let slotTime: Date | null = null
+  // A run of a slot sees the time of its slot, as a run on time does. Each
+  // submission binds its own time, so runs in parallel do not share one. The
+  // executor makes the title in the call of submit, so the title sees the
+  // time of that call. The prompt reads the time from the trigger of its own
+  // run, as the executor can start a queued run from the work of another.
+  const slotClock = new AsyncLocalStorage<Date>()
+  const timeOf = async (runId: string) => {
+    const run = await getRun(db, runId)
+    const detail = run?.trigger.detail
+    const slotAt =
+      run?.trigger.kind === "schedule" &&
+      typeof detail === "object" &&
+      detail !== null &&
+      !Array.isArray(detail)
+        ? detail.slotAt
+        : undefined
+    return typeof slotAt === "string" ? new Date(slotAt) : new Date()
+  }
   const executor = createExecutor({
     db,
-    runner: scriptedRunner(options.model),
+    runner: scriptedRunner(options.model, timeOf),
     registry,
     liveRunLimit: 4,
     log: () => undefined,
-    now: () => slotTime ?? new Date(),
+    now: () => slotClock.getStore() ?? new Date(),
   })
   const ended = async (id: string): Promise<TestRun> => {
     await executor.idle()
@@ -191,26 +212,23 @@ export async function startTestPlatform(options: {
     async runSlot(agentId, at, index = 0) {
       const ts = new Date(at).toISOString()
       const submitted: { id?: string } = {}
-      slotTime = new Date(ts)
-      try {
-        const outcome = await handleSlot(
-          {
-            db,
-            registry,
-            submit: async (input) => {
-              const run = await executor.submit(input)
-              submitted.id = run.id
-              return run
-            },
-            now: () => new Date(ts),
+      const outcome = await handleSlot(
+        {
+          db,
+          registry,
+          submit: async (input) => {
+            const run = await slotClock.run(new Date(ts), () =>
+              executor.submit(input)
+            )
+            submitted.id = run.id
+            return run
           },
-          { agentId, index, _cron: { ts, backfilled: false } }
-        )
-        const { id } = submitted
-        return { outcome, run: id === undefined ? null : await ended(id) }
-      } finally {
-        slotTime = null
-      }
+          now: () => new Date(ts),
+        },
+        { agentId, index, _cron: { ts, backfilled: false } }
+      )
+      const { id } = submitted
+      return { outcome, run: id === undefined ? null : await ended(id) }
     },
     async start(agentId, input) {
       const run = await executor.submit({
