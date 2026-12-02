@@ -1,9 +1,9 @@
 import { z } from "zod"
 
-import type { Agent, AgentEntry, Trigger } from "@/platform/define"
-import type { Registry } from "@/platform/registry"
-import type { Json } from "@/platform/runtime/events"
-import { kvLimits } from "@/platform/tools/kv"
+import type { Agent, AgentEntry, Trigger } from "../../define"
+import type { Registry } from "../../registry"
+import type { Json } from "../../runtime/events"
+import { kvLimits } from "../../tools/kv"
 
 import {
   deleteOwnerValue,

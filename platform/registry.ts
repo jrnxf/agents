@@ -1,7 +1,7 @@
 import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
-import type { Agent, AgentEntry, Placeholder } from "@/platform/define"
+import type { Agent, AgentEntry, Placeholder } from "./define"
 
 export type Registry = {
   // Real agents first (by id), then placeholders by `order`, so the build

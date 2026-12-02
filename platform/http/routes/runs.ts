@@ -1,7 +1,7 @@
 import { z } from "zod"
 
-import type { Agent, ManualTrigger } from "@/platform/define"
-import type { Registry } from "@/platform/registry"
+import type { Agent, ManualTrigger } from "../../define"
+import type { Registry } from "../../registry"
 
 import {
   listAllMissedSlots,
