@@ -16,7 +16,7 @@ The host runs your project, not this repository. Your project is a folder with a
 | Processors | 1 for each live agent process. The default limit is 4 live runs |
 | Disk | Room for your project, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
-| Network in | The private network only. The browser and the phone reach the service there. No public path |
+| Network in | The private network only. The browser and the phone reach the service there. No public path. The console has no login, see [Access to the console](#access-to-the-console) |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
 | Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
@@ -26,6 +26,14 @@ The host runs your project, not this repository. Your project is a folder with a
 | Secrets | In the environment of the service, from a file that only the account can read |
 
 The service reads no file as a secret store. All secrets come from the environment. The `.env.example` file of this repository lists each variable.
+
+## Access to the console
+
+The console has no user login. Anyone who can reach it can read every run, its transcript and its store, start and cancel runs, and approve or deny tool calls. So protect it on the network:
+
+- Keep `LISTEN_HOST` at its default, `127.0.0.1`. Then only a process on the host reaches the service.
+- Put an authenticating reverse proxy in front of it, or a network ACL that lets in only the devices of the owner. The proxy also ends TLS for `PUBLIC_ORIGIN`.
+- Never expose the port of the service, or the proxy without its check, to the internet.
 
 ## Claude credentials
 
