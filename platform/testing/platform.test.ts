@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { z } from "zod"
 
-import { defineAgent, manual, schedule } from "../define"
+import { defineAgent, defineTool, manual, schedule } from "../define"
 import { startTestPlatform } from "./platform"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -99,4 +99,53 @@ test("an answer that the result schema rejects fails the run", async () => {
   } finally {
     await platform.close()
   }
+})
+
+// Bug: a script that never ends holds close(), so the whole test file hangs
+// until its hook timeout, and a script that goes on calls tools after the stop.
+test("close stops a run whose script never ends, and its later calls throw", async () => {
+  const probe = defineTool({
+    name: "probe.read",
+    description: "Reads nothing.",
+    effect: "read",
+    input: z.object({}),
+    handler: () => "read",
+  })
+  const stuck = defineAgent({
+    id: "stuck",
+    description: "Waits",
+    model: "claude-haiku-5-5",
+    pool: "api",
+    triggers: [manual({})],
+    tools: [probe],
+    policy: { "probe.read": "auto" },
+    budget: { usdPerMonth: 1, atBudget: "queue" },
+    limits: { maxTurns: 2 },
+    title: () => "Wait",
+    prompt: () => "Wait.",
+  })
+  let entered = () => {}
+  const inScript = new Promise<void>((resolve) => (entered = resolve))
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let report: (value: { call: Promise<unknown> }) => void = () => {}
+  const later = new Promise<{ call: Promise<unknown> }>(
+    (resolve) => (report = resolve)
+  )
+  const platform = await startTestPlatform({
+    postgres,
+    agents: [stuck],
+    model: async ({ call }) => {
+      entered()
+      await gate
+      const pending = call("probe.read", {})
+      report({ call: pending })
+      return JSON.stringify(await pending)
+    },
+  })
+  void platform.start(stuck.id).catch(() => null)
+  await inScript
+  await platform.close()
+  release()
+  await expect((await later).call).rejects.toThrow("interrupted")
 })
