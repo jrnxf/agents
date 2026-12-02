@@ -39,7 +39,7 @@ Every decision in this spec names its evidence: a check, a doc, or a line of cod
 
 ### 3.1 Checks
 
-Each check is a one-time script, kept outside this repository. The results are single runs on 2026-11-30, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, `@anthropic-ai/claude-agent-sdk` 0.3.332, git 2.54.0. The host is Linux, so C5 must run there again.
+Each check is a one-time script, kept outside this repository. The results are single runs on 2026-11-30, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, `@anthropic-ai/claude-agent-sdk` 0.3.332, git 2.54.0. The host is Linux. The owner dropped the C5 run there (see the table).
 
 | Check | Question | Needs the owner | State |
 |---|---|---|---|
@@ -789,7 +789,7 @@ Gates, before any build:
 | C8 | Run the C8 script on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
 | Host size | The owner picked room for 4 live sandboxes on 2026-11-30 (3.1, 6.9). The configuration repository of the host grows the disk pool and the container, and adds Podman, `uidmap`, the sub-id range and linger to the host role. Done on 2026-11-30: merged and deployed, and the container reads 9 processors, 12 GiB and a 48 GiB disk, on a pool of 800 GiB | Owner | wait |
 | C5 on Linux | Run the C5 script on the host, for the record. Dropped by the owner on 2026-11-30 (3.1) | Owner, then Sonnet | wait + 9 |
-| C9 | Make the token and the ruleset. Run the C9 script | Owner | wait |
+| C9 | Make the token and the ruleset. Prove with that token: a push of a new `agent/` branch and a pull request work, a push to the default branch is refused, and a push that changes a workflow file is refused (S9) | Owner | wait |
 
 Module `sandbox`:
 
