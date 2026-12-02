@@ -9,7 +9,7 @@
 //
 // Usage: bun run scripts/checks/m2/c13-delivery-rows.ts
 //
-// It starts a throwaway Postgres cluster (tests/support/postgres.ts), so it
+// It starts a throwaway Postgres cluster (platform/testing/postgres.ts), so it
 // needs the PostgreSQL 17 binaries on PATH or in PG_BIN. It needs no network,
 // no credential and no owner input.
 
@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { claimDelivery } from "@/platform/db/triggers"
-import { startPostgres } from "@/tests/support/postgres"
+import { startPostgres } from "@/platform/testing/postgres"
 
 const agentId = "event-watcher"
 const rows = 200_000
