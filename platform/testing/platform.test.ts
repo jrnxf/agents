@@ -140,8 +140,9 @@ test("an answer with a field that the result schema does not name fails the run"
 
 // Bug: a test fails an answer that only a zod refine rejects, but the CLI
 // gets the JSON Schema, which has no refine, so it takes the answer. The CLI
-// also gives the answer as JSON text beside it, and production shows the
-// first line of that text when zod rejects the answer.
+// also gives the text of the model beside it (or the answer as JSON text when
+// the model wrote none), and production shows the first line of that text
+// when zod rejects the answer.
 test("an answer that only a zod refine rejects ends the run as in production", async () => {
   const refined = defineAgent({
     id: "refined",
@@ -159,16 +160,27 @@ test("an answer that only a zod refine rejects ends the run as in production", a
       sentence: z.string().refine((s) => s.endsWith("."), "Add a period."),
     }),
   })
+  let said = 0
   const platform = await startTestPlatform({
     postgres,
     agents: [refined],
-    model: () => ({ sentence: "No period" }),
+    model: ({ say }) => {
+      if (said++ === 1) say("\nNo period here\nMore text")
+      return { sentence: "No period" }
+    },
   })
   try {
-    const run = await platform.start(refined.id)
-    expect(run).toMatchObject({
+    // Without text, the CLI gives the answer as JSON text.
+    const bare = await platform.start(refined.id)
+    expect(bare).toMatchObject({
       state: "succeeded",
       resultSentence: '{"sentence":"No period"}',
+    })
+    // With text, production shows its first line that is not blank.
+    const spoken = await platform.start(refined.id)
+    expect(spoken).toMatchObject({
+      state: "succeeded",
+      resultSentence: "No period here",
     })
   } finally {
     await platform.close()
