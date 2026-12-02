@@ -5,13 +5,13 @@ Date: 2026-11-27
 
 ## 1. Objective
 
-Build a platform that runs AI agents for one person.
+Build a self-hosted platform that anyone can install to run their own AI agents.
 
 - The owner defines an agent in one TypeScript file.
 - The platform runs the agent reliably: on a schedule, on a webhook, or by hand.
 - A web UI shows each run as it happens and gives four controls: cancel, steer, approve or deny, retry.
 
-The user is one person. This is not a product, and it has no teams.
+One installation serves one user, and it has no teams. In this spec, "the owner" is that user. The dated picks and decisions of the owner are design history from the first installation.
 
 V1 is the platform plus the first agent, the scheduled digest.
 
@@ -653,7 +653,7 @@ Engineering:
 
 ## 16. Out of scope (deferred)
 
-- Teams and more than one user. This is a tool for one person.
+- Teams and more than one user. One installation serves one user.
 - Model providers other than Anthropic. Owner requirement.
 - A workflow engine. The SDK session is the durable unit.
 - Semantic memory and embeddings. pgvector is the choice for later: release 0.8.7 supports Postgres 13 and later, and it installs as a server package plus one `CREATE EXTENSION vector` for each database. V1 adds no extension, no column and no index.
