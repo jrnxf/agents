@@ -190,10 +190,14 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   }
 }
 
-// The version field of package.json, or null when it has none.
+// The version field of the package.json of the app, or null when it has none.
+// The path is relative to this file, not to the working folder: in the project
+// of an installer, the working folder holds the package.json of that project.
 async function readVersion(): Promise<string | null> {
   try {
-    const pkg: unknown = await Bun.file("package.json").json()
+    const pkg: unknown = await Bun.file(
+      resolve(import.meta.dir, "../package.json")
+    ).json()
     const version =
       typeof pkg === "object" && pkg !== null && "version" in pkg
         ? pkg.version
