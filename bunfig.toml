@@ -1,3 +1,5 @@
 [test]
-# The browser specs run with Playwright (bun run test:e2e).
-pathIgnorePatterns = ["e2e/**"]
+# The browser specs run with Playwright (bun run test:e2e). The starter is a
+# project of its own: its tests run against the installed package, in its own
+# CI and in `bun run pack:check`.
+pathIgnorePatterns = ["e2e/**", "examples/**"]

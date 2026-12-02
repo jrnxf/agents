@@ -372,7 +372,7 @@ describe("the workspace of a run", () => {
       create: async () => {
         throw new SandboxError(
           "no_image",
-          "The sandbox image agents-sandbox:1 is not on this machine. Build it with: bun run sandbox:build"
+          "The sandbox image agents-sandbox:1 is not on this machine. Build it with: agents sandbox build"
         )
       },
     }
@@ -385,7 +385,7 @@ describe("the workspace of a run", () => {
       failureKind: "start",
       failedStep: null,
     })
-    expect(run.failureMessage).toContain("bun run sandbox:build")
+    expect(run.failureMessage).toContain("agents sandbox build")
   })
 
   // Bug: an agent with no workspace starts a sandbox or a proxy.

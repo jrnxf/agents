@@ -11,7 +11,7 @@
 // run of an agent"; "a cancelled or timed out command still runs"; "a
 // container, a volume or a proxy that no run owns stays for ever" (45).
 //
-// It needs rootless Podman, the image of `bun run sandbox:build` and the
+// It needs rootless Podman, the image of `agents sandbox build` and the
 // Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
 // probes need HTTPS to the npm registry. The probe of the sweeper starts a
 // Postgres, as the unit tests do.
@@ -60,7 +60,7 @@ import { createPodmanSandbox } from "./podman"
 import { sweep } from "./sweeper"
 import { EGRESS_SOCKET, SandboxError, type SandboxSpec } from "./types"
 
-// The name that `bun run sandbox:build` gives the image.
+// The name that `agents sandbox build` gives the image.
 const image = "agents-sandbox:1"
 
 const spec: SandboxSpec = {
@@ -77,7 +77,7 @@ beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
   if (found.exitCode !== 0) {
     throw new Error(
-      `The image ${image} is not on this machine. Build it with: bun run sandbox:build`
+      `The image ${image} is not on this machine. Build it with: agents sandbox build`
     )
   }
   const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
@@ -104,7 +104,7 @@ test(
     try {
       expect(error).toBeInstanceOf(SandboxError)
       expect(error).toMatchObject({ code: "no_image" })
-      expect((error as SandboxError).message).toContain("bun run sandbox:build")
+      expect((error as SandboxError).message).toContain("agents sandbox build")
       expect(
         (await sandbox.list()).filter((entry) => entry.runId === runId)
       ).toEqual([])

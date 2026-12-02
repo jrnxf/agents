@@ -13,6 +13,9 @@ export type Registry = {
   // The definition file of an entry as it was loaded: its path under the
   // name of the agents folder, and its text.
   source(id: string): AgentSource | undefined
+  // The absolute path of the folder the agents loaded from. A registry that a
+  // test builds by hand has none.
+  readonly folder?: string
 }
 
 export type AgentSource = { path: string; text: string }
@@ -131,5 +134,6 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       return entry?.kind === "agent" ? entry : undefined
     },
     source: (id) => entries.get(id)?.source,
+    folder: root,
   }
 }

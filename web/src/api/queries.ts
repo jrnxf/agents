@@ -199,6 +199,11 @@ export function useSuspenseAgents() {
   return useSuspenseQuery(agentsQuery)
 }
 
+/** The agents folder of the service, from the same request as the list. */
+export function useSuspenseAgentsFolder() {
+  return useSuspenseQuery({ ...agentsQuery, select: (data) => data.folder })
+}
+
 /** The usage for the sidebar ring. It loads again each half minute. */
 export function useUsage() {
   return useQuery({ ...usageQuery, refetchInterval: 30_000 })

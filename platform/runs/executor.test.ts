@@ -383,7 +383,7 @@ describe("a run that does not succeed", () => {
 
   test("a run with no valid result shows the last text of the model, and keeps the SDK error as the detail", async () => {
     const said =
-      "The feeds key is empty. Add feed URLs with `bun run store set daily-digest feeds '[...]'`."
+      "The feeds key is empty. Add feed URLs with `agents store set daily-digest feeds '[...]'`."
     const sdk =
       "The run ended with error_max_structured_output_retries: too many tries"
     const runner = stubRunner(() => ({
