@@ -358,6 +358,86 @@ test("starts from scripts take the free slots one by one, and a run that ended f
   }
 })
 
+// Bug: while a script fires a slot, the trigger claims the slot in the
+// database first. A start by the test in that time takes the last free
+// slot, so the run of the slot stays queued, and scripts that wait for it
+// wait for ever.
+test("a start cannot take the slot of a run that a script fires", async () => {
+  const agent = (
+    id: string,
+    triggers: Parameters<typeof defineAgent>[0]["triggers"]
+  ) =>
+    defineAgent({
+      id,
+      description: "Waits for the slot run",
+      model: "claude-haiku-5-5",
+      pool: "api",
+      triggers,
+      tools: [],
+      policy: {},
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "Wait",
+      prompt: () => "Wait.",
+    })
+  const holder = agent("holder", [manual({})])
+  const caller = agent("caller", [manual({})])
+  const slotted = agent("slotted", [
+    schedule({ cron: "0 7 * * *", timeZone: "Etc/UTC", catchUp: "1h" }),
+  ])
+  let slotDone = () => {}
+  const slotEnded = new Promise<void>((resolve) => (slotDone = resolve))
+  let fired = () => {}
+  const firing = new Promise<void>((resolve) => (fired = resolve))
+  const platform: TestPlatform = await startTestPlatform({
+    postgres,
+    agents: [holder, caller, slotted],
+    model: async ({ agent }) => {
+      if (agent.id === slotted.id) {
+        slotDone()
+        return "Slot done"
+      }
+      if (agent.id === caller.id) {
+        const slot = platform.runSlot(slotted.id, "2026-12-02T07:00:00Z")
+        fired()
+        return (await slot).run?.state ?? "no run"
+      }
+      await slotEnded
+      return "Held"
+    },
+  })
+  try {
+    setSystemTime(new Date("2026-12-02T07:00:30Z"))
+    // Two holders and the caller hold 3 of the 4 slots. The test starts a
+    // third holder while the caller fires the slot.
+    const first = [
+      platform.start(holder.id),
+      platform.start(holder.id),
+      platform.start(caller.id),
+    ]
+    await firing
+    const all = Promise.all([...first, platform.start(holder.id)])
+    const stalled = new Promise<"stalled">((resolve) =>
+      setTimeout(() => resolve("stalled"), 3000)
+    )
+    const runs = await Promise.race([all, stalled])
+    expect(runs).not.toBe("stalled")
+    if (runs === "stalled") return
+    expect(runs.map((run) => run.resultSentence)).toEqual([
+      "Held",
+      "Held",
+      "succeeded",
+      "Held",
+    ])
+  } finally {
+    try {
+      await platform.close()
+    } finally {
+      setSystemTime()
+    }
+  }
+})
+
 // Bug: a script catches the failure of a tool that returns no errors and
 // gives an answer, so the test passes, while production fails the run at
 // that call.
