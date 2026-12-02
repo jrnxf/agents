@@ -178,7 +178,7 @@ try {
 
   await step("agents dev serves the console", async () => {
     const port = await freePort()
-    // The bin of the package, as `bunx agents dev` runs it, with no `bun run`
+    // The bin of the package, as the host doc runs it, with no `bun run`
     // between, so the stop signal reaches the service.
     const bin = join(project, "node_modules", ".bin", "agents")
     const dev = Bun.spawn(["bun", bin, "dev"], {
