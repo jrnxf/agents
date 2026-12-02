@@ -1,7 +1,7 @@
 // A local server for the two Workers Builds calls of the Cloudflare API: one
 // build and one page of its log. It listens on 127.0.0.1 with a free port. The
-// answer shape is the one that the Cloudflare log check recorded (spec 2.1,
-// scripts/checks/m2/c16-cloudflare-build-log.sh).
+// answer shape is the one that the Cloudflare log check recorded (event watcher
+// spec 2.1).
 
 export type LogPage = {
   lines: string[]
