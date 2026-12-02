@@ -200,6 +200,8 @@ A merge to `main` deploys itself. Never deploy a branch that is not merged.
 5. The host switches to the new folder and restarts the service. The service applies new migrations at start.
 6. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
 
+Two rulesets guard the branches. "Protect main and deploy" refuses a deletion or a force push of `main` and `deploy`. "Restrict updates on main" lets only a repository admin update `main`, so a writer with no admin role, such as a GitHub App token, cannot push or merge to it. `deploy` stays open to fast-forward moves, so the workflow's token can still move it, but the host installs only a commit that is on `main`.
+
 The workflow cannot see the host, so its run is green once `deploy` moves. The result of the deploy is in the journal of the host. The host side lives outside this repository.
 
 A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
