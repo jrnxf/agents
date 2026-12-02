@@ -702,7 +702,7 @@ Each is open to the owner's correction.
 
 ### 12.2 Picked by the owner
 
-One pick for each. The rally page shows them. The recommendation is first.
+One pick for each. A review page showed them. The recommendation is first.
 
 On 2026-11-30 the owner took the recommendation for each of D1 to D7, and picked 2 for D8: build M4 next. The table keeps the options and the evidence. The UI picks of the mock review are in section 8.
 

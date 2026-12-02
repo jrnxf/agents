@@ -249,8 +249,8 @@ The owner said: work until everything is complete, and take the recommendation w
 |---|---|---|
 | Plan, task list, dependency list | Approved as written | Owner's instruction to proceed |
 | Commit `SPEC.md` and `tasks/` | Yes, on `build/v1`. No push | Owner's instruction to proceed |
-| Prompt line (C1c) | No line | Owner, on rally |
-| Plan-pool budget unit (C2) | Dollars at API prices for each 7-day window | Owner, on rally |
+| Prompt line (C1c) | No line | Owner, on a review page |
+| Plan-pool budget unit (C2) | Dollars at API prices for each 7-day window | Owner, on a review page |
 | C3 (setup token) | Not run: no token file. T32 uses only `rate_limit_event` and the optional usage call, the fallback of spec R1 | Recommendation |
 | C4 (the phone) | Not run. T35 builds Web Push, the V1 choice, behind the channel interface. The phone test stays open | Recommendation |
 | Chromium for Playwright | Installed for T19, into the Playwright cache of the user | Recommendation: the browser tests need it |
