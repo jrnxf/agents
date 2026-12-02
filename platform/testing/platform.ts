@@ -1,0 +1,232 @@
+// Runs agents as the service runs them, with a script in place of the model.
+// A schedule slot or a start by hand goes through the real trigger code, the
+// executor, the ledger and the store in Postgres. Only the model is fake: the
+// script calls the tools of the agent and gives the final answer.
+
+import type { Agent, StoreEntry, ToolStore } from "../define"
+import { createDb } from "../db/pool"
+import { migrate } from "../db/migrate"
+import { getRun, type RunRecord } from "../db/runs"
+import { createAgentStore, listStore } from "../db/store"
+import type { Registry } from "../registry"
+import { createExecutor } from "../runs/executor"
+import type { Json, ResultEvent } from "../runtime/events"
+import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
+import { initialMapperState } from "../runtime/map-events"
+import {
+  createEventChannel,
+  streamOutcome,
+  type RunHandle,
+  type Runner,
+  type StartRunInput,
+} from "../runtime/runner"
+import { handleSlot, type SlotOutcome } from "../triggers/schedule"
+import type { TestPostgres } from "./postgres"
+
+export type ScriptTurn = {
+  agent: Agent
+  run: { id: string; number?: number }
+  /** The first message that the model would get. */
+  prompt: string
+  /**
+   * Calls one tool of the agent through the ledger, as the model does. It
+   * gives the result parsed as JSON, or its text. It throws on a failure,
+   * and for a tool that asks for approval, as a script cannot give one.
+   */
+  call: (tool: string, input: Record<string, unknown>) => Promise<unknown>
+}
+
+/**
+ * The model of a test. It gives the final answer: an object for an agent with
+ * a `result`, or a text. A throw fails the run with its message.
+ */
+export type ModelScript = (turn: ScriptTurn) => Promise<Json> | Json
+
+/** The run as the console sees it: its state, its result and its failure. */
+export type TestRun = RunRecord
+
+export type TestPlatform = {
+  /** Fires slot `at` of schedule `index` (default 0) and waits for the run. */
+  runSlot(
+    agentId: string,
+    at: Date | string,
+    index?: number
+  ): Promise<{ outcome: SlotOutcome; run: TestRun | null }>
+  /** Starts a run by hand and waits for its end. */
+  start(agentId: string, input?: string): Promise<TestRun>
+  /** The store of an agent, in Postgres. */
+  store(agentId: string): ToolStore & { list(): Promise<StoreEntry[]> }
+  close(): Promise<void>
+}
+
+function scriptedRunner(script: ModelScript): Runner {
+  const start = (input: StartRunInput): RunHandle => {
+    const channel = createEventChannel<never>()
+    const callTool = createToolCaller({
+      ledger: input.ledger ?? memoryLedger(),
+      run: input.run,
+      agent: { id: input.agent.id },
+      store: input.store,
+    })
+    let count = 0
+    const call: ScriptTurn["call"] = async (name, args) => {
+      const tool = input.agent.tools.find((each) => each.name === name)
+      if (tool === undefined) throw new Error(`The agent has no tool ${name}.`)
+      if (input.agent.policy[tool.name] !== "auto") {
+        throw new Error(`The tool ${name} asks for approval.`)
+      }
+      count += 1
+      const prepared = prepareCall(input.agent, tool, `toolu_${count}`, args)
+      if ("error" in prepared) throw new Error(prepared.error)
+      const result = await callTool(prepared.call)
+      if (result.failure !== null) throw new Error(result.failure)
+      try {
+        return JSON.parse(result.text) as unknown
+      } catch {
+        return result.text
+      }
+    }
+    const end = { sessionId: "scripted", deferred: [], interrupted: false }
+    const outcome = Promise.resolve()
+      .then(() =>
+        script({
+          agent: input.agent,
+          run: input.run,
+          prompt: input.agent.prompt(input.context),
+          call,
+        })
+      )
+      .then(
+        (answer) => ({ ...end, lastResult: result(answer), thrown: null }),
+        (error: unknown) => ({
+          ...end,
+          lastResult: null,
+          thrown: String(error),
+        })
+      )
+      .then((stream) =>
+        streamOutcome({
+          ...stream,
+          mapperState: initialMapperState,
+          undeliveredSteers: [],
+          failure: null,
+        })
+      )
+      .finally(() => channel.close())
+    return {
+      events: channel.iterable,
+      outcome,
+      steer: () => {
+        throw new Error("A scripted model takes no steer.")
+      },
+      removeSteer: async () => "not_found",
+      interrupt: async () => {},
+    }
+  }
+  return { start, resume: start }
+}
+
+function result(answer: Json): ResultEvent {
+  const text = typeof answer === "string"
+  return {
+    type: "result",
+    status: "success",
+    subtype: "success",
+    stopReason: "end_turn",
+    terminalReason: "completed",
+    totalCostUsd: 0,
+    costIsEstimate: true,
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      thinkingTokens: 0,
+    },
+    text: text ? answer : null,
+    structuredOutput: text ? null : answer,
+    errors: [],
+  }
+}
+
+/**
+ * Starts the platform with `agents` and a scripted model, on a new empty
+ * database of a cluster from `startPostgres`. So each platform starts with no
+ * runs and empty stores. Call `close` at the end of the test.
+ */
+export async function startTestPlatform(options: {
+  postgres: TestPostgres
+  agents: readonly Agent[]
+  model: ModelScript
+}): Promise<TestPlatform> {
+  const url = await options.postgres.createDatabase()
+  await migrate(url)
+  const db = createDb(url)
+  const agents = [...options.agents]
+  const find = (id: string) => agents.find((agent) => agent.id === id)
+  const registry: Registry = {
+    list: () => agents,
+    agents: () => agents,
+    get: find,
+    getAgent: find,
+    source: () => undefined,
+  }
+  // A run of a slot sees the time of its slot, as a run on time does.
+  let slotTime: Date | null = null
+  const executor = createExecutor({
+    db,
+    runner: scriptedRunner(options.model),
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    now: () => slotTime ?? new Date(),
+  })
+  const ended = async (id: string): Promise<TestRun> => {
+    await executor.idle()
+    const run = await getRun(db, id)
+    if (run === null) throw new Error(`Run ${id} is gone.`)
+    return run
+  }
+  return {
+    async runSlot(agentId, at, index = 0) {
+      const ts = new Date(at).toISOString()
+      const submitted: { id?: string } = {}
+      slotTime = new Date(ts)
+      try {
+        const outcome = await handleSlot(
+          {
+            db,
+            registry,
+            submit: async (input) => {
+              const run = await executor.submit(input)
+              submitted.id = run.id
+              return run
+            },
+            now: () => new Date(ts),
+          },
+          { agentId, index, _cron: { ts, backfilled: false } }
+        )
+        const { id } = submitted
+        return { outcome, run: id === undefined ? null : await ended(id) }
+      } finally {
+        slotTime = null
+      }
+    },
+    async start(agentId, input) {
+      const run = await executor.submit({
+        agentId,
+        trigger: { kind: "manual" },
+        ...(input === undefined ? {} : { input }),
+      })
+      return ended(run.id)
+    },
+    store(agentId) {
+      const store = createAgentStore(db, agentId)
+      return { ...store, list: () => listStore(db, agentId) }
+    },
+    async close() {
+      await executor.close()
+      await db.close()
+    },
+  }
+}

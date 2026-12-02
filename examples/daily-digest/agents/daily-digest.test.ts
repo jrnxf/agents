@@ -1,11 +1,14 @@
 // The daily digest from the feed to the mail. A local feed server and a local
-// SMTP server stand for the world. The model is a script that follows the
-// prompt and calls the real tools through the ledger, so the feed fetch, the
-// mail and the store are real. What the script cannot show is whether a real
-// model follows the prompt: start a run in the console for that.
+// SMTP server stand for the world. The platform runs as the service runs it,
+// with a throwaway Postgres: a schedule slot makes a run, and the executor
+// stores its result. Only the model is a script. It follows the prompt and
+// calls the real tools, so the feed fetch, the mail and the store are real.
+// What the script cannot show is whether a real model follows the prompt:
+// start a run in the console for that.
 
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -13,17 +16,19 @@ import {
   test,
 } from "bun:test"
 
-import type { ToolContext, ToolStore } from "@jrnxf/agents/define"
+import type { Json, ToolContext } from "@jrnxf/agents/define"
 import {
-  createToolCaller,
   decodedMail,
-  memoryLedger,
-  prepareCall,
+  POSTGRES_START_TIMEOUT_MS,
   smtpTestAuth,
+  startPostgres,
   startSmtpServer,
+  startTestPlatform,
+  type ScriptTurn,
+  type TestPlatform,
+  type TestPostgres,
   type TestSmtpServer,
 } from "@jrnxf/agents/testing"
-import { memoryStore } from "@jrnxf/agents/tools"
 
 import dailyDigest, { createDailyDigest } from "./daily-digest"
 import {
@@ -73,6 +78,7 @@ describe("daily-digest network tools", () => {
   })
 })
 
+let postgres: TestPostgres
 let smtp: TestSmtpServer
 let feedServer: ReturnType<typeof Bun.serve>
 let feedUrl: string
@@ -91,6 +97,7 @@ function feedXml(): string {
 }
 
 beforeAll(async () => {
+  postgres = await startPostgres()
   smtp = await startSmtpServer()
   feedServer = Bun.serve({
     port: 0,
@@ -101,11 +108,12 @@ beforeAll(async () => {
       }),
   })
   feedUrl = `http://127.0.0.1:${feedServer.port}/feed.xml`
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await feedServer.stop(true)
   await smtp.stop()
+  await postgres.stop()
 })
 
 const mail = createMailSendTool({
@@ -123,89 +131,73 @@ const mail = createMailSendTool({
 // The feed server of this test is on the loopback address.
 const agent = createDailyDigest({ mail, allowHosts: ["127.0.0.1"] })
 
-function asArray(value: unknown): string[] {
+function strings(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string")
     : []
 }
 
-// One run of a model that follows the prompt of the digest. It reads the
-// store and the feeds, drops the seen ids, mails the rest, and writes the
-// store. Each call goes through the real tool and the ledger. It returns the
-// result of the run, checked against the result schema of the agent.
-async function runDigest(store: ToolStore, runNumber: number) {
-  const callTool = createToolCaller({
-    ledger: memoryLedger(),
-    run: { id: `run-${runNumber}`, number: runNumber },
-    agent: { id: agent.id },
-    store,
-  })
-  let counter = 0
-  const call = async (name: string, args: Record<string, unknown>) => {
-    const tool = agent.tools.find((t) => t.name === name)
-    if (tool === undefined) throw new Error(`no tool ${name}`)
-    counter += 1
-    const prepared = prepareCall(agent, tool, `toolu_${counter}`, args)
-    if ("error" in prepared) throw new Error(prepared.error)
-    const result = await callTool(prepared.call)
-    if (result.failure !== null) throw new Error(result.failure)
-    return JSON.parse(result.text) as Record<string, unknown>
-  }
+function valueOf(read: unknown): unknown {
+  return typeof read === "object" && read !== null && "value" in read
+    ? read.value
+    : undefined
+}
 
-  const feeds = asArray((await call("kv.get", { key: digestKeys.feeds })).value)
-  const seen = asArray((await call("kv.get", { key: digestKeys.seen })).value)
+// A model that follows the prompt of the digest. It reads the store and the
+// feeds, drops the seen ids, mails the rest, and writes the store. Its answer
+// is the result of the run, which the platform checks against the schema.
+async function followPrompt({ call }: ScriptTurn): Promise<Json> {
+  const feeds = strings(
+    valueOf(await call("kv.get", { key: digestKeys.feeds }))
+  )
+  const seen = strings(valueOf(await call("kv.get", { key: digestKeys.seen })))
   const fresh: { id: string; title: string; link: string }[] = []
   for (const url of feeds) {
-    const feed = await call("rss.fetch", { url })
-    const items = Array.isArray(feed.items) ? feed.items : []
-    for (const item of items) {
+    const feed = (await call("rss.fetch", { url })) as { items?: unknown[] }
+    for (const item of feed.items ?? []) {
       const { id, title, link } = item as Record<string, string | undefined>
-      if (
-        id !== undefined &&
-        !seen.includes(id) &&
-        !fresh.some((f) => f.id === id)
-      ) {
-        fresh.push({ id, title: title ?? "", link: link ?? "" })
+      if (id !== undefined && !seen.includes(id)) {
+        if (!fresh.some((each) => each.id === id)) {
+          fresh.push({ id, title: title ?? "", link: link ?? "" })
+        }
       }
     }
   }
   if (fresh.length === 0) {
-    return agent.result?.parse({
-      sentence: quietSentence,
-      foldLabel: quietFoldLabel,
-    })
+    return { sentence: quietSentence, foldLabel: quietFoldLabel }
   }
   await call("mail.send", {
     subject: "Digest for today",
-    top: fresh.slice(0, 1).map((f) => ({
-      title: f.title,
-      link: f.link,
+    top: fresh.slice(0, 1).map((each) => ({
+      title: each.title,
+      link: each.link,
       why: "It is the first new item.",
     })),
-    items: fresh.map((f) => ({
-      title: f.title,
-      link: f.link,
-      summary: `A summary of ${f.title}.`,
+    items: fresh.map((each) => ({
+      title: each.title,
+      link: each.link,
+      summary: `A summary of ${each.title}.`,
     })),
   })
   await call("kv.set", {
     key: digestKeys.seen,
-    value: [...seen, ...fresh.map((f) => f.id)],
+    value: [...seen, ...fresh.map((each) => each.id)],
   })
   await call("kv.set", {
     key: digestKeys.lastMail,
     value: new Date().toISOString(),
   })
-  return agent.result?.parse({
-    sentence: digestSentence(fresh.length),
-    foldLabel: digestFoldLabel,
-  })
+  return { sentence: digestSentence(fresh.length), foldLabel: digestFoldLabel }
 }
 
-let store: ToolStore
+// Two schedule slots of the digest, on two mornings.
+const firstSlot = "2026-11-28T07:00:00.000Z"
+const nextSlot = "2026-11-29T07:00:00.000Z"
+
+let platform: TestPlatform
 
 async function stored(key: string): Promise<unknown> {
-  return (await store.get(key))?.value
+  return (await platform.store(agent.id).get(key))?.value
 }
 
 beforeEach(async () => {
@@ -214,14 +206,22 @@ beforeEach(async () => {
     { id: "post-1", title: "First post" },
     { id: "post-2", title: "Second post" },
   ]
-  store = memoryStore()
-  await store.set(digestKeys.feeds, [feedUrl])
+  platform = await startTestPlatform({
+    postgres,
+    agents: [agent],
+    model: followPrompt,
+  })
+  await platform.store(agent.id).set(digestKeys.feeds, [feedUrl])
+})
+
+afterEach(async () => {
+  await platform.close()
 })
 
 describe("the daily-digest prompt", () => {
   test("with no feeds, the prompt asks for the fix command in backticks", () => {
     // The end card of the failed run offers the first code span to copy.
-    const text = digestPrompt(null, new Date("2026-11-28T07:00:00.000Z"))
+    const text = digestPrompt(null, new Date(firstSlot))
     expect(text).toContain(
       `\`agents store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``
     )
@@ -229,10 +229,15 @@ describe("the daily-digest prompt", () => {
   })
 })
 
-describe("a run", () => {
+describe("a schedule slot", () => {
   test("sends one mail with the new items and stores the ids and the time", async () => {
-    expect(await runDigest(store, 1)).toEqual({
-      sentence: "Digest sent, 2 items",
+    const { outcome, run } = await platform.runSlot(agent.id, firstSlot)
+    expect(outcome).toBe("started")
+    expect(run).toMatchObject({
+      number: 1,
+      state: "succeeded",
+      title: "Digest for 2026-11-28",
+      resultSentence: "Digest sent, 2 items",
       foldLabel: "digest sent",
     })
 
@@ -245,7 +250,7 @@ describe("a run", () => {
     const text = decodedMail(sent?.raw ?? "")
     expect(text).toContain("daily-digest / run #1")
     expect(text).toContain(
-      "Open the run: https://agents.example.com/runs/run-1"
+      `Open the run: https://agents.example.com/runs/${run?.id}`
     )
 
     expect(await stored(digestKeys.seen)).toEqual(["post-1", "post-2"])
@@ -254,14 +259,24 @@ describe("a run", () => {
     expect(Number.isNaN(Date.parse(String(lastMail)))).toBe(false)
   })
 
-  test("a second run with the same feed sends no item again", async () => {
-    await runDigest(store, 1)
+  test("the same slot fired twice makes one run", async () => {
+    await platform.runSlot(agent.id, firstSlot)
+    const again = await platform.runSlot(agent.id, firstSlot)
+    expect(again).toEqual({ outcome: "duplicate", run: null })
     expect(smtp.mails).toHaveLength(1)
+  })
+
+  test("the next slot with the same feed sends no item again", async () => {
+    await platform.runSlot(agent.id, firstSlot)
+    const store = platform.store(agent.id)
     const seen = await store.get(digestKeys.seen)
     const lastMail = await store.get(digestKeys.lastMail)
 
-    expect(await runDigest(store, 2)).toEqual({
-      sentence: quietSentence,
+    const { run } = await platform.runSlot(agent.id, nextSlot)
+    expect(run).toMatchObject({
+      number: 2,
+      state: "succeeded",
+      resultSentence: quietSentence,
       foldLabel: quietFoldLabel,
     })
     expect(smtp.mails).toHaveLength(1)
@@ -270,11 +285,12 @@ describe("a run", () => {
     expect(await store.get(digestKeys.lastMail)).toEqual(lastMail)
   })
 
-  test("a later run sends only the items that are new", async () => {
-    await runDigest(store, 1)
+  test("the next slot sends only the items that are new", async () => {
+    await platform.runSlot(agent.id, firstSlot)
     feedItems = [{ id: "post-3", title: "Third post" }, ...feedItems]
 
-    await runDigest(store, 2)
+    const { run } = await platform.runSlot(agent.id, nextSlot)
+    expect(run?.resultSentence).toBe("Digest sent, 1 items")
     expect(smtp.mails).toHaveLength(2)
     const body = smtp.mails[1]?.body ?? ""
     expect(body).toContain("Third post")
