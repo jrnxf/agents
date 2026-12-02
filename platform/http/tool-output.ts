@@ -3,7 +3,7 @@ import {
   type Agent,
   type AnyTool,
   type ToolOutput,
-} from "@/platform/define"
+} from "../define"
 
 // The tool of a step, from the current definition of its agent. The event
 // log and the steps store only the tool name. Undefined for a tool that the
