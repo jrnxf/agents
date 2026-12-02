@@ -369,13 +369,19 @@ export async function startTestPlatform(options: {
   // the script that called it. After close a queued run never starts, so
   // close also ends the wait. Close waits for each pending call, so the last
   // read of a run is done before the pool ends.
-  const ends = new Map<string, { promise: Promise<void>; resolve(): void }>()
+  type RunEnd = {
+    promise: Promise<void>
+    done: boolean
+    /** Called once, at the end of the run. */
+    then: (() => void)[]
+  }
+  const ends = new Map<string, RunEnd & { resolve(): void }>()
   const endOf = (id: string) => {
     let end = ends.get(id)
     if (end === undefined) {
       let resolve = () => {}
       const promise = new Promise<void>((done) => (resolve = done))
-      end = { promise, resolve }
+      end = { promise, resolve, done: false, then: [] }
       ends.set(id, end)
     }
     return end
@@ -383,7 +389,12 @@ export async function startTestPlatform(options: {
   executor.subscribeAll((notice) => {
     if (notice.type !== "state") return
     const { id, state } = notice.run
-    if (state !== "queued" && state !== "running") endOf(id).resolve()
+    if (state === "queued" || state === "running") return
+    const end = endOf(id)
+    if (end.done) return
+    end.done = true
+    for (const then of end.then.splice(0)) then()
+    end.resolve()
   })
   let signalClose = () => {}
   const closed = new Promise<void>((resolve) => (signalClose = resolve))
@@ -409,36 +420,64 @@ export async function startTestPlatform(options: {
     return run
   }
   // A script that waits for a run of its own holds its slot. With no slot
-  // free, the run could wait for ever, so the start fails at once.
-  const needSlot = () => {
-    const { live, queued } = executor.slots()
-    if (inScript.getStore() !== undefined && live + queued >= liveRunLimit) {
+  // free, the run could wait for ever, so the start fails at once. The count
+  // holds each run of this platform that is live or queued, and each start
+  // that passed the check and waits for its submit. So the check and the
+  // count are one step, and two scripts cannot both take the last slot. A
+  // run counts until its end notice: its slot then frees with no script to
+  // wait for, so the next start of a script finds it free.
+  let taken = 0
+  const takeSlot = () => {
+    if (inScript.getStore() !== undefined && taken >= liveRunLimit) {
       throw new Error(
         `No run slot is free for a run that a script starts: the test platform runs ${liveRunLimit} at once.`
       )
+    }
+    taken += 1
+    let held = true
+    const give = () => {
+      if (!held) return
+      held = false
+      taken -= 1
+    }
+    return {
+      /** Gives the slot back now: no run took it. */
+      give,
+      /** Gives the slot back at the end of run `id`. */
+      giveAtEnd(id: string) {
+        const end = endOf(id)
+        if (end.done) give()
+        else end.then.push(give)
+      },
     }
   }
   return {
     runSlot: (agentId, at, index = 0) =>
       track(async () => {
-        needSlot()
+        const slot = takeSlot()
         const ts = new Date(at).toISOString()
         const submitted: { id?: string } = {}
-        const outcome = await handleSlot(
-          {
-            db,
-            registry,
-            submit: async (input) => {
-              const run = await slotClock.run(new Date(ts), () =>
-                executor.submit(input)
-              )
-              submitted.id = run.id
-              return run
+        let outcome: SlotOutcome
+        try {
+          outcome = await handleSlot(
+            {
+              db,
+              registry,
+              submit: async (input) => {
+                const run = await slotClock.run(new Date(ts), () =>
+                  executor.submit(input)
+                )
+                submitted.id = run.id
+                slot.giveAtEnd(run.id)
+                return run
+              },
+              now: () => new Date(ts),
             },
-            now: () => new Date(ts),
-          },
-          { agentId, index, _cron: { ts, backfilled: false } }
-        )
+            { agentId, index, _cron: { ts, backfilled: false } }
+          )
+        } finally {
+          if (submitted.id === undefined) slot.give()
+        }
         const { id } = submitted
         return { outcome, run: id === undefined ? null : await ended(id) }
       }),
@@ -451,16 +490,23 @@ export async function startTestPlatform(options: {
         // The same check as a start in the console: a manual trigger, and an
         // input that fits it.
         const text = manualInput(agent, input)
-        needSlot()
-        // A start from inside the script of a slot run must not take the time
-        // of that slot for its title.
-        const run = await slotClock.exit(() =>
-          executor.submit({
-            agentId,
-            trigger: { kind: "manual" },
-            ...(text === undefined ? {} : { input: text }),
-          })
-        )
+        const slot = takeSlot()
+        let run: RunRecord
+        try {
+          // A start from inside the script of a slot run must not take the
+          // time of that slot for its title.
+          run = await slotClock.exit(() =>
+            executor.submit({
+              agentId,
+              trigger: { kind: "manual" },
+              ...(text === undefined ? {} : { input: text }),
+            })
+          )
+        } catch (error) {
+          slot.give()
+          throw error
+        }
+        slot.giveAtEnd(run.id)
         return ended(run.id)
       }),
     store(agentId) {

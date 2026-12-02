@@ -243,6 +243,88 @@ test("a script can start a run and wait for it, and fails at once with no free s
   }
 })
 
+// Bug: scripts that start runs at the same moment all pass the check of a
+// free slot, so they queue more runs than slots are free, where a script can
+// wait for ever. And a script that starts two runs one after the other is
+// told that no slot is free, as the first run still held its slot when its
+// start returned.
+test("starts from scripts take the free slots one by one, and a run that ended frees its slot for the next start", async () => {
+  const agent = (id: string) =>
+    defineAgent({
+      id,
+      description: "Starts runs",
+      model: "claude-haiku-5-5",
+      pool: "api",
+      triggers: [manual({})],
+      tools: [],
+      policy: {},
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "Start",
+      prompt: () => "Start.",
+    })
+  const [parent, serial, child, holder] = [
+    agent("parent"),
+    agent("serial"),
+    agent("child"),
+    agent("holder"),
+  ]
+  // Three parents hold three of the 4 slots, then each starts a child at
+  // the same moment: one child gets the free slot.
+  let entered = 0
+  let allIn = () => {}
+  const full = new Promise<void>((resolve) => (allIn = resolve))
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const platform: TestPlatform = await startTestPlatform({
+    postgres,
+    agents: [parent, serial, child, holder],
+    model: async ({ agent }) => {
+      if (agent.id === child.id) return "Child done"
+      if (agent.id === holder.id) {
+        await gate
+        return "Held"
+      }
+      if (agent.id === serial.id) {
+        const first = await platform.start(child.id)
+        const second = await platform.start(child.id)
+        return `${first.state} ${second.state}`
+      }
+      entered += 1
+      if (entered === 3) allIn()
+      await full
+      try {
+        return (await platform.start(child.id)).state
+      } catch (error) {
+        return String(error)
+      }
+    },
+  })
+  try {
+    // Two holders and the serial parent leave one slot for its children.
+    const holders = [platform.start(holder.id), platform.start(holder.id)]
+    const run = await platform.start(serial.id)
+    release()
+    await Promise.all(holders)
+    expect(run).toMatchObject({
+      state: "succeeded",
+      resultSentence: "succeeded succeeded",
+    })
+    const parents = await Promise.all(
+      Array.from({ length: 3 }, () => platform.start(parent.id))
+    )
+    const sentences = parents.map((run) => run.resultSentence ?? "").sort()
+    expect(sentences).toHaveLength(3)
+    expect(sentences.filter((s) => s === "succeeded")).toHaveLength(1)
+    expect(
+      sentences.filter((s) => s.includes("No run slot is free"))
+    ).toHaveLength(2)
+  } finally {
+    release()
+    await platform.close()
+  }
+})
+
 // Bug: a script that never ends holds close(), so the whole test file hangs
 // until its hook timeout, and a script that goes on calls tools after the stop.
 // Bug: a start that is live or queued at close never settles, so a test that
