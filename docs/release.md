@@ -1,6 +1,6 @@
 # Release check
 
-Run these steps in order before each release of the app. A merge to `main` deploys nothing: this repository holds the app and no agents. CI runs `bun run check` on each pull request and on `main` (`.github/workflows/check.yml`). A host gets a new version when its project updates `@jrnxf/agents`. See "Update" in `docs/host.md`.
+Run these steps in order before each release of the app. A merge to `main` deploys no part of the app: this repository holds the app and no agents. The one thing that deploys from `main` is the relay Worker in `relay/`. Cloudflare Workers Builds deploys it, once the owner connects it. CI runs `bun run check` on each pull request and on `main` (`.github/workflows/check.yml`). A host gets a new version when its project updates `@jrnxf/agents`. See "Update" in `docs/host.md`.
 
 ## Before the merge
 
