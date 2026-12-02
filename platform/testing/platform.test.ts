@@ -135,7 +135,9 @@ test("an answer with a field that the result schema does not name fails the run"
 
 // Bug: a script that never ends holds close(), so the whole test file hangs
 // until its hook timeout, and a script that goes on calls tools after the stop.
-test("close stops a run whose script never ends, and its later calls throw", async () => {
+// Bug: a start that is live or queued at close never settles, so a test that
+// awaits it hangs.
+test("close stops runs whose script never ends, settles their starts, and their later calls throw", async () => {
   const probe = defineTool({
     name: "probe.read",
     description: "Reads nothing.",
@@ -156,8 +158,10 @@ test("close stops a run whose script never ends, and its later calls throw", asy
     title: () => "Wait",
     prompt: () => "Wait.",
   })
-  let entered = () => {}
-  const inScript = new Promise<void>((resolve) => (entered = resolve))
+  // The platform runs 4 runs at once, so the fifth start stays queued.
+  let entered = 0
+  let allLive = () => {}
+  const live = new Promise<void>((resolve) => (allLive = resolve))
   let release = () => {}
   const gate = new Promise<void>((resolve) => (release = resolve))
   let report: (value: { call: Promise<unknown> }) => void = () => {}
@@ -168,16 +172,29 @@ test("close stops a run whose script never ends, and its later calls throw", asy
     postgres,
     agents: [stuck],
     model: async ({ call }) => {
-      entered()
+      entered += 1
+      if (entered === 4) allLive()
       await gate
       const pending = call("probe.read", {})
       report({ call: pending })
       return JSON.stringify(await pending)
     },
   })
-  void platform.start(stuck.id).catch(() => null)
-  await inScript
-  await platform.close()
-  release()
+  const starts = Array.from({ length: 5 }, () => platform.start(stuck.id))
+  const settled = starts.map(() => false)
+  starts.forEach((start, index) => {
+    const mark = () => (settled[index] = true)
+    start.then(mark, mark)
+  })
+  try {
+    await live
+    await platform.close()
+    expect(settled).toEqual([true, true, true, true, true])
+    for (const start of starts) {
+      await expect(start).rejects.toThrow("closed before run")
+    }
+  } finally {
+    release()
+  }
   await expect((await later).call).rejects.toThrow("interrupted")
 })
