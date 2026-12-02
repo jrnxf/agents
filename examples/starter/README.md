@@ -1,0 +1,23 @@
+# agents starter
+
+A small project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/agents). Copy this folder to start your own.
+
+## What is here
+
+- `agents/hello.ts`: an agent with one tool. It greets a person and counts the greetings in its store.
+- `agents/hello.test.ts`: a test of that tool, with the helpers of `@jrnxf/agents/testing`.
+- `.github/workflows/check.yml`: CI that runs the type check, the tests and `agents check`.
+
+## Start
+
+1. Install the packages: `bun install`. Commit the `bun.lock` that it writes.
+2. Check the agents: `bun run typecheck`, `bun run test` and `bun run check`. The last one prints `hello`.
+3. Copy `.env.example` to `.env`, and set a PostgreSQL 17 database and an Anthropic API key.
+4. Start the service: `bun run start`. It applies the migrations, then serves the console at `PUBLIC_ORIGIN`.
+5. In the console, open `hello`, give a name and start a run.
+
+To try the console with no key, run `bunx agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`, or their folder in `PG_BIN`.
+
+## Add an agent
+
+Put one file for each agent in `agents/`. Its default export is the result of `defineAgent`. A file that ends in `.test.ts` or `-prompt.ts` is not an agent. [Agents](https://github.com/jrnxf/agents/blob/main/docs/agents.md) explains each field.
