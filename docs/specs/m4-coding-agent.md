@@ -7,7 +7,7 @@ This is the delta spec for milestone M4 of `SPEC.md` (section 2). It changes onl
 
 The owner chose to write this spec before M2 and M3, because M4 carries the most risk. Section 2 says where M4 depends on them.
 
-This file lives in `docs/specs/`, because `SPEC.md` stays the V1 spec and `docs/` already holds the decision records. The check scripts live in `scripts/checks/m4/`. The V1 checks lived outside the repository. These are in it, because two of them must run again on the host and the owner asked for them here.
+This file lives in `docs/specs/`, because `SPEC.md` stays the V1 spec and `docs/` already holds the decision records. The check scripts of this build are kept outside this repository.
 
 ## 1. Objective
 
@@ -39,7 +39,7 @@ Every decision in this spec names its evidence: a check, a doc, or a line of cod
 
 ### 3.1 Checks
 
-Each check is a script in `scripts/checks/m4/`. The results are single runs on 2026-11-30, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, `@anthropic-ai/claude-agent-sdk` 0.3.332, git 2.54.0. The host is Linux, so C5 must run there again.
+Each check is a one-time script, kept outside this repository. The results are single runs on 2026-11-30, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, `@anthropic-ai/claude-agent-sdk` 0.3.332, git 2.54.0. The host is Linux, so C5 must run there again.
 
 | Check | Question | Needs the owner | State |
 |---|---|---|---|
@@ -146,7 +146,7 @@ Not found in any source: if a rootless container lives on when systemd stops the
 | K11 | A run has one limit in its definition, `maxTurns`. The result of a run is a sentence and a fold label | `platform/define/agent.ts:31`, `:15` |
 | K12 | The default tool `web.fetch` reads any public URL. `allowHosts` only adds private hosts | `platform/tools/fetch.ts:27` |
 | K13 | The UI shows the input and the output of every tool call in one generic code block, 14 rem high at most | `web/src/components/run/steps.tsx:331` |
-| K14 | The live run limit is 4 by default. The host plan is 16 GiB with 1 GiB for each agent process. Check C2 of V1 measured 312 to 335 MiB for one short run | `platform/config.ts:74`, `docs/host.md:13`, `tasks/plan.md` |
+| K14 | The live run limit is 4 by default. The host plan is 16 GiB with 1 GiB for each agent process. Check C2 of V1 measured 312 to 335 MiB for one short run | `platform/config.ts:74`, `docs/host.md:13`, the V1 build plan |
 | K15 | The stop for a deploy kills the child at once, so the transcript stays as a crash leaves it | `platform/runtime/sdk-runner.ts:492` |
 | K16 | The workflow of this repository runs `bun run check` on every pull request, with `contents: read` and no secret | `.github/workflows/deploy.yml` |
 
@@ -777,19 +777,19 @@ Correct any of these. Each one is a guess of the author, not a decision.
 
 ## 16. Task list
 
-The build follows `tasks/coordinator.md`: one task, one child, the test first, one commit, a review at the end of each module. This list becomes `tasks/m4-todo.md` at the plan phase.
+The build follows the coordinator runbook, kept outside this repository: one task, one child, the test first, one commit, a review at the end of each module. This list becomes the task list of the build at the plan phase.
 
-Sizes come from `tasks/log.md`: Sonnet 5.5 had a mean of 9 minutes for a task, Opus 5.5 of 23, Fable 5.2 of 23. The six Opus tasks on SDK behaviour that nobody had tested took 27 to 43 minutes (T25, T26, T27, T30, T31, T33), so a task of that kind is sized at 35 here. A module review with its fixes took 9, 12 and 45 minutes, so each is sized at 22. All times are agent wall-clock minutes. Waits for the owner are not counted.
+Sizes come from the V1 build log: Sonnet 5.5 had a mean of 9 minutes for a task, Opus 5.5 of 23, Fable 5.2 of 23. The six Opus tasks on SDK behaviour that nobody had tested took 27 to 43 minutes (T25, T26, T27, T30, T31, T33), so a task of that kind is sized at 35 here. A module review with its fixes took 9, 12 and 45 minutes, so each is sized at 22. All times are agent wall-clock minutes. Waits for the owner are not counted.
 
 Gates, before any build:
 
 | Task | What | Who | Minutes |
 |---|---|---|---|
 | Picks | The picks of 12.2 and the corrections to section 13. Done on 2026-11-30: D1 to D8 picked, no correction | Owner | wait |
-| C8 | Run `c8-host-sandbox.sh` on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
+| C8 | Run the C8 script on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
 | Host size | The owner picked room for 4 live sandboxes on 2026-11-30 (3.1, 6.9). The configuration repository of the host grows the disk pool and the container, and adds Podman, `uidmap`, the sub-id range and linger to the host role. Done on 2026-11-30: merged and deployed, and the container reads 9 processors, 12 GiB and a 48 GiB disk, on a pool of 800 GiB | Owner | wait |
-| C5 on Linux | Run `c5-bash-sandbox.ts` on the host, for the record. Dropped by the owner on 2026-11-30 (3.1) | Owner, then Sonnet | wait + 9 |
-| C9 | Make the token and the ruleset. Run `c9-github-token.sh` | Owner | wait |
+| C5 on Linux | Run the C5 script on the host, for the record. Dropped by the owner on 2026-11-30 (3.1) | Owner, then Sonnet | wait + 9 |
+| C9 | Make the token and the ruleset. Run the C9 script | Owner | wait |
 
 Module `sandbox`:
 

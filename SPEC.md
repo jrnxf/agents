@@ -378,7 +378,7 @@ Rules:
 
 ## 7. UI
 
-The reference is the settled prototype, changed by the owner's round 4 picks (`tasks/todo.md`, "Round 4"). The plan phase brings its source into `web/` as the base of the UI. All data in the prototype is invented.
+The reference is the settled prototype, changed by the owner's round 4 picks ("Round 4" of the build's task list, kept outside this repository). The plan phase brings its source into `web/` as the base of the UI. All data in the prototype is invented.
 
 Shell:
 
