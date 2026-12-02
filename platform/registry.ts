@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
+import type { Env } from "./config"
 import type { Agent, AgentEntry, Placeholder } from "./define"
 
 export type Registry = {
@@ -16,6 +17,16 @@ export type Registry = {
   // The absolute path of the folder the agents loaded from. A registry that a
   // test builds by hand has none.
   readonly folder?: string
+  // The env variables that the tools of an agent require and that are not
+  // set. An agent with one is broken: no run of it starts. A registry that a
+  // test builds by hand has none.
+  missingEnv?(id: string): readonly string[]
+}
+
+// An empty value is not set, as in loadConfig.
+function unsetVariables(agent: Agent, env: Env): readonly string[] {
+  const names = agent.tools.flatMap((tool) => tool.requires ?? [])
+  return [...new Set(names)].filter((name) => !env[name])
 }
 
 export type AgentSource = { path: string; text: string }
@@ -47,7 +58,11 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export async function loadRegistry(folder: string): Promise<Registry> {
+// With no `env`, as for `agents check`, no agent is broken.
+export async function loadRegistry(
+  folder: string,
+  env?: Env
+): Promise<Registry> {
   const root = resolve(folder)
   let names: string[]
   try {
@@ -126,6 +141,11 @@ export async function loadRegistry(folder: string): Promise<Registry> {
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   const list: readonly AgentEntry[] = [...agents, ...placeholders]
   const byId = new Map(list.map((entry) => [entry.id, entry]))
+  const missing = new Map(
+    env === undefined
+      ? []
+      : agents.map((agent) => [agent.id, unsetVariables(agent, env)])
+  )
 
   return {
     list: () => list,
@@ -137,5 +157,6 @@ export async function loadRegistry(folder: string): Promise<Registry> {
     },
     source: (id) => entries.get(id)?.source,
     folder: root,
+    missingEnv: (id) => missing.get(id) ?? [],
   }
 }

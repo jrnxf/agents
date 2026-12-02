@@ -119,22 +119,35 @@ import { createWorkspaces } from "./workspace"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
-  readonly reason: "unknown_agent" | "placeholder" | "closed"
+  readonly reason: RunRejection
 
   constructor(
-    reason: "unknown_agent" | "placeholder" | "closed",
-    agentId: string
+    reason: RunRejection,
+    agentId: string,
+    /** For "missing_env": the variables that are not set. */
+    missing: readonly string[] = []
   ) {
     super(
       reason === "unknown_agent"
         ? `No agent with id "${agentId}".`
         : reason === "placeholder"
           ? `The agent "${agentId}" is a placeholder and cannot run yet.`
-          : "The service is shutting down and takes no new runs."
+          : reason === "missing_env"
+            ? missingEnvMessage(agentId, missing)
+            : "The service is shutting down and takes no new runs."
     )
     this.name = "RunRejectedError"
     this.reason = reason
   }
+}
+
+type RunRejection = "unknown_agent" | "placeholder" | "missing_env" | "closed"
+
+function missingEnvMessage(
+  agentId: string,
+  missing: readonly string[]
+): string {
+  return `The agent "${agentId}" cannot run. Not set: ${missing.join(", ")}.`
 }
 
 /**
@@ -1015,12 +1028,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
+  // The backstop behind submit(): a run that an earlier start of the service
+  // took, and whose agent is broken now, fails before it calls the model.
+  async function failBroken(run: RunRecord): Promise<boolean> {
+    const missing = registry.missingEnv?.(run.agentId) ?? []
+    if (missing.length === 0) return false
+    await fail(run, missingEnvMessage(run.agentId, missing), null, {
+      kind: "start",
+    })
+    return true
+  }
+
   // A run that an earlier process left in `running`. The recovery rebuilds
   // its stream from the store and says how it goes on. Never throws.
   async function claimRecovered(runId: string): Promise<Claimed | null> {
     const run = await getRun(db, runId)
     // A cancel came first.
     if (run === null || run.state !== "running") return null
+    if (await failBroken(run)) return null
     const entry = registry.getAgent(run.agentId)
     if (entry === undefined) {
       await fail(
@@ -1192,6 +1217,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, room.fail, null, { kind: "start" })
         return null
       }
+      if (await failBroken(run)) return null
       const entry = registry.getAgent(run.agentId)
       if (entry === undefined) {
         await fail(
@@ -1521,6 +1547,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       if (entry.kind !== "agent") {
         throw new RunRejectedError("placeholder", input.agentId)
+      }
+      const missing = registry.missingEnv?.(entry.id) ?? []
+      if (missing.length > 0) {
+        throw new RunRejectedError("missing_env", entry.id, missing)
       }
       const title = safeTitle(entry, input.input ?? null)
       return serial(async () => {

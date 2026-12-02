@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { join } from "node:path"
 import { z } from "zod"
 
 import {
@@ -15,12 +16,13 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
+import { githubAppVariables } from "../config"
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import type { Notification } from "../notify/channel"
 import { startNotifier } from "../notify/notifier"
-import type { Registry } from "../registry"
+import { loadRegistry, type Registry } from "../registry"
 import { isStored, type PlatformEvent } from "../runtime/events"
 import { createFakeRunner } from "../runtime/fake-runner"
 import type {
@@ -784,5 +786,62 @@ describe("recover", () => {
     await executor.recover()
     await executor.idle()
     expect(watch.starts.filter((id) => id === run.id)).toHaveLength(1)
+  })
+})
+
+describe("an agent whose tool needs a credential that is not set", () => {
+  test("is broken when the service loads it, and starts no run", async () => {
+    // One variable is set. Each other variable of the two shipped tools is not.
+    const loaded = await loadRegistry(
+      join(import.meta.dir, "../../tests/fixtures/broken-agents"),
+      { CLOUDFLARE_BUILDS_ACCOUNT_ID: "example" }
+    )
+    expect(loaded.missingEnv?.("ci-reader")).toEqual([
+      ...githubAppVariables,
+      "CLOUDFLARE_BUILDS_TOKEN",
+    ])
+
+    const executor = createExecutor({
+      db,
+      runner: fakeRunner(),
+      registry: loaded,
+      liveRunLimit: 1,
+      log: () => undefined,
+    })
+    await expect(
+      executor.submit({ agentId: "ci-reader", trigger: manualTrigger })
+    ).rejects.toMatchObject({ reason: "missing_env" })
+    const rows = await db.query(
+      "SELECT id FROM runs WHERE agent_id = 'ci-reader'"
+    )
+    expect(rows).toEqual([])
+  })
+
+  test("fails a run left from an earlier start, with no model call", async () => {
+    const run = await createRun(db, {
+      agentId: "plain",
+      trigger: manualTrigger,
+      title: "Left over",
+      pool: "plan",
+    })
+    const watch = spy(fakeRunner())
+    const executor = createExecutor({
+      db,
+      runner: watch.runner,
+      registry: {
+        ...registry,
+        missingEnv: (id) => (id === "plain" ? ["EXAMPLE_TOKEN"] : []),
+      },
+      liveRunLimit: 1,
+      log: () => undefined,
+    })
+    await executor.recover()
+    await executor.idle()
+
+    const failed = await getRun(db, run.id)
+    expect(failed?.state).toBe("failed")
+    expect(failed?.failureKind).toBe("start")
+    expect(failed?.failureMessage).toContain("EXAMPLE_TOKEN")
+    expect(watch.starts).not.toContain(run.id)
   })
 })
