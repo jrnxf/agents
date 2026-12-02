@@ -33,7 +33,7 @@ import { join } from "node:path"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
-} from "../../tests/support/postgres"
+} from "../../platform/testing/postgres"
 import {
   runToEnd,
   sandboxContract,

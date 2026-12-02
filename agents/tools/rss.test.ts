@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import type { ToolContext } from "@/platform/define"
+import type { ToolContext } from "@jrnxf/agents/define"
 
 import { createRssFetchTool, rssFetch } from "./rss"
 
