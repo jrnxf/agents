@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { z } from "zod"
 
 import { defineAgent, manual, schedule } from "../define"
 import { startTestPlatform } from "./platform"
@@ -64,6 +65,37 @@ test("each run sees the time of its own slot, and a start by hand the real time"
       ["Day 2026-12-01", "Today is 2026-12-01."],
       [`Day ${today}`, `Today is ${today}.`],
     ])
+  } finally {
+    await platform.close()
+  }
+})
+
+// Bug: a test passes while the script gives an answer that the result schema
+// of the agent rejects, and the same answer fails the run in production.
+test("an answer that the result schema rejects fails the run", async () => {
+  const counted = defineAgent({
+    id: "counted",
+    description: "Counts things",
+    model: "claude-haiku-5-5",
+    pool: "api",
+    triggers: [manual({})],
+    tools: [],
+    policy: {},
+    budget: { usdPerMonth: 1, atBudget: "queue" },
+    limits: { maxTurns: 2 },
+    title: () => "Count",
+    prompt: () => "Count.",
+    result: z.object({ sentence: z.string().regex(/^Counted \d+$/) }),
+  })
+  const platform = await startTestPlatform({
+    postgres,
+    agents: [counted],
+    model: () => ({ sentence: "Counted some" }),
+  })
+  try {
+    const run = await platform.start(counted.id)
+    expect(run).toMatchObject({ state: "failed", failureKind: "result" })
+    expect(run.failureMessage).toContain("error_max_structured_output_retries")
   } finally {
     await platform.close()
   }
