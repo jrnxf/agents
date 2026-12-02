@@ -23,6 +23,9 @@ jobs:
         with:
           bun-version-file: package.json
 
+      # --frozen-lockfile works once @jrnxf/agents is on npm. With a `file:`
+      # tarball, commit the tarball at the path in package.json, or the
+      # install fails here.
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
