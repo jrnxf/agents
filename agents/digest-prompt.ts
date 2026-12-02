@@ -29,7 +29,7 @@ export function digestPrompt(input: unknown, now: Date): string {
       : ""
   return `You write the daily digest of the owner. Today is ${now.toISOString().slice(0, 10)}. Follow these steps in order.
 
-1. Call kv.get with the key "${digestKeys.feeds}". Its value is a list of feed URLs. If the key is empty, write one short text that says the key "${digestKeys.feeds}" is empty, and give the command that fixes it in backticks: \`bun run store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\`. Then stop, and give no result: the run fails, and the owner sees your text and the command.
+1. Call kv.get with the key "${digestKeys.feeds}". Its value is a list of feed URLs. If the key is empty, write one short text that says the key "${digestKeys.feeds}" is empty, and give the command that fixes it in backticks: \`agents store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\`. Then stop, and give no result: the run fails, and the owner sees your text and the command.
 2. Call kv.get with the key "${digestKeys.seen}". Its value is a list of item ids that you sent before. If the key is empty, the list is empty.
 3. Call rss.fetch once for each feed URL. If a feed fails, skip it and go on. Use web.fetch only when a feed item needs more text.
 4. An item is new when its id is not in the seen list. Drop every other item. Never send an item twice.
