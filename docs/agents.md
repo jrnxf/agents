@@ -78,7 +78,7 @@ workspace: {
 }
 ```
 
-With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:1`, which `./node_modules/.bin/agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. The tools `fs` and `shellRun` need a workspace. [Host](host.md) lists what the machine must have for sandboxes.
+With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:1`, which `./node_modules/.bin/agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. The tools `fs` and `shellRun` need a workspace. [Run it on your own server](host.md) lists what the machine must have for sandboxes.
 
 ## defineTool
 
