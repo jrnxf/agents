@@ -1,6 +1,13 @@
 import { createHmac } from "node:crypto"
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test"
 
 import { loadConfig } from "@/platform/config"
 import {
@@ -8,6 +15,7 @@ import {
   definePlaceholder,
   manual,
   webhook,
+  withGroupKey,
 } from "@/platform/define"
 import type { Agent } from "@/platform/define"
 import selectAgent from "@/tests/fixtures/agents/select-agent"
@@ -20,12 +28,14 @@ import {
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { getRun, moveRun } from "../db/runs"
 import { claimDelivery } from "../db/triggers"
 import type { ApiError, RunResponse } from "../http/api-types"
 import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
+import type { RunHandle, RunOutcome } from "../runtime/runner"
 import { deliver, receiveDelivery } from "./webhook"
 
 const origin = "https://agents.example.com"
@@ -96,6 +106,27 @@ const noEventHeader = defineAgent({
   title: () => "Filtered",
   prompt: () => "Filtered.",
 })
+const grouped = defineAgent({
+  id: "grouped",
+  description: "A webhook agent that gives each repository a group key.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [
+    webhook({
+      select: ({ body }) => {
+        const { repository } = body as { repository?: string }
+        return repository === undefined
+          ? {}
+          : withGroupKey({ repository }, `${repository}:main`)
+      },
+    }),
+  ],
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "Grouped",
+  prompt: () => "Grouped.",
+})
 const placeholder = definePlaceholder({
   id: "later",
   description: "A placeholder.",
@@ -109,6 +140,7 @@ const agents: Agent[] = [
   manualOnly,
   anyBody,
   noEventHeader,
+  grouped,
 ]
 const registry: Registry = {
   list: () => [...agents, placeholder],
@@ -123,6 +155,7 @@ const secrets = {
   "any-body": "any-secret",
   "select-agent": "select-secret",
   "no-event-header": "filter-secret",
+  grouped: "grouped-secret",
 }
 
 let postgres: TestPostgres
@@ -217,14 +250,19 @@ function receive(
   agentId: string,
   body: string,
   headers: Record<string, string>,
-  over: { db?: Db; receivedAt?: Date; log?: (message: string) => void } = {}
+  over: {
+    db?: Db
+    executor?: Executor
+    receivedAt?: Date
+    log?: (message: string) => void
+  } = {}
 ) {
   const raw = new TextEncoder().encode(body)
   return receiveDelivery(
     {
       registry,
       db: over.db ?? db,
-      executor,
+      executor: over.executor ?? executor,
       webhookSecrets: secrets,
       log: over.log ?? (() => undefined),
     },
@@ -402,6 +440,115 @@ describe("receiveDelivery", () => {
     expect(logged[0]).toContain("rejected")
     expect(logged[0]).not.toContain(forged)
     expect(logged[0]).not.toContain("started")
+  })
+})
+
+// The bug: two runs about the same failure run at one time, both read an empty
+// store key, and both send a push.
+describe("a group key from select", () => {
+  // The streams that are open, by run id. Each ends when the test calls it.
+  const open = new Map<string, () => void>()
+  let gated: Executor
+
+  function heldStream(runId: string): RunHandle {
+    const { promise, resolve } = Promise.withResolvers<RunOutcome>()
+    open.set(runId, () => {
+      open.delete(runId)
+      resolve({
+        status: "interrupted",
+        result: null,
+        sessionId: null,
+        mapperState: {
+          nextSeq: 1,
+          nextStep: 1,
+          costBaselineUsd: 0,
+          waitingTools: [],
+        },
+        undeliveredSteers: [],
+      })
+    })
+    return {
+      events: (async function* () {})(),
+      outcome: promise,
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }
+  }
+
+  beforeAll(() => {
+    gated = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      runner: {
+        start: ({ run }) => heldStream(run.id),
+        resume: ({ run }) => heldStream(run.id),
+      },
+    })
+  })
+
+  afterAll(async () => {
+    await gated?.close()
+  })
+
+  async function send(repository?: string): Promise<string> {
+    const outcome = await receive(
+      "grouped",
+      JSON.stringify({ repository }),
+      { "x-delivery-id": `grouped-${++counter}` },
+      { executor: gated }
+    )
+    if (outcome.kind !== "started") throw new Error(outcome.kind)
+    return outcome.run.id
+  }
+
+  async function opened(runId: string): Promise<void> {
+    while (!open.has(runId)) await Bun.sleep(5)
+  }
+
+  async function stateOf(runId: string) {
+    return (await getRun(db, runId))?.state
+  }
+
+  // Ends each stream, also the one of a run that starts when another ends, so a
+  // failed test leaves no live run for the next one.
+  afterEach(async () => {
+    let idle = false
+    void gated.idle().then(() => (idle = true))
+    while (!idle) {
+      for (const end of [...open.values()]) end()
+      await Bun.sleep(5)
+    }
+  })
+
+  test("a run waits while a run with its key is live, and starts when that one ends", async () => {
+    const first = await send("example/widgets")
+    const second = await send("example/widgets")
+    // The runs are claimed in order, so the start of a run behind the second
+    // one shows that the second one was checked and held. It has no key.
+    const behind = await send()
+    await opened(first)
+    await opened(behind)
+    expect(await stateOf(second)).toBe("queued")
+    // Two workers can both pass the check. The database refuses the second.
+    await expect(moveRun(db, second, "running")).rejects.toThrow(
+      "runs_group_key_idx"
+    )
+
+    open.get(first)?.()
+    await opened(second)
+    expect(await stateOf(second)).toBe("running")
+  })
+
+  test("runs with different keys run at one time", async () => {
+    const widgets = await send("example/widgets")
+    const gears = await send("example/gears")
+    await opened(widgets)
+    await opened(gears)
+    expect(await stateOf(widgets)).toBe("running")
+    expect(await stateOf(gears)).toBe("running")
   })
 })
 
