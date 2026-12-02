@@ -8,7 +8,8 @@ import { HttpError, json, type Route } from "../router"
 import { readRawBody, toApiRun } from "./runs"
 
 // A run that the executor rejects as not startable answers like an unknown
-// agent, as before.
+// agent, as before. A broken agent and a closing service answer 503 instead:
+// the same delivery can pass later, and only a signed one gets this far.
 const notFound = () => new HttpError(404, "not_found", "Not found.")
 
 function answer(outcome: ReceiveOutcome): Response {
@@ -65,7 +66,7 @@ export function hookRoutes(deps: {
           )
         } catch (error) {
           if (error instanceof RunRejectedError) {
-            throw error.reason === "closed"
+            throw error.reason === "closed" || error.reason === "missing_env"
               ? new HttpError(503, "unavailable", error.message)
               : notFound()
           }

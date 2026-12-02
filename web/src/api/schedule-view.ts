@@ -21,6 +21,8 @@ export type ScheduleRow = {
   nextRunKey: string | null
   /** The owner skipped the next slot, so `when` is the slot after it. */
   skipped: boolean
+  /** The agent is broken, so the schedule makes no run. */
+  broken: boolean
   skipNote: string | null
   /** The local key of the skipped slot, for Undo. */
   skippedSlot: string | null
@@ -48,9 +50,12 @@ export function scheduleRows(
         id: s.id,
         agentId: s.agentId,
         paused: s.paused,
+        broken: s.broken === true,
         countdown: s.nextRun
           ? inWords(Date.parse(s.nextRun.at), nowMs)
-          : "Paused",
+          : s.broken
+            ? "Broken"
+            : "Paused",
         when: s.nextRun ? labelOf(s.nextRun.at, nowMs) : "",
         nextRunKey: s.nextRun?.key ?? null,
         skipped,
