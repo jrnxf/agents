@@ -12,6 +12,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 import type { Agent, WebhookTrigger } from "../define"
+import { isGroupedInput } from "../define/triggers"
 import type { Registry } from "../registry"
 import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
 import { getRun, type RunRecord } from "../db/runs"
@@ -158,6 +159,7 @@ export async function deliver(deps: {
   deliveryId: string
   event?: string | null
   input: Json
+  groupKey?: string
   log?: (message: string) => void
 }): Promise<DeliveryResult> {
   const { db, executor, agentId, deliveryId } = deps
@@ -177,6 +179,7 @@ export async function deliver(deps: {
         detail: { deliveryId, event: deps.event ?? null },
       },
       input: deps.input,
+      groupKey: deps.groupKey,
     })
   } catch (error) {
     // No run started, so the sender may send the same delivery again.
@@ -306,10 +309,17 @@ async function receiveSteps(
   // Without `select`, stored as sent. The schema checked the body and did not
   // change it.
   let input = body as Json
+  let groupKey: string | undefined
   // Before the claim, so an event of no interest writes nothing.
   if (trigger.select !== undefined) {
     try {
-      input = trigger.select({ event, body, receivedAt })
+      const selected = trigger.select({ event, body, receivedAt })
+      if (isGroupedInput(selected)) {
+        input = selected.input
+        groupKey = selected.groupKey
+      } else {
+        input = selected
+      }
     } catch (error) {
       // The message of the error can quote the body, so the line takes the
       // name only.
@@ -334,6 +344,7 @@ async function receiveSteps(
     deliveryId,
     event,
     input,
+    groupKey,
     log,
   })
 }
