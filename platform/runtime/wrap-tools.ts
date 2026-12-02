@@ -25,7 +25,7 @@ import {
 } from "./ledger"
 
 // The CLI puts the tool_use_id of the model call in the `_meta` of each MCP
-// tools/call request (risk U1 in tasks/plan.md).
+// tools/call request (risk U1 of the V1 build plan).
 export const toolUseIdMetaKey = "claudecode/toolUseId"
 
 export type ToolFailure = {
