@@ -4,7 +4,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 
 ## Before the merge
 
-1. Run `bun run check`. It must pass with no warning (criterion 28). It runs typecheck, lint, format check, `bun test` and the Playwright tests. It takes about 3 to 4 minutes.
+1. Run `bun run check`. It must pass with no warning (criterion 28). It runs typecheck, lint, format check, `bun test`, the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `agents check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
 2. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
    - `CLAUDE_CODE_OAUTH_TOKEN` for the plan-pool tests. With none, those tests use the stored login of the machine.
    - `ANTHROPIC_API_KEY` for the API-pool tests.
