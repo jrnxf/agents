@@ -16,10 +16,15 @@ export {
   type Pool,
   type PromptContext,
   type TitleContext,
+  type Workspace,
+  type WorkspaceDefinition,
+  type WorkspaceLimits,
 } from "./agent"
 export { fromSdkName, toSdkName, type ToolName } from "./names"
 export {
   defineTool,
+  ReconcileError,
+  ToolError,
   type AnyTool,
   type ApprovalField,
   type ApprovalView,
@@ -28,6 +33,7 @@ export {
   type ToolContext,
   type ToolDefinition,
   type ToolEffect,
+  type ToolSandbox,
   type ToolStore,
 } from "./tool"
 export {

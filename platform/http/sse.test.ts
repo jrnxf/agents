@@ -7,7 +7,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -60,6 +60,7 @@ function createHub() {
     subscribe: unused,
     interrupt: unused,
     dequeue: unused,
+    holdReason: unused,
     settleCancelled: unused,
     steer: unused,
     removeSteer: unused,

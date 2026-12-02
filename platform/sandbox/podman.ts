@@ -26,12 +26,19 @@
 // has a limit of its own.
 
 import { readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 
+import { readDisk } from "../disk"
 import { inVolume, WORK } from "./paths"
 import {
+  badPath,
+  tooLarge,
   EGRESS_SOCKET,
   SandboxError,
   sandboxName,
+  checkInstance,
+  hasInstance,
+  INSTANCE_LABEL,
   SANDBOX_PREFIX,
   type CommandStatus,
   type Sandbox,
@@ -41,8 +48,8 @@ import {
 
 /**
  * The volume label that keeps the image, for a container on the volume after
- * the container of the run is gone. A volume label cannot change, so on a
- * copied volume it names the image of the source run.
+ * the container of the run is gone. A copied volume names the image of the
+ * run that it was copied for.
  */
 const IMAGE_LABEL = "agents.image"
 
@@ -88,34 +95,56 @@ function wrapperArgs(action: string, ...args: string[]): string[] {
 }
 
 // Exit 44: no such file.
+// With a size in $2, no more than that many bytes leave the container, also
+// from a file that grows during the read.
 const READ_SCRIPT = `[ -f "$1" ] || exit 44
+[ -z "$2" ] || exec head -c "$2" -- "$1"
 exec cat -- "$1"`
 
-// `mv -T`, so a folder at the path fails the write: plain `mv` would move
-// the file into the folder and succeed.
+// Exit 45: the path cannot hold a file, because it is a folder, goes
+// through a file, or is a link that leaves the volume ($2). `readlink -m`
+// follows each link, so the new file takes the place of the one that the path
+// names, and a link stays a link. The new file takes the mode of the old one.
+// `mv -T`, so a folder at the path never takes the file inside it.
 const WRITE_SCRIPT = `set -eu
-mkdir -p -- "$(dirname -- "$1")"
-tmp="$1.tmp.$$"
+target="$(readlink -m -- "$1")" || exit 45
+case "$target" in "$2"/*) ;; *) exit 45 ;; esac
+[ ! -d "$target" ] || exit 45
+dir="$(dirname -- "$target")"
+parent="$dir"
+while [ ! -e "$parent" ]; do parent="$(dirname -- "$parent")"; done
+[ -d "$parent" ] || exit 45
+mkdir -p -- "$dir"
+tmp="$target.tmp.$$"
 trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp"
-mv -fT -- "$tmp" "$1"`
+[ ! -f "$target" ] || chmod --reference="$target" -- "$tmp"
+mv -fT -- "$tmp" "$target"`
 
 type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
 
 type Container = { pid: number; image: string }
 
 export type PodmanSandboxOptions = {
+  /**
+   * The service instance, for the label of each container and volume. The
+   * list shows only the objects with this label (INSTANCE_LABEL).
+   */
+  instance: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
 }
 
-export function createPodmanSandbox(
-  options: PodmanSandboxOptions = {}
-): Sandbox {
+export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const binary = options.binary ?? "podman"
+  const instance = checkInstance(options.instance)
+  const instanceLabel = `${INSTANCE_LABEL}=${instance}`
 
   async function podman(args: string[], stdin?: Uint8Array): Promise<Result> {
     const child = Bun.spawn([binary, ...args], {
+      // The monitor of an exec writes the file `oom` into this folder when
+      // the kernel kills a command for memory.
+      cwd: tmpdir(),
       stdin: stdin ?? "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -163,7 +192,7 @@ export function createPodmanSandbox(
     if (result.exitCode === 1) {
       throw new SandboxError(
         "no_image",
-        `The sandbox image ${image} is not on this machine. Build it with: bun run sandbox:build`
+        `The sandbox image ${image} is not on this machine. Build it with: agents sandbox build`
       )
     }
     if (result.exitCode !== 0) fail(runId, "image exists", result)
@@ -233,8 +262,7 @@ export function createPodmanSandbox(
 
   /**
    * The image for a throwaway container of a run: the image of its container,
-   * else the label of its volume. The label of a copied volume names the
-   * image of the source run, which may be gone.
+   * which stays while the container lives, else the label of its volume.
    */
   async function runImage(runId: string, container?: Container) {
     return container?.image || (await volumeImage(runId))
@@ -299,6 +327,19 @@ export function createPodmanSandbox(
     throw new Error(`The status script printed ${JSON.stringify(head)}.`)
   }
 
+  // Kills each process of the container at once: a run that ended needs no
+  // clean stop.
+  async function removeContainer(runId: string) {
+    const result = await podman([
+      "rm",
+      "--force",
+      "--ignore",
+      "--time=0",
+      sandboxName(runId),
+    ])
+    if (result.exitCode !== 0) fail(runId, "rm", result)
+  }
+
   return {
     async create(runId, spec: SandboxSpec) {
       const name = sandboxName(runId)
@@ -315,6 +356,8 @@ export function createPodmanSandbox(
           "create",
           "--label",
           `${IMAGE_LABEL}=${spec.image}`,
+          "--label",
+          instanceLabel,
           name,
         ])
       }
@@ -323,6 +366,8 @@ export function createPodmanSandbox(
         "run",
         "--detach",
         `--name=${name}`,
+        "--label",
+        instanceLabel,
         // A reaper as process 1: a detached command outlives its exec and
         // must not stay a zombie that counts against the process limit.
         "--init",
@@ -419,32 +464,50 @@ export function createPodmanSandbox(
       if (result.exitCode !== 0) fail(runId, "kill", result)
     },
 
-    async readFile(runId, path) {
-      const result = await inside(runId, READ_SCRIPT, [inVolume(path)])
+    async readFile(runId, path, maxBytes) {
+      // One byte more than the caller takes tells a file over the size.
+      const most = maxBytes === undefined ? "" : String(maxBytes + 1)
+      const result = await inside(runId, READ_SCRIPT, [inVolume(path), most])
       if (result.exitCode === 44) return undefined
       if (result.exitCode !== 0) fail(runId, "read", result)
+      if (maxBytes !== undefined && result.stdout.length > maxBytes) {
+        throw tooLarge(path, maxBytes)
+      }
       return result.stdout
     },
 
     async writeFile(runId, path, bytes) {
-      const result = await inside(runId, WRITE_SCRIPT, [inVolume(path)], bytes)
+      const result = await inside(
+        runId,
+        WRITE_SCRIPT,
+        [inVolume(path), WORK],
+        bytes
+      )
+      if (result.exitCode === 45) throw badPath(path)
       if (result.exitCode !== 0) fail(runId, "write", result)
     },
 
-    async copyVolume(fromRunId, toRunId) {
+    async copyVolume(fromRunId, toRunId, image) {
       const from = sandboxName(fromRunId)
       const to = sandboxName(toRunId)
-      // The container of a failed run is gone (M4 6.6), so most copies
-      // read the label.
-      const image = await runImage(fromRunId, await inspect(fromRunId))
+      // A mount of a volume that is not there makes it, empty: the copy
+      // would be an empty workspace with no error.
+      if (!(await exists("volume", from))) {
+        throw new SandboxError("no_sandbox", `No sandbox for run ${fromRunId}.`)
+      }
       if (await exists("volume", to)) {
         throw new SandboxError("exists", `Run ${toRunId} has a sandbox.`)
       }
+      // The image of the new run: the label of the old volume can name an
+      // image that is gone.
+      await requireImage(toRunId, image)
       await ok(toRunId, [
         "volume",
         "create",
         "--label",
         `${IMAGE_LABEL}=${image}`,
+        "--label",
+        instanceLabel,
         to,
       ])
       // The new volume is empty, so Podman gives it to the user of the
@@ -461,28 +524,57 @@ export function createPodmanSandbox(
       }
     },
 
+    removeContainer,
+
     async remove(runId) {
       const name = sandboxName(runId)
-      const container = await podman([
-        "rm",
-        "--force",
-        "--ignore",
-        "--time=0",
-        name,
-      ])
-      if (container.exitCode !== 0) fail(runId, "rm", container)
+      await removeContainer(runId)
       if (await exists("volume", name)) {
         await ok(runId, ["volume", "rm", "--force", name])
       }
     },
 
+    // The agent owns the files, and it can close a folder to the account of
+    // the service. In the user namespace of Podman, the account reads all of
+    // them, so the agent cannot hide a part of its volume.
+    async volumeBytes(runId) {
+      const found = await ok(runId, [
+        "volume",
+        "inspect",
+        "--format={{.Mountpoint}}",
+        sandboxName(runId),
+      ])
+      const mountpoint = new TextDecoder().decode(found.stdout).trim()
+      const used = await podman(["unshare", "du", "-sk", "--", mountpoint])
+      // A file that goes during the walk makes du exit 1, and its total still
+      // counts all the rest.
+      const kib = /^(\d+)\s/.exec(new TextDecoder().decode(used.stdout))?.[1]
+      if (kib === undefined) fail(runId, "unshare du", used)
+      return Number(kib) * 1024
+    },
+
+    async freeDiskBytes() {
+      const result = await podman(["info", "--format={{.Store.VolumePath}}"])
+      const path = new TextDecoder().decode(result.stdout).trim()
+      const disk =
+        result.exitCode === 0 && path !== "" ? await readDisk(path) : null
+      if (disk === null) {
+        throw new Error(
+          `The free disk of the container storage could not be read: ${result.stderr.trim()}`
+        )
+      }
+      return disk.freeBytes
+    },
+
     async list() {
       const [containers, volumes] = await Promise.all([
+        // One filter each: `volume ls` of Podman 5.4 shows an object that
+        // meets any one of two filters, so the prefix is checked below.
         podman([
           "ps",
           "--all",
           "--filter",
-          `name=^${SANDBOX_PREFIX}`,
+          `label=${instanceLabel}`,
           "--format",
           "json",
         ]),
@@ -490,7 +582,7 @@ export function createPodmanSandbox(
           "volume",
           "ls",
           "--filter",
-          `name=^${SANDBOX_PREFIX}`,
+          `label=${instanceLabel}`,
           "--format",
           "json",
         ]),
@@ -506,9 +598,11 @@ export function createPodmanSandbox(
       for (const item of decode(containers.stdout) as {
         Names: string[]
         Created: number
+        Labels: Record<string, string> | null
       }[]) {
         const name = item.Names[0] ?? ""
         if (!name.startsWith(SANDBOX_PREFIX)) continue
+        if (!hasInstance(item.Labels, instance)) continue
         entries.push({
           kind: "container",
           runId: name.slice(SANDBOX_PREFIX.length),
@@ -518,8 +612,10 @@ export function createPodmanSandbox(
       for (const item of decode(volumes.stdout) as {
         Name: string
         CreatedAt: string
+        Labels: Record<string, string> | null
       }[]) {
         if (!item.Name.startsWith(SANDBOX_PREFIX)) continue
+        if (!hasInstance(item.Labels, instance)) continue
         entries.push({
           kind: "volume",
           runId: item.Name.slice(SANDBOX_PREFIX.length),

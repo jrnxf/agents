@@ -4,7 +4,7 @@
 
 <h1 align="center">Agents that work while you don't.</h1>
 
-<p align="center">agents is a small, self-hosted platform that runs Claude agents for one person. You write an agent in one TypeScript file. It runs on a schedule, on a webhook or when you start it, and you watch, steer and approve each run from a browser or your phone.</p>
+<p align="center">agents is a small, self-hosted app that runs your own Claude agents. Anyone can install it, and each install serves one user. You write an agent in one TypeScript file. It runs on a schedule, on a webhook or when you start it, and you watch, steer and approve each run from a browser or your phone.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Bun-1.4.3%2B-171717" alt="Bun 1.4.3 or later">
@@ -25,8 +25,8 @@
 An agent is one file in `agents/`. It names its model, its triggers, its tools, the tools that need your approval, and its budget. The platform does the rest.
 
 ```ts
-import { defineAgent, manual, schedule } from "@/platform/define"
-import { fetchPage, kv } from "@/platform/tools"
+import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
+import { fetchPage, kv } from "@jrnxf/agents/tools"
 
 import { digestPrompt } from "./digest-prompt"
 import { mailSend } from "./tools/mail"
@@ -69,7 +69,7 @@ The fake service plays recorded runs. It needs no database, no key and no model.
 ```sh
 bun install
 bun run build
-bun scripts/dev-service.ts
+bun platform/cli.ts dev
 ```
 
 Then open `http://127.0.0.1:3000`.

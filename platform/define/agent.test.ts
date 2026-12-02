@@ -100,6 +100,17 @@ describe("defineAgent", () => {
       ["pool", { pool: "free" }],
       ["triggers", { triggers: [] }],
       ["maxTurns", { limits: { maxTurns: 0 } }],
+      ["limits.maxMinutes", { limits: { maxTurns: 1, maxMinutes: 0 } }],
+      ["workspace.repository", { workspace: { repository: "project" } }],
+      [
+        "workspace.egress",
+        {
+          workspace: {
+            repository: "example/project",
+            egress: ["169.254.169.254"],
+          },
+        },
+      ],
       ["usdPerMonth", { budget: { usdPerMonth: 0, atBudget: "queue" } }],
       ["atBudget", { budget: { usdPerMonth: 10, atBudget: "stop" } }],
     ]
@@ -130,6 +141,80 @@ describe("defineAgent", () => {
       defineAgent({ ...base, pool: "plan" } as unknown as typeof base)
     )
     expect(planWithMonth).toContain("usdPerWeek")
+  })
+})
+
+describe("defineAgent workspace", () => {
+  const workspace = { repository: "example/project" }
+  const shellRun = defineTool({
+    name: "shell.run",
+    description: "Run one command.",
+    effect: "write",
+    needsSandbox: true,
+    input: z.object({ command: z.string() }),
+    handler: async () => "done",
+  })
+
+  // Bug: a run reaches its first command, finds no sandbox and fails in the
+  // middle of its work.
+  test("a tool that needs a sandbox fails in an agent with no workspace", () => {
+    const tools = [rssFetch, shellRun]
+    const message = failure(() => defineAgent({ ...base, tools }))
+    expect(message).toContain("daily-digest")
+    expect(message).toContain("workspace")
+    expect(message).toContain("shell.run")
+    expect(() => defineAgent({ ...base, tools, workspace })).not.toThrow()
+  })
+
+  // Bug: a sandbox starts with no memory or process limit, because the agent
+  // file names no value.
+  test("a limit that the file does not name gets the platform default", () => {
+    const agent = defineAgent({
+      ...base,
+      workspace: { ...workspace, limits: { memoryMb: 4096 } },
+    })
+    // The defaults of M4 6.8 and 6.9.
+    expect(agent.workspace).toEqual({
+      repository: "example/project",
+      image: "agents-sandbox:1",
+      egress: [],
+      limits: {
+        memoryMb: 4096,
+        cpus: 2,
+        pids: 512,
+        diskGb: 4,
+        commandSec: 120,
+      },
+    })
+    expect(agent.limits).toEqual({ maxTurns: 40, maxMinutes: 60 })
+  })
+
+  // Bug: an agent file asks for more than the host has, so each run of the
+  // agent fails at its start or stays queued.
+  test("a value over the platform maximum fails and names agent and field", () => {
+    const withLimit = (field: string, value: number) => () =>
+      defineAgent(
+        field === "maxMinutes"
+          ? { ...base, limits: { maxTurns: 40, maxMinutes: value } }
+          : {
+              ...base,
+              workspace: { ...workspace, limits: { [field]: value } },
+            }
+      )
+    const maxima = {
+      memoryMb: 8192,
+      cpus: 9,
+      pids: 512,
+      diskGb: 9,
+      commandSec: 600,
+      maxMinutes: 60,
+    }
+    for (const [field, max] of Object.entries(maxima)) {
+      expect(withLimit(field, max)).not.toThrow()
+      const message = failure(withLimit(field, max + 1))
+      expect(message).toContain("daily-digest")
+      expect(message).toContain(`limits.${field}`)
+    }
   })
 })
 

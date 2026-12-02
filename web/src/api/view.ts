@@ -233,6 +233,21 @@ export function budgetLine(entry: ApiAgent): string {
     : `$${entry.budget.usdPerWeek.toFixed(2)} each week`
 }
 
+/**
+ * The agents that the owner can start by hand: real agents with a manual
+ * trigger. The start dialog lists them. With none, the start controls are
+ * off.
+ */
+export function startableAgents(
+  entries: readonly ApiAgentEntry[]
+): ApiAgentEntry[] {
+  return entries.filter(
+    (entry) =>
+      entry.kind === "agent" &&
+      entry.triggers.some((trigger) => trigger.kind === "manual")
+  )
+}
+
 export function toViewAgent(entry: ApiAgentEntry): Agent {
   const base = { id: entry.id, blurb: entry.description, file: entry.file }
   if (entry.kind === "placeholder") {

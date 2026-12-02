@@ -8,22 +8,18 @@ import { createTransport } from "nodemailer"
 import { createElement } from "react"
 import { z } from "zod"
 
-import { loadConfig } from "@/platform/config"
-import { defineTool } from "@/platform/define"
-import { renderMailHtml, runLink } from "@/platform/mail"
+import { defineTool } from "@jrnxf/agents/define"
+import {
+  mailConfig,
+  publicOrigin,
+  renderMailHtml,
+  runLink,
+  type MailConfig,
+} from "@jrnxf/agents/mail"
 
 import { DigestMail, digestBodyText, digestMailText } from "../mail/digest"
 
-export type MailConfig = {
-  host: string
-  port: number
-  user: string
-  password: string
-  /** The sender. Plain `a@b` or `Name <a@b>`. */
-  from: string
-  /** The one address that gets every mail. */
-  to: string
-}
+export type { MailConfig }
 
 export type MailSendToolOptions = {
   /** Gives the mail config, or undefined when it is not set. */
@@ -107,17 +103,9 @@ const input = z.object({
     .describe("Every new item, each with a one-line summary."),
 })
 
-function configFromEnvironment(): MailConfig | undefined {
-  return loadConfig(process.env).mail
-}
-
-function originFromEnvironment(): string | undefined {
-  return loadConfig(process.env).publicOrigin
-}
-
 export function createMailSendTool(options: MailSendToolOptions = {}) {
-  const getConfig = options.config ?? configFromEnvironment
-  const getOrigin = options.publicOrigin ?? originFromEnvironment
+  const getConfig = options.config ?? mailConfig
+  const getOrigin = options.publicOrigin ?? publicOrigin
   const now = options.now ?? (() => new Date())
 
   return defineTool({

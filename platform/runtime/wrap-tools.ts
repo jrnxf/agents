@@ -13,6 +13,7 @@ import {
   type Agent,
   type AnyTool,
   type ToolName,
+  type ToolSandbox,
   type ToolStore,
 } from "../define"
 import {
@@ -24,7 +25,7 @@ import {
 } from "./ledger"
 
 // The CLI puts the tool_use_id of the model call in the `_meta` of each MCP
-// tools/call request (risk U1 in tasks/plan.md).
+// tools/call request (risk U1 of the V1 build plan).
 export const toolUseIdMetaKey = "claudecode/toolUseId"
 
 export type ToolFailure = {
@@ -40,6 +41,8 @@ export type WrapToolsInput = {
   ledger: ToolLedger
   /** The store of the agent, for kv.get and kv.set (spec 6). */
   store?: ToolStore
+  /** The sandbox of the run, for the tools of a workspace (M4 6.4). */
+  sandbox?: ToolSandbox
   // The runner records the failure, stops the turn and ends the run as
   // failed (spec 5.3). The wrapper does not abort: an abort ends the input
   // of the child, and the runner then cannot interrupt the turn.
@@ -127,6 +130,7 @@ export function wrapTools(
     run: input.run,
     agent: { id: input.agent.id },
     store: input.store,
+    sandbox: input.sandbox,
   })
   const groups = new Map<string, ReturnType<typeof wrapTool>[]>()
   for (const tool of input.agent.tools) {

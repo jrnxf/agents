@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["bun"],
+    "jsx": "react-jsx",
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "dist/types"
+  },
+  "files": [
+    "platform/define/index.ts",
+    "platform/tools/index.ts",
+    "platform/mail/index.ts",
+    "platform/testing/index.ts"
+  ]
+}

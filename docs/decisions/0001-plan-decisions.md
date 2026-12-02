@@ -1,6 +1,6 @@
 # 0001: Plan decisions
 
-Status: accepted (Gate 1, 2026-11-28). Source: `tasks/plan.md`.
+Status: accepted (Gate 1, 2026-11-28). Source: the build plan, kept outside this repository.
 
 ## Context
 

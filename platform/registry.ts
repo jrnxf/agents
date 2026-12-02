@@ -1,7 +1,7 @@
 import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
-import type { Agent, AgentEntry, Placeholder } from "@/platform/define"
+import type { Agent, AgentEntry, Placeholder } from "./define"
 
 export type Registry = {
   // Real agents first (by id), then placeholders by `order`, so the build
@@ -13,6 +13,9 @@ export type Registry = {
   // The definition file of an entry as it was loaded: its path under the
   // name of the agents folder, and its text.
   source(id: string): AgentSource | undefined
+  // The absolute path of the folder the agents loaded from. A registry that a
+  // test builds by hand has none.
+  readonly folder?: string
 }
 
 export type AgentSource = { path: string; text: string }
@@ -65,8 +68,14 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       .map((entry) => entry.name)
       .sort()
   } catch (error) {
+    // A typo in the path must not look like a folder with no agents.
+    if (isRecord(error) && error.code === "ENOENT") {
+      throw new Error(`Agent folder "${root}" does not exist.`, {
+        cause: error,
+      })
+    }
     throw new Error(
-      `Agent folder "${folder}" cannot be read: ${describeError(error)}`,
+      `Agent folder "${root}" cannot be read: ${describeError(error)}`,
       { cause: error }
     )
   }
@@ -127,5 +136,6 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       return entry?.kind === "agent" ? entry : undefined
     },
     source: (id) => entries.get(id)?.source,
+    folder: root,
   }
 }

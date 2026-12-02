@@ -16,26 +16,26 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { loadConfig } from "@/platform/config"
-import { listApprovals } from "@/platform/db/approvals"
-import { createDb, type Db } from "@/platform/db/pool"
-import { migrate } from "@/platform/db/migrate"
-import { startServer } from "@/platform/http/server"
-import { loadRegistry } from "@/platform/registry"
-import { createExecutor } from "@/platform/runs/executor"
+import { loadConfig } from "../platform/config"
+import { listApprovals } from "../platform/db/approvals"
+import { createDb, type Db } from "../platform/db/pool"
+import { migrate } from "../platform/db/migrate"
+import { startServer } from "../platform/http/server"
+import { loadRegistry } from "../platform/registry"
+import { createExecutor } from "../platform/runs/executor"
 import {
   createFakeRunner,
   defaultFixtureDir,
   type FakeRunnerDeps,
-} from "@/platform/runtime/fake-runner"
+} from "../platform/runtime/fake-runner"
 import {
   RunNotLiveError,
   type RunHandle,
   type Runner,
-} from "@/platform/runtime/runner"
-import { startTriggers, type Triggers } from "@/platform/triggers/queue"
+} from "../platform/runtime/runner"
+import { startTriggers, type Triggers } from "../platform/triggers/queue"
 
-import { startPostgres } from "../tests/support/postgres"
+import { startPostgres } from "../platform/testing/postgres"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
@@ -99,7 +99,7 @@ async function writeTwoApproved(dir: string): Promise<void> {
 // The init is the one of notes-plan, so the tools of failing-tool match.
 export const noResultInput = "no-result"
 export const noResultText =
-  "The feeds key is empty, so there is nothing to read. Add feed URLs with `bun run store set failing-tool feeds '[...]'`, then start the run again."
+  "The feeds key is empty, so there is nothing to read. Add feed URLs with `agents store set failing-tool feeds '[...]'`, then start the run again."
 const noResult = "no-result"
 
 async function writeNoResult(dir: string): Promise<void> {

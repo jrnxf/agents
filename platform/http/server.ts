@@ -1,11 +1,12 @@
 import { stat } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 
-import type { Config } from "@/platform/config"
-import type { Registry } from "@/platform/registry"
+import type { Config } from "../config"
+import type { Registry } from "../registry"
 
 import type { Db } from "../db/pool"
 import type { Executor } from "../runs/executor"
+import type { Sandbox } from "../sandbox"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
 import type { ApiRelay } from "./api-types"
@@ -32,6 +33,9 @@ export type ServerDeps = {
   registry: Registry
   db: Db
   executor: Executor
+  // The sandboxes of the runs (M4 6.2), for the retry of a run with a
+  // workspace. With none, such a retry can only start again.
+  sandbox?: Sandbox
   // The version of the service, for the machine screen. Null if unknown.
   version?: string | null
   // The state of the puller of the relay, for the machine screen. With none,
@@ -45,7 +49,9 @@ export type ServerDeps = {
 export type ServerOptions = {
   config: Config
   deps: ServerDeps
-  // The built UI. Default `web/dist`, relative to the working directory.
+  // The built UI. The default is `web/dist` of the app, from the place of
+  // this file: in the project of an installer, the working folder is that
+  // project, and the app is a package under it.
   staticDir?: string
   // 0 picks a free port, for tests. Default `config.listenPort`.
   port?: number
@@ -203,11 +209,13 @@ async function serveStatic(
   })
 }
 
+const defaultStaticDir = resolve(import.meta.dir, "../../web/dist")
+
 const notFound = () => new HttpError(404, "not_found", "Not found.")
 
 export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
-  const staticRoot = resolve(options.staticDir ?? "web/dist")
+  const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
   const liveBuffer = createLiveBuffer(deps.executor)
   const router = new Router([
     ...defaultRoutes(deps, config, {

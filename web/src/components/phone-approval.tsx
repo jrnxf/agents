@@ -6,13 +6,8 @@ import type { ApiRun, ApiRunState } from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/api/client"
-import {
-  keys,
-  refresh,
-  useAgents,
-  useAnswerApproval,
-  useRun,
-} from "@/api/queries"
+import { useAgents, useAnswerApproval, useRun } from "@/api/queries"
+import { runChanged } from "@/api/run-changed"
 import {
   useRunStream,
   type RunView as RunStream,
@@ -413,17 +408,22 @@ export function PhoneApproval({ runId }: { runId: string }) {
   const [answered, setAnswered] = React.useState<ReadonlySet<string>>(new Set())
 
   const rowState = run.data?.run.state
+  // The agent comes with the row and stays the same, so it does not run the
+  // effect a second time.
+  const agentId = run.data?.run.agentId
   const streamState = view.state
   const ended = view.ended
   React.useEffect(() => {
     // The row of a run that ended does not change again.
     if (rowState === undefined || ENDED.includes(rowState)) return
     // The stream is ahead of the run row: the run went on, or it ended. The
-    // row holds the end time, the cost and the failed step.
+    // row holds the end time, the cost and the failed step. Of all that the
+    // refresh loads, only the state of the row runs this effect again, so
+    // the refresh stops when the row is level with the stream.
     if (ended || (streamState !== null && streamState !== rowState)) {
-      void refresh(client, keys.run(runId))
+      runChanged(client, { runId, agentId })
     }
-  }, [ended, streamState, rowState, client, runId])
+  }, [ended, streamState, rowState, client, runId, agentId])
 
   const missing =
     connection === "not_found" ||

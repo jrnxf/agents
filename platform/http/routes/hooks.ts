@@ -1,4 +1,4 @@
-import type { Registry } from "@/platform/registry"
+import type { Registry } from "../../registry"
 
 import type { Db } from "../../db/pool"
 import { RunRejectedError, type Executor } from "../../runs/executor"

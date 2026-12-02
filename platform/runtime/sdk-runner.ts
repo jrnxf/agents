@@ -335,6 +335,7 @@ function launch(
         abortController,
         ledger: input.ledger ?? memoryLedger(),
         store: input.store,
+        sandbox: input.sandbox,
         onToolFailure: (toolFailure) => {
           // The input stays open until stop() sends the interrupt.
           failure ??= { kind: "tool", ...toolFailure }

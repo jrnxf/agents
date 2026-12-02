@@ -1,9 +1,11 @@
+import { isAbsolute, relative, sep } from "node:path"
+
 import { z } from "zod"
 
-import type { Agent, AgentEntry, Trigger } from "@/platform/define"
-import type { Registry } from "@/platform/registry"
-import type { Json } from "@/platform/runtime/events"
-import { kvLimits } from "@/platform/tools/kv"
+import type { Agent, AgentEntry, Trigger } from "../../define"
+import type { Registry } from "../../registry"
+import type { Json } from "../../runtime/events"
+import { kvLimits } from "../../tools/kv"
 
 import {
   deleteOwnerValue,
@@ -138,6 +140,22 @@ export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
       }
 }
 
+/**
+ * The agents folder as the console shows it: relative to the working folder
+ * when it is inside it ("agents/"). A folder outside the working folder
+ * gives null, so the response never holds a full path of the server.
+ */
+export function folderLabel(
+  folder: string | undefined,
+  cwd = process.cwd()
+): string | null {
+  if (folder === undefined) return null
+  const path = relative(cwd, folder)
+  if (path === "") return `.${sep}`
+  const inside = path.split(sep)[0] !== ".." && !isAbsolute(path)
+  return inside ? `${path}${sep}` : null
+}
+
 export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
   const toApi = (entry: AgentEntry) =>
     toApiEntry(entry, deps.registry.source(entry.id)?.path ?? "")
@@ -155,6 +173,7 @@ export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
       handler: () => {
         const body: AgentListResponse = {
           agents: deps.registry.list().map(toApi),
+          folder: folderLabel(deps.registry.folder),
         }
         return json(body)
       },

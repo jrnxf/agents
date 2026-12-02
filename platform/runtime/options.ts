@@ -13,6 +13,7 @@ import {
   resultJsonSchema,
   type Agent,
   type PromptContext,
+  type ToolSandbox,
   type ToolStore,
 } from "../define"
 import { buildChildEnv, type Credentials } from "./env"
@@ -59,6 +60,8 @@ export type QueryOptionsInput = {
   ledger: ToolLedger
   /** The store of the agent, for kv.get and kv.set (spec 6). */
   store?: ToolStore
+  /** The sandbox of the run, for the tools of a workspace (M4 6.4). */
+  sandbox?: ToolSandbox
   onToolFailure: (failure: ToolFailure) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
@@ -172,6 +175,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       run: input.run,
       ledger: input.ledger,
       store: input.store,
+      sandbox: input.sandbox,
       onToolFailure: input.onToolFailure,
     }),
     hooks: input.hooks ?? policyHooks(agent),

@@ -8,7 +8,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -212,6 +212,29 @@ describe("cancel of a live run", () => {
         (event) => event.type === "run.cancel"
       )
     ).toHaveLength(1)
+    await executor.close()
+  })
+
+  // Bug: an approval answer that asks for a resume while the stream still
+  // runs puts the run back in the queue at the end of the stream, and the
+  // cancel that stopped the stream answers 409 "already ended".
+  test("a resume asked for during the stream does not turn the cancel into a conflict", async () => {
+    // One slot, and a second run in the queue: the slot that the cancel
+    // frees goes to it, so the resume stays in the queue.
+    const { executor, canceller } = setup({ liveRunLimit: 1 })
+    const run = await executor.submit({ agentId: "slow-tool", trigger: manual })
+    await waitFor(() => executor.slots().live === 1, "a live run")
+    const next = await executor.submit({ agentId: "echo", trigger: manual })
+    executor.resume(run.id)
+
+    const cancelled = await canceller.cancel(run.id)
+
+    expect(cancelled.state).toBe("cancelled")
+    // The resume left the queue: the run does not start again.
+    expect(executor.slots()).toEqual({ live: 1, queued: 0 })
+    await canceller.cancel(next.id)
+    await executor.idle()
+    expect((await getRun(db, run.id))?.state).toBe("cancelled")
     await executor.close()
   })
 })

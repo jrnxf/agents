@@ -5,7 +5,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { loadRegistry, type Registry } from "../registry"
 import { migrate } from "./migrate"

@@ -3,17 +3,19 @@
 // session in the session store, and the tool call ledger. The executor
 // saves the mapper state only at the end of a stream, so after a kill the
 // log is the truth. This file rebuilds the stream state from the log, ends
-// what the kill cut off, settles the interrupted calls, and says how the
-// executor goes on. The executor (platform/runs/executor.ts) calls it in the
-// claim of the run, before any stream starts.
+// what the kill cut off, and says how the executor goes on. The executor
+// (platform/runs/executor.ts) calls it in the claim of the run, before any
+// stream starts. The executor settles the interrupted calls later, after the
+// sandbox of the run starts again, because the reconcile of a sandbox tool
+// reads the record of its call there and can wait for a command (M4 6.5).
 //
 // Each write here is safe to do two times, so a second crash during the
 // recovery leaves a run that the next start recovers.
 
-import type { Agent } from "../define"
 import { listToolCalls } from "../db/ledger"
 import type { Db } from "../db/pool"
 import {
+  addCutRunningMs,
   appendServiceEvents,
   appendStepEnd,
   getRun,
@@ -26,7 +28,6 @@ import {
 import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
 import type { MapperState } from "../runtime/map-events"
 import { answeredPrompt, resumePrompt, savedMapperState } from "./approvals"
-import { settleInterruptedCalls } from "./interrupted"
 
 /**
  * The first message of a recovered stream, after the notes of the
@@ -34,6 +35,20 @@ import { settleInterruptedCalls } from "./interrupted"
  */
 export const recoveryPrompt =
   "The service stopped during this run and started again. Go on with the task from where it stopped."
+
+/**
+ * The last line of the first message of a recovered stream, for an agent
+ * with a workspace (M4 6.5).
+ */
+export const workspaceLine =
+  "The workspace is as the stop left it. Check its state before you go on."
+
+/**
+ * The line instead of that one when the volume of the run was gone at the
+ * resume, and the run got a new one.
+ */
+export const lostWorkspaceLine =
+  "The workspace of this run was lost, so the run has a new one. The files that earlier steps changed are gone. Check its state before you go on."
 
 /** A step end that the kill cut off, for the log and the step row. */
 export type CutStep = Pick<
@@ -224,8 +239,6 @@ export type RecoveryPlan =
       prompt: string
       events: StoredEvent[]
     }
-  /** A write call needs the answer of the owner first. */
-  | { kind: "waiting"; run: RunRecord; events: StoredEvent[] }
   | { kind: "fail"; message: string; events: StoredEvent[] }
 
 /**
@@ -235,9 +248,10 @@ export type RecoveryPlan =
  */
 export async function recoverRun(
   db: Db,
-  agent: Agent,
   run: RunRecord
 ): Promise<RecoveryPlan> {
+  // The time limit counts the stream that the kill cut off.
+  await addCutRunningMs(db, run.id)
   const log = await readEventLog(db, run.id)
   const saved = savedMapperState(run.mapperState)
   const rebuilt = rebuildStream(log, saved)
@@ -291,13 +305,9 @@ export async function recoverRun(
       }))
     )
   }
-  const settled = await settleInterruptedCalls(db, agent, run.id)
   const events = await readEventsAfter(db, run.id, maxSeq)
   const current = await getRun(db, run.id)
   if (current === null) throw new Error(`The run ${run.id} is gone.`)
-  if (settled.next === "waiting") {
-    return { kind: "waiting", run: current, events }
-  }
   const mapperState = savedMapperState(current.mapperState)
   if (mapperState === null) {
     throw new Error(`The run ${run.id} lost its saved stream state.`)

@@ -16,7 +16,12 @@ export type RelayMessage = {
 }
 
 export type Env = {
-  QUEUE: { send(message: RelayMessage): Promise<unknown> }
+  QUEUE: {
+    send(
+      message: RelayMessage,
+      options: { contentType: "json" }
+    ): Promise<unknown>
+  }
   /** One secret per agent: WEBHOOK_SECRET_DAILY_DIGEST is `daily-digest`. */
   [secret: `WEBHOOK_SECRET_${string}`]: string | undefined
 }
@@ -83,7 +88,7 @@ async function isSigned(
   body: Uint8Array<ArrayBuffer>,
   header: string | null
 ): Promise<boolean> {
-  const hex = header?.match(/^sha256=([0-9a-f]{64})$/i)?.[1]
+  const hex = header?.match(/^sha256=([0-9a-fA-F]{64})$/)?.[1]
   if (hex === undefined) return false
   const key = await crypto.subtle.importKey(
     "raw",
@@ -134,12 +139,17 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (value !== null) forwarded[name] = value
   }
   try {
-    await env.QUEUE.send({
-      agentId,
-      receivedAt: new Date().toISOString(),
-      headers: forwarded,
-      body: toBase64(body),
-    })
+    await env.QUEUE.send(
+      {
+        agentId,
+        receivedAt: new Date().toISOString(),
+        headers: forwarded,
+        body: toBase64(body),
+      },
+      // The service pulls over HTTP and parses JSON. The default type, v8,
+      // gives it bytes that it cannot read.
+      { contentType: "json" }
+    )
   } catch {
     // The sender must see a failure, so the owner can send the delivery again.
     return answer(503)
