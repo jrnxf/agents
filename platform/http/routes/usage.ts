@@ -1,4 +1,4 @@
-import type { Registry } from "@/platform/registry"
+import type { Registry } from "../../registry"
 
 import { readUsage, type UsageSettings } from "../../budget/samples"
 import type { Db } from "../../db/pool"

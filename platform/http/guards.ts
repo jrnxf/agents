@@ -1,4 +1,4 @@
-import type { Config } from "@/platform/config"
+import type { Config } from "../config"
 
 import { changesState, HttpError, type Route } from "./router"
 

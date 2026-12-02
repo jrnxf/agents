@@ -11,7 +11,7 @@ import {
   mailColors,
   monoFont,
   type AgentMailFrame,
-} from "@/platform/mail"
+} from "@jrnxf/agents/mail"
 
 import { digestSentence } from "../digest-prompt"
 
