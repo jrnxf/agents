@@ -74,7 +74,7 @@ A new agent needs no change to the app or the console. It shows in the sidebar a
 |---|---|
 | Bun | 1.4.3 or later |
 | PostgreSQL | 17, with a database and a role for the app |
-| A Claude credential | `ANTHROPIC_API_KEY` for agents in the `api` pool, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` for the `plan` pool. See [Two payment pools](#two-payment-pools) |
+| A Claude credential | `ANTHROPIC_API_KEY` for agents in the `api` pool, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` of the Claude Code CLI for the `plan` pool. See [Two payment pools](#two-payment-pools) |
 | Rootless Podman | Linux only, and only for agents with a workspace, which run their commands in a sandbox. See [The sandbox](docs/host.md#the-sandbox) |
 
 ### 1. Make your project
@@ -84,7 +84,7 @@ Your agents live in a project of your own. Start it from [examples/starter](exam
 `@jrnxf/agents` is not on npm yet. After the first release, the install is one command in your project:
 
 ```sh
-bun add @jrnxf/agents@next
+bun add --exact @jrnxf/agents@next
 ```
 
 Until then, install it from a packed copy of this repository:
@@ -99,7 +99,7 @@ cd ../my-agents
 bun add @jrnxf/agents@../agents/jrnxf-agents-0.1.0-pre.1.tgz
 ```
 
-Use the name of the tarball that `bun pm pack` printed. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
+Use the name of the tarball that `bun pm pack` printed. The starter's CI cannot reach a tarball outside the project. Until the package is on npm, copy the tarball into a folder of the project, for example `vendor/`, commit it, and `bun add` it from there. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
 
 Check the project. The last command prints `hello`, the id of each agent it found.
 
@@ -117,6 +117,8 @@ Create a role and a database in PostgreSQL 17. Give the role a password.
 sudo -u postgres createuser agents --pwprompt
 sudo -u postgres createdb agents --owner agents
 ```
+
+On macOS with Homebrew, run the same two commands with no `sudo -u postgres`.
 
 ### 3. Set the environment
 
