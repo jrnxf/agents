@@ -1,0 +1,197 @@
+// Checks the package as an installer gets it. It packs the app with
+// `bun pm pack` (which runs prepack: the declarations and the console build),
+// installs the tarball into a copy of examples/starter, and runs the type
+// check, the tests and `agents check` of that copy. Then it starts
+// `agents dev` from the installed package and loads the console and the
+// fixture agents. A file that the package leaves out, or a type that only
+// resolves inside this repository, fails here.
+//
+// Run it with `bun run pack:check`. It needs the network for `bun install`,
+// or a warm Bun cache, and Postgres 17 for `agents dev` (on PATH or in
+// PG_BIN).
+
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+
+import { $ } from "bun"
+
+const root = resolve(import.meta.dir, "..")
+const starter = join(root, "examples", "starter")
+const packageName = "@jrnxf/agents"
+
+// Files of the app that a command reads at run time, not through an import.
+// The type check and the tests of the starter do not read them.
+const runtimeFiles = [
+  "web/dist/index.html",
+  "sandbox/Containerfile",
+  "platform/db/migrations/0001_init.sql",
+  "scripts/fake-service.ts",
+  "tests/fixtures/agents/echo.ts",
+  "tests/fixtures/sdk/echo-read.jsonl",
+  "dist/types/platform/define/index.d.ts",
+]
+
+function fail(message: string): never {
+  throw new Error(`pack check: ${message}`)
+}
+
+async function exists(path: string): Promise<boolean> {
+  return Bun.file(path).exists()
+}
+
+async function step(name: string, run: () => Promise<void>): Promise<void> {
+  const started = performance.now()
+  await run()
+  const seconds = ((performance.now() - started) / 1000).toFixed(1)
+  console.log(`ok   ${name} (${seconds} s)`)
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done))
+  const address = server.address()
+  await new Promise<void>((done) => server.close(() => done()))
+  if (address === null || typeof address === "string") fail("no free port")
+  return address.port
+}
+
+/**
+ * Polls a URL until it answers 200, for up to `ms` milliseconds. Stops at
+ * once when the process that should serve it has exited.
+ */
+async function waitFor(
+  url: string,
+  ms: number,
+  server: { exitCode: number | null }
+): Promise<Response> {
+  const end = Date.now() + ms
+  for (;;) {
+    if (server.exitCode !== null) {
+      fail(`the service exited with code ${server.exitCode}`)
+    }
+    try {
+      const response = await fetch(url)
+      if (response.ok) return response
+    } catch {
+      // Not listening yet.
+    }
+    if (Date.now() > end) fail(`${url} did not answer in ${ms} ms`)
+    await Bun.sleep(200)
+  }
+}
+
+const work = await mkdtemp(join(tmpdir(), "agents-pack-check-"))
+try {
+  const packDir = join(work, "pack")
+  const project = join(work, "starter")
+  let tarball = ""
+
+  await step("pack", async () => {
+    await $`bun pm pack --destination ${packDir} --quiet`.cwd(root).quiet()
+    const [name, ...more] = (await readdir(packDir)).filter((file) =>
+      file.endsWith(".tgz")
+    )
+    if (name === undefined || more.length > 0) {
+      fail(`expected one tarball in ${packDir}`)
+    }
+    tarball = join(packDir, name)
+  })
+
+  await step("copy the starter", async () => {
+    await cp(starter, project, {
+      recursive: true,
+      filter: (source) => !source.includes("node_modules"),
+    })
+    const manifestPath = join(project, "package.json")
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"))
+    if (manifest.dependencies?.[packageName] === undefined) {
+      fail(`the starter does not depend on ${packageName}`)
+    }
+    manifest.dependencies[packageName] = `file:${tarball}`
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  })
+
+  await step("install", async () => {
+    await $`bun install`.cwd(project).quiet()
+  })
+
+  const installed = join(project, "node_modules", packageName)
+
+  await step("files of the package", async () => {
+    for (const file of runtimeFiles) {
+      if (!(await exists(join(installed, file)))) {
+        fail(`${file} is not in the installed package`)
+      }
+    }
+    const testFiles = (await readdir(installed, { recursive: true })).filter(
+      (file) =>
+        file.endsWith(".test.ts") && !file.split("/").includes("node_modules")
+    )
+    if (testFiles.length > 0) {
+      fail(`the package holds test files: ${testFiles.join(", ")}`)
+    }
+    // zod is a peer dependency: the package and the project must share one
+    // copy, or the schemas of the project do not fit the types of defineTool.
+    if (await exists(join(installed, "node_modules", "zod", "package.json"))) {
+      fail("the package installed its own copy of zod")
+    }
+  })
+
+  await step("typecheck", async () => {
+    await $`bun run typecheck`.cwd(project).quiet()
+  })
+
+  await step("test", async () => {
+    await $`bun run test`.cwd(project).quiet()
+  })
+
+  await step("agents check", async () => {
+    const output = await $`bun run check`.cwd(project).text()
+    if (output.trim() !== "hello") {
+      fail(`agents check printed ${JSON.stringify(output)}, not "hello"`)
+    }
+  })
+
+  await step("agents dev serves the console", async () => {
+    const port = await freePort()
+    // The bin of the package, as `bunx agents dev` runs it, with no `bun run`
+    // between, so the stop signal reaches the service.
+    const bin = join(project, "node_modules", ".bin", "agents")
+    const dev = Bun.spawn(["bun", bin, "dev"], {
+      cwd: project,
+      env: { ...process.env, LISTEN_PORT: String(port), FAKE_DELAY_MS: "0" },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    try {
+      const origin = `http://127.0.0.1:${port}`
+      const page = await (await waitFor(`${origin}/`, 60_000, dev)).text()
+      if (!page.includes('<div id="root">')) {
+        fail("the console page is not the built index.html")
+      }
+      const agents = await (
+        await waitFor(`${origin}/api/agents`, 5_000, dev)
+      ).text()
+      if (!agents.includes('"echo"')) {
+        fail("the fixture agents of agents dev did not load")
+      }
+    } catch (error) {
+      dev.kill()
+      console.error(await new Response(dev.stderr).text())
+      throw error
+    }
+    dev.kill("SIGTERM")
+    if ((await dev.exited) !== 0) fail("agents dev did not stop cleanly")
+  })
+} catch (error) {
+  // A failed command of Bun Shell holds its output. Show it.
+  if (error instanceof $.ShellError) {
+    console.error(error.stdout.toString())
+    console.error(error.stderr.toString())
+  }
+  throw error
+} finally {
+  await rm(work, { recursive: true, force: true })
+}
