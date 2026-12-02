@@ -210,18 +210,30 @@ const invalidResult = "error_max_structured_output_retries"
 
 // The CLI gets the JSON Schema of the result, not the zod schema. Zod drops a
 // field that a plain z.object does not name, but that schema has
-// additionalProperties false, so the CLI rejects the field. Zod formats stay
-// with the zod check.
-const ajv = new Ajv({ strict: false, validateFormats: false })
-const jsonChecks = new WeakMap<Agent, ValidateFunction>()
+// additionalProperties false, so the CLI rejects the field. Each schema gets
+// its own Ajv, as two agents may share a $id, and the cache frees it with its
+// agent. Zod formats stay with the zod check.
+const jsonChecks = new WeakMap<Agent, ValidateFunction | string>()
+
+function compileResult(
+  schema: Record<string, unknown>
+): ValidateFunction | string {
+  const ajv = new Ajv({ strict: false, validateFormats: false })
+  try {
+    return ajv.compile(schema)
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+}
 
 function jsonSchemaError(agent: Agent, answer: Json): string | null {
   if (agent.result === undefined) return null
   let check = jsonChecks.get(agent)
   if (check === undefined) {
-    check = ajv.compile(resultJsonSchema(agent.result))
+    check = compileResult(resultJsonSchema(agent.result))
     jsonChecks.set(agent, check)
   }
+  if (typeof check === "string") return check
   if (check(answer)) return null
   const issue = check.errors?.[0]
   if (issue === undefined) return "The result is not valid."
