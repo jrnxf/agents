@@ -120,6 +120,8 @@ export type SlotOutcome =
   | "paused"
   /** The owner skipped this slot. It makes no run. */
   | "skipped"
+  /** A tool of the agent has an env variable that is not set. No run. */
+  | "broken"
 
 export type SlotDeps = {
   db: Db
@@ -160,6 +162,9 @@ export async function handleSlot(
   const payload = slotPayload.parse(rawPayload)
   const found = scheduleOf(deps.registry, payload.agentId, payload.index)
   if (!found) return "unknown"
+  // The executor refuses the run, and no retry of the job can pass: the env
+  // changes only with a restart.
+  if (deps.registry.missingEnv?.(payload.agentId).length) return "broken"
   const at = new Date(payload._cron.ts)
   const match = matchSlot(found.trigger.cron, found.trigger.timeZone, at)
   if (!match) return "no-match"

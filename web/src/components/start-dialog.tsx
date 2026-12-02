@@ -29,10 +29,21 @@ export function StartDialog() {
     () => startableAgents(apiAgents ?? []).map(toViewAgent),
     [apiAgents]
   )
-  // A placeholder shows after the agents, as a disabled row.
-  const placeholders = (apiAgents ?? []).filter(
-    (entry) => entry.kind === "placeholder"
-  )
+  // A broken agent and a placeholder show after the agents, as disabled rows.
+  const disabled = (apiAgents ?? []).flatMap((entry) => {
+    if (entry.kind === "placeholder") {
+      return [{ id: entry.id, why: "Not set up yet" }]
+    }
+    return entry.missingEnv &&
+      entry.triggers.some((trigger) => trigger.kind === "manual")
+      ? [
+          {
+            id: entry.id,
+            why: `Broken. Not set: ${entry.missingEnv.join(", ")}`,
+          },
+        ]
+      : []
+  })
   const start = useStartRun()
   const first = agents[0]?.id ?? ""
   const wanted =
@@ -191,9 +202,9 @@ export function StartDialog() {
                   </span>
                 </button>
               ))}
-              {placeholders.map((p) => (
+              {disabled.map((row) => (
                 <button
-                  key={p.id}
+                  key={row.id}
                   type="button"
                   role="radio"
                   aria-checked={false}
@@ -203,10 +214,10 @@ export function StartDialog() {
                   <span className="flex size-3.5 shrink-0 rounded-full border border-foreground/30" />
                   <span className="min-w-0 flex-1">
                     <span className="font-mono text-[0.8125rem] font-medium text-foreground">
-                      {p.id}
+                      {row.id}
                     </span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      Not set up yet
+                    <span className="block text-xs wrap-anywhere text-muted-foreground">
+                      {row.why}
                     </span>
                   </span>
                 </button>

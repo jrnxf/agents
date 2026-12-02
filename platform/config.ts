@@ -166,9 +166,12 @@ const relayVariables = [
   "RELAY_QUEUE_TOKEN",
 ] as const
 
-const githubAppVariables = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"] as const
+export const githubAppVariables = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY",
+] as const
 
-const cloudflareBuildsVariables = [
+export const cloudflareBuildsVariables = [
   "CLOUDFLARE_BUILDS_TOKEN",
   "CLOUDFLARE_BUILDS_ACCOUNT_ID",
 ] as const

@@ -94,7 +94,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   // The migrations run first, so a broken agent file never holds back a
   // migration. Then a missing folder or a broken agent file stops the start.
   await migrate(config.databaseUrl)
-  const registry = await loadRegistry(options.agentsDir)
+  const registry = await loadRegistry(options.agentsDir, options.env)
+  for (const { id } of registry.agents()) {
+    const missing = registry.missingEnv?.(id) ?? []
+    if (missing.length > 0) {
+      log(`The agent ${id} is broken. Not set: ${missing.join(", ")}.`)
+    }
+  }
   const db = createDb(config.databaseUrl)
   let executor: Executor | undefined
   let triggers: Triggers | undefined
