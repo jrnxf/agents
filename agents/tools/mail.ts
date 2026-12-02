@@ -77,6 +77,15 @@ const link = z
   .max(2000)
   .describe("The link of the item, http or https.")
 
+// The same story in other feeds. The mail shows one row with every host.
+const sources = z
+  .array(link)
+  .max(10)
+  .optional()
+  .describe(
+    "The links of the same story in other feeds. Give the story once, and put the other links here."
+  )
+
 const input = z.object({
   subject: line(300).describe("The subject of the mail, on one line."),
   top: z
@@ -85,6 +94,7 @@ const input = z.object({
         title: line(300),
         link,
         why: line(500).describe("Why the item matters, in one sentence."),
+        sources,
       })
     )
     .min(1)
@@ -95,12 +105,18 @@ const input = z.object({
       z.object({
         title: line(300),
         link,
-        summary: line(500).describe("A short summary on one line."),
+        summary: line(500)
+          .optional()
+          .describe(
+            "A short summary on one line. Leave it out when it would only repeat the title."
+          ),
+        sources,
       })
     )
-    .min(1)
     .max(200)
-    .describe("Every new item, each with a one-line summary."),
+    .describe(
+      "Every other new item, in feed order, newest first. The platform groups releases of one project into one row."
+    ),
 })
 
 export function createMailSendTool(options: MailSendToolOptions = {}) {
