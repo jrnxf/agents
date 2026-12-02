@@ -101,6 +101,38 @@ test("an answer that the result schema rejects fails the run", async () => {
   }
 })
 
+// Bug: a test passes while the script gives a field that the result schema
+// does not name, as zod drops it, but the CLI gets a JSON Schema that has
+// additionalProperties false and fails the same answer in production.
+test("an answer with a field that the result schema does not name fails the run", async () => {
+  const tallied = defineAgent({
+    id: "tallied",
+    description: "Tallies things",
+    model: "claude-haiku-5-5",
+    pool: "api",
+    triggers: [manual({})],
+    tools: [],
+    policy: {},
+    budget: { usdPerMonth: 1, atBudget: "queue" },
+    limits: { maxTurns: 2 },
+    title: () => "Tally",
+    prompt: () => "Tally.",
+    result: z.object({ sentence: z.string() }),
+  })
+  const platform = await startTestPlatform({
+    postgres,
+    agents: [tallied],
+    model: () => ({ sentence: "Tallied 2", count: 2 }),
+  })
+  try {
+    const run = await platform.start(tallied.id)
+    expect(run).toMatchObject({ state: "failed", failureKind: "result" })
+    expect(run.failureMessage).toContain("additional properties")
+  } finally {
+    await platform.close()
+  }
+})
+
 // Bug: a script that never ends holds close(), so the whole test file hangs
 // until its hook timeout, and a script that goes on calls tools after the stop.
 test("close stops a run whose script never ends, and its later calls throw", async () => {

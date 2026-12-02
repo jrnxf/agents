@@ -5,7 +5,14 @@
 
 import { AsyncLocalStorage } from "node:async_hooks"
 
-import type { Agent, StoreEntry, ToolStore } from "../define"
+import { Ajv, type ValidateFunction } from "ajv"
+
+import {
+  resultJsonSchema,
+  type Agent,
+  type StoreEntry,
+  type ToolStore,
+} from "../define"
 import { createDb } from "../db/pool"
 import { migrate } from "../db/migrate"
 import { getRun, type RunRecord } from "../db/runs"
@@ -164,19 +171,45 @@ function scriptedRunner(
 // model that cannot give a valid one ends with this error.
 const invalidResult = "error_max_structured_output_retries"
 
+// The CLI gets the JSON Schema of the result, not the zod schema. Zod drops a
+// field that a plain z.object does not name, but that schema has
+// additionalProperties false, so the CLI rejects the field. Zod formats stay
+// with the zod check.
+const ajv = new Ajv({ strict: false, validateFormats: false })
+const jsonChecks = new WeakMap<Agent, ValidateFunction>()
+
+function jsonSchemaError(agent: Agent, answer: Json): string | null {
+  if (agent.result === undefined) return null
+  let check = jsonChecks.get(agent)
+  if (check === undefined) {
+    check = ajv.compile(resultJsonSchema(agent.result))
+    jsonChecks.set(agent, check)
+  }
+  if (check(answer)) return null
+  const issue = check.errors?.[0]
+  if (issue === undefined) return "The result is not valid."
+  const where = issue.instancePath.slice(1).replaceAll("/", ".")
+  return `${where === "" ? "" : `${where}: `}${issue.message ?? "is not valid"}`
+}
+
+// A zod refine is not in the JSON Schema, and the run stores the result
+// through zod, so zod checks the answer too.
+function zodError(agent: Agent, answer: Json): string | null {
+  const parsed = agent.result?.safeParse(answer)
+  if (parsed === undefined || parsed.success) return null
+  const issue = parsed.error.issues[0]
+  const where = issue?.path.length ? `${issue.path.join(".")}: ` : ""
+  return `${where}${issue?.message ?? "The result is not valid."}`
+}
+
 // The answer as the CLI reports it. An agent with a `result` must give an
 // object that its schema takes. An agent without one answers with a text.
 function result(agent: Agent, answer: Json): ResultEvent {
   const text = typeof answer === "string"
   let error: string | null = null
   if (agent.result !== undefined) {
-    const parsed = agent.result.safeParse(answer)
     if (text) error = "The answer is a text, not a result object."
-    else if (!parsed.success) {
-      const issue = parsed.error.issues[0]
-      const where = issue?.path.length ? `${issue.path.join(".")}: ` : ""
-      error = `${where}${issue?.message ?? "The result is not valid."}`
-    }
+    else error = jsonSchemaError(agent, answer) ?? zodError(agent, answer)
   } else if (!text) {
     error = "The agent has no result schema, so the answer must be a text."
   }
