@@ -1,15 +1,15 @@
 # Release check
 
-Run these steps in order before each release. A merge to `main` deploys itself, once `bun run check` passes on the merged commit in CI (`.github/workflows/deploy.yml`). Never deploy a branch that is not merged.
+Run these steps in order before each release of the app. A merge to `main` deploys nothing: this repository holds the app and no agents. CI runs `bun run check` on each pull request and on `main` (`.github/workflows/check.yml`). A host gets a new version when its project updates `@jrnxf/agents`. See "Update" in `docs/host.md`.
 
 ## Before the merge
 
 1. Run `bun run check`. It must pass with no warning (criterion 28). It runs typecheck, lint, format check, `bun test` and the Playwright tests. It takes about 3 to 4 minutes.
 2. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
    - `CLAUDE_CODE_OAUTH_TOKEN` for the plan-pool tests. With none, those tests use the stored login of the machine.
-   - `ANTHROPIC_API_KEY` for the API-pool tests, such as the digest. The digest test skips with no key. Do not release on a skipped digest test.
+   - `ANTHROPIC_API_KEY` for the API-pool tests.
 
-   Run one file with `bun run test:live <part of the name>`, for example `bun run test:live digest`. Run all files before a release. Also run it before a change of the Agent SDK version.
+   Run one file with `bun run test:live <part of the name>`, for example `bun run test:live steer`. Run all files before a release. Also run it before a change of the Agent SDK version.
 3. Do the phone check (criterion 22). Use an iPhone with iOS 16.4 or later, and the UI on its Home Screen.
    1. Open `PUBLIC_ORIGIN` on the phone over the private network. Check that the browser trusts the certificate.
    2. Add the UI to the Home Screen. Open it from there.
@@ -24,14 +24,14 @@ Run these steps in order before each release. A merge to `main` deploys itself, 
 
 ## After the merge
 
-5. Wait for the workflow run on the merge commit. Both jobs must pass. The second job moves `deploy`, and the host installs it a few minutes later. See "Update" in `docs/host.md`.
-6. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+5. Wait for the Check workflow on the merge commit. It must pass.
+6. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## The 7-day digest check
 
-Criterion 27: on the host, the digest runs for 7 days in a row with no manual action. A first release waits for this check.
+Criterion 27: on the host, the digest runs for 7 days in a row with no manual action. A first release waits for this check. The host runs the owner's project, which holds the digest agent of [examples/daily-digest](../examples/daily-digest).
 
-1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host with the service environment loaded, run `bun run store set daily-digest feeds '["https://example.com/feed.xml"]'`, and check it with `bun run store get daily-digest feeds`.
+1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host in the folder of the project with the service environment loaded, run `bunx agents store set daily-digest feeds '["https://example.com/feed.xml"]'`, and check it with `bunx agents store get daily-digest feeds`.
 2. Set the mail variables (`SMTP_*`, `MAIL_FROM`, `MAIL_TO`) and `ANTHROPIC_API_KEY`.
 3. Note the start day. The schedule is 07:00 UTC each day.
 4. Each day for 7 days, check the run feed of `daily-digest`. Do not start or retry a run by hand.

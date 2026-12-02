@@ -22,35 +22,37 @@
 
 ## Write an agent
 
-An agent is one file in `agents/`. It names its model, its triggers, its tools, the tools that need your approval, and its budget. The platform does the rest.
+This repository holds the app and no agents. Your agents live in your own project, one file each in `agents/`. An agent names its model, its triggers, its tools, the tools that need your approval, and its budget. The app does the rest.
 
 ```ts
-import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
-import { fetchPage, kv } from "@jrnxf/agents/tools"
+import { z } from "zod"
 
-import { digestPrompt } from "./digest-prompt"
-import { mailSend } from "./tools/mail"
-import { rssFetch } from "./tools/rss"
+import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+
+export const greet = defineTool({
+  name: "hello.greet",
+  description: "Greet one person by name.",
+  effect: "write",
+  input: z.object({ name: z.string().trim().min(1).max(80) }),
+  handler: async ({ name }) => `Hello, ${name}!`,
+})
 
 export default defineAgent({
-  id: "daily-digest",
-  description: "Morning summary of feeds",
+  id: "hello",
+  description: "Greets a person",
   model: "claude-haiku-5-5",
   pool: "api",
-  triggers: [
-    schedule({ cron: "0 7 * * *", timeZone: "Etc/UTC", catchUp: "12h" }),
-    manual({ input: { label: "Note for this run", required: false } }),
-  ],
-  tools: [rssFetch, fetchPage, kv.get, kv.set, mailSend],
-  policy: { "mail.send": "auto", "kv.set": "auto" },
-  budget: { usdPerMonth: 10, atBudget: "queue" },
-  limits: { maxTurns: 40 },
-  title: ({ now }) => `Digest for ${now.toISOString().slice(0, 10)}`,
-  prompt: ({ now, input }) => digestPrompt(input, now),
+  triggers: [manual({ input: { label: "Name", required: true } })],
+  tools: [greet],
+  policy: { "hello.greet": "auto" },
+  budget: { usdPerMonth: 1, atBudget: "queue" },
+  limits: { maxTurns: 4 },
+  title: ({ input }) => `Greet ${String(input ?? "")}`,
+  prompt: ({ input }) => `Greet ${String(input ?? "")} with hello.greet.`,
 })
 ```
 
-A new agent needs no change to the platform or the UI. It shows in the sidebar at the next start.
+A new agent needs no change to the app or the console. It shows in the sidebar at the next start. [Agents](docs/agents.md) explains each field.
 
 ## What you get
 
@@ -60,19 +62,41 @@ A new agent needs no change to the platform or the UI. It shows in the sidebar a
 - **Budgets that protect your plan.** Each agent has a weekly or monthly limit. The platform also keeps a ceiling on the Claude plan limits, so your own work always has room.
 - **Phone approvals.** Web Push sends an approval to your phone. Install the UI on the Home Screen, tap the notification, and answer.
 
-## Run it
+## Install
 
-The fake service plays recorded runs. It needs no database, no key and no model.
+Until `@jrnxf/agents` is on npm, install it from a packed copy of this repository:
 
 ```sh
+git clone https://github.com/jrnxf/agents && cd agents
 bun install
-bun run build
-bun platform/cli.ts dev
+bun pm pack            # builds the console and writes jrnxf-agents-<version>.tgz
 ```
 
-Then open `http://127.0.0.1:3000`.
+Then start your project from [examples/starter](examples/starter):
 
-The real service needs PostgreSQL 17 and a Claude credential. Copy `.env.example`, fill it, then run `bun run start`. The service applies its migrations at each start. [Host](docs/host.md) lists each variable and the full install on a Linux machine with systemd.
+1. Copy `examples/starter` to a new folder.
+2. In its `package.json`, set `@jrnxf/agents` to `file:` and the path of the tarball, for example `"file:/home/user/agents/jrnxf-agents-0.1.0-pre.1.tgz"`.
+3. Run `bun install`, then `bunx agents check`. It prints `hello`.
+4. Copy `.env.example` to `.env`. Set a PostgreSQL 17 database and a Claude credential.
+5. Run `bunx agents start`, then open `PUBLIC_ORIGIN`.
+
+To try the console with no key, run `bunx agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`. [examples/daily-digest](examples/daily-digest) is a full project with its own tools, a mail and tests.
+
+## Commands
+
+Run each command in the folder of your project. It loads the agents of `./agents`.
+
+| Command | What it does |
+|---|---|
+| `bunx agents start` | Applies the migrations, then runs the service and serves the console |
+| `bunx agents check` | Loads each agent and prints its id. Use it in CI |
+| `bunx agents migrate` | Applies the database migrations |
+| `bunx agents store list\|get\|set` | Reads or writes the store of an agent |
+| `bunx agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
+| `bunx agents sandbox build` | Builds the Podman image for agents with a workspace |
+| `bunx agents dev` | Plays recorded runs with the fake service. It needs no key |
+
+[Host](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.
 
 ## Two payment pools
 
@@ -81,21 +105,24 @@ Each agent uses one pool, and the service gives its process exactly one credenti
 | Pool | Credential | Use it for |
 |---|---|---|
 | `plan` | `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` | Work that fits in your Claude plan limits |
-| `api` | `ANTHROPIC_API_KEY` | Scheduled work that must not use the plan, such as the digest |
+| `api` | `ANTHROPIC_API_KEY` | Scheduled work that must not use the plan |
 
 ## Documentation
 
-- [Spec](SPEC.md): the source of truth for every behaviour
+- [Agents](docs/agents.md): how to write an agent, a tool and its tests
 - [Host](docs/host.md): what the machine must provide, the install, the update and the logs
-- [Release check](docs/release.md): the steps before each merge to `main`
+- [Spec](SPEC.md): the source of truth for every behaviour
 - [Criteria](docs/criteria.md): each success criterion and the test that proves it
-- [Decisions](docs/decisions/0001-plan-decisions.md): the choices made while the plan was written
+- [Release check](docs/release.md): the steps before each release of the app
 
-## Development
+## Development of the app
 
 ```sh
-bun run check       # typecheck, lint, format, unit tests and Playwright
+bun install
+bun run check       # typecheck, lint, format, unit tests, Playwright and the pack check
 bun run test:live   # calls the real model and costs tokens
 ```
+
+This repository has no `agents/` folder, so `bun run start` here fails. Run the service from a project such as `examples/starter`. To see the console during work on the app, run `bun run build`, then `bun platform/cli.ts dev`.
 
 The service is one Bun process next to Postgres. The Claude Agent SDK is the only agent loop, graphile-worker is the queue and the cron, and the UI is React with TanStack Router, TanStack Query and Base UI.
