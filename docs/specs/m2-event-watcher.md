@@ -401,7 +401,7 @@ Rules:
 - The tools follow the redirect of the log download inside the service. The URL of the log, which is valid for one minute (job log redirect), never reaches the model.
 - The numbers 20 000, 2 000 and 10 are proposals. The triage quality check tests them on fixture logs.
 - `github.job_log` and `cloudflare.build_log` remove terminal control codes from the text (the sandbox check of the coding agent spec: a result held colour codes).
-- `github.suite` counts the conclusions `failure`, `timed_out`, `startup_failure`, `action_required` and `cancelled` as failed. It lists a cancelled entry after the other failed ones. A run still starts only on `failure` or `timed_out` (7.1).
+- `github.suite` counts the conclusions `failure`, `timed_out`, `startup_failure`, `action_required` and `cancelled` as failed. It lists a cancelled entry after the other failed ones. A run starts on `failure`, `timed_out`, `startup_failure` or `action_required` (7.1).
 - For a check of another app, `github.history` follows only the first parent of each commit. The commits that a merge brought in do not count.
 - The event watcher gets `kv.get` and `kv.set` of the platform, and no `web.fetch` (the own store guarantee).
 
@@ -467,7 +467,7 @@ export default defineAgent({
 | Rule | Evidence |
 |---|---|
 | The event is `check_suite` and the action is `completed` | completed suite action |
-| The conclusion is `failure` or `timed_out` | the GitHub objects check: 3 failures in 816 check runs of GitHub Actions. The conclusions assumption |
+| The conclusion is `failure`, `timed_out`, `startup_failure` or `action_required` | the GitHub objects check: 3 failures in 816 check runs of GitHub Actions. A broken workflow file ends as `startup_failure`, and without a run nothing tells the owner (owner pick, 2026-12-02). The conclusions assumption |
 | `head_branch` is not `null`. This drops a push to a fork | fork push, outside text |
 | The input holds: repository, suite id, app, branch, head commit, the commit before it (`null` for the first push of a branch), conclusion, the time received | The agent needs no other field of the body. About 300 bytes, against 14.7 KB (the GitHub objects check) |
 
@@ -490,7 +490,7 @@ The prompt tells the agent to do these steps. The platform enforces none of them
 | A new failure | "`<repository>`: `<check>` failed on `<branch>`: `<cause>`" | "diagnosed" | true |
 | A likely flake | "`<repository>`: `<check>` failed on `<branch>`, likely a flake: `<reason>`" | "diagnosed" | true |
 | A repeat | "Still failing: `<check>` on `<branch>`, as run #N" | "repeat" | false |
-| Green by now | "Fixed since: `<check>` on `<branch>`" | "fixed since" | false |
+| Green by now (the head commit of the branch is green; a green commit below a head that still runs does not count, owner pick 2026-12-02) | "Fixed since: `<check>` on `<branch>`" | "fixed since" | false |
 | No log and no diff could be read | "`<repository>`: `<check>` failed on `<branch>`. The log is gone" | "diagnosed" | true |
 
 The result schema of the agent sets `notify` from the fold label: only "diagnosed" notifies. So a wrong pair from the model cannot change the push.
@@ -644,7 +644,7 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 |---|---|
 | The model assumption | The event watcher uses the API pool with a small model. No data picks the model. The triage quality check is the first measurement |
 | The budget assumption | Its budget is 10 USD each month, with `queue` at the budget |
-| The conclusions assumption | A run starts for the conclusions `failure` and `timed_out`. `cancelled`, `action_required`, `neutral`, `skipped` and `stale` start none |
+| The conclusions assumption | A run starts for the conclusions `failure`, `timed_out`, `startup_failure` and `action_required` (owner pick, 2026-12-02). `cancelled`, `neutral`, `skipped` and `stale` start none, because the owner usually cancels on purpose |
 | The all branches assumption | Every branch of a repository counts, not only the default branch |
 | The old event assumption | An old event still starts a run. The run checks the present state first |
 | The manual install assumption | The owner installs the App on the repositories by hand. The service does not manage GitHub settings |
