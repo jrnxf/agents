@@ -31,7 +31,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 
 Criterion 27: on the host, the digest runs for 7 days in a row with no manual action. A first release waits for this check. The host runs the owner's project, which holds the digest agent of [examples/daily-digest](../examples/daily-digest).
 
-1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host in the folder of the project with the service environment loaded, run `./node_modules/.bin/agents store set daily-digest feeds '["https://example.com/feed.xml"]'`, and check it with `./node_modules/.bin/agents store get daily-digest feeds`.
+1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host in the folder of the project, run `./node_modules/.bin/agents store set daily-digest feeds '["https://example.com/feed.xml"]'` as the account, with the service environment from `--env-file`, as in step 7 of the install in `docs/host.md`. Check it with `./node_modules/.bin/agents store get daily-digest feeds` in the same way.
 2. Set the mail variables (`SMTP_*`, `MAIL_FROM`, `MAIL_TO`) and `ANTHROPIC_API_KEY`.
 3. Note the start day. The schedule is 07:00 UTC each day.
 4. Each day for 7 days, check the run feed of `daily-digest`. Do not start or retry a run by hand.

@@ -77,12 +77,11 @@ A run fails at its start if its pool has no credential.
    cd /srv/agents/app
    bun x web-push generate-vapid-keys
    ```
-7. Apply the migrations. The service also applies them at each start.
+7. Apply the migrations as the account. The service also applies them at each start. Bun reads the environment file with `--env-file`. Do not `source` the file in a shell: the shell runs any command in it, and the secrets stay in the shell after the step.
 
    ```
    cd /srv/agents/app
-   set -a && . /srv/agents/agents.env && set +a
-   ./node_modules/.bin/agents migrate
+   sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents migrate
    ```
 
 8. Create `/etc/systemd/system/agents.service`.
@@ -214,7 +213,12 @@ A host with no automation can deploy by hand: pull the commit, run steps 3 and 4
 
 ## Reset the database
 
-Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, in the folder of your project, with the service environment loaded.
+Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, in the folder of your project, with the service environment from `--env-file`, as in step 7 of the install. For example:
+
+```
+cd /srv/agents/app
+sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents reset
+```
 
 - `./node_modules/.bin/agents reset` shows how many rows a reset deletes. It changes nothing.
 - `./node_modules/.bin/agents reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
