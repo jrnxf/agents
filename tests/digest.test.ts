@@ -24,15 +24,22 @@ import {
   quietSentence,
 } from "@/agents/digest-prompt"
 import { createMailSendTool } from "@/agents/tools/mail"
+import {
+  createToolCaller,
+  decodedMail,
+  memoryLedger,
+  POSTGRES_START_TIMEOUT_MS,
+  prepareCall,
+  smtpTestAuth,
+  startPostgres,
+  startSmtpServer,
+  type TestPostgres,
+  type TestSmtpServer,
+} from "@jrnxf/agents/testing"
 import { createAgentStore, listStore } from "@/platform/db/store"
 import { createDb, type Db } from "@/platform/db/pool"
 import { migrate } from "@/platform/db/migrate"
 import { getRun, listRuns } from "@/platform/db/runs"
-import {
-  createToolCaller,
-  memoryLedger,
-  prepareCall,
-} from "@/platform/runtime/ledger"
 import {
   createEventChannel,
   streamOutcome,
@@ -44,17 +51,6 @@ import type { Json, ResultEvent } from "@/platform/runtime/events"
 import type { Registry } from "@/platform/registry"
 import { createExecutor } from "@/platform/runs/executor"
 import { handleSlot } from "@/platform/triggers/schedule"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/tests/support/postgres"
-import {
-  decodedMail,
-  smtpTestAuth,
-  startSmtpServer,
-  type TestSmtpServer,
-} from "@/tests/support/smtp"
 
 let postgres: TestPostgres
 let db: Db
