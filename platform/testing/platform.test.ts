@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test"
 import { z } from "zod"
 
 import { defineAgent, defineTool, manual, schedule } from "../define"
-import { startTestPlatform } from "./platform"
+import { startTestPlatform, type TestPlatform } from "./platform"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -179,6 +179,62 @@ test("an answer passes or fails the result check as it does in the CLI", async (
       "failed",
     ])
     expect(runs[2]?.failureMessage).toContain("$async")
+  } finally {
+    await platform.close()
+  }
+})
+
+// Bug: a script that starts a run of its own and waits for it hangs the test,
+// and when such scripts hold every slot, their runs wait for ever.
+test("a script can start a run and wait for it, and fails at once with no free slot", async () => {
+  const waiter = (id: string) =>
+    defineAgent({
+      id,
+      description: "Starts a run",
+      model: "claude-haiku-5-5",
+      pool: "api",
+      triggers: [manual({})],
+      tools: [],
+      policy: {},
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "Start",
+      prompt: () => "Start.",
+    })
+  const [parent, child] = [waiter("parent"), waiter("child")]
+  // The platform runs 4 runs at once. With crowd at 4, each parent waits
+  // until all 4 hold a slot, and then starts its child.
+  let crowd = 0
+  let entered = 0
+  let crowded = () => {}
+  const full = new Promise<void>((resolve) => (crowded = resolve))
+  const platform: TestPlatform = await startTestPlatform({
+    postgres,
+    agents: [parent, child],
+    model: async ({ agent }) => {
+      if (agent.id === child.id) return "Child done"
+      if (crowd > 0) {
+        entered += 1
+        if (entered === crowd) crowded()
+        await full
+      }
+      return (await platform.start(child.id)).state
+    },
+  })
+  try {
+    const alone = await platform.start(parent.id)
+    expect(alone).toMatchObject({
+      state: "succeeded",
+      resultSentence: "succeeded",
+    })
+    crowd = 4
+    const crowdRuns = await Promise.all(
+      Array.from({ length: crowd }, () => platform.start(parent.id))
+    )
+    for (const run of crowdRuns) {
+      expect(run.state).toBe("failed")
+      expect(run.failureMessage).toContain("No run slot is free")
+    }
   } finally {
     await platform.close()
   }

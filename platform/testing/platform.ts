@@ -34,6 +34,9 @@ import { manualInput } from "../triggers/manual"
 import { handleSlot, type SlotOutcome } from "../triggers/schedule"
 import type { TestPostgres } from "./postgres"
 
+// The runs that a test platform runs at once.
+const liveRunLimit = 4
+
 export type ScriptTurn = {
   agent: Agent
   run: { id: string; number?: number }
@@ -61,7 +64,8 @@ export type TestRun = RunRecord
 export type TestPlatform = {
   /**
    * Fires slot `at` of schedule `index` (default 0) and waits for the run. It
-   * throws when `close` comes before the end of the run.
+   * throws when `close` comes before the end of the run, and at once when a
+   * script calls it and no run slot is free.
    */
   runSlot(
     agentId: string,
@@ -71,7 +75,8 @@ export type TestPlatform = {
   /**
    * Starts a run by hand and waits for its end. It throws, as the console
    * does, when the agent has no manual trigger or the input does not fit it.
-   * It throws too when `close` comes before the end of the run.
+   * It throws too when `close` comes before the end of the run, and at once
+   * when a script calls it and no run slot is free.
    */
   start(agentId: string, input?: string): Promise<TestRun>
   /** The store of an agent, in Postgres. */
@@ -334,6 +339,11 @@ export async function startTestPlatform(options: {
   // time of that call. The prompt reads the time from the trigger of its own
   // run, as the executor can start a queued run from the work of another.
   const slotClock = new AsyncLocalStorage<Date>()
+  // Set inside a script, so a start from a script can see that its run holds
+  // a slot while it waits.
+  const inScript = new AsyncLocalStorage<true>()
+  const model: ModelScript = (turn) =>
+    inScript.run(true, () => options.model(turn))
   let closing = false
   const timeOf = async (runId: string) => {
     const run = await getRun(db, runId)
@@ -349,15 +359,32 @@ export async function startTestPlatform(options: {
   }
   const executor = createExecutor({
     db,
-    runner: scriptedRunner(options.model, timeOf, () => closing),
+    runner: scriptedRunner(model, timeOf, () => closing),
     registry,
-    liveRunLimit: 4,
+    liveRunLimit,
     log: () => undefined,
     now: () => slotClock.getStore() ?? new Date(),
   })
-  // idle() waits for every run, and after close a queued run never starts,
-  // so close also ends the wait. Close waits for each pending call, so the
-  // last read of a run is done before the pool ends.
+  // A start waits for its own run only: a wait for every run would wait for
+  // the script that called it. After close a queued run never starts, so
+  // close also ends the wait. Close waits for each pending call, so the last
+  // read of a run is done before the pool ends.
+  const ends = new Map<string, { promise: Promise<void>; resolve(): void }>()
+  const endOf = (id: string) => {
+    let end = ends.get(id)
+    if (end === undefined) {
+      let resolve = () => {}
+      const promise = new Promise<void>((done) => (resolve = done))
+      end = { promise, resolve }
+      ends.set(id, end)
+    }
+    return end
+  }
+  executor.subscribeAll((notice) => {
+    if (notice.type !== "state") return
+    const { id, state } = notice.run
+    if (state !== "queued" && state !== "running") endOf(id).resolve()
+  })
   let signalClose = () => {}
   const closed = new Promise<void>((resolve) => (signalClose = resolve))
   const pending = new Set<Promise<unknown>>()
@@ -373,7 +400,7 @@ export async function startTestPlatform(options: {
     return call
   }
   const ended = async (id: string): Promise<TestRun> => {
-    await Promise.race([executor.idle(), closed])
+    await Promise.race([endOf(id).promise, closed])
     if (closing) {
       throw new Error(`The test platform closed before run ${id} ended.`)
     }
@@ -381,9 +408,20 @@ export async function startTestPlatform(options: {
     if (run === null) throw new Error(`Run ${id} is gone.`)
     return run
   }
+  // A script that waits for a run of its own holds its slot. With no slot
+  // free, the run could wait for ever, so the start fails at once.
+  const needSlot = () => {
+    const { live, queued } = executor.slots()
+    if (inScript.getStore() !== undefined && live + queued >= liveRunLimit) {
+      throw new Error(
+        `No run slot is free for a run that a script starts: the test platform runs ${liveRunLimit} at once.`
+      )
+    }
+  }
   return {
     runSlot: (agentId, at, index = 0) =>
       track(async () => {
+        needSlot()
         const ts = new Date(at).toISOString()
         const submitted: { id?: string } = {}
         const outcome = await handleSlot(
@@ -413,6 +451,7 @@ export async function startTestPlatform(options: {
         // The same check as a start in the console: a manual trigger, and an
         // input that fits it.
         const text = manualInput(agent, input)
+        needSlot()
         // A start from inside the script of a slot run must not take the time
         // of that slot for its title.
         const run = await slotClock.exit(() =>
