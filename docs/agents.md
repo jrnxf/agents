@@ -200,7 +200,7 @@ expect(run?.state).toBe("succeeded")
 await platform.close()
 ```
 
-- `model` gets `{ agent, run, prompt, call }`. `call(tool, input)` runs one tool through the ledger and gives its result. It throws for a tool that asks for approval, because a script cannot give one. The script returns an object for an agent with a `result`, or a text. An answer that the `result` schema rejects fails the run with `error_max_structured_output_retries`, as a real run does. A throw fails the run too.
+- `model` gets `{ agent, run, prompt, call }`. `call(tool, input)` runs one tool through the ledger and gives its result. It throws for a tool that asks for approval, because a script cannot give one. The script returns an object for an agent with a `result`, or a text. An answer that the JSON Schema of `result` rejects fails the run with `error_max_structured_output_retries`, as a real run does. A `.refine` of zod is not in the JSON Schema, so an answer that only a refine rejects ends as in production: the run succeeds with no result sentence. A throw fails the run too.
 - `runSlot(agentId, at, index?)` fires one slot of a schedule and waits for the run. The run sees `at` as its time. A second call with the same slot gives `"duplicate"` and no run.
 - `start(agentId, input?)` starts a run by hand and waits for its end. It throws, as the console does, for an agent with no `manual` trigger or an input that does not fit it.
 - `store(agentId)` reads and writes the store of an agent, for example to set its config before a run.

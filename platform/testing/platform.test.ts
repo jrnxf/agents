@@ -138,6 +138,39 @@ test("an answer with a field that the result schema does not name fails the run"
   }
 })
 
+// Bug: a test fails an answer that only a zod refine rejects, but the CLI
+// gets the JSON Schema, which has no refine, so it takes the answer, and
+// production ends the run with no result sentence.
+test("an answer that only a zod refine rejects ends the run as in production", async () => {
+  const refined = defineAgent({
+    id: "refined",
+    description: "Ends with a period",
+    model: "claude-haiku-5-5",
+    pool: "api",
+    triggers: [manual({})],
+    tools: [],
+    policy: {},
+    budget: { usdPerMonth: 1, atBudget: "queue" },
+    limits: { maxTurns: 2 },
+    title: () => "Period",
+    prompt: () => "Period.",
+    result: z.object({
+      sentence: z.string().refine((s) => s.endsWith("."), "Add a period."),
+    }),
+  })
+  const platform = await startTestPlatform({
+    postgres,
+    agents: [refined],
+    model: () => ({ sentence: "No period" }),
+  })
+  try {
+    const run = await platform.start(refined.id)
+    expect(run).toMatchObject({ state: "succeeded", resultSentence: null })
+  } finally {
+    await platform.close()
+  }
+})
+
 // Bug: the result check of the test platform differs from the one of the CLI,
 // so a test fails an answer that production takes, or passes one that it
 // rejects. A float step, a $id that two schemas share, and an $async schema.
