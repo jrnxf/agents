@@ -83,19 +83,38 @@ type StreamPart = Pick<
 
 function scriptedRunner(
   script: ModelScript,
-  timeOf: (runId: string) => Promise<Date>
+  timeOf: (runId: string) => Promise<Date>,
+  isClosed: () => boolean
 ): Runner {
+  // A tool handler that is still going at close must not reach the store or
+  // the ledger after it: their pool is gone.
+  const open = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (isClosed()) throw new Error("The test platform is closed.")
+    return work()
+  }
   const start = (input: StartRunInput): RunHandle => {
     const channel = createEventChannel<never>()
+    const ledger = input.ledger ?? memoryLedger()
+    const { store } = input
     const callTool = createToolCaller({
-      ledger: input.ledger ?? memoryLedger(),
+      ledger: {
+        begin: (call) => open(() => ledger.begin(call)),
+        restartRead: (runId, toolUseId, attempt) =>
+          open(() => ledger.restartRead(runId, toolUseId, attempt)),
+        finish: (runId, toolUseId, attempt, end) =>
+          open(() => ledger.finish(runId, toolUseId, attempt, end)),
+      },
       run: input.run,
       agent: { id: input.agent.id },
-      store: input.store,
+      store: store && {
+        get: (key) => open(() => store.get(key)),
+        set: (key, value) => open(() => store.set(key, value)),
+      },
     })
     // An interrupt (the time limit of the agent, or close) ends the stream at
-    // once, as the real runner does. The script may go on, but each later
-    // call of a tool throws and its answer is dropped.
+    // once, as the real runner does. A script that has not started does not
+    // start. One that has may go on, but each later call of a tool throws and
+    // its answer is dropped.
     let interrupted = false
     const stopped = "The run was interrupted."
     let count = 0
@@ -124,14 +143,15 @@ function scriptedRunner(
       stop = () => resolve({ ...end, interrupted: true, lastResult: null })
     })
     const answered: Promise<StreamPart> = timeOf(input.run.id)
-      .then((now) =>
-        script({
+      .then((now) => {
+        if (interrupted) throw new Error(stopped)
+        return script({
           agent: input.agent,
           run: input.run,
           prompt: input.agent.prompt({ ...input.context, now }),
           call,
         })
-      )
+      })
       .then(
         (answer) => ({ ...end, lastResult: result(input.agent, answer) }),
         (error: unknown) => ({
@@ -278,6 +298,7 @@ export async function startTestPlatform(options: {
   // time of that call. The prompt reads the time from the trigger of its own
   // run, as the executor can start a queued run from the work of another.
   const slotClock = new AsyncLocalStorage<Date>()
+  let closing = false
   const timeOf = async (runId: string) => {
     const run = await getRun(db, runId)
     const detail = run?.trigger.detail
@@ -292,7 +313,7 @@ export async function startTestPlatform(options: {
   }
   const executor = createExecutor({
     db,
-    runner: scriptedRunner(options.model, timeOf),
+    runner: scriptedRunner(options.model, timeOf, () => closing),
     registry,
     liveRunLimit: 4,
     log: () => undefined,
@@ -350,6 +371,7 @@ export async function startTestPlatform(options: {
     // A run that is still live stops as at a deploy, so a script that never
     // ends cannot hold the close.
     async close() {
+      closing = true
       await executor.suspend()
       await db.close()
       await postgres.dropDatabase(url)
