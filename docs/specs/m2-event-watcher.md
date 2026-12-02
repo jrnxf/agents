@@ -1,6 +1,6 @@
 # Spec: the event watcher milestone
 
-Status: the owner made the seven picks of section 13.1 on 2026-11-30. The build follows `tasks/m2-todo.md`. The credential rule at the end of 5.7 is not built yet.
+Status: the owner made the seven picks of section 13.1 on 2026-11-30. The build follows its task list, kept outside this repository. The credential rule at the end of 5.7 is not built yet.
 Date: 2026-11-30
 
 This is the delta spec for the event watcher milestone of `SPEC.md` (section 2). It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.9" means section 5.9 of `SPEC.md`.

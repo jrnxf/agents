@@ -333,11 +333,11 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 7. Copy the App ID. It is `GITHUB_APP_ID`.
 8. Make a private key. Select Edit > Credentials > Key pairs > New key. GitHub downloads a PEM file. It is the source of `GITHUB_APP_PRIVATE_KEY`.
 9. Install the App. Select Edit > Install App > Install > All repositories. The service can read only a repository that has the App.
-10. Make sure that GitHub sends JSON, because the relay answers 415 to a form body. The GitHub pages for the App setup name no content type field. The REST page for the webhook of an App gives `form` as the default. This command sets JSON. Nobody has tested it.
+10. Make sure that GitHub sends JSON, because the relay answers 415 to a form body. The GitHub pages for the App setup name no content type field. The REST page for the webhook of an App gives `form` as the default. This command sets JSON. `APP_JWT` is a JSON Web Token of the App, made from the App ID and the private key as the GitHub page "Generating a JSON Web Token (JWT) for a GitHub App" shows. Nobody has tested the command.
 
     ```
     curl -X PATCH https://api.github.com/app/hook/config \
-      -H "authorization: Bearer $(GITHUB_APP_ID=123456 GITHUB_APP_KEY_FILE=path/to/key.pem bash scripts/checks/m2/github-app-token.sh jwt)" \
+      -H "authorization: Bearer $APP_JWT" \
       -H 'accept: application/vnd.github+json' \
       -d '{"content_type":"json"}'
     ```
@@ -348,12 +348,7 @@ The permission "Contents: Read-only" also lets the holder of a token comment on 
 
 ### Check the path
 
-Run the public path check from outside the private network. The first command reads the secret with no echo, so the shell history does not keep it.
-
-```
-read -rs HOOK_SECRET && export HOOK_SECRET
-bash scripts/checks/m2/c14-public-path.sh https://hooks.example.com/agents/event-watcher
-```
+Run the public path check from outside the private network. It is a one-time script of the event watcher build, kept outside this repository. It reads the webhook secret from `HOOK_SECRET` and takes the public URL of the route, such as `https://hooks.example.com/agents/event-watcher`. Read the secret with `read -rs HOOK_SECRET && export HOOK_SECRET`, so the shell history does not keep it.
 
 - The five requests must answer 401, 401, 413, 202 and 202.
 - The requests are `check_run` events, so they start no run. The Relay card counts 2 messages as ignored.
@@ -362,12 +357,7 @@ bash scripts/checks/m2/c14-public-path.sh https://hooks.example.com/agents/event
 - The script marks each other answer with `FAIL` and exits with 1.
 - The script proves no part of criterion 52. Step 4 of "The public path check" in `docs/release.md` checks it by hand.
 
-Then run the delivery check. It reads the deliveries of the past 3 days from GitHub. Each delivery after the relay setup must show OK. The script needs `curl`, `jq` and `openssl`.
-
-```
-GITHUB_APP_ID=123456 GITHUB_APP_KEY_FILE=path/to/key.pem \
-  bash scripts/checks/m2/c17-github-deliveries.sh app
-```
+Then run the delivery check, also a one-time script kept outside this repository. It reads the deliveries of the past 3 days of the App from GitHub, with the App ID and the private key. Each delivery after the relay setup must show OK. The script needs `curl`, `jq` and `openssl`.
 
 ### Relay notices
 

@@ -46,14 +46,14 @@ Run these checks on the host after the relay setup and the GitHub App setup of `
 
 ### The public path check
 
-1. From outside the private network, run `scripts/checks/m2/c14-public-path.sh`, as "Check the path" in `docs/host.md` shows. It must show no `FAIL` line (criterion 50).
+1. From outside the private network, run the public path check, as "Check the path" in `docs/host.md` shows. It must show no `FAIL` line (criterion 50).
 2. If a path outside the route of the relay answers 404, find the server that sent it. No answer may come from the service (criterion 51).
 3. Check that the router and the host have no port forward and no tunnel to the host (criterion 51).
 4. Do this step by hand, because the script of step 1 proves no part of criterion 52. Break the check of the scratch repository. In the GitHub App, read the time of the delivery. In the UI, read the start time of the run. The run must start 30s or less after the delivery, and only one run must start (criterion 52).
 
 ### The delivery check
 
-1. Run `scripts/checks/m2/c17-github-deliveries.sh app`, as "Check the path" in `docs/host.md` shows. Each delivery after the relay setup must show OK.
+1. Run the delivery check, as "Check the path" in `docs/host.md` shows. Each delivery after the relay setup must show OK.
 2. Redeliver the delivery of a run, as "Redeliver events" in `docs/host.md` shows. No second run may start (criterion 54).
 3. Run a failed job of the scratch repository again. Check if GitHub sends a new `check_suite` delivery, and record the result in the event watcher spec.
 
@@ -66,7 +66,7 @@ Run these checks on the host after the relay setup and the GitHub App setup of `
 
 ### The GitHub credential check
 
-Run `scripts/checks/m2/c15-github-credential.sh` with an installation token of the App. The header of the script gives the command. The read of a repository without the App must fail (criterion 62). Do not set `C15_WRITE_PROBE`.
+Run the GitHub credential check of the event watcher spec (section 2.1), a one-time script kept outside this repository, with an installation token of the App. The read of a repository without the App must fail (criterion 62). Do not turn on its write probe.
 
 ### The host trial
 
