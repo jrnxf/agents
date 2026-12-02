@@ -34,7 +34,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "../../tests/support/postgres"
+} from "../../platform/testing/postgres"
 import { PostgresSessionStore } from "./session-store"
 
 const entry = (type: string, extra: Record<string, unknown> = {}) =>
