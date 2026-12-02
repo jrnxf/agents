@@ -135,7 +135,17 @@ function scriptedRunner(
       count += 1
       const prepared = prepareCall(input.agent, tool, `toolu_${count}`, args)
       if ("error" in prepared) throw new Error(prepared.error)
-      const result = await callTool(prepared.call)
+      // The ledger write comes first, so the check of a stop must come right
+      // before the handler, not before the call.
+      const handler = tool.handler as (...args: unknown[]) => unknown
+      const guarded = {
+        ...tool,
+        handler: (...args: unknown[]) => {
+          if (interrupted || isClosed()) throw new Error(stopped)
+          return handler(...args)
+        },
+      }
+      const result = await callTool({ ...prepared.call, tool: guarded })
       if (interrupted) throw new Error(stopped)
       if (result.failure !== null) throw new Error(result.failure)
       try {
