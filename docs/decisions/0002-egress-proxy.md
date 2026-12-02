@@ -1,6 +1,6 @@
 # 0002: The egress proxy
 
-Status: accepted (2026-11-30). Spec: M4 section 6.8. Task: the egress proxy task in `tasks/m4-todo.md`.
+Status: accepted (2026-11-30). Spec: M4 section 6.8. Task: the egress proxy task in the build's task list, kept outside this repository.
 
 ## Question
 
