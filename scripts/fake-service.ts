@@ -16,24 +16,24 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { loadConfig } from "@/platform/config"
-import { listApprovals } from "@/platform/db/approvals"
-import { createDb, type Db } from "@/platform/db/pool"
-import { migrate } from "@/platform/db/migrate"
-import { startServer } from "@/platform/http/server"
-import { loadRegistry } from "@/platform/registry"
-import { createExecutor } from "@/platform/runs/executor"
+import { loadConfig } from "../platform/config"
+import { listApprovals } from "../platform/db/approvals"
+import { createDb, type Db } from "../platform/db/pool"
+import { migrate } from "../platform/db/migrate"
+import { startServer } from "../platform/http/server"
+import { loadRegistry } from "../platform/registry"
+import { createExecutor } from "../platform/runs/executor"
 import {
   createFakeRunner,
   defaultFixtureDir,
   type FakeRunnerDeps,
-} from "@/platform/runtime/fake-runner"
+} from "../platform/runtime/fake-runner"
 import {
   RunNotLiveError,
   type RunHandle,
   type Runner,
-} from "@/platform/runtime/runner"
-import { startTriggers, type Triggers } from "@/platform/triggers/queue"
+} from "../platform/runtime/runner"
+import { startTriggers, type Triggers } from "../platform/triggers/queue"
 
 import { startPostgres } from "../platform/testing/postgres"
 

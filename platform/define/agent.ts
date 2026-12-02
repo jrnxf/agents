@@ -47,8 +47,8 @@ export type Workspace = Readonly<{
   limits: Readonly<WorkspaceLimits>
 }>
 
-// The image that `bun run sandbox:build` makes.
-const defaultImage = "agents-sandbox:1"
+// The image that `agents sandbox build` makes.
+export const defaultImage = "agents-sandbox:1"
 
 type Bound = { default: number; max: number }
 
