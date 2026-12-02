@@ -5,13 +5,13 @@ Date: 2026-11-27
 
 ## 1. Objective
 
-Build a platform that runs AI agents for one person.
+Build a self-hosted platform that anyone can install to run their own AI agents.
 
 - The owner defines an agent in one TypeScript file.
 - The platform runs the agent reliably: on a schedule, on a webhook, or by hand.
 - A web UI shows each run as it happens and gives four controls: cancel, steer, approve or deny, retry.
 
-The user is one person. This is not a product, and it has no teams.
+One installation serves one user, and it has no teams. In this spec, "the owner" is that user. The dated picks and decisions in this spec are design history: the first owner made them for the first installation.
 
 V1 is the platform plus the first agent, the scheduled digest.
 
@@ -378,7 +378,7 @@ Rules:
 
 ## 7. UI
 
-The reference is the settled prototype, changed by the owner's round 4 picks (`tasks/todo.md`, "Round 4"). The plan phase brings its source into `web/` as the base of the UI. All data in the prototype is invented.
+The reference is the settled prototype, changed by the owner's round 4 picks ("Round 4" of the build's task list, kept outside this repository). The plan phase brings its source into `web/` as the base of the UI. All data in the prototype is invented.
 
 Shell:
 
@@ -653,7 +653,7 @@ Engineering:
 
 ## 16. Out of scope (deferred)
 
-- Teams and more than one user. This is a tool for one person.
+- Teams and more than one user. One installation serves one user.
 - Model providers other than Anthropic. Owner requirement.
 - A workflow engine. The SDK session is the durable unit.
 - Semantic memory and embeddings. pgvector is the choice for later: release 0.8.7 supports Postgres 13 and later, and it installs as a server package plus one `CREATE EXTENSION vector` for each database. V1 adds no extension, no column and no index.
@@ -709,7 +709,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | # | Risk | Plan |
 |---|---|---|
 | R1 | A token from `claude setup-token` may not be able to read plan usage. Its docs say it can only make model requests. Not tested | Run this check first in the plan. If it fails, the budget uses only `rate_limit_event` |
-| R2 | The docs describe `defer` only for `claude -p`, and say that it is ignored when several tool calls run at the same time. Test T6 covered one call through `query()` | Tested in C1 and C1b (2026-11-27). `defer` works with several calls, but the SDK keeps only the last one. The rule in 5.7 (defer all, match on resume, use each answer one time) ran each tool one time in 3 of 3 runs. It depends on the model calling the dropped calls again, which it did in 9 of 9 runs. The ledger (5.6) does not catch a repeat, because a repeat has a new tool call id. The guard is that each answer is used one time only: a repeat of an approved call gets a new approval. The live test of T26 keeps watch on it |
+| R2 | The docs describe `defer` only for `claude -p`, and say that it is ignored when several tool calls run at the same time. Test T6 covered one call through `query()` | Tested in C1 and C1b (2026-11-27). `defer` works with several calls, but the SDK keeps only the last one. The rule in 5.7 (defer all, match on resume, use each answer one time) ran each tool one time in 3 of 3 runs. It depends on the model calling the dropped calls again, which it did in 9 of 9 runs. The ledger (5.6) does not catch a repeat, because a repeat has a new tool call id. The guard is that each answer is used one time only: a repeat of an approved call gets a new approval. The live test `tests/live/approval.live.ts` keeps watch on it |
 | R3 | The `tool_deferred_unavailable` result on resume (T7) has no known cause | Keep a live test for it. Read to the last result |
 | R4 | `sessionStoreFlush: 'eager'` has the label alpha | Pin the SDK version. The kill-and-resume live test guards an upgrade |
 | R5 | The usage call is experimental. Test T10 saw the 7-day window in the stable event. The 5-hour window in that event is not confirmed | Checked in C2 (2026-11-27): one window, `seven_day`, in a field that `sdk.d.ts` does not list. The five-hour window was `null` in the usage call, so its shape is not known. The Usage screen shows only what a stable source gives |

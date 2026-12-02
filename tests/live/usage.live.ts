@@ -33,7 +33,7 @@ import { createExecutor, type Executor } from "@/platform/runs/executor"
 import { configDirVariable } from "@/platform/runtime/env"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
 import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
