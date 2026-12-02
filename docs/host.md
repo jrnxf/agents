@@ -1,6 +1,6 @@
-# Host
+# Run it on your own server
 
-This page lists what the host must provide. It also covers the install, the start, the update and the logs.
+This page lists what a Linux server must provide to run agents all the time. The page calls that server the host. It also covers the install, the start, the update, the backups and the logs.
 
 The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/agents`, a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `agents` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
 
@@ -20,7 +20,7 @@ The host runs your project, not this repository. Your project is a folder with a
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
 | Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
-| Backup | A backup of the database. It lives outside this repository |
+| Backup | A copy of the database, the env file and the data folder on another machine. See [Backups](#backups) |
 | User account | One account with no login shell and no sudo. It owns the project, the data folder and the process |
 | Data folder | A folder that the account owns, for example `/srv/agents/data`. It is the value of `DATA_DIR` |
 | Secrets | In the environment of the service, from a file that only the account can read |
@@ -66,7 +66,7 @@ A run fails at its start if its pool has no credential.
 
    ```
    cd /srv/agents/app
-   bun install --frozen-lockfile
+   sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
    ```
 
 6. Copy the `.env.example` of this repository to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
@@ -75,7 +75,7 @@ A run fails at its start if its pool has no credential.
 
    ```
    cd /srv/agents/app
-   bun x web-push generate-vapid-keys
+   sudo -u agents -H /usr/local/bin/bun x web-push generate-vapid-keys
    ```
 7. Apply the migrations as the account. The service also applies them at each start. Bun reads the environment file with `--env-file`. Do not `source` the file in a shell: the shell runs any command in it, and the secrets stay in the shell after the step.
 
@@ -223,7 +223,41 @@ A safe shape for the deploy:
 4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
 5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. Each step writes its result to the journal of the host.
 
-A host with no automation can deploy by hand: pull the commit, run steps 3 and 4, then open the UI. Check that live runs resumed and the Agents list shows.
+### Update by hand
+
+A host with no automation can update by hand. Take a [backup](#backups) before each update: a migration does not go back.
+
+In your project, on your own machine, move to the new version and check it. Name the version, because the starter pins an exact one.
+
+```
+bun add @jrnxf/agents@<new version>
+bun run typecheck
+bun test
+./node_modules/.bin/agents check
+```
+
+Commit `package.json` and `bun.lock`, and merge the change. Then on the host:
+
+```
+cd /srv/agents/app
+before=$(sudo -u agents git rev-parse HEAD)
+sudo -u agents -H git pull --ff-only
+sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
+sudo -u agents -H /usr/local/bin/bun ./node_modules/.bin/agents check
+sudo systemctl restart agents
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/api/agents
+```
+
+The service stays up until the restart. At its start, the new version applies its migrations, then serves. The last command must print your agents. Use the `LISTEN_HOST` and `LISTEN_PORT` of your env file. Then open the console, and check that live runs resumed.
+
+If `bun install` or `agents check` fails, go back to the commit that runs. The service did not change.
+
+```
+sudo -u agents -H git reset --hard "$before"
+sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
+```
+
+If you use sandboxes, run setup steps 5 to 7 of [The sandbox](#the-sandbox) again after an update of `@jrnxf/agents`. A build with no change in `sandbox/Containerfile` reuses its cache.
 
 ## Reset the database
 
@@ -240,6 +274,40 @@ sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modul
 
 Both forms refuse while a run is queued, running or waiting.
 
+## Backups
+
+Back up three things, and keep the copies on another machine. A copy on the same disk does not survive a lost disk.
+
+- The database. It holds the agents' runs, transcripts, stores, budgets and phone subscriptions.
+- The env file. It holds every secret. Keep its copy encrypted, for example in a password manager.
+- The data folder (`DATA_DIR`). It holds the files of the Claude CLI and the working folder of each agent.
+
+Dump the database in the custom format of `pg_dump`. The service can keep running. Run it as the `postgres` account over the local socket, so no password goes on the command line.
+
+```
+cd /tmp
+sudo install -d -o postgres -g postgres -m 0700 /var/backups/agents
+sudo -u postgres pg_dump --format=custom --dbname=agents \
+  --file=/var/backups/agents/agents-$(date +%F).dump
+```
+
+Run it each day from a systemd timer, and copy the dumps off the host. In a crontab, write each `%` as `\%`: cron reads a bare `%` as a new line.
+
+Test a restore now and then. Restore into a separate database, so the live one stays as it is:
+
+```
+cd /tmp
+sudo -u postgres createdb agents_restore --owner agents
+sudo -u postgres pg_restore --no-owner --role=agents --dbname=agents_restore \
+  /var/backups/agents/agents-2026-12-01.dump
+sudo -u postgres psql --dbname=agents_restore -c 'select count(*) from pgmigrations'
+sudo -u postgres dropdb agents_restore
+```
+
+The count is the number of migrations of your version.
+
+To restore for real, stop the service. Drop the `agents` database, and create it again with the `createdb` line of install step 3. Restore into it with the same `pg_restore` command and `--dbname=agents`. Then start the service.
+
 ## Logs
 
 The service writes to standard output and standard error. systemd sends both to the journal.
@@ -255,7 +323,7 @@ Configuration errors name the variable and never print a value. The run history,
 
 - Your agents and your project.
 - Provisioning of the host.
-- Backups of Postgres.
+- The timer and the off-host copy of the backups.
 - The process supervisor unit as a managed file.
 - The deploy of your project to the host.
 - The reverse proxy and the certificate.

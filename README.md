@@ -20,6 +20,10 @@
   </picture>
 </p>
 
+## Who it is for
+
+agents is for one person who writes TypeScript and wants Claude agents to work on their own machine. Each agent runs on a schedule, on a webhook or when you start it, and asks your phone before a risky step. It is not a hosted service and not a team tool: the console has no login, and one install serves one user.
+
 ## Write an agent
 
 This repository holds the app and no agents. Your agents live in your own project, one file each in `agents/`. An agent names its model, its triggers, its tools, the tools that need your approval, and its budget. The app does the rest.
@@ -64,23 +68,120 @@ A new agent needs no change to the app or the console. It shows in the sidebar a
 
 ## Install
 
-Until `@jrnxf/agents` is on npm, install it from a packed copy of this repository:
+### Let your coding agent do it
 
-```sh
-git clone https://github.com/jrnxf/agents && cd agents
-bun install
-bun pm pack            # builds the console and writes jrnxf-agents-<version>.tgz
+To let your coding agent do the install, paste this prompt into Claude Code, Codex or a similar tool. The steps below are the same install by hand.
+
+```text
+Install "agents" for me. It is a self-hosted app that runs my own Claude agents: https://github.com/jrnxf/agents
+
+Read the README of that repository first, then follow its "Install" section step by step. Take every command from the README. Do not guess one.
+
+Rules:
+- Use Bun 1.4.3 or later and PostgreSQL 17. Check what I have first.
+- Ask me before you install a system package (Bun, PostgreSQL) or run `sudo`.
+- Run `npm view @jrnxf/agents dist-tags`. If the package is on npm, use `bun add --exact @jrnxf/agents@next`. If it is not, use the tarball steps in the README (clone, `bun pm pack`, `bun add` the tarball).
+- Start my project from `examples/starter`. Ask me where to put it.
+- Run the app only as `./node_modules/.bin/agents`. Never run `bunx agents`, which is a different package.
+- Never print, log or commit a secret. Never ask me for one in chat.
+- Copy `.env.example` to `.env` and set the values that are not secret. Then stop and ask me to add the database password and my Claude credential (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) to `.env` myself. Do not read `.env` after that.
+- Let me run the commands that ask for the database password.
+- Keep `LISTEN_HOST` at `127.0.0.1`. The console has no login.
+- If a step fails, stop and show me the error. Do not work around it.
+- If I want it to run all the time on a server, follow `docs/host.md`. Do not write your own systemd setup.
+
+You are done when all four are true:
+1. `agents check` prints `hello`.
+2. `agents migrate` succeeds.
+3. `agents start` runs.
+4. `GET /api/agents` answers on `PUBLIC_ORIGIN`.
+
+Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and start a run.
 ```
 
-Then start your project from [examples/starter](examples/starter):
+### What you need
 
-1. Copy `examples/starter` to a new folder.
-2. In its `package.json`, set `@jrnxf/agents` to `file:` and the path of the tarball, for example `"file:/home/user/agents/jrnxf-agents-0.1.0-pre.1.tgz"`.
-3. Run `bun install`, then `./node_modules/.bin/agents check`. It prints `hello`. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
-4. Copy `.env.example` to `.env`. Set a PostgreSQL 17 database and a Claude credential.
-5. Run `./node_modules/.bin/agents start`, then open `PUBLIC_ORIGIN`.
+| Item | Requirement |
+|---|---|
+| Bun | 1.4.3 or later |
+| PostgreSQL | 17, with a database and a role for the app |
+| A Claude credential | `ANTHROPIC_API_KEY` for agents in the `api` pool, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` of the Claude Code CLI for the `plan` pool. See [Two payment pools](#two-payment-pools) |
+| Rootless Podman | Linux only, and only for agents with a workspace, which run their commands in a sandbox. See [The sandbox](docs/host.md#the-sandbox) |
 
-To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`. [examples/daily-digest](examples/daily-digest) is a full project with its own tools, a mail and tests.
+### 1. Make your project
+
+Your agents live in a project of your own. Start it from [examples/starter](examples/starter), which has one agent, its test and a CI workflow. [examples/daily-digest](examples/daily-digest) is a fuller project with its own tools, a mail and tests.
+
+`@jrnxf/agents` is not on npm yet. After the first release, the install is one command in your project:
+
+```sh
+bun add --exact @jrnxf/agents@next
+```
+
+Until then, install it from a packed copy of this repository:
+
+```sh
+git clone https://github.com/jrnxf/agents
+cp -r agents/examples/starter my-agents
+cd agents
+bun install
+bun pm pack            # builds the console and writes jrnxf-agents-<version>.tgz
+cd ../my-agents
+bun add @jrnxf/agents@../agents/jrnxf-agents-0.1.0-pre.1.tgz
+```
+
+Use the name of the tarball that `bun pm pack` printed. The starter's CI cannot reach a tarball outside the project. Until the package is on npm, copy the tarball into a folder of the project, for example `vendor/`, commit it, and `bun add` it from there. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
+
+Check the project. The last command prints `hello`, the id of each agent it found.
+
+```sh
+bun run typecheck
+bun test
+./node_modules/.bin/agents check
+```
+
+### 2. Make the database
+
+Create a role and a database in PostgreSQL 17. Give the role a password.
+
+```sh
+sudo -u postgres createuser agents --pwprompt
+sudo -u postgres createdb agents --owner agents
+```
+
+On macOS with Homebrew, run the same two commands with no `sudo -u postgres`.
+
+### 3. Set the environment
+
+Copy `.env.example` to `.env` in your project. Bun reads `.env` from the current folder at each start. Git ignores the file, so your secrets stay out of the repository.
+
+| Variable | Required | Default | What it is |
+|---|---|---|---|
+| `DATABASE_URL` | Yes | | The database, for example `postgres://agents:PASSWORD@127.0.0.1:5432/agents` |
+| `PUBLIC_ORIGIN` | Yes | | The origin where your browser opens the console, for example `http://127.0.0.1:3000`. No path |
+| `ANTHROPIC_API_KEY` | For the `api` pool | | Your Anthropic API key |
+| `CLAUDE_CODE_OAUTH_TOKEN` | For the `plan` pool | | A token from `claude setup-token` |
+| `LISTEN_HOST` | No | `127.0.0.1` | The address that the service listens on |
+| `LISTEN_PORT` | No | `3000` | The port that the service listens on |
+| `DATA_DIR` | No | `./data` | The folder for the files of the Claude CLI, the working folder of each agent and the sockets of the egress proxy |
+
+A run fails at its start if its pool has no credential. The starter agent uses the `api` pool. [Run it on your own server](docs/host.md) lists the other variables: budgets, mail, phone notifications, webhooks and the sandbox.
+
+### 4. Migrate, check and start
+
+```sh
+./node_modules/.bin/agents migrate   # applies the database migrations
+./node_modules/.bin/agents check     # loads each agent and prints its id
+./node_modules/.bin/agents start     # also applies new migrations, then serves the console
+```
+
+Open `PUBLIC_ORIGIN` in a browser. The sidebar lists `hello`. Open it, give a name and start a run.
+
+The console has no login. Keep `LISTEN_HOST` at `127.0.0.1`, or put an authenticating proxy in front of it. [Access to the console](docs/host.md#access-to-the-console) explains why.
+
+To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`.
+
+To run it all the time on a Linux server, with systemd, updates and backups, follow [Run it on your own server](docs/host.md).
 
 ## Commands
 
@@ -96,7 +197,7 @@ Run each command in the folder of your project. It loads the agents of `./agents
 | `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace |
 | `./node_modules/.bin/agents dev` | Plays recorded runs with the fake service. It needs no key |
 
-[Host](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.
+[Run it on your own server](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.
 
 ## Two payment pools
 
@@ -110,7 +211,7 @@ Each agent uses one pool, and the service gives its process exactly one credenti
 ## Documentation
 
 - [Agents](docs/agents.md): how to write an agent, a tool and its tests
-- [Host](docs/host.md): what the machine must provide, the install, the update and the logs
+- [Run it on your own server](docs/host.md): what the machine must provide, the install, the update, the backups and the logs
 - [Spec](SPEC.md): the source of truth for every behaviour
 - [Criteria](docs/criteria.md): each success criterion and the test that proves it
 - [Release check](docs/release.md): the steps before each release of the app
