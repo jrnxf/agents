@@ -307,7 +307,7 @@ describe("the daily-digest prompt", () => {
     // The end card of the failed run offers the first code span to copy.
     const text = digestPrompt(null, new Date(slot1))
     expect(text).toContain(
-      `\`bun run store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``
+      `\`agents store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``
     )
     expect(text).toContain("give no result")
   })
