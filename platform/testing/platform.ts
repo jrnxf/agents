@@ -41,7 +41,9 @@ export type ScriptTurn = {
 
 /**
  * The model of a test. It gives the final answer: an object for an agent with
- * a `result`, or a text. A throw fails the run with its message.
+ * a `result`, or a text. A throw fails the run with its message. An object
+ * that the `result` schema rejects fails the run as a real model does that
+ * cannot give a valid result.
  */
 export type ModelScript = (turn: ScriptTurn) => Promise<Json> | Json
 
@@ -106,7 +108,11 @@ function scriptedRunner(
         })
       )
       .then(
-        (answer) => ({ ...end, lastResult: result(answer), thrown: null }),
+        (answer) => ({
+          ...end,
+          lastResult: result(input.agent, answer),
+          thrown: null,
+        }),
         (error: unknown) => ({
           ...end,
           lastResult: null,
@@ -135,12 +141,30 @@ function scriptedRunner(
   return { start, resume: start }
 }
 
-function result(answer: Json): ResultEvent {
+// The CLI checks a structured answer against the schema of the agent. A
+// model that cannot give a valid one ends with this error.
+const invalidResult = "error_max_structured_output_retries"
+
+// The answer as the CLI reports it. An agent with a `result` must give an
+// object that its schema takes. An agent without one answers with a text.
+function result(agent: Agent, answer: Json): ResultEvent {
   const text = typeof answer === "string"
+  let error: string | null = null
+  if (agent.result !== undefined) {
+    const parsed = agent.result.safeParse(answer)
+    if (text) error = "The answer is a text, not a result object."
+    else if (!parsed.success) {
+      const issue = parsed.error.issues[0]
+      const where = issue?.path.length ? `${issue.path.join(".")}: ` : ""
+      error = `${where}${issue?.message ?? "The result is not valid."}`
+    }
+  } else if (!text) {
+    error = "The agent has no result schema, so the answer must be a text."
+  }
   return {
     type: "result",
-    status: "success",
-    subtype: "success",
+    status: error === null ? "success" : "error",
+    subtype: error === null ? "success" : invalidResult,
     stopReason: "end_turn",
     terminalReason: "completed",
     totalCostUsd: 0,
@@ -152,9 +176,9 @@ function result(answer: Json): ResultEvent {
       cacheCreationTokens: 0,
       thinkingTokens: 0,
     },
-    text: text ? answer : null,
-    structuredOutput: text ? null : answer,
-    errors: [],
+    text: error === null && text ? answer : null,
+    structuredOutput: error === null && !text ? answer : null,
+    errors: error === null ? [] : [error],
   }
 }
 
