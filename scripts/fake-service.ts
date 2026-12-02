@@ -35,7 +35,7 @@ import {
 } from "@/platform/runtime/runner"
 import { startTriggers, type Triggers } from "@/platform/triggers/queue"
 
-import { startPostgres } from "../tests/support/postgres"
+import { startPostgres } from "../platform/testing/postgres"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */

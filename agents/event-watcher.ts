@@ -1,4 +1,4 @@
-import { definePlaceholder } from "@/platform/define"
+import { definePlaceholder } from "@jrnxf/agents/define"
 
 export default definePlaceholder({
   id: "event-watcher",
