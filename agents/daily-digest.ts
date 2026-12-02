@@ -6,8 +6,8 @@ import {
   schedule,
   type AgentResult,
   type AnyTool,
-} from "@/platform/define"
-import { createFetchTool, fetchPage, kv } from "@/platform/tools"
+} from "@jrnxf/agents/define"
+import { createFetchTool, fetchPage, kv } from "@jrnxf/agents/tools"
 
 import {
   digestFoldLabel,
