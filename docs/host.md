@@ -1,6 +1,8 @@
 # Host
 
-This page lists what the host must provide. The host is outside this repository, so this page names no machine. It also covers the install, the start, the update and the logs.
+This page lists what the host must provide. It also covers the install, the start, the update and the logs.
+
+The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/agents`, a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `agents` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
 
 ## What the host must provide
 
@@ -12,25 +14,25 @@ This page lists what the host must provide. The host is outside this repository,
 | Postgres | PostgreSQL 17, with a database and a role for the service. V1 needs no extension |
 | Memory | 16 GiB. Plan for 1 GiB for each live agent process, plus the service and Postgres |
 | Processors | 1 for each live agent process. The default limit is 4 live runs |
-| Disk | Room for the repository, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
+| Disk | Room for your project, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
 | Network in | The private network only. The browser and the phone reach the service there. No public path |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
 | Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
 | Backup | A backup of the database. It lives outside this repository |
-| User account | One account with no login shell and no sudo. It owns the repository, the data folder and the process |
+| User account | One account with no login shell and no sudo. It owns the project, the data folder and the process |
 | Data folder | A folder that the account owns, for example `/srv/agents/data`. It is the value of `DATA_DIR` |
 | Secrets | In the environment of the service, from a file that only the account can read |
 
-The service reads no file as a secret store. All secrets come from the environment. See `.env.example` for each variable.
+The service reads no file as a secret store. All secrets come from the environment. The `.env.example` file of this repository lists each variable.
 
 ## Claude credentials
 
 Each agent uses one pool. The service gives its child process exactly one credential.
 
 - Plan pool: set `CLAUDE_CODE_OAUTH_TOKEN`. Make it with `claude setup-token` under the plan login of the owner.
-- API pool: set `ANTHROPIC_API_KEY`. The `daily-digest` agent uses this pool.
+- API pool: set `ANTHROPIC_API_KEY`. The agent of [examples/daily-digest](../examples/daily-digest) uses this pool.
 
 A run fails at its start if its pool has no credential.
 
@@ -51,18 +53,17 @@ A run fails at its start if its pool has no credential.
    sudo -u postgres createdb agents --owner agents
    ```
 
-4. Clone the repository into `/srv/agents/app` and check out `main`.
-5. Install the dependencies and build the UI.
+4. Put your project into `/srv/agents/app`, for example with a clone of its repository. The account must own it.
+5. Install the dependencies. The package holds the built console, so there is no build step.
 
    ```
    cd /srv/agents/app
    bun install --frozen-lockfile
-   bun run build
    ```
 
-6. Copy `.env.example` to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
+6. Copy the `.env.example` of this repository to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
 
-   For phone notifications, make one VAPID key pair with the `web-push` package of the repository. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
+   For phone notifications, make one VAPID key pair with the `web-push` package, which the app installs. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
 
    ```
    cd /srv/agents/app
@@ -73,7 +74,7 @@ A run fails at its start if its pool has no credential.
    ```
    cd /srv/agents/app
    set -a && . /srv/agents/agents.env && set +a
-   bun run db:migrate
+   bunx agents migrate
    ```
 
 8. Create `/etc/systemd/system/agents.service`.
@@ -88,7 +89,7 @@ A run fails at its start if its pool has no credential.
    User=agents
    WorkingDirectory=/srv/agents/app
    EnvironmentFile=/srv/agents/agents.env
-   ExecStart=/usr/local/bin/bun run start
+   ExecStart=/usr/local/bin/bun x agents start
    Restart=on-failure
    TimeoutStopSec=90
 
@@ -96,7 +97,7 @@ A run fails at its start if its pool has no credential.
    WantedBy=multi-user.target
    ```
 
-   Set `ExecStart` to the real path of `bun` on the host.
+   Set `ExecStart` to the real path of `bun` on the host. `bun x agents start` is `bunx agents start`: it runs the `agents` command of the package that your project installed.
 
 9. Start it.
 
@@ -105,11 +106,11 @@ A run fails at its start if its pool has no credential.
    sudo systemctl enable --now agents
    ```
 
-10. Open `PUBLIC_ORIGIN` in a browser on the private network. The Agents list must show.
+10. Open `PUBLIC_ORIGIN` in a browser on the private network. The Agents list must show your agents.
 
 ## The sandbox
 
-An agent with a workspace runs its commands in a rootless Podman container, as the account of the service ([M4 spec](specs/m4-coding-agent.md), section 6). Set this up once, after the clone of the install.
+An agent with a workspace runs its commands in a rootless Podman container, as the account of the service ([M4 spec](specs/m4-coding-agent.md), section 6). Set this up once, after the install.
 
 1. Install the Debian 13 packages `podman` and `uidmap`. The tests run on Podman 5.4.2.
 
@@ -149,7 +150,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-     sh -c 'cd /srv/agents/app && bun run sandbox:build'
+     sh -c 'cd /srv/agents/app && bunx agents sandbox build'
    ```
 
 6. Check the image. The label `agents.tools` lists each installed tool and its version.
@@ -159,16 +160,16 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
      sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:1'
    ```
 
-7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `platform/sandbox/egress.ts`.
+7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
    ```
 
-The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, Node, `build-essential` and `socat`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential` and `socat`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
 
-The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. `bun run test:sandbox` needs HTTPS to `registry.npmjs.org`.
+The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. The sandbox tests of this repository need HTTPS to `registry.npmjs.org`.
 
 The env file can set three limits and the instance of the sandboxes. Each has a default.
 
@@ -181,7 +182,7 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 
 The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
-A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
+A deploy does not build the image. Build it again after an update of `@jrnxf/agents` that changes `sandbox/Containerfile`. Pull the proxy image again after an update that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
 The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
 
@@ -191,26 +192,25 @@ SIGTERM stops the queue, then stops the live runs. A live run stays in `running`
 
 ## Update
 
-A merge to `main` deploys itself. Never deploy a branch that is not merged.
+An update is a new commit of your project: a change of an agent, or a new version of `@jrnxf/agents` in its `package.json` and `bun.lock`. The deploy lives in your project, not in this repository. Never deploy a branch that is not merged.
 
-1. The workflow `.github/workflows/deploy.yml` runs `bun run check` on the merged commit.
-2. When the check passes, the workflow moves the `deploy` branch to that commit. The move is fast-forward only. The workflow never reaches the host.
-3. The host pulls `deploy` on a timer, with its read-only deploy key. It installs the commit only if the commit is on `main` and descends from the commit that runs now.
-4. The host builds the commit in a new folder: `bun install --frozen-lockfile`, then `bun run build`. A failed build leaves the running version up.
-5. The host switches to the new folder and restarts the service. The service applies new migrations at start.
-6. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
+A safe shape for the deploy:
 
-The workflow cannot see the host, so its run is green once `deploy` moves. The result of the deploy is in the journal of the host. The host side lives outside this repository.
+1. CI of your project runs its type check, its tests and `agents check` on the merged commit. [examples/starter](../examples/starter) has such a workflow.
+2. The host gets the commit, for example on a timer with a read-only deploy key.
+3. The host installs the commit in a new folder with `bun install --frozen-lockfile`. A failed install leaves the running version up.
+4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
+5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
 
-A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
+A host with no automation can deploy by hand: pull the commit, run steps 3 and 4, then open the UI. Check that live runs resumed and the Agents list shows.
 
 ## Reset the database
 
-Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, with the service environment loaded.
+Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, in the folder of your project, with the service environment loaded.
 
-- `bun run db:reset` shows how many rows a reset deletes. It changes nothing.
-- `bun run db:reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
-- `bun run db:reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
+- `bunx agents reset` shows how many rows a reset deletes. It changes nothing.
+- `bunx agents reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
+- `bunx agents reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
 
 Both forms refuse while a run is queued, running or waiting.
 
@@ -227,8 +227,9 @@ Configuration errors name the variable and never print a value. The run history,
 
 ## Not in this repository
 
+- Your agents and your project.
 - Provisioning of the host.
 - Backups of Postgres.
 - The process supervisor unit as a managed file.
-- The timer and the script that pull `deploy` on the host.
+- The deploy of your project to the host.
 - The reverse proxy and the certificate.

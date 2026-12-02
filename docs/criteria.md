@@ -29,8 +29,8 @@ Each criterion of spec section 15 has a test or a named manual check. Kinds: uni
 | 23 | Screens match the prototype | Owner compares each screen with the UI rules of `SPEC.md` section 7. | manual |
 | 24 | No blue | The owner checks each screen in light and dark before a release | manual |
 | 25 | Keyboard and accessibility scan | The owner runs an axe scan and a keyboard walk of each screen before a release | manual |
-| 26 | Digest mail | `tests/digest.test.ts` (feed server and mail server on the test machine); `tests/live/digest.live.ts` with a real model | unit, live |
-| 27 | Digest for 7 days | "The 7-day digest check" in `docs/release.md` | manual |
+| 26 | Digest mail | `examples/daily-digest/agents/daily-digest.test.ts` (scripted model, feed server and mail server on the test machine). The pack check runs it against the packed app | unit |
+| 27 | Digest for 7 days | The owner's project runs the digest on the host for 7 days. "The 7-day digest check" in `docs/release.md` lists the steps | manual |
 | 28 | `bun run check` | Run it before each release (`docs/release.md` step 1) | unit, e2e |
 
 ## Gaps
@@ -43,4 +43,5 @@ Each criterion of spec section 15 has a test or a named manual check. Kinds: uni
 - 22: the 10 s limit and the real push need the phone. The test code does not time it.
 - 23: the match with the prototype is a judgment of the owner.
 - 25: the keyboard test walks each screen and drives the main controls. It does not press every control of Schedule, Machine and Usage.
+- 26: no test runs the digest with a real model. The live digest test needed internals of the app, so it moved out with the agent.
 - 27: needs 7 days on the host.
