@@ -189,16 +189,23 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 
 The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
-A deploy does not build the image. Build it again after an update of `@jrnxf/agents` that changes `sandbox/Containerfile`. Pull the proxy image again after an update that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
+A deploy does not build the sandbox image or pull the proxy image. Build the image again after an update of `@jrnxf/agents` that changes `sandbox/Containerfile`. Pull the proxy image again after an update that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
-On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. A test that needs them skips on such a host. The suite is in this repository, not in the package. To run it in that context, clone this repository to a folder that the account can read, run `bun install` there as the account, then:
+On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. That test now skips when `initdb` is not on `PATH`.
 
-```
-sudo systemd-run --wait --pipe --collect --uid=agents --gid=agents \
-  -p WorkingDirectory=/path/to/agents-checkout \
-  -E HOME=/srv/agents -E PATH=/usr/local/bin:/usr/bin:/bin \
-  bun run test:sandbox
-```
+The suite is in this repository, not in the package. To run it on a host in that context:
+
+1. Clone this repository to a folder that the account owns. Check out the commit of the `@jrnxf/agents` version that your project installs, so that the suite tests the code and the images that the service runs.
+2. Run `bun install` in that folder as the account.
+3. Check that the sandbox image and the proxy image are in place, as in setup steps 5 to 7.
+4. Run the suite from a system unit:
+
+   ```
+   sudo systemd-run --wait --pipe --collect --uid=agents --gid=agents \
+     -p WorkingDirectory=/path/to/agents-checkout \
+     -E HOME=/srv/agents -E PATH=/usr/local/bin:/usr/bin:/bin \
+     bun run test:sandbox
+   ```
 
 ## How the service stops
 
@@ -211,10 +218,10 @@ An update is a new commit of your project: a change of an agent, or a new versio
 A safe shape for the deploy:
 
 1. CI of your project runs its type check, its tests and `agents check` on the merged commit. [examples/starter](../examples/starter) has such a workflow.
-2. The host gets the commit, for example on a timer with a read-only deploy key.
+2. The host gets the commit, for example on a timer with a read-only deploy key. It installs the commit only if it descends from the commit that runs now, so a force push cannot install an older commit.
 3. The host installs the commit in a new folder with `bun install --frozen-lockfile`. A failed install leaves the running version up.
 4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
-5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
+5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. Each step writes its result to the journal of the host.
 
 A host with no automation can deploy by hand: pull the commit, run steps 3 and 4, then open the UI. Check that live runs resumed and the Agents list shows.
 
