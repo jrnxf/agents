@@ -7,13 +7,13 @@ import {
   test,
 } from "bun:test"
 
-import type { ToolContext } from "@/platform/define"
+import type { ToolContext } from "@jrnxf/agents/define"
 import {
   decodedMail,
   smtpTestAuth,
   startSmtpServer,
   type TestSmtpServer,
-} from "@/tests/support/smtp"
+} from "@jrnxf/agents/testing"
 
 import { createMailSendTool, mailMessageId, type MailConfig } from "./mail"
 

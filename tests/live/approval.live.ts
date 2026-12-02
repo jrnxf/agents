@@ -38,7 +38,7 @@ import { createExecutor, type Executor } from "@/platform/runs/executor"
 import { configDirVariable, type Credentials } from "@/platform/runtime/env"
 import type { StoredEvent } from "@/platform/runtime/events"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
-import { startPostgres, type TestPostgres } from "@/tests/support/postgres"
+import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
 import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
