@@ -2,6 +2,9 @@
 // is platform/main.ts with a fake claude binary (tests/support/stop-service.ts),
 // so no model runs. SIGTERM must stop the live run at once, exit with 0
 // within the bound, and keep the run in `running`. The next start resumes it.
+//
+// The start of a fresh install: the project of an installer begins with an
+// empty agents folder, and the host probe asks GET /api/agents.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import {
@@ -32,7 +35,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 import {
   freePort,
   spawnService,
@@ -295,3 +298,47 @@ test("with the relay settings the service pulls the queue and starts the run of 
     await ownDb.close()
   }
 }, 30_000)
+
+// Bug: a fresh install with an empty agents folder does not start, so the
+// host probe on GET /api/agents fails.
+test("a service with an empty agents folder starts and lists no agent", async () => {
+  const agentsDir = join(root, "fresh", "agents")
+  mkdirSync(agentsDir, { recursive: true })
+  const port = await freePort()
+  const service = await startService({
+    env: {
+      DATABASE_URL: await postgres.createDatabase(),
+      DATA_DIR: join(root, "fresh", "data"),
+      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
+      LISTEN_HOST: "127.0.0.1",
+      LISTEN_PORT: String(port),
+    },
+    agentsDir,
+    log: () => undefined,
+  })
+  try {
+    const response = await fetch(`${service.url}/api/agents`)
+    expect(response.status).toBe(200)
+    // The folder is outside the working folder of the test, so the response
+    // holds no server path, and Home names the default agents/ folder.
+    expect(await response.json()).toEqual({ agents: [], folder: null })
+  } finally {
+    await service.stop()
+  }
+}, 30_000)
+
+// Bug: a typo in the path of the agents folder starts a service with no
+// agents, and nothing says why.
+test("a service with no agents folder does not start, and names the folder", async () => {
+  const missing = join(root, "missing", "agents")
+  await expect(
+    startService({
+      env: {
+        DATABASE_URL: databaseUrl,
+        PUBLIC_ORIGIN: "http://127.0.0.1:3000",
+      },
+      agentsDir: missing,
+      log: () => undefined,
+    })
+  ).rejects.toThrow(`Agent folder "${missing}" does not exist.`)
+})

@@ -1,7 +1,7 @@
 import { z } from "zod"
 
-import type { Agent, ManualTrigger } from "@/platform/define"
-import type { Registry } from "@/platform/registry"
+import type { Agent, ManualTrigger } from "../../define"
+import type { Registry } from "../../registry"
 
 import {
   listAllMissedSlots,
@@ -367,7 +367,13 @@ export function runRoutes(deps: {
           all: Object.values(states).reduce((sum, n) => sum + n, 0),
           missed: allMissed.length,
         }
-        const feed = buildFeed({ runs, missed, filter, counts })
+        const feed = buildFeed({
+          runs,
+          missed,
+          filter,
+          counts,
+          queuedReasonOf: (id) => deps.executor.holdReason(id),
+        })
         const body: AllRunsResponse = {
           runs,
           nextCursor: page.nextCursor
@@ -431,7 +437,13 @@ export function runRoutes(deps: {
           all: Object.values(states).reduce((sum, n) => sum + n, 0),
           missed: allMissed.length,
         }
-        const feed = buildFeed({ runs, missed, filter, counts })
+        const feed = buildFeed({
+          runs,
+          missed,
+          filter,
+          counts,
+          queuedReasonOf: (id) => deps.executor.holdReason(id),
+        })
         const body: RunListResponse = {
           runs,
           nextCursor: page.nextCursor,

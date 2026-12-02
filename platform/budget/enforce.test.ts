@@ -23,7 +23,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { listApprovals, openApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"

@@ -5,7 +5,7 @@ Date: 2026-11-30
 
 This is the delta spec for the event watcher milestone of `SPEC.md` (section 2). It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.9" means section 5.9 of `SPEC.md`.
 
-This file lives in `docs/specs/`, because the coding agent delta spec chose that folder first (branch `spec/m4-coding-agent`). The check scripts live in `scripts/checks/m2/`, beside `scripts/checks/m4/`. The task list is `tasks/m2-todo.md`.
+This file lives in `docs/specs/`, because the coding agent delta spec chose that folder first (branch `spec/m4-coding-agent`). The check scripts and the task list of this build are kept outside this repository.
 
 Names in this file: each check, fact, code line, decision, assumption and risk has a plain name, not a code. Success criteria have numbers, 50 to 68 (V1 ends at 28, the coding agent spec holds 29 to 49).
 
@@ -34,7 +34,7 @@ Every decision in this spec names its evidence: a check, a doc, or a line of cod
 
 ### 2.1 Checks
 
-Each check is a script in `scripts/checks/m2/`. The results are single runs on 2026-11-30, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, PostgreSQL 17.
+Each check is a one-time script, kept outside this repository. The results are single runs on 2026-11-30, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, PostgreSQL 17.
 
 | Check | Question | Needs the owner | State |
 |---|---|---|---|
@@ -62,7 +62,7 @@ Results:
   - A search of 5 repositories for a failed "Workers Builds" check of Cloudflare found 2. Each holds a title of 24 characters and a summary of 321 characters: a build id and a link to the Cloudflare dashboard. Its text is empty and it has no annotation. So the log is not on GitHub.
   - The log of the newest failed GitHub Actions job was not there in 2 of 2 repositories. So a tool that reads a log must give a clear "no log" result.
 - The GitHub credential check (read-only calls with the App token on a private repository, no cost). The repository, a commit with its files, a compare, the workflow runs and the jobs of a run gave 2xx. The check runs gave 200. Another private repository gave 404 and the webhooks gave 403. A job log gave 404. The commit statuses gave 403: the App has no "Commit statuses" permission. A commit comment gave 201, the one write of commit comment permission. The read token could not delete it, so the owner's login deleted it.
-  - The 404 of the other private repository comes from the token, not from the install list: `github-app-token.sh` asks for a token for one repository, as the token provider of 5.4 does. The App is installed on all repositories of the owner (the delivery check).
+  - The 404 of the other private repository comes from the token, not from the install list: the token script of the check asks for a token for one repository, as the token provider of 5.4 does. The App is installed on all repositories of the owner (the delivery check).
   - The last 30 commits of each of 2 repositories hold 0 commit statuses. The checks of the owner are check runs, so the App needs no "Commit statuses" permission.
 - The Cloudflare log check (read-only calls with a user token at a read level, no cost). One build of a Worker: the build gave 200, its log gave 200, and a change of a trigger gave 403. The first page of the log held 1 027 lines and 87 162 characters, with `truncated` true and a cursor. So a read-only token reads a build log and cannot change what a deploy runs. One log page is already over the 30 000 characters of one tool result (large tool result), and the docs do not say how to reach the last page (Builds permission names). A second run followed the cursor: page 2 held 675 lines with `truncated` not true and a new cursor. Pages 3 to 50 held 0 lines with the same cursor. So a log of 1 702 lines took 2 pages, the cursor never goes away, and the end is the first page where `truncated` is not true.
   - The token form had no "Workers CI". The owner picked "Workers Builds Configuration" at Read. The API reference does not use that name (Builds permission names), but the reads worked and the write got 403, so it acts as a read level that the reads accept.

@@ -172,6 +172,17 @@ The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, 
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. `bun run test:sandbox` needs HTTPS to `registry.npmjs.org`.
 
+The env file can set three limits and the instance of the sandboxes. Each has a default.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. A run whose agent needs more than this fails at its start. |
+| `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of a failed or cancelled run stays. |
+| `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run needs. 0 turns the check off. |
+| `SANDBOX_INSTANCE` | `db-` and a hash of the host, port and name of the database | The value of the label `agents.instance` on each container, volume and egress proxy of this service. |
+
+The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
+
 A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
 The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
@@ -194,6 +205,16 @@ A merge to `main` deploys itself. Never deploy a branch that is not merged.
 The workflow cannot see the host, so its run is green once `deploy` moves. The result of the deploy is in the journal of the host. The host side lives outside this repository.
 
 A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
+
+## Reset the database
+
+Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, with the service environment loaded.
+
+- `bun run db:reset` shows how many rows a reset deletes. It changes nothing.
+- `bun run db:reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
+- `bun run db:reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
+
+Both forms refuse while a run is queued, running or waiting.
 
 ## Logs
 

@@ -1,7 +1,9 @@
-import { createPrivateKey } from "node:crypto"
+import { createHash, createPrivateKey } from "node:crypto"
+
 import { z } from "zod"
 
 import { agentIdPattern } from "./define/ids"
+import { sandboxDefaults } from "./sandbox/defaults"
 
 export type Env = Record<string, string | undefined>
 
@@ -99,6 +101,27 @@ const schema = z.object({
   AGENT_PLAN_USD_PER_WEEK: amount.optional(),
   // The cap of all API-pool agents for each calendar month in UTC.
   API_CREDIT_MONTHLY_USD: amount.default(100),
+  // The sandboxes of the runs of agents with a workspace (M4 6.6, 6.9).
+  SANDBOX_MEMORY_TOTAL_MB: integer
+    .pipe(z.number().int().min(1))
+    .default(sandboxDefaults.memoryTotalMb),
+  // The maximum keeps the end of the keep time a valid date.
+  SANDBOX_KEEP_DAYS: integer
+    .pipe(z.number().int().min(1).max(3650))
+    .default(sandboxDefaults.keepDays),
+  SANDBOX_MIN_FREE_DISK_GB: integer
+    .pipe(z.number().int().min(0))
+    .default(sandboxDefaults.minFreeDiskGb),
+  // The label value of the Podman objects of this service. The default comes
+  // from the database, so two services on one Podman account with their own
+  // databases need no setting.
+  SANDBOX_INSTANCE: z
+    .string()
+    .regex(
+      /^[a-z0-9][a-z0-9_.-]{0,62}$/,
+      "must be 1 to 63 lower case letters, digits, '.', '_' or '-'"
+    )
+    .optional(),
   CLAUDE_CODE_OAUTH_TOKEN: text.optional(),
   ANTHROPIC_API_KEY: text.optional(),
   SMTP_HOST: text.optional(),
@@ -153,6 +176,24 @@ const cloudflareBuildsVariables = [
 // One secret per agent id: WEBHOOK_SECRET_DAILY_DIGEST belongs to the agent
 // `daily-digest`. Agent ids are kebab-case, so `_` maps back to `-`.
 const webhookPrefix = "WEBHOOK_SECRET_"
+
+/**
+ * The default instance of the sandboxes: a hash of the host, the port and the
+ * name of the database. The user and the password stay out, so a new password
+ * keeps the instance.
+ */
+export function databaseInstance(databaseUrl: string): string {
+  const url = new URL(databaseUrl)
+  const place = [
+    url.hostname,
+    url.port,
+    url.pathname,
+    // A Unix socket of libpq: postgres:///agents?host=/run/postgresql
+    url.searchParams.get("host") ?? "",
+  ].join("\n")
+  const hash = createHash("sha256").update(place).digest("hex")
+  return `db-${hash.slice(0, 12)}`
+}
 
 export function loadConfig(source: Env) {
   // An empty value counts as unset, so `.env.example` can be copied as is.
@@ -277,6 +318,13 @@ export function loadConfig(source: Env) {
     planCeiling: values.PLAN_CEILING,
     agentPlanUsdPerWeek: values.AGENT_PLAN_USD_PER_WEEK,
     apiCreditMonthlyUsd: values.API_CREDIT_MONTHLY_USD,
+    sandbox: {
+      memoryTotalMb: values.SANDBOX_MEMORY_TOTAL_MB,
+      keepDays: values.SANDBOX_KEEP_DAYS,
+      minFreeDiskGb: values.SANDBOX_MIN_FREE_DISK_GB,
+      instance:
+        values.SANDBOX_INSTANCE ?? databaseInstance(values.DATABASE_URL),
+    },
     planToken: values.CLAUDE_CODE_OAUTH_TOKEN,
     apiKey: values.ANTHROPIC_API_KEY,
     mail,

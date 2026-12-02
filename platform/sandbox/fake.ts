@@ -9,6 +9,8 @@
 
 import { inVolume } from "./paths"
 import {
+  badPath,
+  tooLarge,
   SandboxError,
   type CommandStatus,
   type ExecLimits,
@@ -45,6 +47,12 @@ export type FakeSandbox = Sandbox & {
   lose(runId: string, callId: string): void
   /** Every command of a run, in the order of exec. */
   commands(runId: string): string[]
+  /** The state of the container of a run, or undefined with no volume. */
+  state(runId: string): FakeRun["container"] | undefined
+  /** Adds bytes to a volume with no file, as the output of a command does. */
+  grow(runId: string, bytes: number): void
+  /** The free bytes of the disk. Default: far more than any limit. */
+  setFreeDisk(bytes: number): void
 }
 
 type FakeRun = {
@@ -53,6 +61,8 @@ type FakeRun = {
   container: "running" | "stopped" | "removed"
   files: Map<string, Uint8Array>
   calls: Map<string, { command: string; status: CommandStatus }>
+  /** The bytes of the volume that no file in `files` holds. */
+  grown: number
 }
 
 const endAtOnce: FakeScript = () => ({ exitCode: 0 })
@@ -71,6 +81,7 @@ export function createFakeSandbox(
   const script = options.script ?? endAtOnce
   const now = options.now ?? (() => new Date())
   const runs = new Map<string, FakeRun>()
+  let freeDisk = Number.MAX_SAFE_INTEGER
 
   function volume(runId: string): FakeRun {
     const run = runs.get(runId)
@@ -127,6 +138,7 @@ export function createFakeSandbox(
         container: "running",
         files: new Map(),
         calls: new Map(),
+        grown: 0,
       })
     },
 
@@ -166,9 +178,10 @@ export function createFakeSandbox(
     },
 
     // Files by their absolute path, as Podman resolves them.
-    async readFile(runId, path) {
+    async readFile(runId, path, maxBytes = Infinity) {
       const absolute = inVolume(path)
       const bytes = running(runId).files.get(absolute)
+      if (bytes && bytes.length > maxBytes) throw tooLarge(path, maxBytes)
       return bytes && new Uint8Array(bytes)
     },
 
@@ -176,14 +189,18 @@ export function createFakeSandbox(
       const absolute = inVolume(path)
       const run = running(runId)
       for (const file of run.files.keys()) {
-        if (file.startsWith(`${absolute}/`)) {
-          throw new Error(`The path ${JSON.stringify(path)} is a folder.`)
+        // The path is a folder, or goes through a file.
+        if (
+          file.startsWith(`${absolute}/`) ||
+          absolute.startsWith(`${file}/`)
+        ) {
+          throw badPath(path)
         }
       }
       run.files.set(absolute, new Uint8Array(bytes))
     },
 
-    async copyVolume(fromRunId, toRunId) {
+    async copyVolume(fromRunId, toRunId, image) {
       const from = volume(fromRunId)
       if (runs.has(toRunId)) {
         throw new SandboxError("exists", `Run ${toRunId} has a sandbox.`)
@@ -204,12 +221,20 @@ export function createFakeSandbox(
         })
       }
       runs.set(toRunId, {
-        spec: from.spec,
+        spec: { ...from.spec, image },
         createdAt: now(),
         container: "removed",
         files,
         calls,
+        grown: from.grown,
       })
+    },
+
+    async removeContainer(runId) {
+      const run = runs.get(runId)
+      if (!run) return
+      loseRunning(run)
+      run.container = "removed"
     },
 
     async remove(runId) {
@@ -227,6 +252,25 @@ export function createFakeSandbox(
       return entries
     },
 
+    async volumeBytes(runId) {
+      const run = volume(runId)
+      let bytes = run.grown
+      for (const file of run.files.values()) bytes += file.length
+      return bytes
+    },
+
+    async freeDiskBytes() {
+      return freeDisk
+    },
+
+    grow(runId, bytes) {
+      volume(runId).grown += bytes
+    },
+
+    setFreeDisk(bytes) {
+      freeDisk = bytes
+    },
+
     finish(runId, callId, exitCode, output = "", end) {
       const call = volume(runId).calls.get(callId)
       if (call?.status.state !== "running") {
@@ -241,6 +285,10 @@ export function createFakeSandbox(
         throw new Error(`Command ${callId} of run ${runId} is not running.`)
       }
       call.status = { state: "lost", output: call.status.output }
+    },
+
+    state(runId) {
+      return runs.get(runId)?.container
     },
 
     commands(runId) {

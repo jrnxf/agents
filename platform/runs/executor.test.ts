@@ -13,7 +13,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
 import { migrate } from "../db/migrate"
@@ -449,7 +449,7 @@ describe("a run that does not succeed", () => {
 
   test("a run with no valid result shows the last text of the model, and keeps the SDK error as the detail", async () => {
     const said =
-      "The feeds key is empty. Add feed URLs with `bun run store set daily-digest feeds '[...]'`."
+      "The feeds key is empty. Add feed URLs with `agents store set daily-digest feeds '[...]'`."
     const sdk =
       "The run ended with error_max_structured_output_retries: too many tries"
     const runner = stubRunner(() => ({
@@ -671,8 +671,11 @@ describe("the live run limit", () => {
       ids.push(run.id)
     }
 
-    // Right after the submits, 2 runs hold a slot and 3 wait.
-    while (executor.slots().live < 2) await Bun.sleep(1)
+    // Right after the submits, 2 runs hold a slot and 3 wait. A run takes its
+    // slot before its claim moves it, so the wait is for the second claim.
+    while ((await getRun(db, ids[1] ?? ""))?.state !== "running") {
+      await Bun.sleep(1)
+    }
     const states = await Promise.all(ids.map((id) => getRun(db, id)))
     expect(states.map((run) => run?.state)).toEqual([
       "running",

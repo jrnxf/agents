@@ -25,6 +25,8 @@ import {
   type ToolContext,
 } from "@/platform/define"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
+import { until } from "@/tests/support/service-process"
+import { recordedSteps } from "@/tests/support/fake-claude-steps"
 
 import { bundledCliVersion } from "./child-detail"
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
@@ -34,8 +36,9 @@ import {
   RunNotLiveError,
   type RunHandle,
   type RunOutcome,
-  type ToolDecider,
+  type Runner,
 } from "./runner"
+import { runnerContract, type Scenario } from "./runner-contract"
 import { createSdkRunner, type SdkRunnerDeps } from "./sdk-runner"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
@@ -156,6 +159,28 @@ function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as LogEntry)
     },
+    // Waits until the child is out of the process table. The child writes
+    // its pid in its first log line. Signal 0 sends nothing: it only asks.
+    // EPERM means that a process of another user now has the pid, so the
+    // child is gone too.
+    async gone(): Promise<void> {
+      const pid = this.log().find((entry) => entry.kind === "argv")?.pid
+      if (typeof pid !== "number") throw new Error("the fake wrote no pid")
+      await until(
+        "end of the fake claude",
+        () => {
+          try {
+            process.kill(pid, 0)
+            return null
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code
+            if (code === "ESRCH" || code === "EPERM") return true
+            throw error
+          }
+        },
+        5_000
+      )
+    },
   }
 }
 
@@ -240,26 +265,132 @@ const readGroceries: FakeStep = {
   input: { name: "groceries" },
 }
 
-describe("SdkRunner", () => {
-  test("a run passes on the mapped events, finishes at its result and closes the input", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl" },
-    ])
-    const handle = runner(claude).start({
-      agent: plainAgent,
-      run: { id: "run-0001" },
-      context,
-    })
-    const { events, outcome } = await drain(handle)
-    const expected = mapped("text")
-    expect(events).toEqual(expected)
-    expect(outcome.status).toBe("finished")
-    expect(outcome.sessionId).toBe(fixtureSession)
-    if (outcome.status === "finished") {
-      expect(outcome.result).toEqual(lastResult(expected))
-    }
-    expect(outcome.mapperState.nextSeq).toBe(lastResult(expected).seq + 1)
+// The line of a recording that holds the nth message of a kind.
+function lineOf(
+  name: string,
+  match: (message: SDKMessage) => boolean,
+  nth = 0
+): number {
+  const lines = load(name).flatMap((message, at) =>
+    match(message) ? [at] : []
+  )
+  const at = lines[nth]
+  if (at === undefined) throw new Error(`${name} has no such line`)
+  return at
+}
+
+const isModelCall = (message: SDKMessage) =>
+  message.type === "stream_event" && message.event.type === "message_start"
+const isTextDelta = (message: SDKMessage) =>
+  message.type === "stream_event" &&
+  message.event.type === "content_block_delta" &&
+  message.event.delta.type === "text_delta"
+
+// The agent and the script of each scenario of the contract. The tool steps
+// come from the recording. The child does not wait for the reader of its
+// events, so where a test acts on a live run, the script waits for that act.
+function scenarioScript(scenario: Scenario): {
+  agent: typeof demoAgent
+  start: FakeStep[]
+  resume?: FakeStep[]
+} {
+  const play = (name: string, range?: { from?: number; to?: number }) =>
+    recordedSteps(fixtureDir, `${name}.jsonl`, range)
+  const first: FakeStep = { type: "wait_user" }
+  // The recording with the step `hold` before its line `at`.
+  const held = (name: string, at: number, hold: FakeStep): FakeStep[] => [
+    first,
+    ...play(name, { to: at }),
+    hold,
+    ...play(name, { from: at }),
+  ]
+  switch (scenario) {
+    case "answer":
+      return { agent: plainAgent, start: [first, ...play("text")] }
+    case "answer-steered-late":
+      // The CLI wrote its last result after the runner accepted the steer
+      // and before the pump read that result, so the result counts no
+      // waiting turn. The runner must take the message back, or the CLI
+      // starts an extra turn after the end.
+      return {
+        agent: plainAgent,
+        start: held(
+          "text",
+          lineOf("text", (message) => message.type === "result"),
+          { type: "wait_queued" }
+        ),
+      }
+    case "answer-cut":
+      return {
+        agent: plainAgent,
+        start: [
+          first,
+          ...play("text", { to: lineOf("text", isTextDelta) + 1 }),
+          { type: "wait_interrupt", result: interruptResult() },
+        ],
+      }
+    case "tool-steered":
+      return {
+        agent: demoAgent,
+        start: held("tool-call", lineOf("tool-call", isModelCall, 1), {
+          type: "wait_user",
+        }),
+      }
+    case "tool-steer-removed":
+      // The script goes on only when the runner took the steer back from
+      // the queue of the CLI, so the case of the contract also proves the
+      // cancel request.
+      return {
+        agent: demoAgent,
+        start: held("tool-call", lineOf("tool-call", isModelCall, 1), {
+          type: "wait_cancel",
+        }),
+      }
+    case "defer":
+      return {
+        agent: demoAgent,
+        start: [first, ...play("defer-allow.start")],
+        resume: [first, ...play("defer-allow.resume")],
+      }
+  }
+}
+
+// A runner that plays a scenario of the contract: one child for the start,
+// and one for the resume when the scenario has one. The grace time is far
+// above a test, so a run that ends after an interrupt ended on the
+// interrupt, and not on the abort.
+function contractRun(scenario: Scenario, deps: Partial<SdkRunnerDeps> = {}) {
+  const script = scenarioScript(scenario)
+  const claude = fake(script.start)
+  const resumed = script.resume ? fake(script.resume) : null
+  const sdk = (child: ReturnType<typeof fake>) =>
+    runner(child, { interruptGraceMs: 60_000, ...deps })
+  const contract: Runner = {
+    start: (input) => sdk(claude).start(input),
+    resume(input) {
+      if (resumed === null) throw new Error(`${scenario} has no resume`)
+      return sdk(resumed).resume(input)
+    },
+  }
+  return {
+    runner: contract,
+    input: { agent: script.agent, run: { id: "run-0001" }, context },
+    /** The child of the start, for what it saw of the runner. */
+    claude,
+    /** The child of the resume. */
+    resumed,
+  }
+}
+
+runnerContract("SdkRunner", contractRun)
+
+// What the SDK runner tells the CLI in the cases of the contract. Only the
+// log of the child shows it.
+// Each test starts a child, so each has the 10 s limit of the contract cases.
+describe("SdkRunner and the CLI", () => {
+  test("a start gives the CLI the prompt of the agent and no session to resume, and closes its input at the result", async () => {
+    const { runner, input, claude } = contractRun("answer")
+    await drain(runner.start(input))
     const log = claude.log()
     expect(userTexts(log)).toEqual(["Read the note groceries."])
     expect(log.at(-2)).toEqual({ kind: "eof" })
@@ -267,8 +398,108 @@ describe("SdkRunner", () => {
     const argv = log[0]?.argv as string[]
     expect(argv).toContain("--input-format")
     expect(argv.some((arg) => arg.startsWith("--resume"))).toBe(false)
-  })
+  }, 10_000)
 
+  test("a defer runs no handler and closes the input, and the resume names the session, sends an empty prompt and runs the call that the owner allowed", async () => {
+    calls.length = 0
+    const { runner, input, claude, resumed } = contractRun("defer")
+    const first = await drain(runner.start(input))
+    expect(calls).toEqual([])
+    expect(claude.log().at(-2)).toEqual({ kind: "eof" })
+
+    // On resume, the CLI runs the deferred call before system:init.
+    await drain(
+      runner.resume({
+        ...input,
+        decide: () => ({ decision: "allow" }),
+        sessionId: first.outcome.sessionId ?? "",
+        mapperState: first.outcome.mapperState,
+      })
+    )
+    // The handler gets the input without the reason that the model gave.
+    expect(calls.map((call) => call.input)).toEqual([
+      { title: "trip", body: "pack the tent" },
+    ])
+    const log = resumed?.log() ?? []
+    const argv = log[0]?.argv as string[]
+    expect(argv).toContain(`--resume=${fixtureSession}`)
+    expect(userTexts(log)).toEqual([""])
+  }, 10_000)
+
+  test("a steer goes to the CLI as a user message with the priority next", async () => {
+    const { runner, input, claude } = contractRun("tool-steered")
+    const handle = runner.start(input)
+    await drain(handle, (event) => {
+      if (event.type === "run.start") handle.steer("Also the sea.")
+    })
+    // The CLI got the text as a user message, and the live run reads it next.
+    const users = claude.log().filter((entry) => entry.kind === "user")
+    expect(users).toHaveLength(2)
+    expect(users[1]?.message).toMatchObject({
+      priority: "next",
+      message: { content: [{ type: "text", text: "Also the sea." }] },
+    })
+  }, 10_000)
+
+  test.each([
+    ["the last result", "answer-steered-late", () => null],
+    ["an interrupt", "answer-cut", (handle: RunHandle) => handle.interrupt()],
+  ] as const)(
+    "%s takes a queued steer back from the CLI, so the CLI starts no turn for it",
+    async (_name, scenario, act) => {
+      const { runner, input, claude } = contractRun(scenario)
+      const handle = runner.start(input)
+      let acting: Promise<unknown> | null = null
+      await drain(handle, (event) => {
+        if (event.type !== "run.start") return
+        handle.steer("Never mind.")
+        acting = act(handle)
+      })
+      await acting
+      const log = claude.log()
+      expect(
+        log.filter((entry) => entry.kind === "control").map((e) => e.subtype)
+      ).toContain("cancel_async_message")
+      expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
+    },
+    10_000
+  )
+
+  test("two interrupts at once send the child one interrupt request and start one grace timer, and the child ends with no abort", async () => {
+    // The grace time is far above the time limit of a test, so a test that
+    // ends shows that the child stopped on the interrupt, and not on the abort.
+    const graceMs = 54_321
+    const timers: unknown[] = []
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: []) => {
+      if (ms === graceMs) timers.push(ms)
+      return realSetTimeout(fn, ms, ...rest)
+    }) as typeof setTimeout
+    try {
+      const { runner, input, claude } = contractRun("answer-cut", {
+        interruptGraceMs: graceMs,
+      })
+      const handle = runner.start(input)
+      let both: Promise<unknown> | null = null
+      await drain(handle, (event) => {
+        if (event.type !== "run.start") return
+        both = Promise.all([handle.interrupt(), handle.interrupt()])
+      })
+      await both
+      expect(timers).toHaveLength(1)
+      const log = claude.log()
+      expect(log.filter((entry) => entry.subtype === "interrupt")).toHaveLength(
+        1
+      )
+      expect(log.at(-2)).toEqual({ kind: "eof" })
+      expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+  }, 10_000)
+})
+
+describe("SdkRunner", () => {
   test("a tool call runs the handler with the tool_use_id of the model call", async () => {
     calls.length = 0
     const claude = fake([
@@ -336,77 +567,6 @@ describe("SdkRunner", () => {
     })
     expect(outcome.result).toBeNull()
     expect(events.some((event) => event.type === "result")).toBe(false)
-  })
-
-  test("a defer ends the stream, and the resume runs the call and goes on with the numbers", async () => {
-    calls.length = 0
-    const tripInput = {
-      title: "trip",
-      body: "pack the tent",
-      reason: "The user asked for the note.",
-    }
-    const saveTrip: FakeStep = {
-      type: "tool",
-      server: "demo",
-      tool: "save_note",
-      toolUseId: "toolu_fixture_01",
-      input: tripInput,
-    }
-    const start = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "defer-allow.start.jsonl", to: 14 },
-      saveTrip,
-      { type: "fixture", file: "defer-allow.start.jsonl", from: 14 },
-    ])
-    const first = await drain(
-      runner(start).start({
-        agent: demoAgent,
-        run: { id: "run-0004" },
-        context,
-      })
-    )
-    expect(calls).toEqual([])
-    expect(first.outcome.status).toBe("deferred")
-    if (first.outcome.status !== "deferred") return
-    expect(first.outcome.sessionId).toBe(fixtureSession)
-    expect(first.outcome.deferred).toEqual([
-      {
-        toolName: "demo.save_note",
-        toolUseId: "toolu_fixture_01",
-        input: tripInput,
-      },
-    ])
-    expect(start.log().at(-2)).toEqual({ kind: "eof" })
-
-    // On resume, the CLI runs the deferred call before system:init.
-    const resume = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "defer-allow.resume.jsonl", to: 3 },
-      saveTrip,
-      { type: "fixture", file: "defer-allow.resume.jsonl", from: 3 },
-    ])
-    const decide: ToolDecider = () => ({ decision: "allow" })
-    const second = await drain(
-      runner(resume).resume({
-        agent: demoAgent,
-        run: { id: "run-0004" },
-        context,
-        decide,
-        sessionId: first.outcome.sessionId ?? "",
-        mapperState: first.outcome.mapperState,
-      })
-    )
-    expect(second.outcome.status).toBe("finished")
-    expect(calls.map((call) => call.input)).toEqual([
-      { title: "trip", body: "pack the tent" },
-    ])
-    expect(second.events).toEqual(
-      mapped("defer-allow.resume", first.outcome.mapperState)
-    )
-    const log = resume.log()
-    const argv = log[0]?.argv as string[]
-    expect(argv).toContain(`--resume=${fixtureSession}`)
-    expect(userTexts(log)).toEqual([""])
   })
 
   test("a mirror_error goes on to the events, and the run reads past its result", async () => {
@@ -609,45 +769,6 @@ describe("SdkRunner", () => {
     expect(claude.log()).toEqual([])
   })
 
-  test("a steer is queued at once and read when the CLI starts it, with the same seq rules as the fake runner", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", from: 2 },
-    ])
-    const handle = runner(claude).start({
-      agent: plainAgent,
-      run: { id: "run-0014" },
-      context,
-    })
-    let id = ""
-    const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") id = handle.steer("Also the sea.").id
-    })
-    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
-      { type: "steer", id, text: "Also the sea.", seq: expect.any(Number) },
-      { type: "steer.read", id, seq: expect.any(Number) },
-    ])
-    const types = events.map((event) => event.type)
-    expect(types.indexOf("steer")).toBeGreaterThan(types.indexOf("run.start"))
-    expect(types.indexOf("steer.read")).toBeLessThan(
-      types.indexOf("step.start")
-    )
-    const seqs = events.filter(isStored).map((event) => event.seq)
-    expect(seqs).toEqual(seqs.map((_, i) => i + 1))
-    expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
-    expect(outcome.undeliveredSteers).toEqual([])
-    // The CLI got the text as a user message, and the live run reads it next.
-    const users = claude.log().filter((entry) => entry.kind === "user")
-    expect(users).toHaveLength(2)
-    expect(users[1]?.message).toMatchObject({
-      priority: "next",
-      message: { content: [{ type: "text", text: "Also the sea." }] },
-    })
-    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-  })
-
   test("with no lifecycle frame, the stamp of the model call marks the steer read", async () => {
     const claude = fake(
       [
@@ -678,160 +799,6 @@ describe("SdkRunner", () => {
     )
   })
 
-  test("a queued steer is taken back from the CLI, and the run goes on without it", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "sleep", ms: 300 },
-      { type: "fixture", file: "text.jsonl", from: 2 },
-    ])
-    const handle = runner(claude).start({
-      agent: plainAgent,
-      run: { id: "run-0020" },
-      context,
-    })
-    let id = ""
-    const removal: { current: Promise<unknown> | null } = { current: null }
-    const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") {
-        id = handle.steer("Never mind.").id
-        removal.current = handle.removeSteer(id)
-      }
-    })
-    expect(await removal.current).toBe("removed")
-    expect(outcome.status).toBe("finished")
-    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
-      { type: "steer", id, text: "Never mind.", seq: expect.any(Number) },
-      { type: "steer.remove", id, seq: expect.any(Number) },
-    ])
-    expect(outcome.undeliveredSteers).toEqual([])
-    expect(
-      claude
-        .log()
-        .filter((entry) => entry.kind === "control")
-        .map((entry) => entry.subtype)
-    ).toContain("cancel_async_message")
-    expect(await handle.removeSteer(id)).toBe("removed")
-    expect(await handle.removeSteer("no-such-steer")).toBe("not_found")
-  })
-
-  test("a steer that the CLI started cannot be removed", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", from: 2 },
-    ])
-    const handle = runner(claude).start({
-      agent: plainAgent,
-      run: { id: "run-0021" },
-      context,
-    })
-    let id = ""
-    const removal: { current: Promise<unknown> | null } = { current: null }
-    const { events } = await drain(handle, (event) => {
-      if (event.type === "run.start") id = handle.steer("Also the sea.").id
-      if (event.type === "steer.read") removal.current = handle.removeSteer(id)
-    })
-    expect(await removal.current).toBe("read")
-    expect(events.some((event) => event.type === "steer.remove")).toBe(false)
-  })
-
-  test("a steer that no model call follows is taken back at the last result and reported as not delivered", async () => {
-    // The CLI wrote its last result after the steer was accepted and before
-    // the pump read it. The runner takes the message back, so the CLI starts
-    // no extra turn, and the outcome names it.
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 5 },
-      { type: "sleep", ms: 300 },
-      { type: "fixture", file: "text.jsonl", from: 5 },
-    ])
-    const handle = runner(claude).start({
-      agent: plainAgent,
-      run: { id: "run-0015" },
-      context,
-    })
-    let id = ""
-    const { events, outcome } = await drain(handle, (event) => {
-      if (event.type === "text.delta" && id === "") {
-        id = handle.steer("Make it short.").id
-      }
-    })
-    expect(outcome.status).toBe("finished")
-    expect(events.filter((event) => steerTypes.has(event.type))).toEqual([
-      { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
-    ])
-    expect(outcome.undeliveredSteers).toEqual([{ id, text: "Make it short." }])
-    const log = claude.log()
-    expect(
-      log.filter((entry) => entry.kind === "control").map((e) => e.subtype)
-    ).toContain("cancel_async_message")
-    expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
-    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-    expect(await handle.removeSteer(id)).toBe("dropped")
-  })
-
-  test("an interrupt stops the live run through the SDK, with no abort", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "wait_interrupt", result: interruptResult() },
-    ])
-    // A grace time far above the test proves that the child stopped on the
-    // interrupt, and not on the abort.
-    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
-      agent: plainAgent,
-      run: { id: "run-0012" },
-      context,
-    })
-    const started = Date.now()
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") void handle.interrupt()
-    })
-    expect(Date.now() - started).toBeLessThan(4_000)
-    expect(outcome.status).toBe("interrupted")
-    expect(outcome.sessionId).toBe(fixtureSession)
-    expect(outcome.result?.terminalReason).toBe("aborted_streaming")
-    const log = claude.log()
-    expect(log.some((entry) => entry.subtype === "interrupt")).toBe(true)
-    expect(log.at(-2)).toEqual({ kind: "eof" })
-    expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
-    expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
-  })
-
-  test("an interrupt takes a queued steer back, so the CLI starts no turn for it", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "wait_interrupt", result: interruptResult() },
-    ])
-    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
-      agent: plainAgent,
-      run: { id: "run-0022" },
-      context,
-    })
-    let id = ""
-    let interrupting: Promise<void> | null = null
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "run.start") {
-        id = handle.steer("Stop and say hi.").id
-        interrupting = handle.interrupt()
-      }
-    })
-    await interrupting
-    expect(outcome.status).toBe("interrupted")
-    expect(outcome.undeliveredSteers).toEqual([
-      { id, text: "Stop and say hi." },
-    ])
-    const log = claude.log()
-    expect(
-      log.filter((entry) => entry.kind === "control").map((e) => e.subtype)
-    ).toContain("cancel_async_message")
-    expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
-    expect(await handle.removeSteer(id)).toBe("dropped")
-  })
-
   test.each([
     ["does not stop after the interrupt", [], 100],
     [
@@ -840,8 +807,12 @@ describe("SdkRunner", () => {
       200,
     ],
   ] as const)(
-    "a child that %s ends within the grace time and the SIGTERM delay, with one interrupt sent",
+    "a run with a child that %s ends as interrupted after the grace time, with one interrupt sent and the child gone",
     async (_name, extra, interruptGraceMs) => {
+      // The child hangs and ignores the end of its input, so only a signal
+      // ends it: the grace timer aborts, and the SDK sends SIGTERM 2 s after
+      // the abort. The test reads no clock, because the start of the child
+      // takes seconds on a busy machine.
       const claude = fake([
         { type: "wait_user" },
         ...extra,
@@ -853,19 +824,19 @@ describe("SdkRunner", () => {
         run: { id: "run-0013" },
         context,
       })
-      const started = Date.now()
       let interrupting: Promise<void> | null = null
       const { outcome } = await drain(handle, (event) => {
         if (event.type === "run.start") interrupting = handle.interrupt()
       })
       await interrupting
-      // The SDK sends SIGTERM 2 s after the abort ends the input.
-      expect(Date.now() - started).toBeLessThan(4_000)
       expect(outcome.status).toBe("interrupted")
       expect(outcome.result).toBeNull()
       expect(
         claude.log().filter((entry) => entry.subtype === "interrupt")
       ).toHaveLength(1)
+      // The run ends when the output of the child ends. Its parent takes
+      // the dead child out of the process table a moment later.
+      await claude.gone()
     },
     10_000
   )
@@ -876,21 +847,20 @@ describe("SdkRunner", () => {
       { type: "fixture", file: "text.jsonl", to: 2 },
       { type: "hang" },
     ])
-    // A grace time far above the test proves that the abort did not wait
-    // for it.
+    // A grace time far above the timeout of the test proves that the abort
+    // did not wait for it.
     const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
       agent: plainAgent,
       run: { id: "run-0024" },
       context,
     })
-    const started = Date.now()
     const { outcome } = await drain(handle, (event) => {
       if (event.type === "run.start") void handle.interrupt({ now: true })
     })
-    // The SDK sends SIGTERM 2 s after the abort.
-    expect(Date.now() - started).toBeLessThan(4_000)
     expect(outcome.status).toBe("interrupted")
     expect(outcome.result).toBeNull()
+    // The SDK sends SIGTERM 2 s after the abort.
+    await claude.gone()
     // No interrupt request, so the CLI writes no end of the turn into the
     // transcript, and the next start resumes the session as it was.
     expect(
@@ -898,64 +868,6 @@ describe("SdkRunner", () => {
     ).toHaveLength(0)
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
   }, 10_000)
-
-  test("two interrupts at once share one call and one grace timer", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 2 },
-      { type: "wait_interrupt", result: interruptResult() },
-    ])
-    const graceMs = 54_321
-    const timers: unknown[] = []
-    const realSetTimeout = globalThis.setTimeout
-    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: []) => {
-      if (ms === graceMs) timers.push(ms)
-      return realSetTimeout(fn, ms, ...rest)
-    }) as typeof setTimeout
-    try {
-      const handle = runner(claude, { interruptGraceMs: graceMs }).start({
-        agent: plainAgent,
-        run: { id: "run-0017" },
-        context,
-      })
-      let first: Promise<void> | null = null
-      let second: Promise<void> | null = null
-      const { outcome } = await drain(handle, (event) => {
-        if (event.type === "run.start") {
-          first = handle.interrupt()
-          second = handle.interrupt()
-        }
-      })
-      expect(first).not.toBeNull()
-      expect(second).toBe(first)
-      await first
-      expect(outcome.status).toBe("interrupted")
-      expect(timers).toHaveLength(1)
-      expect(
-        claude.log().filter((entry) => entry.subtype === "interrupt")
-      ).toHaveLength(1)
-    } finally {
-      globalThis.setTimeout = realSetTimeout
-    }
-  })
-
-  test("an interrupt after the run ended sends nothing to the child and hangs on nothing", async () => {
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl" },
-    ])
-    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
-      agent: plainAgent,
-      run: { id: "run-0018" },
-      context,
-    })
-    const { outcome } = await drain(handle)
-    await handle.interrupt()
-    expect(outcome.status).toBe("finished")
-    expect(
-      claude.log().filter((entry) => entry.subtype === "interrupt")
-    ).toEqual([])
-  })
 })
 
 // A query that the test drives by hand: it sends the messages of a recording

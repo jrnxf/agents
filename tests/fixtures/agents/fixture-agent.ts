@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import { defineAgent, defineTool, manual } from "@/platform/define"
+import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
 
 const echo = defineTool({
   name: "fixture.echo",

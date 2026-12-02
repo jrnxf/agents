@@ -1,5 +1,4 @@
 import {
-  type QueryKey,
   QueryClient,
   infiniteQueryOptions,
   queryOptions,
@@ -43,6 +42,9 @@ import type {
 } from "@platform/http/api-types"
 
 import { ApiRequestError, api } from "./client"
+import { keys } from "./keys"
+import { refresh } from "./refresh"
+import { runChanged } from "./run-changed"
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -59,53 +61,7 @@ export const queryClient = new QueryClient({
   },
 })
 
-/**
- * Marks the queries under a key as old and loads them again. A plain
- * invalidate cancels a fetch in flight. For a feed that fetch can be
- * "Load older runs", and the feed then loads only the pages it had, so the
- * older rows never come. Here a fetch in flight ends first. It may have
- * started before the change, so the queries load once more after it.
- */
-export async function refresh(
-  client: QueryClient,
-  queryKey: QueryKey
-): Promise<void> {
-  const busy = client.isFetching({ queryKey }) > 0
-  await client.invalidateQueries({ queryKey }, { cancelRefetch: false })
-  if (busy) {
-    await client.refetchQueries(
-      { queryKey, type: "active" },
-      { cancelRefetch: false }
-    )
-  }
-}
-
 const RECENT_LIMIT = 20
-
-export const keys = {
-  agents: ["agents", "list"] as const,
-  agent: (id: string) => ["agents", "detail", id] as const,
-  source: (id: string) => ["agents", "source", id] as const,
-  store: (id: string) => ["agents", "store", id] as const,
-  // All run lists of one agent share this prefix, so one call refreshes them.
-  agentRuns: (id: string) => ["agents", "runs", id] as const,
-  // One feed for each filter. The service cuts the feed to the filter.
-  feed: (id: string, filter: ApiFeedFilter) =>
-    ["agents", "runs", id, "feed", filter] as const,
-  recent: (id: string) => ["agents", "runs", id, "recent"] as const,
-  run: (id: string) => ["runs", id] as const,
-  // The prefixes of all stored run data, for a refresh after a gap.
-  allAgentRuns: ["agents", "runs"] as const,
-  allStores: ["agents", "store"] as const,
-  allRuns: ["runs"] as const,
-  // One feed of all agents for each filter, agent and trigger.
-  allFeeds: ["runs", "feed"] as const,
-  allFeed: (filter: ApiFeedFilter, agent: string, trigger: string) =>
-    ["runs", "feed", filter, agent, trigger] as const,
-  machine: ["machine"] as const,
-  usage: ["usage"] as const,
-  schedule: ["schedule"] as const,
-}
 
 // The query options are shared by the route loaders, which fetch before a
 // screen renders, and by the hooks of the screens.
@@ -243,6 +199,11 @@ export function useSuspenseAgents() {
   return useSuspenseQuery(agentsQuery)
 }
 
+/** The agents folder of the service, from the same request as the list. */
+export function useSuspenseAgentsFolder() {
+  return useSuspenseQuery({ ...agentsQuery, select: (data) => data.folder })
+}
+
 /** The usage for the sidebar ring. It loads again each half minute. */
 export function useUsage() {
   return useQuery({ ...usageQuery, refetchInterval: 30_000 })
@@ -359,13 +320,10 @@ export function useScheduleRunNow(scheduleId: string) {
       api.post<ScheduleRunResponse>(
         `/api/schedule/${encodeURIComponent(scheduleId)}/run`
       ),
-    onSettled: (data) => {
-      void refresh(client, keys.schedule)
-      void refresh(client, keys.allFeeds)
-      if (data !== undefined) {
-        void refresh(client, keys.agentRuns(data.run.agentId))
-      }
-    },
+    // A refusal (409) says that the schedule or its run is not as the screen
+    // shows it. It names no run, so every run refreshes.
+    onSettled: (data) =>
+      runChanged(client, { runId: data?.run.id, agentId: data?.run.agentId }),
   })
 }
 
@@ -413,10 +371,10 @@ export function useStartRun() {
   return useMutation({
     mutationFn: (request: StartRunRequest) =>
       api.post<RunResponse>("/api/runs", request),
-    onSuccess: ({ run }) => {
-      void refresh(client, keys.agentRuns(run.agentId))
-      void refresh(client, keys.allFeeds)
-    },
+    // A refused start (409) means the screen is out of date, so a failure
+    // refreshes too. With no answer, any run of any agent may have changed.
+    onSettled: (data) =>
+      runChanged(client, { runId: data?.run.id, agentId: data?.run.agentId }),
   })
 }
 
@@ -428,16 +386,10 @@ export function useCancelRun(runId: string) {
       api.post<CancelRunResponse>(
         `/api/runs/${encodeURIComponent(runId)}/cancel`
       ),
-    onSettled: (data) => {
-      void refresh(client, keys.run(runId))
-      void refresh(client, keys.allFeeds)
-      if (data !== undefined) {
-        void refresh(client, keys.agentRuns(data.run.agentId))
-      } else {
-        // A failed cancel (409: the run ended first) still changes the lists.
-        void refresh(client, keys.allAgentRuns)
-      }
-    },
+    // A failed cancel (409: the run ended first) still changes the lists. It
+    // names no agent, so the lists of every agent refresh.
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
   })
 }
 
@@ -486,16 +438,10 @@ export function useAnswerApproval(runId: string) {
         `/api/approvals/${encodeURIComponent(approvalId)}`,
         request
       ),
-    onSettled: (data) => {
-      void refresh(client, keys.run(runId))
-      void refresh(client, keys.allFeeds)
-      if (data !== undefined) {
-        void refresh(client, keys.agentRuns(data.run.agentId))
-      } else {
-        // A 409 (an answer came first, or the run ended) still changes them.
-        void refresh(client, keys.allAgentRuns)
-      }
-    },
+    // A 409 (an answer came first, or the run ended) still changes the lists.
+    // It names no agent, so the lists of every agent refresh.
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
   })
 }
 
@@ -512,10 +458,10 @@ export function useRetryRun(runId: string) {
         `/api/runs/${encodeURIComponent(runId)}/retry`,
         request
       ),
-    onSuccess: ({ run }) => {
-      void refresh(client, keys.run(runId))
-      void refresh(client, keys.agentRuns(run.agentId))
-      void refresh(client, keys.allFeeds)
-    },
+    // The run that changed is the failed run. The new run has the same agent.
+    // A refused retry (409) means the screen is out of date, so a failure
+    // refreshes too.
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
   })
 }

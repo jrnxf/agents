@@ -1,8 +1,9 @@
-// The service (spec 4, 5.5). It applies the migrations, loads the agents of
-// `agents/`, takes the queue lock, recovers the runs that the last process
-// left in `running`, and then serves the API and the UI.
+// The service (spec 4, 5.5). It loads the agents of `agents/`, applies the
+// migrations, takes the queue lock, recovers the runs that the last process
+// left in `running`, and then serves the API and the UI. From the start, the
+// sweeper removes what runs left in Podman (M4 6.6).
 //
-//   bun run build && bun run start
+//   agents start           (platform/cli.ts; `bun run start` in this repository)
 //
 // With the relay settings (M2 spec 5.2), the puller reads the queue of the
 // relay beside the queue worker.
@@ -12,7 +13,7 @@
 // resumes them from the store. A kill with no stop goes the same way, as
 // recover() reads only the store.
 
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import type { query } from "@anthropic-ai/claude-agent-sdk"
 
 import { loadConfig, type Env } from "./config"
@@ -30,6 +31,8 @@ import {
   type RecoverReport,
 } from "./runs/executor"
 import { createSdkRunner } from "./runtime/sdk-runner"
+import { createEgress, createPodmanSandbox } from "./sandbox"
+import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
 import { startTriggers, type Triggers } from "./triggers/queue"
 import {
@@ -88,6 +91,8 @@ export const stopBoundMs = 10_000
 export async function startService(options: ServiceOptions): Promise<Service> {
   const log = options.log ?? ((line: string) => console.warn(line))
   const config = loadConfig(options.env)
+  // The migrations run first, so a broken agent file never holds back a
+  // migration. Then a missing folder or a broken agent file stops the start.
   await migrate(config.databaseUrl)
   const registry = await loadRegistry(options.agentsDir)
   const db = createDb(config.databaseUrl)
@@ -97,12 +102,23 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let sampler: MachineSampler | undefined
   let notifier: Notifier | undefined
   let relay: RelayPuller | undefined
+  let sweeper: Sweeper | undefined
   try {
+    // Podman starts only for an agent with a workspace (M4 6.2). The proxy
+    // folders must outlive a reboot, so they sit in the data dir.
+    const sandbox = createPodmanSandbox({ instance: config.sandbox.instance })
+    const egress = createEgress({
+      dir: join(resolve(config.dataDir), "egress"),
+      instance: config.sandbox.instance,
+    })
     executor = createExecutor({
       db,
       registry,
       liveRunLimit: config.liveRunLimit,
       log,
+      sandbox,
+      egress,
+      sandboxLimits: config.sandbox,
       budget: {
         planCeiling: config.planCeiling,
         agentPlanUsdPerWeek: config.agentPlanUsdPerWeek,
@@ -150,6 +166,17 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
     }
+    // After the lock and the recovery: a second process must not remove the
+    // sandboxes of the first one.
+    sweeper = startSweeper({
+      db,
+      sandbox,
+      egress,
+      keepDays: config.sandbox.keepDays,
+      hasWorkspaceAgent: () =>
+        registry.agents().some((agent) => agent.workspace !== undefined),
+      log,
+    })
     // After the recovery, as a slot: a message must not take the live slot
     // of a recovered run. With no relay settings the service works as V1.
     if (config.relay !== undefined) {
@@ -183,6 +210,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         registry,
         db,
         executor,
+        sandbox,
         version,
         relay: () => relay?.state() ?? relayOff,
         log,
@@ -197,11 +225,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       sampler,
       notifier,
       relay,
+      sweeper,
       recovered: report.recovered,
     })
   } catch (error) {
     await relay?.stop().catch(() => undefined)
     notifier?.stop()
+    await sweeper?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
@@ -211,10 +241,14 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   }
 }
 
-// The version field of package.json, or null when it has none.
+// The version field of the package.json of the app, or null when it has none.
+// The path is relative to this file, not to the working folder: in the project
+// of an installer, the working folder holds the package.json of that project.
 async function readVersion(): Promise<string | null> {
   try {
-    const pkg: unknown = await Bun.file("package.json").json()
+    const pkg: unknown = await Bun.file(
+      resolve(import.meta.dir, "../package.json")
+    ).json()
     const version =
       typeof pkg === "object" && pkg !== null && "version" in pkg
         ? pkg.version
@@ -234,9 +268,11 @@ export function serviceOf(parts: {
   sampler?: Pick<MachineSampler, "stop">
   notifier?: Pick<Notifier, "stop">
   relay?: RelayPuller
+  sweeper?: Pick<Sweeper, "stop">
   recovered: string[]
 }): Service {
-  const { db, executor, triggers, server, sampler, notifier, relay } = parts
+  const { db, executor, triggers, server, sampler, notifier, relay, sweeper } =
+    parts
   let stopped: Promise<string[]> | undefined
   return {
     url: server.url,
@@ -267,6 +303,9 @@ export function serviceOf(parts: {
         // the pool closes after them.
         const held = await attempt(() => executor.suspend())
         await attempt(() => server.stop())
+        // A sweep that is in flight reads the pool, so the pool closes after
+        // it. The live runs let go first.
+        await attempt(async () => sweeper?.stop())
         await attempt(() => db.close())
         if (errors.length > 0) throw errors[0]
         return held ?? []
@@ -312,17 +351,4 @@ export function stopOnSignals(
   }
   process.on("SIGTERM", () => stop("SIGTERM"))
   process.on("SIGINT", () => stop("SIGINT"))
-}
-
-if (import.meta.main) {
-  const service = await startService({
-    env: process.env,
-    agentsDir: resolve(import.meta.dir, "../agents"),
-    staticDir: resolve(import.meta.dir, "../web/dist"),
-  }).catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : String(error))
-    process.exit(1)
-  })
-  console.log(`Service at ${service.url}`)
-  stopOnSignals(service)
 }

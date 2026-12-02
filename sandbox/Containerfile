@@ -1,6 +1,6 @@
 # The image of the sandbox of a run (M4 7): Debian 13 with git, ripgrep, Bun,
 # Node, a compiler tool chain, and socat for the relay to the egress proxy.
-# Build it with `bun run sandbox:build`. It is for Linux on x86_64, as the
+# Build it with `agents sandbox build`. It is for Linux on x86_64, as the
 # host is (docs/host.md).
 #
 # Each tool has a pinned version. To change one, change its ARG, and for Bun

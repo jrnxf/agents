@@ -24,7 +24,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "@/tests/support/postgres"
+} from "@/platform/testing/postgres"
 
 import { answerApproval, listApprovals } from "../db/approvals"
 import {
@@ -582,7 +582,7 @@ describe("an interrupted call", () => {
     const settled = await settleInterruptedCalls(db, writeAgent, runId)
     const approvals = await listApprovals(db, runId)
 
-    expect(settled).toEqual({ next: "waiting" })
+    expect(settled.next).toBe("waiting")
     expect((await getRun(db, runId))?.state).toBe("waiting")
     expect((await recorded(runId, "toolu_01")).state).toBe("asked")
     expect(approvals).toHaveLength(1)
