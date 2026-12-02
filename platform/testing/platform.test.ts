@@ -135,6 +135,55 @@ test("an answer with a field that the result schema does not name fails the run"
   }
 })
 
+// Bug: the result check of the test platform differs from the one of the CLI,
+// so a test fails an answer that production takes, or passes one that it
+// rejects. A float step, a $id that two schemas share, and an $async schema.
+test("an answer passes or fails the result check as it does in the CLI", async () => {
+  const priced = (
+    id: string,
+    result: z.ZodType<{ sentence: string; price: number }>
+  ) =>
+    defineAgent({
+      id,
+      description: "Prices things",
+      model: "claude-haiku-5-5",
+      pool: "api",
+      triggers: [manual({})],
+      tools: [],
+      policy: {},
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "Price",
+      prompt: () => "Price.",
+      result,
+    })
+  const price = z.object({ sentence: z.string(), price: z.number() })
+  const stepped = price.extend({ price: z.number().multipleOf(0.07) })
+  const agents = [
+    priced("stepped", stepped.meta({ $id: "Price" })),
+    priced("shared", price.meta({ $id: "Price" })),
+    priced("async", price.meta({ $async: true })),
+  ]
+  const platform = await startTestPlatform({
+    postgres,
+    agents,
+    model: () => ({ sentence: "Priced", price: 0.21 }),
+  })
+  try {
+    const runs = await Promise.all(
+      agents.map((agent) => platform.start(agent.id))
+    )
+    expect(runs.map((run) => run.state)).toEqual([
+      "succeeded",
+      "succeeded",
+      "failed",
+    ])
+    expect(runs[2]?.failureMessage).toContain("$async")
+  } finally {
+    await platform.close()
+  }
+})
+
 // Bug: a script that never ends holds close(), so the whole test file hangs
 // until its hook timeout, and a script that goes on calls tools after the stop.
 // Bug: a start that is live or queued at close never settles, so a test that
