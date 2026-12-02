@@ -14,7 +14,7 @@ A full project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/a
 
 ## Start
 
-1. Install the packages: `bun install`. Until `@jrnxf/agents` is on npm, pack it from a clone of the app (`bun pm pack`) and set the dependency to `file:` and the path of that tarball.
+1. Install the packages: `bun install`. Until `@jrnxf/agents` is on npm, pack it from a clone of the app (`bun pm pack`) and set the dependency to `file:` and the path of that tarball. After a new pack with the same version, run `bun install --force`. A plain `bun install` keeps the old copy, because the name of the tarball is the same.
 2. Check the agent: `bun run typecheck`, `bun run test` and `bun run check`. The last one prints `daily-digest`. The tests start a throwaway PostgreSQL 17, so they need `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`.
 3. Copy `.env.example` to `.env`. Set a PostgreSQL 17 database, an Anthropic API key and the six mail variables.
 4. Start the service: `bun run start`.

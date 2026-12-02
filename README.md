@@ -76,7 +76,7 @@ Then start your project from [examples/starter](examples/starter):
 
 1. Copy `examples/starter` to a new folder.
 2. In its `package.json`, set `@jrnxf/agents` to `file:` and the path of the tarball, for example `"file:/home/user/agents/jrnxf-agents-0.1.0-pre.1.tgz"`.
-3. Run `bun install`, then `bunx agents check`. It prints `hello`.
+3. Run `bun install`, then `bunx agents check`. It prints `hello`. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
 4. Copy `.env.example` to `.env`. Set a PostgreSQL 17 database and a Claude credential.
 5. Run `bunx agents start`, then open `PUBLIC_ORIGIN`.
 
