@@ -191,7 +191,14 @@ The service removes what runs left in Podman at its start and then each hour. It
 
 A deploy does not build the image. Build it again after an update of `@jrnxf/agents` that changes `sandbox/Containerfile`. Pull the proxy image again after an update that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
-The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
+On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. A test that needs them skips on such a host. The suite is in this repository, not in the package. To run it in that context, clone this repository to a folder that the account can read, run `bun install` there as the account, then:
+
+```
+sudo systemd-run --wait --pipe --collect --uid=agents --gid=agents \
+  -p WorkingDirectory=/path/to/agents-checkout \
+  -E HOME=/srv/agents -E PATH=/usr/local/bin:/usr/bin:/bin \
+  bun run test:sandbox
+```
 
 ## How the service stops
 
