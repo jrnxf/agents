@@ -25,7 +25,7 @@ The host runs your project, not this repository. Your project is a folder with a
 | Data folder | A folder that the account owns, for example `/srv/agents/data`. It is the value of `DATA_DIR` |
 | Secrets | In the environment of the service, from a file that only the account can read |
 
-The service reads no file as a secret store. All secrets come from the environment. The `.env.example` file of this repository lists each variable.
+The service reads no file as a secret store. All secrets come from the environment. The `.env.example` of your project lists each variable. The starter has one.
 
 ## Access to the console
 
@@ -69,7 +69,7 @@ A run fails at its start if its pool has no credential.
    sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
    ```
 
-6. Copy the `.env.example` of this repository to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
+6. Copy the `.env.example` of your project to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
 
    For phone notifications, make one VAPID key pair with the `web-push` package, which the app installs. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
 

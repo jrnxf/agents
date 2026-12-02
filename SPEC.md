@@ -496,6 +496,8 @@ bun run test:live        Smoke tests against the real model. Costs tokens
 bun run check            typecheck, lint, format check, bun test, test:e2e
 ```
 
+Since the app became a package, the `agents` command of a project (`agents start`, `agents dev`) replaces `bun run start` and `bun run dev`.
+
 ## 11. Project structure
 
 ```

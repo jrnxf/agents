@@ -47,10 +47,8 @@
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
-    "start": "bun platform/cli.ts start",
     "db:migrate": "bun platform/cli.ts migrate",
     "db:reset": "bun platform/cli.ts reset",
-    "store": "bun platform/cli.ts store",
     "typecheck": "tsc --noEmit -p platform/tsconfig.json && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json",
     "types:build": "rm -rf dist/types && tsc -p tsconfig.types.json",
     "prepack": "bun run types:build && bun run build",

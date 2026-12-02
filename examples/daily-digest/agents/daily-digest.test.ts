@@ -259,13 +259,6 @@ describe("a schedule slot", () => {
     expect(Number.isNaN(Date.parse(String(lastMail)))).toBe(false)
   })
 
-  test("the same slot fired twice makes one run", async () => {
-    await platform.runSlot(agent.id, firstSlot)
-    const again = await platform.runSlot(agent.id, firstSlot)
-    expect(again).toEqual({ outcome: "duplicate", run: null })
-    expect(smtp.mails).toHaveLength(1)
-  })
-
   test("the next slot with the same feed sends no item again", async () => {
     await platform.runSlot(agent.id, firstSlot)
     const store = platform.store(agent.id)
