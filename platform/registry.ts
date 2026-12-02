@@ -60,7 +60,7 @@ export async function loadRegistry(folder: string): Promise<Registry> {
           !entry.name.endsWith(".d.ts") &&
           !entry.name.endsWith(".test.ts") &&
           // A part of an agent: its prompt text, such as digest-prompt.ts, or
-          // the event that it reads, such as event-watcher-event.ts. It is not
+          // the event that it reads, such as watcher-event.ts. It is not
           // an agent, so it has no default export.
           !entry.name.endsWith("-prompt.ts") &&
           !entry.name.endsWith("-event.ts")
