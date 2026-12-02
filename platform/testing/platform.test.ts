@@ -67,8 +67,11 @@ test("each run sees the time of its own slot, and a start by hand the real time"
       ["Day 2026-12-02", "Today is 2026-12-02."],
     ])
   } finally {
-    await platform.close()
-    setSystemTime()
+    try {
+      await platform.close()
+    } finally {
+      setSystemTime()
+    }
   }
 })
 
