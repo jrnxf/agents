@@ -22,6 +22,7 @@ import {
   type Runner,
   type StartRunInput,
 } from "../runtime/runner"
+import { manualInput } from "../triggers/manual"
 import { handleSlot, type SlotOutcome } from "../triggers/schedule"
 import type { TestPostgres } from "./postgres"
 
@@ -54,7 +55,10 @@ export type TestPlatform = {
     at: Date | string,
     index?: number
   ): Promise<{ outcome: SlotOutcome; run: TestRun | null }>
-  /** Starts a run by hand and waits for its end. */
+  /**
+   * Starts a run by hand and waits for its end. It throws, as the console
+   * does, when the agent has no manual trigger or the input does not fit it.
+   */
   start(agentId: string, input?: string): Promise<TestRun>
   /** The store of an agent, in Postgres. */
   store(agentId: string): ToolStore & { list(): Promise<StoreEntry[]> }
@@ -231,10 +235,15 @@ export async function startTestPlatform(options: {
       return { outcome, run: id === undefined ? null : await ended(id) }
     },
     async start(agentId, input) {
+      const agent = find(agentId)
+      if (agent === undefined) throw new Error(`No agent with id "${agentId}".`)
+      // The same check as a start in the console: a manual trigger, and an
+      // input that fits it.
+      const text = manualInput(agent, input)
       const run = await executor.submit({
         agentId,
         trigger: { kind: "manual" },
-        ...(input === undefined ? {} : { input }),
+        ...(text === undefined ? {} : { input: text }),
       })
       return ended(run.id)
     },
