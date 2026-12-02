@@ -1,9 +1,9 @@
-// The service (spec 4, 5.5). It applies the migrations, loads the agents of
-// `agents/`, takes the queue lock, recovers the runs that the last process
+// The service (spec 4, 5.5). It loads the agents of `agents/`, applies the
+// migrations, takes the queue lock, recovers the runs that the last process
 // left in `running`, and then serves the API and the UI. From the start, the
 // sweeper removes what runs left in Podman (M4 6.6).
 //
-//   bun run build && bun run start
+//   agents start           (platform/cli.ts; `bun run start` in this repository)
 //
 // SIGTERM and SIGINT are the stop for a deploy: the queue stops, the live
 // streams die at once and their runs stay in `running`, and the next start
@@ -73,8 +73,10 @@ export const stopBoundMs = 10_000
 export async function startService(options: ServiceOptions): Promise<Service> {
   const log = options.log ?? ((line: string) => console.warn(line))
   const config = loadConfig(options.env)
-  await migrate(config.databaseUrl)
+  // The agents load first: a missing folder or a broken agent file stops the
+  // start before it touches the database.
   const registry = await loadRegistry(options.agentsDir)
+  await migrate(config.databaseUrl)
   const db = createDb(config.databaseUrl)
   let executor: Executor | undefined
   let triggers: Triggers | undefined
@@ -294,17 +296,4 @@ export function stopOnSignals(
   }
   process.on("SIGTERM", () => stop("SIGTERM"))
   process.on("SIGINT", () => stop("SIGINT"))
-}
-
-if (import.meta.main) {
-  const service = await startService({
-    env: process.env,
-    agentsDir: resolve(import.meta.dir, "../agents"),
-    staticDir: resolve(import.meta.dir, "../web/dist"),
-  }).catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : String(error))
-    process.exit(1)
-  })
-  console.log(`Service at ${service.url}`)
-  stopOnSignals(service)
 }

@@ -63,8 +63,14 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       .map((entry) => entry.name)
       .sort()
   } catch (error) {
+    // A typo in the path must not look like a folder with no agents.
+    if (isRecord(error) && error.code === "ENOENT") {
+      throw new Error(`Agent folder "${root}" does not exist.`, {
+        cause: error,
+      })
+    }
     throw new Error(
-      `Agent folder "${folder}" cannot be read: ${describeError(error)}`,
+      `Agent folder "${root}" cannot be read: ${describeError(error)}`,
       { cause: error }
     )
   }

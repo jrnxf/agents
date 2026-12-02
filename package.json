@@ -24,6 +24,9 @@
       "default": "./platform/testing/index.ts"
     }
   },
+  "bin": {
+    "agents": "./platform/cli.ts"
+  },
   "files": [
     "platform/",
     "dist/types/"
@@ -35,10 +38,10 @@
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
-    "start": "bun platform/main.ts",
-    "db:migrate": "bun platform/db/migrate.ts",
-    "db:reset": "bun platform/db/reset.ts",
-    "store": "bun platform/db/store-cli.ts",
+    "start": "bun platform/cli.ts start",
+    "db:migrate": "bun platform/cli.ts migrate",
+    "db:reset": "bun platform/cli.ts reset",
+    "store": "bun platform/cli.ts store",
     "typecheck": "tsc --noEmit -p platform/tsconfig.json && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json",
     "types:build": "rm -rf dist/types && tsc -p tsconfig.types.json",
     "prepack": "bun run types:build",
@@ -47,7 +50,7 @@
     "format:check": "prettier --check .",
     "test": "bun test --pass-with-no-tests",
     "test:e2e": "bunx --bun playwright test",
-    "sandbox:build": "podman build --network host --tag agents-sandbox:1 --file sandbox/Containerfile sandbox",
+    "sandbox:build": "bun platform/cli.ts sandbox build",
     "test:sandbox": "bun test ./platform/sandbox/podman.sandbox.ts",
     "test:live": "sh -c 'bun test ./tests/live/*\"$1\"*.live.ts' live",
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e"
