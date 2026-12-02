@@ -42,7 +42,9 @@ export type ServerDeps = {
 export type ServerOptions = {
   config: Config
   deps: ServerDeps
-  // The built UI. Default `web/dist`, relative to the working directory.
+  // The built UI. The default is `web/dist` of the app, from the place of
+  // this file: in the project of an installer, the working folder is that
+  // project, and the app is a package under it.
   staticDir?: string
   // 0 picks a free port, for tests. Default `config.listenPort`.
   port?: number
@@ -199,11 +201,13 @@ async function serveStatic(
   })
 }
 
+const defaultStaticDir = resolve(import.meta.dir, "../../web/dist")
+
 const notFound = () => new HttpError(404, "not_found", "Not found.")
 
 export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
-  const staticRoot = resolve(options.staticDir ?? "web/dist")
+  const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
   const liveBuffer = createLiveBuffer(deps.executor)
   const router = new Router([
     ...defaultRoutes(deps, config, {
