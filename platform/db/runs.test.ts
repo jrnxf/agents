@@ -6,7 +6,7 @@ import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
-} from "../../tests/support/postgres"
+} from "../../platform/testing/postgres"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import {

@@ -1,3 +1,4 @@
+export { mailConfig, publicOrigin, type MailConfig } from "./config"
 export {
   AgentMail,
   MailHeading,
