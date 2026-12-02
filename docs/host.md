@@ -183,7 +183,14 @@ The service removes what runs left in Podman at its start and then each hour. It
 
 The deploy on the host builds the image and pulls the proxy image by itself (see [Update](#update)). So steps 5 to 7 are for a host with no deploy timer. Steps 1 to 4 stay manual on every host. The deploy does not check the sub-id range, linger or the delegated controllers. A host with no deploy timer builds the image again after a merge that changes a file in `sandbox/`, and pulls the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
-The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
+On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. A test that needs them skips on such a host. To run the suite in that context:
+
+```
+sudo systemd-run --wait --pipe --collect --uid=agents --gid=agents \
+  -p WorkingDirectory=/srv/agents/app \
+  -E HOME=/srv/agents -E PATH=/usr/local/bin:/usr/bin:/bin \
+  bun run test:sandbox
+```
 
 ## How the service stops
 
