@@ -9,7 +9,7 @@ const bad = (name: string) =>
   join(import.meta.dir, "../tests/fixtures/registry-bad", name)
 const fixtures = join(import.meta.dir, "../tests/fixtures/agents")
 
-async function failure(folder: string): Promise<string> {
+async function failure(folder: string | string[]): Promise<string> {
   try {
     await loadRegistry(folder)
   } catch (error) {
@@ -87,6 +87,33 @@ describe("loadRegistry", () => {
       join(import.meta.dir, "../tests/fixtures/registry-dts")
     )
     expect(withDeclaration.list().map((entry) => entry.id)).toEqual(["keep"])
+  })
+
+  test("loads every folder, and fails when a private agent takes an id of a public one", async () => {
+    // A private agent with the id of a public one would replace it in
+    // silence, so the load must fail and name both files.
+    const parent = await mkdtemp(join(tmpdir(), "registry-"))
+    try {
+      const entry = (id: string) =>
+        `export default { kind: "placeholder", id: "${id}", description: "x", order: 1 }\n`
+      const pub = join(parent, "agents")
+      const priv = join(parent, "private-agents")
+      await mkdir(pub)
+      await mkdir(priv)
+      await writeFile(join(pub, "one.ts"), entry("one"))
+      await writeFile(join(priv, "two.ts"), entry("two"))
+      const registry = await loadRegistry([pub, priv])
+      expect(registry.list().map((item) => item.id)).toEqual(["one", "two"])
+      expect(registry.source("two")?.path).toBe("private-agents/two.ts")
+
+      await writeFile(join(priv, "clash.ts"), entry("one"))
+      const message = await failure([pub, priv])
+      expect(message).toContain("agents/one.ts")
+      expect(message).toContain("private-agents/clash.ts")
+      expect(message).not.toContain(parent)
+    } finally {
+      await rm(parent, { recursive: true })
+    }
   })
 
   test("fails on a duplicate id and names both files", async () => {

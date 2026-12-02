@@ -1,4 +1,7 @@
 node_modules/
+# Agents with personal details. A host fills this from a private repository
+# (docs/host.md, "Private agents").
+private-agents/
 dist/
 build/
 web/dist/

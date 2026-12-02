@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
@@ -44,12 +45,28 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export async function loadRegistry(folder: string): Promise<Registry> {
-  const root = resolve(folder)
-  let names: string[]
+/**
+ * The folder of the private agents, next to `agents/`. This repository
+ * ignores it. A host fills it from a private repository at each deploy, so
+ * an agent with personal details never enters this repository.
+ */
+export const privateAgentsFolder = "private-agents"
+
+/**
+ * The agent folders of an app checkout: `agents/`, and `private-agents/`
+ * when it exists.
+ */
+export function agentFolders(appRoot: string): string[] {
+  const folders = [join(appRoot, "agents")]
+  const extra = join(appRoot, privateAgentsFolder)
+  if (existsSync(extra)) folders.push(extra)
+  return folders
+}
+
+async function agentFiles(folder: string): Promise<string[]> {
   try {
-    const dirents = await readdir(root, { withFileTypes: true })
-    names = dirents
+    const dirents = await readdir(folder, { withFileTypes: true })
+    return dirents
       .filter(
         (entry) =>
           entry.isFile() &&
@@ -64,46 +81,60 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       .sort()
   } catch (error) {
     throw new Error(
-      `Agent folder "${folder}" cannot be read: ${describeError(error)}`,
+      `Agent folder "${basename(folder)}" cannot be read: ${describeError(error)}`,
       { cause: error }
     )
   }
+}
 
+/**
+ * Loads the top-level agent files of each folder. An id must be unique
+ * across all the folders.
+ */
+export async function loadRegistry(
+  folders: string | readonly string[]
+): Promise<Registry> {
   const entries = new Map<
     string,
     { entry: AgentEntry; file: string; source: AgentSource }
   >()
-  for (const file of names) {
-    let module: unknown
-    try {
-      module = await import(join(root, file))
-    } catch (error) {
-      throw new Error(
-        `Agent file ${file} failed to load: ${describeError(error)}`,
-        { cause: error }
-      )
+  for (const folder of typeof folders === "string" ? [folders] : folders) {
+    const root = resolve(folder)
+    for (const name of await agentFiles(root)) {
+      // The file under the name of its folder, such as agents/echo.ts. It
+      // tells two folders apart, and it never shows an absolute path.
+      const file = join(basename(root), name)
+      const path = join(root, name)
+      let module: unknown
+      try {
+        module = await import(path)
+      } catch (error) {
+        throw new Error(
+          `Agent file ${file} failed to load: ${describeError(error)}`,
+          { cause: error }
+        )
+      }
+      const value = isRecord(module) ? module.default : undefined
+      if (value === undefined) {
+        throw new Error(`Agent file ${file} has no default export`)
+      }
+      if (!isAgentEntry(value)) {
+        throw new Error(
+          `Agent file ${file}: the default export is not an AgentEntry. Use defineAgent or definePlaceholder.`
+        )
+      }
+      const known = entries.get(value.id)
+      if (known) {
+        throw new Error(
+          `Agent id "${value.id}" is used by both ${known.file} and ${file}`
+        )
+      }
+      const source: AgentSource = {
+        path: file,
+        text: await readFile(path, "utf8"),
+      }
+      entries.set(value.id, { entry: value, file, source })
     }
-    const value = isRecord(module) ? module.default : undefined
-    if (value === undefined) {
-      throw new Error(`Agent file ${file} has no default export`)
-    }
-    if (!isAgentEntry(value)) {
-      throw new Error(
-        `Agent file ${file}: the default export is not an AgentEntry. Use defineAgent or definePlaceholder.`
-      )
-    }
-    const known = entries.get(value.id)
-    if (known) {
-      throw new Error(
-        `Agent id "${value.id}" is used by both ${known.file} and ${file}`
-      )
-    }
-    const path = join(root, file)
-    const source: AgentSource = {
-      path: join(basename(root), file),
-      text: await readFile(path, "utf8"),
-    }
-    entries.set(value.id, { entry: value, file, source })
   }
 
   const all = [...entries.values()].map((item) => item.entry)

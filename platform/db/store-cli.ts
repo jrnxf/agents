@@ -10,7 +10,7 @@ import { resolve } from "node:path"
 
 import { loadConfig } from "../config"
 import type { Registry } from "../registry"
-import { loadRegistry } from "../registry"
+import { agentFolders, loadRegistry } from "../registry"
 import { createDb, type Db } from "./pool"
 import { createAgentStore, listStore, setOwnerValue } from "./store"
 import {
@@ -75,7 +75,9 @@ export async function runStoreCommand(
 
 if (import.meta.main) {
   const { databaseUrl } = loadConfig(process.env)
-  const registry = await loadRegistry(resolve(import.meta.dir, "../../agents"))
+  const registry = await loadRegistry(
+    agentFolders(resolve(import.meta.dir, "../.."))
+  )
   const db = createDb(databaseUrl)
   try {
     const result = await runStoreCommand(process.argv.slice(2), {

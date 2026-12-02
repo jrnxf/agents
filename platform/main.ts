@@ -1,5 +1,5 @@
 // The service (spec 4, 5.5). It applies the migrations, loads the agents of
-// `agents/`, takes the queue lock, recovers the runs that the last process
+// `agents/` and `private-agents/`, takes the queue lock, recovers the runs that the last process
 // left in `running`, and then serves the API and the UI. From the start, the
 // sweeper removes what runs left in Podman (M4 6.6).
 //
@@ -20,7 +20,7 @@ import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { startNotifier, type Notifier } from "./notify/notifier"
 import { createWebPushChannel } from "./notify/web-push"
-import { loadRegistry } from "./registry"
+import { agentFolders, loadRegistry } from "./registry"
 import {
   createExecutor,
   type Executor,
@@ -35,8 +35,8 @@ import { startTriggers, type Triggers } from "./triggers/queue"
 export type ServiceOptions = {
   /** The env of the service. platform/config.ts names the variables. */
   env: Env
-  /** The folder of the agent files. */
-  agentsDir: string
+  /** The folder of the agent files, or several (agentFolders). */
+  agentsDir: string | readonly string[]
   /** The built UI. The default is web/dist. */
   staticDir?: string
   /**
@@ -295,7 +295,7 @@ export function stopOnSignals(
 if (import.meta.main) {
   const service = await startService({
     env: process.env,
-    agentsDir: resolve(import.meta.dir, "../agents"),
+    agentsDir: agentFolders(resolve(import.meta.dir, "..")),
     staticDir: resolve(import.meta.dir, "../web/dist"),
   }).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error))
