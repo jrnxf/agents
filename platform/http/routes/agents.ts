@@ -142,7 +142,8 @@ export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
 
 /**
  * The agents folder as the console shows it: relative to the working folder
- * when it is inside it ("agents/"), or else the full path.
+ * when it is inside it ("agents/"). A folder outside the working folder
+ * gives null, so the response never holds a full path of the server.
  */
 export function folderLabel(
   folder: string | undefined,
@@ -150,8 +151,9 @@ export function folderLabel(
 ): string | null {
   if (folder === undefined) return null
   const path = relative(cwd, folder)
-  const inside = path !== "" && !path.startsWith("..") && !isAbsolute(path)
-  return `${inside ? path : folder}${sep}`
+  if (path === "") return `.${sep}`
+  const inside = path.split(sep)[0] !== ".." && !isAbsolute(path)
+  return inside ? `${path}${sep}` : null
 }
 
 export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {

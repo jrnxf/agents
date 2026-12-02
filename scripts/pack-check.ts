@@ -13,7 +13,7 @@
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, relative, resolve } from "node:path"
 
 import { $ } from "bun"
 
@@ -72,7 +72,7 @@ async function waitFor(
       fail(`the service exited with code ${server.exitCode}`)
     }
     try {
-      const response = await fetch(url)
+      const response = await fetch(url, { signal: AbortSignal.timeout(2_000) })
       if (response.ok) return response
     } catch {
       // Not listening yet.
@@ -120,7 +120,18 @@ try {
   const installed = join(project, "node_modules", packageName)
 
   await step("files of the package", async () => {
-    for (const file of runtimeFiles) {
+    // Every built console file and every migration, so a later file that
+    // the files list of package.json leaves out fails here.
+    const inventory = async (dir: string) =>
+      (await readdir(join(root, dir), { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+    const required = [
+      ...runtimeFiles,
+      ...(await inventory("web/dist")),
+      ...(await inventory("platform/db/migrations")),
+    ]
+    for (const file of required) {
       if (!(await exists(join(installed, file)))) {
         fail(`${file} is not in the installed package`)
       }
@@ -178,12 +189,20 @@ try {
         fail("the fixture agents of agents dev did not load")
       }
     } catch (error) {
-      dev.kill()
+      // SIGTERM, so the service stops its throwaway database too.
+      dev.kill("SIGTERM")
+      await dev.exited
       console.error(await new Response(dev.stderr).text())
       throw error
     }
     dev.kill("SIGTERM")
-    if ((await dev.exited) !== 0) fail("agents dev did not stop cleanly")
+    const code = await dev.exited
+    if (code !== 0) {
+      console.error(await new Response(dev.stderr).text())
+      fail(
+        `agents dev did not stop cleanly: exit ${code}, signal ${dev.signalCode}`
+      )
+    }
   })
 } catch (error) {
   // A failed command of Bun Shell holds its output. Show it.
