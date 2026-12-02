@@ -57,8 +57,10 @@ export type ScriptTurn = {
  * The model of a test. It gives the final answer: an object for an agent with
  * a `result`, or a text. A throw fails the run with its message. An object
  * that the JSON Schema of `result` rejects fails the run as a real model does
- * that cannot give a valid result. An object that only a zod refine rejects
- * ends the run as in production: it succeeds with no result sentence.
+ * that cannot give a valid result. The run gets the object as JSON text
+ * beside it, as the CLI gives. So an object that only a zod refine rejects
+ * ends the run as in production: it succeeds, and its result sentence is the
+ * first line of that text.
  */
 export type ModelScript = (turn: ScriptTurn) => Promise<Json> | Json
 
@@ -283,6 +285,8 @@ function jsonSchemaError(agent: Agent, answer: Json): string | null {
 
 // The answer as the CLI reports it. An agent with a `result` must give an
 // object that its schema takes. An agent without one answers with a text.
+// The CLI gives a structured answer as JSON text too, so the executor has a
+// fallback sentence when zod rejects the answer.
 function result(agent: Agent, answer: Json): ResultEvent {
   const text = typeof answer === "string"
   let error: string | null = null
@@ -307,7 +311,7 @@ function result(agent: Agent, answer: Json): ResultEvent {
       cacheCreationTokens: 0,
       thinkingTokens: 0,
     },
-    text: error === null && text ? answer : null,
+    text: error === null ? (text ? answer : JSON.stringify(answer)) : null,
     structuredOutput: error === null && !text ? answer : null,
     errors: error === null ? [] : [error],
   }

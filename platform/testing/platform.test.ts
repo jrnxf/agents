@@ -139,8 +139,9 @@ test("an answer with a field that the result schema does not name fails the run"
 })
 
 // Bug: a test fails an answer that only a zod refine rejects, but the CLI
-// gets the JSON Schema, which has no refine, so it takes the answer, and
-// production ends the run with no result sentence.
+// gets the JSON Schema, which has no refine, so it takes the answer. The CLI
+// also gives the answer as JSON text beside it, and production shows the
+// first line of that text when zod rejects the answer.
 test("an answer that only a zod refine rejects ends the run as in production", async () => {
   const refined = defineAgent({
     id: "refined",
@@ -165,7 +166,10 @@ test("an answer that only a zod refine rejects ends the run as in production", a
   })
   try {
     const run = await platform.start(refined.id)
-    expect(run).toMatchObject({ state: "succeeded", resultSentence: null })
+    expect(run).toMatchObject({
+      state: "succeeded",
+      resultSentence: '{"sentence":"No period"}',
+    })
   } finally {
     await platform.close()
   }
