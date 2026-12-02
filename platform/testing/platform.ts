@@ -59,7 +59,10 @@ export type ModelScript = (turn: ScriptTurn) => Promise<Json> | Json
 export type TestRun = RunRecord
 
 export type TestPlatform = {
-  /** Fires slot `at` of schedule `index` (default 0) and waits for the run. */
+  /**
+   * Fires slot `at` of schedule `index` (default 0) and waits for the run. It
+   * throws when `close` comes before the end of the run.
+   */
   runSlot(
     agentId: string,
     at: Date | string,
@@ -68,11 +71,15 @@ export type TestPlatform = {
   /**
    * Starts a run by hand and waits for its end. It throws, as the console
    * does, when the agent has no manual trigger or the input does not fit it.
+   * It throws too when `close` comes before the end of the run.
    */
   start(agentId: string, input?: string): Promise<TestRun>
   /** The store of an agent, in Postgres. */
   store(agentId: string): ToolStore & { list(): Promise<StoreEntry[]> }
-  /** Stops the runs that are still live, then drops the database. */
+  /**
+   * Stops the runs that are still live, settles each `start` and `runSlot`
+   * that still waits, then drops the database.
+   */
   close(): Promise<void>
 }
 
@@ -319,62 +326,91 @@ export async function startTestPlatform(options: {
     log: () => undefined,
     now: () => slotClock.getStore() ?? new Date(),
   })
+  // idle() waits for every run, and after close a queued run never starts,
+  // so close also ends the wait. Close waits for each pending call, so the
+  // last read of a run is done before the pool ends.
+  let signalClose = () => {}
+  const closed = new Promise<void>((resolve) => (signalClose = resolve))
+  const pending = new Set<Promise<unknown>>()
+  let closeDone: Promise<void> | undefined
+  const track = <T>(work: () => Promise<T>): Promise<T> => {
+    if (closing) {
+      return Promise.reject(new Error("The test platform is closed."))
+    }
+    const call = work()
+    const forget = () => pending.delete(call)
+    pending.add(call)
+    call.then(forget, forget)
+    return call
+  }
   const ended = async (id: string): Promise<TestRun> => {
-    await executor.idle()
+    await Promise.race([executor.idle(), closed])
+    if (closing) {
+      throw new Error(`The test platform closed before run ${id} ended.`)
+    }
     const run = await getRun(db, id)
     if (run === null) throw new Error(`Run ${id} is gone.`)
     return run
   }
   return {
-    async runSlot(agentId, at, index = 0) {
-      const ts = new Date(at).toISOString()
-      const submitted: { id?: string } = {}
-      const outcome = await handleSlot(
-        {
-          db,
-          registry,
-          submit: async (input) => {
-            const run = await slotClock.run(new Date(ts), () =>
-              executor.submit(input)
-            )
-            submitted.id = run.id
-            return run
+    runSlot: (agentId, at, index = 0) =>
+      track(async () => {
+        const ts = new Date(at).toISOString()
+        const submitted: { id?: string } = {}
+        const outcome = await handleSlot(
+          {
+            db,
+            registry,
+            submit: async (input) => {
+              const run = await slotClock.run(new Date(ts), () =>
+                executor.submit(input)
+              )
+              submitted.id = run.id
+              return run
+            },
+            now: () => new Date(ts),
           },
-          now: () => new Date(ts),
-        },
-        { agentId, index, _cron: { ts, backfilled: false } }
-      )
-      const { id } = submitted
-      return { outcome, run: id === undefined ? null : await ended(id) }
-    },
-    async start(agentId, input) {
-      const agent = find(agentId)
-      if (agent === undefined) throw new Error(`No agent with id "${agentId}".`)
-      // The same check as a start in the console: a manual trigger, and an
-      // input that fits it.
-      const text = manualInput(agent, input)
-      // A start from inside the script of a slot run must not take the time
-      // of that slot for its title.
-      const run = await slotClock.exit(() =>
-        executor.submit({
-          agentId,
-          trigger: { kind: "manual" },
-          ...(text === undefined ? {} : { input: text }),
-        })
-      )
-      return ended(run.id)
-    },
+          { agentId, index, _cron: { ts, backfilled: false } }
+        )
+        const { id } = submitted
+        return { outcome, run: id === undefined ? null : await ended(id) }
+      }),
+    start: (agentId, input) =>
+      track(async () => {
+        const agent = find(agentId)
+        if (agent === undefined) {
+          throw new Error(`No agent with id "${agentId}".`)
+        }
+        // The same check as a start in the console: a manual trigger, and an
+        // input that fits it.
+        const text = manualInput(agent, input)
+        // A start from inside the script of a slot run must not take the time
+        // of that slot for its title.
+        const run = await slotClock.exit(() =>
+          executor.submit({
+            agentId,
+            trigger: { kind: "manual" },
+            ...(text === undefined ? {} : { input: text }),
+          })
+        )
+        return ended(run.id)
+      }),
     store(agentId) {
       const store = createAgentStore(db, agentId)
       return { ...store, list: () => listStore(db, agentId) }
     },
     // A run that is still live stops as at a deploy, so a script that never
     // ends cannot hold the close.
-    async close() {
-      closing = true
-      await executor.suspend()
-      await db.close()
-      await postgres.dropDatabase(url)
+    close() {
+      closeDone ??= (async () => {
+        closing = true
+        signalClose()
+        await executor.suspend()
+        await Promise.allSettled([...pending])
+        await db.close()
+        await postgres.dropDatabase(url)
+      })()
+      return closeDone
     },
   }
 }
