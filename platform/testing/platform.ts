@@ -210,15 +210,22 @@ const invalidResult = "error_max_structured_output_retries"
 
 // The CLI gets the JSON Schema of the result, not the zod schema. Zod drops a
 // field that a plain z.object does not name, but that schema has
-// additionalProperties false, so the CLI rejects the field. Each schema gets
-// its own Ajv, as two agents may share a $id, and the cache frees it with its
-// agent. Zod formats stay with the zod check.
+// additionalProperties false, so the CLI rejects the field. The check copies
+// the one of the pinned CLI: its Ajv options, and no $async schema. Each
+// schema gets its own Ajv, as two agents may share a $id, and the cache frees
+// it with its agent. Zod formats stay with the zod check.
 const jsonChecks = new WeakMap<Agent, ValidateFunction | string>()
 
 function compileResult(
   schema: Record<string, unknown>
 ): ValidateFunction | string {
-  const ajv = new Ajv({ strict: false, validateFormats: false })
+  if (schema.$async) return "$async schemas are not supported"
+  const ajv = new Ajv({
+    strict: false,
+    allErrors: true,
+    validateFormats: false,
+    multipleOfPrecision: 6,
+  })
   try {
     return ajv.compile(schema)
   } catch (error) {
