@@ -69,7 +69,7 @@ export type TestPlatform = {
   /**
    * Fires slot `at` of schedule `index` (default 0) and waits for the run. It
    * throws when `close` comes before the end of the run, and at once when a
-   * script calls it and no run slot is free.
+   * script calls it and no run slot is free, or when `at` is not a valid date.
    */
   runSlot(
     agentId: string,
@@ -466,7 +466,11 @@ export async function startTestPlatform(options: {
   return {
     runSlot: (agentId, at, index = 0) =>
       track(async () => {
-        const ts = new Date(at).toISOString()
+        const time = new Date(at)
+        if (Number.isNaN(time.getTime())) {
+          throw new Error(`The slot time "${String(at)}" is not a valid date.`)
+        }
+        const ts = time.toISOString()
         let id: string | undefined
         const outcome = await inTurn(() =>
           handleSlot(

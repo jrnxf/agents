@@ -438,6 +438,49 @@ test("a start cannot take the slot of a run that a script fires", async () => {
   }
 })
 
+// Bug: a slot with a date that does not parse throws after it took a run
+// slot, and keeps it. After three such calls, a lone script that starts a
+// run is told that no slot is free.
+test("a slot with a bad date throws and takes no run slot", async () => {
+  const waiter = (id: string) =>
+    defineAgent({
+      id,
+      description: "Starts a run",
+      model: "claude-haiku-5-5",
+      pool: "api",
+      triggers: [manual({})],
+      tools: [],
+      policy: {},
+      budget: { usdPerMonth: 1, atBudget: "queue" },
+      limits: { maxTurns: 2 },
+      title: () => "Start",
+      prompt: () => "Start.",
+    })
+  const [parent, child] = [waiter("parent"), waiter("child")]
+  const platform: TestPlatform = await startTestPlatform({
+    postgres,
+    agents: [parent, child, dated],
+    model: async ({ agent }) => {
+      if (agent.id === child.id) return "Child done"
+      return (await platform.start(child.id)).state
+    },
+  })
+  try {
+    for (let i = 0; i < 3; i += 1) {
+      await expect(platform.runSlot(dated.id, "not a date")).rejects.toThrow(
+        'The slot time "not a date" is not a valid date.'
+      )
+    }
+    const run = await platform.start(parent.id)
+    expect(run).toMatchObject({
+      state: "succeeded",
+      resultSentence: "succeeded",
+    })
+  } finally {
+    await platform.close()
+  }
+})
+
 // Bug: a script catches the failure of a tool that returns no errors and
 // gives an answer, so the test passes, while production fails the run at
 // that call.
