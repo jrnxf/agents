@@ -288,7 +288,7 @@ The first channel is Web Push, sent by the service itself:
 | `GET /api/agents`, `GET /api/agents/:id` | Agents with trigger, policy, model, pool, budget, tools |
 | `GET /api/agents/:id/runs` | Run feed with counts, filters and missed slots |
 | `GET /api/agents/:id/store` | Keys, values, update times, and who wrote each key last: the owner or the agent |
-| `POST /api/agents/:id/store`, `DELETE /api/agents/:id/store` | Set or delete one key. The body holds the key and the `updatedAt` that the client saw. A key that changed since then gives 409. A value over 64 KiB of compact JSON gives 413. The `bun run store` command applies the same checks |
+| `POST /api/agents/:id/store`, `DELETE /api/agents/:id/store` | Set or delete one key. The body holds the key and the `updatedAt` that the client saw. A key that changed since then gives 409. A value over 64 KiB of compact JSON gives 413. The `agents store` command applies the same checks |
 | `POST /api/runs` | Start a run by hand |
 | `GET /api/runs/:id` | Run record and steps |
 | `GET /api/runs/:id/events` | SSE for one run |
@@ -496,7 +496,7 @@ bun run test:live        Smoke tests against the real model. Costs tokens
 bun run check            typecheck, lint, format check, bun test, test:e2e
 ```
 
-Since the app became a package, the `agents` command of a project (`agents start`, `agents dev`) replaces `bun run start` and `bun run dev`.
+Since the app became a package, the `agents` command of a project (`agents start`, `agents dev`) replaces `bun run start` and the service part of `bun run dev`. The root `dev` script now runs only the Vite server of the console.
 
 ## 11. Project structure
 
