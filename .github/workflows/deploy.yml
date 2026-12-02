@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: read
     env:
-      # The tests start throwaway Postgres 17 clusters (tests/support/postgres.ts).
+      # The tests start throwaway Postgres 17 clusters (platform/testing/postgres.ts).
       PG_BIN: /usr/lib/postgresql/17/bin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

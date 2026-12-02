@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import type { ToolContext } from "@/platform/define"
+import type { ToolContext } from "@jrnxf/agents/define"
 
 import dailyDigest, { createDailyDigest } from "./daily-digest"
 
