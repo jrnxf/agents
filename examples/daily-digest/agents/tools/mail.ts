@@ -120,11 +120,11 @@ export function createMailSendTool(options: MailSendToolOptions = {}) {
       fields: [{ label: "Subject", value: args.subject }],
       body: digestBodyText(args),
     }),
-    // SMTP has no way to ask a server if a mail went out, and the sender
-    // cannot read the mailbox of the owner. No source says if the earlier
-    // attempt took effect, so this returns null. The platform then asks the
-    // owner. The fixed Message-ID makes a repeat visible in the mailbox.
-    reconcile: () => null,
+    // No reconcile. SMTP has no way to ask a server if a mail went out, and
+    // the sender cannot read the mailbox of the owner. So after a crash in a
+    // send, the platform asks the owner if the send runs again. A reconcile
+    // that returned null would mark the mail as not sent with no question.
+    // The fixed Message-ID makes a repeat visible in the mailbox.
     handler: async (args, { run, agent, toolCall }) => {
       const config = getConfig()
       if (config === undefined) {
