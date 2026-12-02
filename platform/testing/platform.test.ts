@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test"
 import { z } from "zod"
 
 import { defineAgent, defineTool, manual, schedule } from "../define"
@@ -50,7 +50,8 @@ test("each run sees the time of its own slot, and a start by hand the real time"
     },
   })
   try {
-    const today = new Date().toISOString().slice(0, 10)
+    // A fixed wall clock, so a run near midnight cannot see two dates.
+    setSystemTime(new Date("2026-12-02T12:00:00Z"))
     const [first, second, byHand] = await Promise.all([
       platform.runSlot(dated.id, "2026-11-30T07:00:00Z"),
       platform.runSlot(dated.id, "2026-12-01T07:00:00Z"),
@@ -63,10 +64,11 @@ test("each run sees the time of its own slot, and a start by hand the real time"
     expect(seen).toEqual([
       ["Day 2026-11-30", "Today is 2026-11-30."],
       ["Day 2026-12-01", "Today is 2026-12-01."],
-      [`Day ${today}`, `Today is ${today}.`],
+      ["Day 2026-12-02", "Today is 2026-12-02."],
     ])
   } finally {
     await platform.close()
+    setSystemTime()
   }
 })
 
