@@ -20,7 +20,7 @@ Commands:
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
   reset [--all] [--yes]  Delete the run history, or every table with --all
-  sandbox build          Build the sandbox image agents-sandbox:1
+  sandbox build [flags]  Build the sandbox image agents-sandbox:1. Flags go to podman build
   dev                    Play recorded runs with the fake service. No key is needed`
 
 /** The agents folder of a working folder. */
@@ -89,9 +89,9 @@ async function reset(args: readonly string[]): Promise<number> {
   }
 }
 
-async function sandboxBuild(): Promise<number> {
+async function sandboxBuild(flags: readonly string[]): Promise<number> {
   const { buildSandboxImage } = await import("./sandbox/podman-image")
-  return buildSandboxImage()
+  return buildSandboxImage(flags)
 }
 
 // The fake service of the UI work. Optional variables change what a run of
@@ -156,8 +156,8 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   if (command === "migrate" && none) return migrateCommand()
   if (command === "store") return store(rest)
   if (command === "reset") return reset(rest)
-  if (command === "sandbox" && rest.length === 1 && rest[0] === "build") {
-    return sandboxBuild()
+  if (command === "sandbox" && rest[0] === "build") {
+    return sandboxBuild(rest.slice(1))
   }
   if (command === "dev" && none) return dev().then(() => null)
   console.error(usage)

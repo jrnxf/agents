@@ -12,9 +12,12 @@ export const sandboxContextDir = resolve(import.meta.dir, "../../sandbox")
 
 /**
  * Builds the image that a workspace agent uses by default, with the output
- * of Podman on the terminal. Returns the exit code of the build.
+ * of Podman on the terminal. Extra flags (such as `--no-cache`) go to
+ * `podman build` as they are. Returns the exit code of the build.
  */
-export async function buildSandboxImage(): Promise<number> {
+export async function buildSandboxImage(
+  flags: readonly string[] = []
+): Promise<number> {
   const build = Bun.spawn(
     [
       "podman",
@@ -25,6 +28,7 @@ export async function buildSandboxImage(): Promise<number> {
       defaultImage,
       "--file",
       resolve(sandboxContextDir, "Containerfile"),
+      ...flags,
       sandboxContextDir,
     ],
     // Podman writes no file to its working folder for a build, but a

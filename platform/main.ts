@@ -73,10 +73,10 @@ export const stopBoundMs = 10_000
 export async function startService(options: ServiceOptions): Promise<Service> {
   const log = options.log ?? ((line: string) => console.warn(line))
   const config = loadConfig(options.env)
-  // The agents load first: a missing folder or a broken agent file stops the
-  // start before it touches the database.
-  const registry = await loadRegistry(options.agentsDir)
+  // The migrations run first, so a broken agent file never holds back a
+  // migration. Then a missing folder or a broken agent file stops the start.
   await migrate(config.databaseUrl)
+  const registry = await loadRegistry(options.agentsDir)
   const db = createDb(config.databaseUrl)
   let executor: Executor | undefined
   let triggers: Triggers | undefined
