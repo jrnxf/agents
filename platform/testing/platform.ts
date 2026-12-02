@@ -217,7 +217,16 @@ export async function startTestPlatform(options: {
   try {
     await migrate(url)
   } catch (error) {
-    await postgres.dropDatabase(url).catch(() => undefined)
+    // A drop that fails too must not hide the cause, nor its own failure.
+    try {
+      await postgres.dropDatabase(url)
+    } catch (dropError) {
+      throw new AggregateError(
+        [error, dropError],
+        "The migration of the test database failed, and its drop failed too.",
+        { cause: dropError }
+      )
+    }
     throw error
   }
   const db = createDb(url)
