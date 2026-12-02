@@ -6,7 +6,7 @@ A full project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/a
 
 - `agents/daily-digest.ts`: the agent. It runs at 07:00 UTC each day and on a start by hand.
 - `agents/digest-prompt.ts`: the prompt and the names of the store keys. A file that ends in `-prompt.ts` is not an agent.
-- `agents/tools/rss.ts`: the `rss.fetch` tool. It reads one feed through the address guard of the app, so it cannot reach a private address.
+- `agents/tools/rss.ts`: the `rss.fetch` tool. It reads one feed through the address guard of the app. The guard looks up the host of the feed and of each redirect, and refuses a private address at that lookup. The connection looks up the name again, so a host that changes its DNS answer between the two lookups (DNS rebinding) can still reach a private address.
 - `agents/tools/mail.ts`: the `mail.send` tool. It sends one mail over SMTP to the one address in the config. The model cannot pick the recipient.
 - `agents/mail/digest.tsx`: the mail, in the shared mail frame of `@jrnxf/agents/mail`.
 - `agents/*.test.ts`, `agents/tools/*.test.ts`: the tests. They run each tool against a local feed server and a local SMTP server, and a scripted model that follows the prompt.
