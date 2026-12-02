@@ -18,7 +18,7 @@ A full project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/a
 2. Check the agent: `bun run typecheck`, `bun run test` and `bun run check`. The last one prints `daily-digest`. The tests start a throwaway PostgreSQL 17, so they need `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`.
 3. Copy `.env.example` to `.env`. Set a PostgreSQL 17 database, an Anthropic API key and the six mail variables.
 4. Start the service: `bun run start`.
-5. Give the agent its feeds. In the console, open `daily-digest`, then the Store tab, and add the key `feeds` with a list of feed URLs. Or run `bunx agents store set daily-digest feeds '["https://example.com/feed.xml"]'`.
+5. Give the agent its feeds. In the console, open `daily-digest`, then the Store tab, and add the key `feeds` with a list of feed URLs. Or run `./node_modules/.bin/agents store set daily-digest feeds '["https://example.com/feed.xml"]'`.
 6. Start a run by hand to see the first digest. After that, the schedule sends one each morning.
 
 A run with no new item sends no mail. Its result says "No new items, no digest sent".

@@ -76,25 +76,25 @@ Then start your project from [examples/starter](examples/starter):
 
 1. Copy `examples/starter` to a new folder.
 2. In its `package.json`, set `@jrnxf/agents` to `file:` and the path of the tarball, for example `"file:/home/user/agents/jrnxf-agents-0.1.0-pre.1.tgz"`.
-3. Run `bun install`, then `bunx agents check`. It prints `hello`. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
+3. Run `bun install`, then `./node_modules/.bin/agents check`. It prints `hello`. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
 4. Copy `.env.example` to `.env`. Set a PostgreSQL 17 database and a Claude credential.
-5. Run `bunx agents start`, then open `PUBLIC_ORIGIN`.
+5. Run `./node_modules/.bin/agents start`, then open `PUBLIC_ORIGIN`.
 
-To try the console with no key, run `bunx agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`. [examples/daily-digest](examples/daily-digest) is a full project with its own tools, a mail and tests.
+To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`. [examples/daily-digest](examples/daily-digest) is a full project with its own tools, a mail and tests.
 
 ## Commands
 
-Run each command in the folder of your project. It loads the agents of `./agents`.
+Run each command in the folder of your project. It loads the agents of `./agents`. Run the `agents` command that your project installed, at `./node_modules/.bin/agents`. Do not run `bunx agents`: with no local install, it fetches the npm package `agents`, which is not this app, and runs it with your secrets.
 
 | Command | What it does |
 |---|---|
-| `bunx agents start` | Applies the migrations, then runs the service and serves the console |
-| `bunx agents check` | Loads each agent and prints its id. Use it in CI |
-| `bunx agents migrate` | Applies the database migrations |
-| `bunx agents store list\|get\|set` | Reads or writes the store of an agent |
-| `bunx agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
-| `bunx agents sandbox build` | Builds the Podman image for agents with a workspace |
-| `bunx agents dev` | Plays recorded runs with the fake service. It needs no key |
+| `./node_modules/.bin/agents start` | Applies the migrations, then runs the service and serves the console |
+| `./node_modules/.bin/agents check` | Loads each agent and prints its id. Use it in CI |
+| `./node_modules/.bin/agents migrate` | Applies the database migrations |
+| `./node_modules/.bin/agents store list\|get\|set` | Reads or writes the store of an agent |
+| `./node_modules/.bin/agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
+| `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace |
+| `./node_modules/.bin/agents dev` | Plays recorded runs with the fake service. It needs no key |
 
 [Host](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.
 

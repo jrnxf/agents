@@ -74,7 +74,7 @@ A run fails at its start if its pool has no credential.
    ```
    cd /srv/agents/app
    set -a && . /srv/agents/agents.env && set +a
-   bunx agents migrate
+   ./node_modules/.bin/agents migrate
    ```
 
 8. Create `/etc/systemd/system/agents.service`.
@@ -89,7 +89,7 @@ A run fails at its start if its pool has no credential.
    User=agents
    WorkingDirectory=/srv/agents/app
    EnvironmentFile=/srv/agents/agents.env
-   ExecStart=/usr/local/bin/bun x agents start
+   ExecStart=/usr/local/bin/bun ./node_modules/.bin/agents start
    Restart=on-failure
    TimeoutStopSec=90
 
@@ -97,7 +97,7 @@ A run fails at its start if its pool has no credential.
    WantedBy=multi-user.target
    ```
 
-   Set `ExecStart` to the real path of `bun` on the host. `bun x agents start` is `bunx agents start`: it runs the `agents` command of the package that your project installed.
+   Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service.
 
 9. Start it.
 
@@ -150,7 +150,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-     sh -c 'cd /srv/agents/app && bunx agents sandbox build'
+     sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox build'
    ```
 
 6. Check the image. The label `agents.tools` lists each installed tool and its version.
@@ -208,9 +208,9 @@ A host with no automation can deploy by hand: pull the commit, run steps 3 and 4
 
 Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, in the folder of your project, with the service environment loaded.
 
-- `bunx agents reset` shows how many rows a reset deletes. It changes nothing.
-- `bunx agents reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
-- `bunx agents reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
+- `./node_modules/.bin/agents reset` shows how many rows a reset deletes. It changes nothing.
+- `./node_modules/.bin/agents reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
+- `./node_modules/.bin/agents reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
 
 Both forms refuse while a run is queued, running or waiting.
 

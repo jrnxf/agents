@@ -18,7 +18,7 @@ The command reads only the files at the top of `agents/`. It does not go into su
 - `*-prompt.ts`: a prompt or other shared text of an agent.
 - `*.d.ts`: types.
 
-Each other `.ts` file at the top level must export an agent or a placeholder as its default. `bunx agents check` loads them all and prints their ids. It fails on the first file that is not valid, and it names the file and the field.
+Each other `.ts` file at the top level must export an agent or a placeholder as its default. `./node_modules/.bin/agents check` loads them all and prints their ids. It fails on the first file that is not valid, and it names the file and the field.
 
 ## defineAgent
 
@@ -78,7 +78,7 @@ workspace: {
 }
 ```
 
-With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:1`, which `bunx agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. The tools `fs` and `shellRun` need a workspace. [Host](host.md) lists what the machine must have for sandboxes.
+With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:1`, which `./node_modules/.bin/agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. The tools `fs` and `shellRun` need a workspace. [Host](host.md) lists what the machine must have for sandboxes.
 
 ## defineTool
 
@@ -139,9 +139,9 @@ Each agent has a key-value store in Postgres. It keeps its keys from one run to 
 A tool can reach only the store of its own agent. The model reaches the store through `kv.get` and `kv.set`. You reach it in the console (the Store tab of the agent) or with the command:
 
 ```sh
-bunx agents store list weekly-notes
-bunx agents store get weekly-notes notes
-bunx agents store set weekly-notes notes '["Call the bank"]'
+./node_modules/.bin/agents store list weekly-notes
+./node_modules/.bin/agents store get weekly-notes notes
+./node_modules/.bin/agents store set weekly-notes notes '["Call the bank"]'
 ```
 
 ## Mail
@@ -209,4 +209,4 @@ await platform.close()
 
 `agents/hello.test.ts` of the starter tests one tool. `agents/daily-digest.test.ts` of the daily digest runs the whole agent from a schedule slot, with a local feed server and a local SMTP server.
 
-Run the tests with `bun test`. Run `bunx agents check` in CI too, so a broken agent file fails before a deploy. The workflow of the starter does both.
+Run the tests with `bun test`. Run `./node_modules/.bin/agents check` in CI too, so a broken agent file fails before a deploy. The workflow of the starter does both.
