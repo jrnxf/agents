@@ -216,6 +216,7 @@ Webhook:
 - The receive steps store a delivery id and ignore a repeat.
 - A trigger can set `eventHeader`, the name of the header that holds the event name. The receive steps give the event name to `select`. Without the field, `select` gets `null`.
 - A trigger can set `select`, a pure function with no I/O. It gets the event name, the body that passed the schema and the time of receipt. It returns the input of the run, or `null`.
+- `select` can return the input with a group key, from `withGroupKey`. Runs of one agent with the same key do not run at one time: a later one stays queued until the earlier one ends. The [event watcher spec](docs/specs/m2-event-watcher.md) gives the rules in 5.3.
 - `null` gives the outcome `ignored`: no run starts, and no delivery record is stored. The route answers 200 with `{"ignored": true}`.
 - `select` runs after the check of the signature and the schema, and before the claim of the delivery id.
 - A delivery from the public internet goes to the relay, the Cloudflare Worker in `relay/`. The relay takes `POST /agents/<agent id>`, checks the signature and puts the delivery in a queue.
