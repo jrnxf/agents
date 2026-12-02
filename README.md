@@ -67,7 +67,7 @@ The fake service plays recorded runs. It needs no database, no key and no model.
 ```sh
 bun install
 bun run build
-bun scripts/dev-service.ts
+bun platform/cli.ts dev
 ```
 
 Then open `http://127.0.0.1:3000`.
