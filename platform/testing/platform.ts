@@ -51,16 +51,24 @@ export type ScriptTurn = {
    * production, even when the script catches the throw.
    */
   call: (tool: string, input: Record<string, unknown>) => Promise<unknown>
+  /**
+   * Sets the text that the model writes beside a structured answer. The CLI
+   * gives this text with the answer, or the answer as JSON text when the
+   * model wrote none. Production shows its first line when zod rejects the
+   * answer.
+   */
+  say: (text: string) => void
 }
 
 /**
  * The model of a test. It gives the final answer: an object for an agent with
  * a `result`, or a text. A throw fails the run with its message. An object
  * that the JSON Schema of `result` rejects fails the run as a real model does
- * that cannot give a valid result. The run gets the object as JSON text
- * beside it, as the CLI gives. So an object that only a zod refine rejects
- * ends the run as in production: it succeeds, and its result sentence is the
- * first line of that text.
+ * that cannot give a valid result. The run gets the text of `say` beside the
+ * object, or the object as JSON text when the script said nothing, as the CLI
+ * gives. So an object that only a zod refine rejects ends the run as in
+ * production: it succeeds, and its result sentence is the first line of that
+ * text.
  */
 export type ModelScript = (turn: ScriptTurn) => Promise<Json> | Json
 
@@ -180,6 +188,10 @@ function scriptedRunner(
         return result.text
       }
     }
+    let said = ""
+    const say: ScriptTurn["say"] = (text) => {
+      said = text
+    }
     const end = { sessionId: "scripted", deferred: [], interrupted: false }
     let stop = () => {}
     const cut = new Promise<StreamPart>((resolve) => {
@@ -199,10 +211,14 @@ function scriptedRunner(
           run: input.run,
           prompt: input.agent.prompt({ ...input.context, now }),
           call,
+          say,
         })
       })
       .then(
-        (answer) => ({ ...end, lastResult: result(input.agent, answer) }),
+        (answer) => ({
+          ...end,
+          lastResult: result(input.agent, answer, said),
+        }),
         (error: unknown) => ({
           ...end,
           lastResult: null,
@@ -285,9 +301,10 @@ function jsonSchemaError(agent: Agent, answer: Json): string | null {
 
 // The answer as the CLI reports it. An agent with a `result` must give an
 // object that its schema takes. An agent without one answers with a text.
-// The CLI gives a structured answer as JSON text too, so the executor has a
-// fallback sentence when zod rejects the answer.
-function result(agent: Agent, answer: Json): ResultEvent {
+// The CLI gives a structured answer with the text that the model wrote, or
+// as JSON text when the model wrote none. So the executor has a fallback
+// sentence when zod rejects the answer.
+function result(agent: Agent, answer: Json, said: string): ResultEvent {
   const text = typeof answer === "string"
   let error: string | null = null
   if (agent.result !== undefined) {
@@ -311,7 +328,14 @@ function result(agent: Agent, answer: Json): ResultEvent {
       cacheCreationTokens: 0,
       thinkingTokens: 0,
     },
-    text: error === null ? (text ? answer : JSON.stringify(answer)) : null,
+    text:
+      error !== null
+        ? null
+        : text
+          ? answer
+          : said.trim() === ""
+            ? JSON.stringify(answer)
+            : said,
     structuredOutput: error === null && !text ? answer : null,
     errors: error === null ? [] : [error],
   }
