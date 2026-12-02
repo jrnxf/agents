@@ -192,7 +192,8 @@ const platform = await startTestPlatform({
     return { sentence: `Read ${JSON.stringify(notes)}` }
   },
 })
-const { outcome, run } = await platform.runSlot(agent.id, "2026-11-28T08:00:00Z")
+// Monday 08:00 in Berlin, a slot of the schedule of weekly-notes.
+const { outcome, run } = await platform.runSlot(agent.id, "2026-11-30T07:00:00Z")
 expect(outcome).toBe("started")
 expect(run?.state).toBe("succeeded")
 await platform.close()
