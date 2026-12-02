@@ -60,6 +60,9 @@ type ApiAgentBase = {
   // The rule of each tool by name, after the defaults of spec 5.7.
   policy: Record<string, "auto" | "ask">
   limits: { maxTurns: number }
+  // Set when a tool of the agent requires an env variable that is not set.
+  // The agent is then broken, and no run of it starts.
+  missingEnv?: string[]
 }
 
 export type ApiAgent = ApiAgentBase &
@@ -564,9 +567,13 @@ export type ApiSchedule = {
   catchUp: string
   catchUpMs: number
   paused: boolean
+  // Set when the agent is broken (`missingEnv` of ApiAgent), so no slot makes
+  // a run.
+  broken?: true
   // The next slot, also when the owner skipped it.
   next: (ApiScheduleSlot & { skipped: boolean }) | null
-  // The next slot that makes a run. Null while the schedule is paused.
+  // The next slot that makes a run. Null while the schedule is paused or the
+  // agent is broken.
   nextRun: ApiScheduleSlot | null
 }
 

@@ -1,6 +1,6 @@
 // Code that the tools of the GitHub and Cloudflare module share.
 
-import { loadConfig } from "../../config"
+import { githubAppVariables, loadConfig } from "../../config"
 import { createGitHubClient, type GitHubClient } from "../../github/app"
 
 let client: GitHubClient | undefined
@@ -16,6 +16,16 @@ export function configClient(): GitHubClient | undefined {
     client = app && createGitHubClient(app)
   }
   return client
+}
+
+/**
+ * The env variables that a GitHub tool requires. A tool with its own client
+ * reads none of them.
+ */
+export function requiredBy(options: {
+  client?: unknown
+}): readonly string[] | undefined {
+  return options.client ? undefined : githubAppVariables
 }
 
 // The terminal control codes: an escape sequence as a whole (a title or a link,

@@ -1,6 +1,6 @@
 # Spec: the event watcher milestone
 
-Status: the owner made the seven picks of section 13.1 on 2026-11-30. The build follows its task list, kept outside this repository. The credential rule at the end of 5.7 is not built yet.
+Status: the owner made the seven picks of section 13.1 on 2026-11-30. The build follows its task list, kept outside this repository.
 Date: 2026-11-30
 
 This is the delta spec for the event watcher milestone of `SPEC.md` (section 2). It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.9" means section 5.9 of `SPEC.md`.
@@ -399,7 +399,14 @@ This milestone does not clean the table.
 | `CLOUDFLARE_BUILDS_TOKEN`, `CLOUDFLARE_BUILDS_ACCOUNT_ID` | A user token (My Profile, API Tokens) with one permission: Account, "Workers Builds Configuration", Read (the Cloudflare tool decision, the Cloudflare log check) |
 | `WEBHOOK_SECRET_EVENT_WATCHER` | Exists in V1 (webhook secret variable). The same value is a secret of the Worker |
 
-A run of an agent whose tool needs a credential that is absent fails at its start with the name of the variable, as a run with no Claude credential does today (V1 5.8, kind `start`).
+A tool names the variables that it needs (`requires`). The service checks them when it loads the agents. An agent with a variable that is not set is broken:
+
+- The console shows it as broken, with the names of the missing variables.
+- It starts no run. A manual start gets 409, a webhook gets 503, and a schedule slot does nothing.
+- The relay has no run to give an event to. The queue tries the message again and drops it after the last attempt, with the notification of a message that is not handled.
+- The other agents and the service run as usual.
+
+As a backstop, the executor makes the same check before it starts or resumes a run. A run that was left from an earlier start fails with the name of the variable and with no model call, as a run with no Claude credential does today (V1 5.8, kind `start`).
 
 ## 6. The read tools
 

@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils"
 import type { ApiUnscheduled } from "@platform/http/api-types"
 import { nowLabel } from "@/api/home-view"
 import {
+  useAgents,
   useScheduleControl,
   useScheduleRunNow,
   useScheduleUnskip,
@@ -145,7 +146,8 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
         <span
           className={cn(
             "block truncate font-medium num",
-            row.paused && "font-normal text-muted-foreground"
+            row.paused && "font-normal text-muted-foreground",
+            row.broken && "text-destructive"
           )}
         >
           {row.countdown}
@@ -216,7 +218,7 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
         <Control
           label="Run now"
           icon={<PlayIcon />}
-          disabled={busy}
+          disabled={busy || row.broken}
           onClick={() =>
             runNow.mutate(undefined, {
               onSuccess: ({ run }) =>
@@ -268,6 +270,10 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
 function NoScheduleLine({ entry }: { entry: ApiUnscheduled }) {
   const { openFor } = useStartDialog()
   const { agentId, triggers } = entry
+  const broken = useAgents().data?.some(
+    (agent) =>
+      agent.kind === "agent" && agent.id === agentId && agent.missingEnv
+  )
   return (
     <div
       data-schedule-none={agentId}
@@ -288,6 +294,7 @@ function NoScheduleLine({ entry }: { entry: ApiUnscheduled }) {
           <Control
             label="Run now"
             icon={<PlayIcon />}
+            disabled={broken}
             onClick={() => openFor(agentId)}
           />
         </span>
