@@ -70,9 +70,16 @@ export function gitHubRelease(link: string): GitHubRelease | null {
   if (url.hostname !== "github.com") return null
   const match = /^\/([^/]+)\/([^/]+)\/releases\/tag\/(.+)$/.exec(url.pathname)
   if (match === null) return null
-  return {
-    repo: `${match[1]}/${match[2]}`,
-    tag: decodeURIComponent(match[3]!),
+  return { repo: `${match[1]}/${match[2]}`, tag: decodedTag(match[3]!) }
+}
+
+// A link can hold a % that starts no escape, and the decode then throws. The
+// raw tag still names the release, so the digest keeps it.
+function decodedTag(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
   }
 }
 

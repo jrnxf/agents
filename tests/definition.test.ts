@@ -1,13 +1,15 @@
 // Criterion 1 (spec 15): a new agent is one file in `agents/` plus its tools,
 // and adding the fixture agents changes no file in `platform/` or `web/`.
+// This repository holds no agents of its own: an installer keeps them in
+// their own project. The fixture agents and the examples stand for them.
 //
 // A git diff against a base commit would depend on the history, so it is not
 // stable in CI. This test checks the cause instead:
 //
-// 1. The fixture agents and the real agents load through the registry from
-//    their own folders, with no registration step.
-// 2. No source file in `platform/` or `web/` imports from `agents/` or from
-//    `tests/`. So the platform cannot depend on an agent file.
+// 1. The fixture agents load through the registry from their own folder,
+//    with no registration step.
+// 2. No source file in `platform/` or `web/` imports from `agents/`,
+//    `examples/` or `tests/`. So the platform cannot depend on an agent file.
 // 3. No source file in `platform/` or `web/` names an agent id in a string.
 //    So the platform cannot special-case an agent.
 //
@@ -67,6 +69,8 @@ function isAgentCode(path: string): boolean {
   return (
     path === "agents" ||
     path.startsWith("agents/") ||
+    path === "examples" ||
+    path.startsWith("examples/") ||
     path === "tests" ||
     path.startsWith("tests/")
   )
@@ -85,23 +89,12 @@ const knownNames = new Map<string, string>()
 const folders = ["platform", "web/src"]
 
 describe("criterion 1: a new agent changes no file in platform/ or web/", () => {
-  test("the real agents and the fixture agents load from their own folders", async () => {
-    const real = await loadRegistry(join(root, "agents"))
+  test("the fixture agents load from their own folder", async () => {
     const fixtures = await loadRegistry(join(root, "tests/fixtures/agents"))
-    expect(real.list().map((entry) => entry.id)).toEqual([
-      "daily-digest",
-      "event-watcher",
-      "long-research",
-      "coding-agent",
-    ])
     expect(fixtures.list().length).toBeGreaterThanOrEqual(9)
-    // A fixture agent adds an id and takes none of a real agent.
-    const taken = new Set(real.list().map((entry) => entry.id))
-    for (const entry of fixtures.list()) expect(taken.has(entry.id)).toBe(false)
     // Each entry keeps the text of its own file, so the UI can show it.
-    for (const entry of [...real.list(), ...fixtures.list()]) {
-      const source = (real.source(entry.id) ?? fixtures.source(entry.id))?.text
-      expect(source).toContain(entry.id)
+    for (const entry of fixtures.list()) {
+      expect(fixtures.source(entry.id)?.text).toContain(entry.id)
     }
   })
 
@@ -111,7 +104,7 @@ describe("criterion 1: a new agent changes no file in platform/ or web/", () => 
     expect((await sourceFiles("web/src")).length).toBeGreaterThan(10)
   })
 
-  test("no source file of platform/ or web/ imports from agents/ or tests/", async () => {
+  test("no source file of platform/ or web/ imports from agents/, examples/ or tests/", async () => {
     const offenders: string[] = []
     for (const folder of folders) {
       for (const file of await sourceFiles(folder)) {
@@ -128,9 +121,14 @@ describe("criterion 1: a new agent changes no file in platform/ or web/", () => 
   })
 
   test("no source file of platform/ or web/ names an agent id", async () => {
-    const real = await loadRegistry(join(root, "agents"))
     const fixtures = await loadRegistry(join(root, "tests/fixtures/agents"))
-    const ids = [...real.list(), ...fixtures.list()].map((entry) => entry.id)
+    // The ids of the examples too: an app that names one would special-case
+    // the agent of an installer who copied it.
+    const ids = [
+      ...fixtures.list().map((entry) => entry.id),
+      "daily-digest",
+      "hello",
+    ]
     const offenders: string[] = []
     for (const folder of folders) {
       for (const file of await sourceFiles(folder)) {

@@ -5,11 +5,12 @@
     "module": "Preserve",
     "moduleResolution": "bundler",
     "types": ["bun"],
+    "jsx": "react-jsx",
     "strict": true,
     "verbatimModuleSyntax": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["agents/**/*"]
+  "include": ["agents/**/*", "tests/**/*"]
 }

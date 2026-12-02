@@ -21,7 +21,9 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
-  registry = await loadRegistry(resolve(import.meta.dir, "../../agents"))
+  registry = await loadRegistry(
+    resolve(import.meta.dir, "../../tests/fixtures/agents")
+  )
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -32,30 +34,30 @@ afterAll(async () => {
 const run = (...args: string[]) => runStoreCommand(args, { db, registry })
 
 describe("the store command", () => {
-  test("set stores the feed list of the digest, and get and list show it", async () => {
+  test("set stores a list, and get and list show it", async () => {
     const feeds = '["https://example.com/feed.xml"]'
 
-    expect(await run("set", "daily-digest", "feeds", feeds)).toEqual({
-      output: 'Stored "feeds" for daily-digest.',
+    expect(await run("set", "fixture-agent", "feeds", feeds)).toEqual({
+      output: 'Stored "feeds" for fixture-agent.',
       code: 0,
     })
-    expect((await listStore(db, "daily-digest")).map((e) => e.value)).toEqual([
+    expect((await listStore(db, "fixture-agent")).map((e) => e.value)).toEqual([
       ["https://example.com/feed.xml"],
     ])
-    expect(await run("get", "daily-digest", "feeds")).toEqual({
+    expect(await run("get", "fixture-agent", "feeds")).toEqual({
       output: '[\n  "https://example.com/feed.xml"\n]',
       code: 0,
     })
-    expect(await run("list", "daily-digest")).toEqual({
+    expect(await run("list", "fixture-agent")).toEqual({
       output: `feeds\t${feeds}`,
       code: 0,
     })
   })
 
   test("a set records the owner as the writer", async () => {
-    await run("set", "daily-digest", "by-owner", "1")
-    await run("set", "daily-digest", "by-owner", "2")
-    const entry = (await listStore(db, "daily-digest")).find(
+    await run("set", "fixture-agent", "by-owner", "1")
+    await run("set", "fixture-agent", "by-owner", "2")
+    const entry = (await listStore(db, "fixture-agent")).find(
       (stored) => stored.key === "by-owner"
     )
     expect(entry?.writtenBy).toBe("owner")
@@ -67,16 +69,16 @@ describe("the store command", () => {
       output: 'No agent has the id "no-such-agent".',
       code: 1,
     })
-    expect(await run("set", "daily-digest", "bad", "[not json")).toEqual({
+    expect(await run("set", "fixture-agent", "bad", "[not json")).toEqual({
       output: "The value is not valid JSON.",
       code: 1,
     })
-    expect(await run("get", "daily-digest", "missing")).toEqual({
+    expect(await run("get", "fixture-agent", "missing")).toEqual({
       output: 'The key "missing" has no value.',
       code: 1,
     })
     expect(
-      (await listStore(db, "daily-digest")).map((entry) => entry.key)
+      (await listStore(db, "fixture-agent")).map((entry) => entry.key)
     ).not.toContain("bad")
   })
 })

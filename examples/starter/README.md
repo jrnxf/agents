@@ -10,13 +10,13 @@ A small project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/
 
 ## Start
 
-1. Install the packages: `bun install`. Commit the `bun.lock` that it writes. Until `@jrnxf/agents` is on npm, pack it from a clone of the app (`bun pm pack`) and set the dependency to `file:` and the path of that tarball.
+1. Install the packages: `bun install`. Commit the `bun.lock` that it writes. Until `@jrnxf/agents` is on npm, pack it from a clone of the app (`bun pm pack`) and set the dependency to `file:` and the path of that tarball. After a new pack with the same version, run `bun install --force`. A plain `bun install` keeps the old copy, because the name of the tarball is the same.
 2. Check the agents: `bun run typecheck`, `bun run test` and `bun run check`. The last one prints `hello`.
 3. Copy `.env.example` to `.env`, and set a PostgreSQL 17 database and an Anthropic API key.
 4. Start the service: `bun run start`. It applies the migrations, then serves the console at `PUBLIC_ORIGIN`.
 5. In the console, open `hello`, give a name and start a run.
 
-To try the console with no key, run `bunx agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`, or their folder in `PG_BIN`.
+To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`, or their folder in `PG_BIN`.
 
 ## Add an agent
 

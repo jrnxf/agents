@@ -20,6 +20,11 @@ export type TestPostgres = {
   url: string
   /** Makes one more empty database and returns its URL. */
   createDatabase: () => Promise<string>
+  /**
+   * Drops a database that createDatabase made, with the connections that are
+   * still open to it. Safe to call twice.
+   */
+  dropDatabase: (url: string) => Promise<void>
   /** Stops the server and removes the data folder. Safe to call twice. */
   stop: () => Promise<void>
 }
@@ -224,9 +229,26 @@ export async function startPostgres(): Promise<TestPostgres> {
       return `postgres://postgres@127.0.0.1:${port}/${name}`
     }
 
+    const dropDatabase = async (url: string) => {
+      const parsed = new URL(url)
+      const name = parsed.pathname.slice(1)
+      if (parsed.port !== String(port) || !/^test_[0-9a-f]{16}$/.test(name)) {
+        throw new Error(`${url} is not a test database of this cluster.`)
+      }
+      const admin = new Client({ connectionString: adminUrl })
+      await admin.connect()
+      try {
+        // A closed pool can still hold a connection for a moment, so FORCE.
+        await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+      } finally {
+        await admin.end()
+      }
+    }
+
     return {
       url: await createDatabase(),
       createDatabase,
+      dropDatabase,
       stop: async () => {
         process.removeListener("exit", stopSync)
         if (running) {

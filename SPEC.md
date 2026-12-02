@@ -15,6 +15,8 @@ One installation serves one user, and it has no teams. In this spec, "the owner"
 
 V1 is the platform plus the first agent, the scheduled digest.
 
+Since 2026-12-02 this repository holds the app only. An installer keeps the agents in a project of their own, and the `agents` command of the package runs that project. `examples/daily-digest` holds the digest as an example project. The owner's project holds the agents that run on the host.
+
 V1 is a success when both of these are true:
 
 1. The digest runs each day with no manual action.
@@ -286,7 +288,7 @@ The first channel is Web Push, sent by the service itself:
 | `GET /api/agents`, `GET /api/agents/:id` | Agents with trigger, policy, model, pool, budget, tools |
 | `GET /api/agents/:id/runs` | Run feed with counts, filters and missed slots |
 | `GET /api/agents/:id/store` | Keys, values, update times, and who wrote each key last: the owner or the agent |
-| `POST /api/agents/:id/store`, `DELETE /api/agents/:id/store` | Set or delete one key. The body holds the key and the `updatedAt` that the client saw. A key that changed since then gives 409. A value over 64 KiB of compact JSON gives 413. The `bun run store` command applies the same checks |
+| `POST /api/agents/:id/store`, `DELETE /api/agents/:id/store` | Set or delete one key. The body holds the key and the `updatedAt` that the client saw. A key that changed since then gives 409. A value over 64 KiB of compact JSON gives 413. The `agents store` command applies the same checks |
 | `POST /api/runs` | Start a run by hand |
 | `GET /api/runs/:id` | Run record and steps |
 | `GET /api/runs/:id/events` | SSE for one run |
@@ -316,12 +318,12 @@ The host must also provide: the private network path for the browser and the pho
 
 ## 6. Agent definition
 
-An agent is one file in `agents/`. This is the target shape. The plan phase can change names, not the idea.
+An agent is one file in the `agents/` folder of the installer's project. This is the target shape. The plan phase can change names, not the idea.
 
 ```ts
 // agents/daily-digest.ts
-import { defineAgent, manual, schedule } from "@/platform/define"
-import { fetchPage, kv } from "@/platform/tools"
+import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
+import { fetchPage, kv } from "@jrnxf/agents/tools"
 
 import { mailSend } from "./tools/mail"
 import { rssFetch } from "./tools/rss"
@@ -348,7 +350,7 @@ A tool is one definition with a Zod input schema:
 
 ```ts
 // agents/tools/mail.ts
-import { defineTool } from "@/platform/define"
+import { defineTool } from "@jrnxf/agents/define"
 import { z } from "zod"
 
 export const mailSend = defineTool({
@@ -369,7 +371,7 @@ export const mailSend = defineTool({
 
 Rules:
 
-- The registry loads every file in `agents/` at start. A new agent needs a deploy and no other change.
+- The registry loads every file at the top of `agents/` in the project at start. A new agent needs a deploy of the project and no other change.
 - A definition can be a placeholder with only an id, a description and its place in the build order. The UI shows it as "not set up yet".
 - The UI reads trigger, policy, model, pool, budget and tools from the definition. The UI does not edit them.
 - The UI shows a tool as `server.tool`. The platform maps that name to the SDK form `mcp__server__tool`.
@@ -440,7 +442,7 @@ Look:
 - It reads a list of feed URLs from its store, fetches each feed, and drops the items that it saw before.
 - It writes a short summary of each new item and names the items that matter most.
 - It sends one mail to the owner with the summary.
-- The model gives the items of the mail as data: a title, a link, and a summary or a reason. The platform lays out the mail from a fixed template in `agents/mail/`, as a text part and an HTML part. The mail names the run and links to it.
+- The model gives the items of the mail as data: a title, a link, and a summary or a reason. The agent lays out the mail from a fixed template in `agents/mail/` of its project, as a text part and an HTML part. The mail names the run and links to it.
 - It stores the ids of the items and the time of the mail.
 - Its tools: `rss.fetch`, `fetch`, `kv.get`, `kv.set`, `mail.send`. All run alone. `mail.send` can send only to the one address in the config.
 - Its pool is the API credits, with a small model and a budget for each month.
@@ -494,11 +496,12 @@ bun run test:live        Smoke tests against the real model. Costs tokens
 bun run check            typecheck, lint, format check, bun test, test:e2e
 ```
 
+Since the app became a package, the `agents` command of a project (`agents start`, `agents dev`) replaces `bun run start` and the service part of `bun run dev`. The root `dev` script now runs only the Vite server of the console.
+
 ## 11. Project structure
 
 ```
-agents/              One file for each agent
-agents/tools/        Tools that the agents define
+examples/            Example projects of an installer: starter, daily-digest
 platform/            The service
 platform/define/     defineAgent, defineTool, triggers
 platform/runtime/    Runner, session store, event mapping, resume, ledger
@@ -509,7 +512,8 @@ platform/budget/     Usage samples and budget rules
 platform/notify/     Notifications
 platform/http/       Routes and SSE
 platform/db/         Database access and migrations
-platform/tools/      Built-in tools: key-value store, fetch
+platform/tools/      Built-in tools: key-value store, fetch, files, shell
+platform/cli.ts      The `agents` command
 web/                 The UI
 web/src/components/ui/   shadcn components
 web/src/components/run/  Transcript, steps, run view
