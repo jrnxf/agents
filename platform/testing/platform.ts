@@ -25,6 +25,7 @@ import { initialMapperState } from "../runtime/map-events"
 import {
   createEventChannel,
   streamOutcome,
+  type RunFailure,
   type RunHandle,
   type Runner,
   type StartRunInput,
@@ -45,7 +46,9 @@ export type ScriptTurn = {
   /**
    * Calls one tool of the agent through the ledger, as the model does. It
    * gives the result parsed as JSON, or its text. It throws on a failure,
-   * and for a tool that asks for approval, as a script cannot give one.
+   * and for a tool that asks for approval, as a script cannot give one. A
+   * failure of a tool that returns no errors also fails the run, as in
+   * production, even when the script catches the throw.
    */
   call: (tool: string, input: Record<string, unknown>) => Promise<unknown>
 }
@@ -91,7 +94,7 @@ export type TestPlatform = {
 type StreamPart = Pick<
   StreamEnd,
   "sessionId" | "deferred" | "interrupted" | "lastResult"
-> & { thrown?: string }
+> & { thrown?: string; failure?: RunFailure }
 
 function scriptedRunner(
   script: ModelScript,
@@ -128,6 +131,8 @@ function scriptedRunner(
     // start. One that has may go on, but each later call of a tool throws and
     // its answer is dropped.
     let interrupted = false
+    // The first call of a tool that fails the run, as the real runner keeps.
+    let failure: RunFailure | null = null
     const stopped = "The run was interrupted."
     let count = 0
     const call: ScriptTurn["call"] = async (name, args) => {
@@ -152,7 +157,20 @@ function scriptedRunner(
       }
       const result = await callTool({ ...prepared.call, tool: guarded })
       if (interrupted) throw new Error(stopped)
-      if (result.failure !== null) throw new Error(result.failure)
+      if (result.failure !== null) {
+        // A tool that returns no errors fails the run at this call, as in
+        // production, also when the script catches the throw. The stream
+        // ends at once, and each later call throws.
+        failure ??= {
+          kind: "tool",
+          toolName: tool.name,
+          toolUseId: prepared.call.toolUseId,
+          message: result.failure,
+        }
+        interrupted = true
+        stop()
+        throw new Error(result.failure)
+      }
       try {
         return JSON.parse(result.text) as unknown
       } catch {
@@ -162,7 +180,13 @@ function scriptedRunner(
     const end = { sessionId: "scripted", deferred: [], interrupted: false }
     let stop = () => {}
     const cut = new Promise<StreamPart>((resolve) => {
-      stop = () => resolve({ ...end, interrupted: true, lastResult: null })
+      // No interrupted mark with a failure: the failure stays the reason.
+      stop = () =>
+        resolve(
+          failure === null
+            ? { ...end, interrupted: true, lastResult: null }
+            : { ...end, lastResult: null, failure }
+        )
     })
     const answered: Promise<StreamPart> = timeOf(input.run.id)
       .then((now) => {
@@ -186,10 +210,10 @@ function scriptedRunner(
       .then((stream) =>
         streamOutcome({
           thrown: null,
+          failure: null,
           ...stream,
           mapperState: initialMapperState,
           undeliveredSteers: [],
-          failure: null,
         })
       )
       .finally(() => channel.close())
