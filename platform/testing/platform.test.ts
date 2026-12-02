@@ -325,6 +325,53 @@ test("starts from scripts take the free slots one by one, and a run that ended f
   }
 })
 
+// Bug: a script catches the failure of a tool that returns no errors and
+// gives an answer, so the test passes, while production fails the run at
+// that call.
+test("a tool failure fails the run, also when the script catches it", async () => {
+  const broken = defineTool({
+    name: "probe.break",
+    description: "Breaks.",
+    effect: "read",
+    input: z.object({}),
+    handler: () => {
+      throw new Error("The probe broke.")
+    },
+  })
+  const breaker = defineAgent({
+    id: "breaker",
+    description: "Calls a tool that breaks",
+    model: "claude-haiku-5-5",
+    pool: "api",
+    triggers: [manual({})],
+    tools: [broken],
+    policy: { "probe.break": "auto" },
+    budget: { usdPerMonth: 1, atBudget: "queue" },
+    limits: { maxTurns: 2 },
+    title: () => "Break",
+    prompt: () => "Break.",
+  })
+  const platform = await startTestPlatform({
+    postgres,
+    agents: [breaker],
+    model: async ({ call }) => {
+      try {
+        await call("probe.break", {})
+      } catch {
+        // The script goes on, as a model could.
+      }
+      return "All good"
+    },
+  })
+  try {
+    const run = await platform.start(breaker.id)
+    expect(run).toMatchObject({ state: "failed", failureKind: "tool" })
+    expect(run.failureMessage).toContain("The probe broke.")
+  } finally {
+    await platform.close()
+  }
+})
+
 // Bug: a script that never ends holds close(), so the whole test file hangs
 // until its hook timeout, and a script that goes on calls tools after the stop.
 // Bug: a start that is live or queued at close never settles, so a test that
