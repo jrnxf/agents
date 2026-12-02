@@ -322,8 +322,8 @@ An agent is one file in the `agents/` folder of the installer's project. This is
 
 ```ts
 // agents/daily-digest.ts
-import { defineAgent, manual, schedule } from "@/platform/define"
-import { fetchPage, kv } from "@/platform/tools"
+import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
+import { fetchPage, kv } from "@jrnxf/agents/tools"
 
 import { mailSend } from "./tools/mail"
 import { rssFetch } from "./tools/rss"
@@ -350,7 +350,7 @@ A tool is one definition with a Zod input schema:
 
 ```ts
 // agents/tools/mail.ts
-import { defineTool } from "@/platform/define"
+import { defineTool } from "@jrnxf/agents/define"
 import { z } from "zod"
 
 export const mailSend = defineTool({
