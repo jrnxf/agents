@@ -21,6 +21,7 @@ import {
   type RunHandle,
   type Runner,
   type StartRunInput,
+  type StreamEnd,
 } from "../runtime/runner"
 import { manualInput } from "../triggers/manual"
 import { handleSlot, type SlotOutcome } from "../triggers/schedule"
@@ -64,8 +65,14 @@ export type TestPlatform = {
   start(agentId: string, input?: string): Promise<TestRun>
   /** The store of an agent, in Postgres. */
   store(agentId: string): ToolStore & { list(): Promise<StoreEntry[]> }
+  /** Stops the runs that are still live, then closes the database. */
   close(): Promise<void>
 }
+
+type StreamPart = Pick<
+  StreamEnd,
+  "sessionId" | "deferred" | "interrupted" | "lastResult"
+> & { thrown?: string }
 
 function scriptedRunner(
   script: ModelScript,
@@ -79,8 +86,14 @@ function scriptedRunner(
       agent: { id: input.agent.id },
       store: input.store,
     })
+    // An interrupt (the time limit of the agent, or close) ends the stream at
+    // once, as the real runner does. The script may go on, but each later
+    // call of a tool throws and its answer is dropped.
+    let interrupted = false
+    const stopped = "The run was interrupted."
     let count = 0
     const call: ScriptTurn["call"] = async (name, args) => {
+      if (interrupted) throw new Error(stopped)
       const tool = input.agent.tools.find((each) => each.name === name)
       if (tool === undefined) throw new Error(`The agent has no tool ${name}.`)
       if (input.agent.policy[tool.name] !== "auto") {
@@ -90,6 +103,7 @@ function scriptedRunner(
       const prepared = prepareCall(input.agent, tool, `toolu_${count}`, args)
       if ("error" in prepared) throw new Error(prepared.error)
       const result = await callTool(prepared.call)
+      if (interrupted) throw new Error(stopped)
       if (result.failure !== null) throw new Error(result.failure)
       try {
         return JSON.parse(result.text) as unknown
@@ -98,7 +112,11 @@ function scriptedRunner(
       }
     }
     const end = { sessionId: "scripted", deferred: [], interrupted: false }
-    const outcome = timeOf(input.run.id)
+    let stop = () => {}
+    const cut = new Promise<StreamPart>((resolve) => {
+      stop = () => resolve({ ...end, interrupted: true, lastResult: null })
+    })
+    const answered: Promise<StreamPart> = timeOf(input.run.id)
       .then((now) =>
         script({
           agent: input.agent,
@@ -108,19 +126,17 @@ function scriptedRunner(
         })
       )
       .then(
-        (answer) => ({
-          ...end,
-          lastResult: result(input.agent, answer),
-          thrown: null,
-        }),
+        (answer) => ({ ...end, lastResult: result(input.agent, answer) }),
         (error: unknown) => ({
           ...end,
           lastResult: null,
           thrown: String(error),
         })
       )
+    const outcome = Promise.race([answered, cut])
       .then((stream) =>
         streamOutcome({
+          thrown: null,
           ...stream,
           mapperState: initialMapperState,
           undeliveredSteers: [],
@@ -135,7 +151,10 @@ function scriptedRunner(
         throw new Error("A scripted model takes no steer.")
       },
       removeSteer: async () => "not_found",
-      interrupt: async () => {},
+      interrupt: async () => {
+        interrupted = true
+        stop()
+      },
     }
   }
   return { start, resume: start }
@@ -275,8 +294,10 @@ export async function startTestPlatform(options: {
       const store = createAgentStore(db, agentId)
       return { ...store, list: () => listStore(db, agentId) }
     },
+    // A run that is still live stops as at a deploy, so a script that never
+    // ends cannot hold the close.
     async close() {
-      await executor.close()
+      await executor.suspend()
       await db.close()
     },
   }
