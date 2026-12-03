@@ -85,6 +85,7 @@ import {
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
+import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
@@ -164,8 +165,17 @@ function missingEnvMessage(
  */
 export type ExecutorNotice =
   | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
-  /** `notify`: the result of a passed run asks for a notification. */
-  | { type: "state"; run: RunRecord; notify?: boolean }
+  /**
+   * `notify`: the result of a passed run asks for a notification. `ticket`:
+   * the claim of a ticket run that moved with the end of the run (ticket
+   * loop spec 5.3).
+   */
+  | {
+      type: "state"
+      run: RunRecord
+      notify?: boolean
+      ticket?: TicketClaim
+    }
   /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
   | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
 
@@ -522,9 +532,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  function notifyState(run: RunRecord, notify?: boolean): void {
+  function notifyState(
+    run: RunRecord,
+    notify?: boolean,
+    ticket?: TicketClaim | null
+  ): void {
+    const notice: ExecutorNotice = {
+      type: "state",
+      run,
+      notify,
+      ...(ticket ? { ticket } : {}),
+    }
     for (const listener of allListeners) {
-      guarded(() => listener({ type: "state", run, notify }))
+      guarded(() => listener(notice))
     }
   }
 
@@ -801,7 +821,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       failure: { message, step, ...source },
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
-    notifyState(ended.run)
+    notifyState(ended.run, undefined, ended.ticket)
     await workspaces.end(run.id, "failed")
   }
 
@@ -881,9 +901,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           text: outcome.result.text,
           schema: agent.result,
         })
-        const ended = await endRun(db, run.id, "succeeded")
+        const ended = await endRun(
+          db,
+          run.id,
+          "succeeded",
+          {},
+          undefined,
+          result.url ?? null
+        )
         for (const event of ended.events) notifyEvent(ended.run, event)
-        notifyState(ended.run, result.notify)
+        notifyState(ended.run, result.notify, ended.ticket)
         await workspaces.end(run.id, "succeeded")
         return
       }
@@ -982,17 +1009,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // The marks of the open approvals come before the marker too.
     // The move names the state that the cancel saw, so a resume that
     // claimed the run in between is not ended without an interrupt.
-    const { run: cancelled, events } = await endRun(
-      db,
-      runId,
-      "cancelled",
-      {},
-      from
-    )
+    const {
+      run: cancelled,
+      events,
+      ticket,
+    } = await endRun(db, runId, "cancelled", {}, from)
     for (const event of events) notifyEvent(cancelled, event)
     const marker = await appendCancelMarker(db, runId, from)
     notifyEvent(cancelled, marker)
-    notifyState(cancelled)
+    notifyState(cancelled, undefined, ticket)
     // The canceller ends a waiting run that is held for room: it takes its
     // place in no queue after this.
     if (!active.has(runId)) drop(runId)
