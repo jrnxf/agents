@@ -31,7 +31,7 @@ import { createPodmanSandbox } from "../../platform/sandbox"
 import { createFsTools } from "../../platform/tools/fs"
 import { createShellTool } from "../../platform/tools/shell"
 
-export const IMAGE = "localhost/agents-bench:1"
+export const IMAGE = process.env.BENCH_IMAGE ?? "localhost/agents-bench:1"
 export const INSTANCE = "bench"
 export const MODEL = process.env.BENCH_MODEL ?? "claude-sonnet-5-5"
 export const PLACEHOLDER_KEY = "placeholder-not-a-credential"

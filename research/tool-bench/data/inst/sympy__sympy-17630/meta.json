@@ -1,0 +1,54 @@
+{
+  "repo": "sympy/sympy",
+  "instance_id": "sympy__sympy-17630",
+  "base_commit": "58e78209c8577b9890e957b624466e5beed7eb08",
+  "version": "1.5",
+  "difficulty": "1-4 hours",
+  "FAIL_TO_PASS": [
+    "test_issue_17624",
+    "test_zero_matrix_add"
+  ],
+  "PASS_TO_PASS": [
+    "test_bc_matmul",
+    "test_bc_matadd",
+    "test_bc_transpose",
+    "test_bc_dist_diag",
+    "test_block_plus_ident",
+    "test_BlockMatrix",
+    "test_block_collapse_explicit_matrices",
+    "test_BlockMatrix_trace",
+    "test_BlockMatrix_Determinant",
+    "test_squareBlockMatrix",
+    "test_BlockDiagMatrix",
+    "test_blockcut",
+    "test_reblock_2x2",
+    "test_deblock",
+    "test_sort_key",
+    "test_matadd_sympify",
+    "test_matadd_of_matrices",
+    "test_doit_args",
+    "test_generic_identity"
+  ],
+  "python": "3.9",
+  "install": "python -m pip install -e .",
+  "pip_packages": [
+    "mpmath==1.3.0",
+    "flake8-comprehensions"
+  ],
+  "pre_install": [],
+  "test_cmd": "PYTHONWARNINGS='ignore::UserWarning,ignore::SyntaxWarning' bin/test -C --verbose",
+  "test_files": [
+    "sympy/matrices/expressions/tests/test_blockmatrix.py",
+    "sympy/matrices/expressions/tests/test_matadd.py"
+  ],
+  "test_labels": [
+    "sympy/matrices/expressions/tests/test_blockmatrix.py",
+    "sympy/matrices/expressions/tests/test_matadd.py"
+  ],
+  "solved_by": 2,
+  "solved_by_of": 12,
+  "gold_files": [
+    "sympy/matrices/expressions/matexpr.py"
+  ],
+  "gold_lines": 2
+}
