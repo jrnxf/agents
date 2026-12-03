@@ -1,0 +1,5 @@
+# The image of the tool bench: the sandbox image of the coding agent, plus the
+# claude binary that the pinned Agent SDK bundles. Both arms run on it, so the
+# image is the same for each arm. Build it with research/tool-bench/build.sh.
+FROM localhost/agents-sandbox:1
+COPY claude /usr/local/bin/claude
