@@ -22,7 +22,7 @@ function formatDay(now: Date): string {
   return now.toISOString().slice(0, 10)
 }
 
-// The sentence is "Digest sent, N items" with a whole number N (spec 8). A
+// The sentence is "Digest sent, N items" with a whole number N. A
 // run with no new item sends no mail and says so, so it is not a sent digest.
 // The API needs one object at the root, so the refine keeps each sentence
 // with its own fold label.

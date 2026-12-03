@@ -3,7 +3,7 @@
 // left in `running`, and then serves the API and the UI. From the start, the
 // sweeper removes what runs left in Podman (M4 6.6).
 //
-//   agents start           (platform/cli.ts; `bun run start` in this repository)
+//   agents start           (platform/cli.ts)
 //
 // With the relay settings (M2 spec 5.2), the puller reads the queue of the
 // relay beside the queue worker.

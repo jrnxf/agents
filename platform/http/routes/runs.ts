@@ -1,6 +1,5 @@
 import { z } from "zod"
 
-import type { Agent, ManualTrigger } from "../../define"
 import type { Registry } from "../../registry"
 
 import {
@@ -23,6 +22,7 @@ import {
 import type { Db } from "../../db/pool"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
 import { RunRejectedError, type Executor } from "../../runs/executor"
+import { ManualStartError, manualInput } from "../../triggers/manual"
 import type {
   AllRunsResponse,
   ApiMissedSlots,
@@ -33,10 +33,6 @@ import type {
   RunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
-
-// A manual input is one line or one paragraph of text. The limit keeps one
-// request from storing a large body in the run record.
-const maxInputLength = 10_000
 
 // The run number is an integer column.
 const maxRunNumber = 2_147_483_647
@@ -165,50 +161,6 @@ export function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
   )
 }
 
-function manualTrigger(agent: Agent): ManualTrigger {
-  const trigger = agent.triggers.find(
-    (item): item is ManualTrigger => item.kind === "manual"
-  )
-  if (trigger === undefined) {
-    throw new HttpError(
-      400,
-      "bad_request",
-      `The agent "${agent.id}" has no manual trigger.`
-    )
-  }
-  return trigger
-}
-
-// The input of the manual trigger, as the text that the run stores.
-function checkInput(trigger: ManualTrigger, input: string | undefined) {
-  const text = input?.trim() ?? ""
-  if (text.length > maxInputLength) {
-    throw new HttpError(
-      400,
-      "bad_request",
-      `The input is longer than ${maxInputLength} characters.`
-    )
-  }
-  if (trigger.input === undefined) {
-    if (text !== "") {
-      throw new HttpError(
-        400,
-        "bad_request",
-        "This agent takes no input for a manual run."
-      )
-    }
-    return undefined
-  }
-  if (text === "" && trigger.input.required) {
-    throw new HttpError(
-      400,
-      "bad_request",
-      `The input "${trigger.input.label}" is required.`
-    )
-  }
-  return text === "" ? undefined : text
-}
-
 function positiveInteger(name: string, value: string | null, max: number) {
   if (value === null) return undefined
   const number = Number(value)
@@ -277,7 +229,15 @@ export function runRoutes(deps: {
         `The agent "${agentId}" is a placeholder and cannot run yet.`
       )
     }
-    const text = checkInput(manualTrigger(entry), input)
+    let text: string | undefined
+    try {
+      text = manualInput(entry, input)
+    } catch (error) {
+      if (error instanceof ManualStartError) {
+        throw new HttpError(400, "bad_request", error.message)
+      }
+      throw error
+    }
     try {
       const run = await deps.executor.submit({
         agentId,

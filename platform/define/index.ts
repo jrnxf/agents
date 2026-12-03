@@ -21,6 +21,8 @@ export {
   type WorkspaceLimits,
 } from "./agent"
 export { fromSdkName, toSdkName, type ToolName } from "./names"
+// The JSON value of a store entry and of a run input.
+export type { Json } from "../runtime/events"
 export {
   defineTool,
   ReconcileError,

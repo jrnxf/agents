@@ -29,8 +29,8 @@ Each criterion of spec section 15, and each criterion of the [event watcher spec
 | 23 | Screens match the prototype | Owner compares each screen with the UI rules of `SPEC.md` section 7. | manual |
 | 24 | No blue | The owner checks each screen in light and dark before a release | manual |
 | 25 | Keyboard and accessibility scan | The owner runs an axe scan and a keyboard walk of each screen before a release | manual |
-| 26 | Digest mail | `tests/digest.test.ts` (feed server and mail server on the test machine); `tests/live/digest.live.ts` with a real model | unit, live |
-| 27 | Digest for 7 days | "The 7-day digest check" in `docs/release.md` | manual |
+| 26 | Digest mail | `examples/daily-digest/agents/daily-digest.test.ts` (scripted model, feed server and mail server on the test machine). The pack check runs it against the packed app | unit |
+| 27 | Digest for 7 days | The owner's project runs the digest on the host for 7 days. "The 7-day digest check" in `docs/release.md` lists the steps | manual |
 | 28 | `bun run check` | Run it before each release (`docs/release.md` step 1) | unit, e2e |
 
 ## Event watcher
@@ -67,6 +67,7 @@ Each criterion of spec section 15, and each criterion of the [event watcher spec
 - 22: the 10 s limit and the real push need the phone. The test code does not time it.
 - 23: the match with the prototype is a judgment of the owner.
 - 25: the keyboard test walks each screen and drives the main controls. It does not press every control of Schedule, Machine and Usage.
+- 26: no test runs the digest with a real model. The live digest test needed internals of the app, so it moved out with the agent.
 - 27: needs 7 days on the host.
 - 51: the public path check asks the public host name only. It does not scan the host for an open port or a tunnel, so the owner looks for them. The criterion asks for a 404 on each path of the UI and the API. The route of the relay does not cover these paths, so the script also passes 521, 522 and 523. It cannot tell which server sent a 404.
 - 52: all of this criterion is a manual check, step 4 of "The public path check" in `docs/release.md`. By hand, the owner checks that a run starts, that only one run starts, and that it starts 30s or less after the delivery. The public path check script proves no part of it. Its signed requests are `check_run` events, which start no run, and it cannot read the service.

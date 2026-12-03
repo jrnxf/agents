@@ -1,8 +1,6 @@
-# Check every pull request. On a push to main, check the commit, then move the
-# `deploy` branch to it. The host pulls `deploy` and installs it (docs/host.md,
-# "Update"). This workflow never reaches the host, and the host holds no
-# GitHub credential but its read-only deploy key.
-name: Check and deploy
+# Checks every pull request and every push to main. This repository holds the
+# app only. An installer deploys their own project, which depends on the app.
+name: Check
 
 on:
   pull_request:
@@ -12,11 +10,10 @@ on:
 # No job gets a permission it does not name.
 permissions: {}
 
-# One run at a time for each ref, so two promotions of main never race. A new
-# push to a pull request cancels its old run. On main, a run waits for the one
-# before it.
+# A new push to a pull request cancels its old run. A run on main is never
+# cancelled.
 concurrency:
-  group: check-and-deploy-${{ github.ref }}
+  group: check-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -59,25 +56,3 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
-
-  # Moves `deploy` to the checked commit. Fast-forward only: the API refuses a
-  # move that is not one, so `deploy` never goes back to an older commit.
-  promote:
-    needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Move the deploy branch to this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-        run: |
-          if gh api "repos/$REPO/git/ref/heads/deploy" > /dev/null 2>&1; then
-            gh api -X PATCH "repos/$REPO/git/refs/heads/deploy" -f sha="$SHA" -F force=false
-          else
-            gh api -X POST "repos/$REPO/git/refs" -f ref=refs/heads/deploy -f sha="$SHA"
-          fi

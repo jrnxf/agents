@@ -1,10 +1,10 @@
 // Checks the package as an installer gets it. It packs the app with
 // `bun pm pack` (which runs prepack: the declarations and the console build),
-// installs the tarball into a copy of examples/starter, and runs the type
-// check, the tests and `agents check` of that copy. Then it starts
-// `agents dev` from the installed package and loads the console and the
-// fixture agents. A file that the package leaves out, or a type that only
-// resolves inside this repository, fails here.
+// installs the tarball into a copy of each example project, and runs the type
+// check, the tests and `agents check` of each copy. Then it starts
+// `agents dev` from the package installed in the starter and loads the
+// console and the fixture agents. A file that the package leaves out, or a
+// type that only resolves inside this repository, fails here.
 //
 // Run it with `bun run pack:check`. It needs the network for `bun install`,
 // or a warm Bun cache, and Postgres 17 for `agents dev` (on PATH or in
@@ -18,8 +18,13 @@ import { join, relative, resolve } from "node:path"
 import { $ } from "bun"
 
 const root = resolve(import.meta.dir, "..")
-const starter = join(root, "examples", "starter")
 const packageName = "@jrnxf/agents"
+
+// Each example project, and the ids that `agents check` prints for it.
+const examples = [
+  { name: "starter", ids: "hello" },
+  { name: "daily-digest", ids: "daily-digest" },
+] as const
 
 // Files of the app that a command reads at run time, not through an import.
 // The type check and the tests of the starter do not read them.
@@ -85,7 +90,6 @@ async function waitFor(
 const work = await mkdtemp(join(tmpdir(), "agents-pack-check-"))
 try {
   const packDir = join(work, "pack")
-  const project = join(work, "starter")
   let tarball = ""
 
   await step("pack", async () => {
@@ -99,24 +103,46 @@ try {
     tarball = join(packDir, name)
   })
 
-  await step("copy the starter", async () => {
-    await cp(starter, project, {
-      recursive: true,
-      filter: (source) => !source.includes("node_modules"),
+  for (const example of examples) {
+    const project = join(work, example.name)
+
+    await step(`${example.name}: copy`, async () => {
+      await cp(join(root, "examples", example.name), project, {
+        recursive: true,
+        filter: (source) => !source.includes("node_modules"),
+      })
+      const manifestPath = join(project, "package.json")
+      const manifest = JSON.parse(await readFile(manifestPath, "utf8"))
+      if (manifest.dependencies?.[packageName] === undefined) {
+        fail(`${example.name} does not depend on ${packageName}`)
+      }
+      manifest.dependencies[packageName] = `file:${tarball}`
+      await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
     })
-    const manifestPath = join(project, "package.json")
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8"))
-    if (manifest.dependencies?.[packageName] === undefined) {
-      fail(`the starter does not depend on ${packageName}`)
-    }
-    manifest.dependencies[packageName] = `file:${tarball}`
-    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
-  })
 
-  await step("install", async () => {
-    await $`bun install`.cwd(project).quiet()
-  })
+    await step(`${example.name}: install`, async () => {
+      await $`bun install`.cwd(project).quiet()
+    })
 
+    await step(`${example.name}: typecheck`, async () => {
+      await $`bun run typecheck`.cwd(project).quiet()
+    })
+
+    await step(`${example.name}: test`, async () => {
+      await $`bun run test`.cwd(project).quiet()
+    })
+
+    await step(`${example.name}: agents check`, async () => {
+      const output = await $`bun run check`.cwd(project).text()
+      if (output.trim() !== example.ids) {
+        fail(
+          `agents check printed ${JSON.stringify(output)}, not "${example.ids}"`
+        )
+      }
+    })
+  }
+
+  const project = join(work, "starter")
   const installed = join(project, "node_modules", packageName)
 
   await step("files of the package", async () => {
@@ -150,24 +176,9 @@ try {
     }
   })
 
-  await step("typecheck", async () => {
-    await $`bun run typecheck`.cwd(project).quiet()
-  })
-
-  await step("test", async () => {
-    await $`bun run test`.cwd(project).quiet()
-  })
-
-  await step("agents check", async () => {
-    const output = await $`bun run check`.cwd(project).text()
-    if (output.trim() !== "hello") {
-      fail(`agents check printed ${JSON.stringify(output)}, not "hello"`)
-    }
-  })
-
   await step("agents dev serves the console", async () => {
     const port = await freePort()
-    // The bin of the package, as `bunx agents dev` runs it, with no `bun run`
+    // The bin of the package, as the host doc runs it, with no `bun run`
     // between, so the stop signal reaches the service.
     const bin = join(project, "node_modules", ".bin", "agents")
     const dev = Bun.spawn(["bun", bin, "dev"], {
