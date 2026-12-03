@@ -58,6 +58,8 @@ export function toApiTicketList(list: TicketList): ApiTicketList {
         number: blocker.number,
       })),
       cancelledAt: item.cancelledAt?.toISOString() ?? null,
+      stoppedAt: item.stoppedAt?.toISOString() ?? null,
+      stopReason: item.stopReason,
     })),
   }
 }
