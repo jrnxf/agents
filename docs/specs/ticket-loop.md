@@ -1,6 +1,6 @@
 # Spec: the ticket loop
 
-Status: draft for the owner's review. The owner accepted the design on 2026-12-03, after six review rounds. Nothing in it is built. Two picks are open: where `claude` runs (section 5.6), and whether the write App goes on the pilot repository only (section 5.5). Section 12.3 lists both.
+Status: draft for the owner's review. The owner accepted the design on 2026-12-03, after six review rounds. Nothing in it is built. One pick is open: where `claude` runs (section 5.6). The owner answered the other picks on 2026-12-03 (section 12.1).
 Date: 2026-12-03
 
 This is a delta spec against `SPEC.md`. It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.7" means section 5.7 of `SPEC.md`. It builds on the coding agent spec (`docs/specs/m4-coding-agent.md`) and on the change to that spec in pull request 39 (the coding agent works on any repository through a GitHub App). Section 2 says where it depends on them.
@@ -71,6 +71,7 @@ The pilot repository read:
 | Closer | `ClosedEvent.closer` is a `Closer`: a `Commit`, a `ProjectV2` or a `PullRequest`. `LabeledEvent.actor` names who added the label | Same page |
 | Blocked-by endpoint | `GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by` lists the blockers of an issue | https://docs.github.com/en/rest/issues/issue-dependencies |
 | Closing keywords | "When you merge a linked pull request into the default branch of a repository, its linked issue is automatically closed." The keywords count only on a pull request that targets the default branch | https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue |
+| Narrow token | An installation token request can name the repositories and the permissions of the token: "Optionally, use the permissions body parameter to specify the permissions that the installation access token should have." A token cannot get more than the App has | https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app |
 | Label permission | Add and remove a label on an issue are listed under both "Issues" (write) and "Pull requests" (write) | https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps. Read from a model summary of the page, not the verbatim table. The pilot setup proves it (section 9) |
 | The spec skill | `/to-spec` gives the spec issue the label `ready-for-agent` | `to-spec/SKILL.md:19` in `mattpocock-skills` 1.3.2 |
 | The tickets skill | `/to-tickets` files the tickets blockers first, uses GitHub's native blocking links, and labels each `ready-for-agent`. It makes the tickets sub-issues only "if the source was an existing issue" | `to-tickets/SKILL.md:63`, same version |
@@ -98,7 +99,7 @@ Read on `origin/main` at `6a423fd`, unless a branch is named.
 | Database host | The database of the service is on another machine than the service | `docs/host.md:194` |
 | Mirror token | The mirror fetches with a token from a provider that is keyed by the agent id | `build/m4-repo`: `platform/repo/mirror.ts:78` |
 | Mirror repository | The mirror fetches the repository of the run | `build/m4-repo`: `platform/repo/mirror.ts:46`, `:297` |
-| App env names | The event watcher App and the coding agent App both use `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` | `build/m2`: `platform/config.test.ts:42` to `43`. Pull request 39: section 6.7 and section 9 of the coding agent spec |
+| App env names | The event watcher App and the coding agent App both use `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. Pull request 39 plans two Apps with these same names | `build/m2`: `platform/config.test.ts:42` to `43`. Pull request 39: section 6.7 and section 9 of the coding agent spec |
 | Branch name | Pull request 39 makes the branch `agent/<agent id>/<run number>` with "Create a reference", and never updates a reference | Pull request 39, coding agent spec 6.7, step 4 |
 | PR run link | The service adds a line with the run number and a link to the run to the body of the pull request | Coding agent spec 6.7, step 5 |
 | This repo's CI | `bun run check` runs on every pull request with `contents: read` and no secret | `.github/workflows/check.yml:25` to `48` |
@@ -228,11 +229,11 @@ The loop waits for the owner's merges. Only the first wave of tickets runs while
 - One live run for the loop. A claim in state `running` blocks the next claim, also while its run is `queued` for budget or `waiting` for an approval.
 - `pr.open` is `ask`. It turns `auto` for one repository only after the owner checks that repository's workflows and its Workers Builds previews on `agent/*` branches (section 9). The approval card already shows the files that the service computed (coding agent spec 6.7).
 - The coding agent's budget uses `atBudget: "queue"` (the owner's pick). New runs wait for the next budget window. A live run can still stop and ask at the global ceiling or a pool cap (budget queue).
-- The App is installed on the pilot repository only, and the agent's trigger names its repositories. The service refuses a list for a repository that the trigger does not name.
+- One GitHub App serves the whole platform, installed on all repositories of the owner (the owner's pick of 2026-12-02 in pull request 39, confirmed on 2026-12-03). The agent's trigger names the repositories of the loop, and the service refuses a list for a repository that the trigger does not name. Each token the service asks for names one repository and only the permissions of its use (narrow token).
 
 Evidence for one run at a time: no one has measured disk use per run. A waiting workspace stays on disk, and the mirror keeps refs for each run (sweeper, mirror repository). One run also makes the crash tests simpler. `LIVE_RUN_LIMIT` (live limit) stays as it is for other agents.
 
-The App rule reverses one part of the owner's pick in pull request 39, "installed on all repositories". A key that can write to every repository is the risk that the design's risk table names. The owner confirms this in review.
+One App with a key that can write to every repository is the risk that the design's risk table names. The owner accepted it. The narrow tokens keep each call to one repository and its permissions, but the key itself can mint a write token for any repository.
 
 ### 5.6 The repository's rules, skills and subagents
 
@@ -281,7 +282,7 @@ What the loop changes:
 | The label switch | A label from another account starts nothing | The actor check (5.2) |
 | Issues | A pull request of the loop closes its own ticket only | The service writes the line, and `pr.open` refuses a keyword from the model (5.7) |
 | The API token | It can read lists and answer cards. So it can start runs: an approve or a release makes the dispatcher claim tickets. It can do this only for a list or a card that the service already made, never for issues of its own choice. It cannot propose a list, approve a tool call, or read a run | Its routes are only those of section 8. In the pilot, `pr.open` still asks the owner, so a run started with a stolen token writes nothing to GitHub without the owner. The token approval risk (section 14) |
-| Other repositories | A run writes to the pilot repository only | The App is installed there only, and the trigger names its repositories (5.5) |
+| Other repositories | A run writes to its ticket's repository only | Each token names one repository (narrow token), and the trigger names the repositories of the loop (5.5) |
 
 ## 7. Platform surface
 
@@ -292,7 +293,7 @@ What the loop changes:
 | Run trigger | A new trigger kind, `ticket`, with the repository and the issue number in the detail. The `runs.trigger_kind` check gets the value |
 | `pr.open` | The closing line from the claim, the keyword refusal, no run link, the ticket branch name |
 | Database | Three tables: `ticket_lists` (the record and its state), `ticket_list_items` (the pinned issue, revision and blockers), `ticket_claims` (5.3, with its state, run, attempt number and reason). One table for owner cards: `ticket_cards`, for the list approval and the blocker card. One migration, numbered after the last one on `main` when it lands |
-| Config | `GITHUB_OWNER_LOGIN`. `TICKETS_API_TOKEN` (section 8). The renamed App env names (section 9) |
+| Config | `GITHUB_OWNER_LOGIN`. `TICKETS_API_TOKEN` (section 8). One `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` for all agents (section 9) |
 | HTTP | The routes of section 8 |
 | CLI | `agents tickets propose`, `agents tickets list` |
 | UI | A Tickets card on the home screen: the pending list with its approve and deny, each list with the state of each ticket, and the blocker cards. A push opens the card. The owner picks the card from a mock before the build |
@@ -328,9 +329,9 @@ The owner does these steps. `docs/host.md` gets them.
 |---|---|---|
 | Labels | Only `wontfix` | The five triage labels (the five labels) |
 | Issue settings | Not read | Sub-issues and issue dependencies on |
-| The write App | Pull request 39 plans one App on all repositories | Contents (write), Pull requests (write), Issues (read), Checks (read). Installed on `jrnxf/kb` only |
+| The App | One App on all repositories of the owner | Contents (write), Pull requests (write), Issues (read), Checks (read). No install step for `jrnxf/kb` |
 | The label proof | Not done | With an App token, add and remove a label on a test issue. If it fails, the App needs Issues (write), or the owner moves the labels |
-| App env names | Clash (App env names) | Rename the coding agent App's names to `GITHUB_WRITE_APP_ID` and `GITHUB_WRITE_APP_PRIVATE_KEY`, before `build/m2` or pull request 39 merges |
+| App env names | Clash (App env names) | One App, one set: `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The event watcher asks for read-only tokens (narrow token) |
 | `main` | Required check `test`, no force-push, no delete. No required pull request | Add: a pull request is required. Turn on "Delete head branches" |
 | CI | `test.yml`, `contents: read`, no secret | No change. Check the Workers Builds preview for an `agent/*` branch: what it deploys, and where |
 | Sandbox | The coding agent image | An egress list for the npm registry. The Claude Code CLI comes from the npm registry in CI. Playwright's browser download is from another host, and no data says the sandbox reaches it |
@@ -403,6 +404,9 @@ Engineering:
 | The budget pick | `queue` at the coding agent's budget | 2026-12-03 |
 | The pilot pick | `jrnxf/kb`. Its CI downloads are a known risk, with "cannot do" as the answer | 2026-12-03 |
 | The tracker pick | GitHub Issues, not the local markdown tracker | 2026-12-03 |
+| The install pick | One App on all repositories of the owner, as picked in pull request 39 | 2026-12-03 |
+| The one App pick | The event watcher and the coding agent share one App and one set of env names | 2026-12-03 |
+| The token pick | The external status app can approve and deny, with the risk of section 14 | 2026-12-03 |
 
 ### 12.2 Made by this spec
 
@@ -419,14 +423,13 @@ Each is open to the owner's correction.
 | The blocker card decision | A blocker closed without a merged pull request gets one card, not a silent release | The design's conflicts table, the closer |
 | The card table decision | List and blocker cards live in their own table, not in `approvals` | Approvals |
 | The token decision | One bearer token for the four routes of section 8 | API border. The external app runs on another host |
-| The env name decision | The coding agent App's env names become `GITHUB_WRITE_APP_ID` and `GITHUB_WRITE_APP_PRIVATE_KEY` | App env names. The read-only App keeps its names, because `build/m2` uses them in tests |
+| The read token decision | The event watcher asks for tokens with read permissions only, from the one App | Narrow token. The owner picked one App on 2026-12-03, and the event watcher must stay read-only |
 
 ### 12.3 Open for the owner
 
 | Name | Question | Options | State |
 |---|---|---|---|
 | The where-claude-runs pick | Where does `claude` run for the coding agent? | The sandbox path. The host path (5.6) | Waits on the tool bench round 2. The build of 5.6 waits on it. The rest of the loop does not |
-| The install pick | Install the write App on the pilot repository only, against "all repositories" in pull request 39? | Pilot only (this spec). All repositories (pull request 39) | The owner confirms in review |
 
 ## 13. Assumptions
 
@@ -453,7 +456,7 @@ Each one is a guess of the author, not a decision.
 | The budget stop risk | A live run stops at the ceiling or a pool cap | `queue` holds only new runs (budget queue). A stop at a cap asks the owner as today |
 | The rules risk | The agent misses the repository's rules and skills | 5.6. The stopgap prompt until the pick |
 | The sandbox limit risk | Some tickets cannot run in the sandbox: a workflow file edit, a download outside the egress list, a test that needs Postgres or a browser | "Cannot do" moves the ticket to `needs_human` (5.3). On `jrnxf/kb`, the browser tests and the Claude Code CLI download are not measured in the sandbox |
-| The App key risk | The write App key can write to every repository it is installed on | Installed on the pilot repository only, and the trigger allowlist (5.5) |
+| The App key risk | The one App key can write to every repository of the owner | Accepted by the owner. Each token is narrow, the trigger names the repositories of the loop (5.5), and the key never enters the container |
 | The label permission risk | The label move may need Issues (write). The fact comes from a model summary of the docs | The label proof in section 9. The fallback: the owner moves labels |
 | The token approval risk | A stolen `TICKETS_API_TOKEN` approves a pending list or releases a blocker, and runs start that the owner did not approve | The token reaches only pending records that the service made. The owner gets a push for each answer, also one from the token. `pr.open` stays `ask` in the pilot. Before `pr.open` turns `auto`, the owner decides whether the token may still approve |
 | The rate risk | A large list makes one GraphQL query cost more points | No data. The pilot logs the cost of each query. One query per repository per minute is far below 5 000 points an hour for small lists |
@@ -493,7 +496,7 @@ The coding agent spec (after pull request 39):
 - 6.7 step 4: a ticket run's branch is `agent/<agent id>/issue-<n>-<attempt>`.
 - 6.7 step 5: no run line and no run link. The service writes `Closes #n` for a ticket run, and refuses a closing keyword from the model.
 - The App permissions: add Issues (read) and Checks (read). Install on the repositories of the trigger only.
-- Config: the renamed env names.
+- One App for all agents, not a second App for the event watcher. One set of env names, `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The event watcher asks for read-only tokens.
 
 ## 17. Build order
 
@@ -501,7 +504,7 @@ Sizes come from the V1 build log, as in the coding agent spec: a mean of 23 agen
 
 | Order | Task | Model | Minutes |
 |---|---|---|---|
-| 1 | Amend pull request 39: Issues (read), Checks (read), the closing line, no run link, the ticket branch, the env names | Sonnet | 9 |
+| 1 | Amend pull request 39: Issues (read), Checks (read), the closing line, no run link, the ticket branch, one App for all agents | Sonnet | 9 |
 | 2 | Merge `build/m4-repo`. Key its token provider by repository, not by agent (mirror token) | Opus | 23 |
 | 3 | Build `pr.open` with 5.7 | Opus | 23 |
 | 4 | The tables, and `createRun` in a caller's transaction | Opus | 23 |
