@@ -57,11 +57,13 @@ export function listAnswerNotice(list: TicketList): Notification {
   }
 }
 
-/** The push of an answered blocker card (spec 14). */
+/**
+ * The push of an answered blocker card (spec 14). It states the answer only: a
+ * cancel leaves a dependent that has a claim, so it can cancel none.
+ */
 export function cardAnswerNotice(card: TicketCard): Notification {
-  const verb = card.answer === "release" ? "Released" : "Cancelled"
   return {
-    title: `${verb} the dependents of #${card.blocker.number}`,
+    title: `Blocker #${card.blocker.number}: answered ${card.answer}`,
     body: `${card.repository} waited on ${card.blocker.repository}#${card.blocker.number}.`,
     url: "/",
   }
