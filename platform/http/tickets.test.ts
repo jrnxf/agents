@@ -62,6 +62,7 @@ const reader: TicketReader = {
           title: `Ticket ${number}`,
           body: "Do the thing.",
           labels: [],
+          readyLabeledBy: null,
           blockedBy: [],
           hiddenBlockers: 0,
           subIssues: 0,

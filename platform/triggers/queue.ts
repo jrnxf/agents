@@ -42,6 +42,12 @@ import {
 import type { Registry } from "../registry"
 import type { Executor } from "../runs/executor"
 import {
+  DISPATCH_TASK,
+  dispatchCrontab,
+  dispatchTickets,
+  type DispatchDeps,
+} from "../tickets/dispatch"
+import {
   crontabFor,
   handleSlot,
   recordMissedSlots,
@@ -74,6 +80,11 @@ export type TriggerOptions = {
    * place in the queue for a live slot.
    */
   beforeSlots?: () => Promise<void>
+  /**
+   * The ticket dispatcher (ticket loop spec 5.2). With none, the GitHub App
+   * or the owner login is not set, and the queue has no dispatcher line.
+   */
+  tickets?: Pick<DispatchDeps, "reader" | "executor" | "ownerLogin">
   log?: (message: string) => void
 }
 
@@ -93,7 +104,7 @@ function describeError(error: unknown): string {
 export async function startTriggers(
   options: TriggerOptions
 ): Promise<Triggers> {
-  const { db, registry, executor } = options
+  const { db, registry, executor, tickets } = options
   const log = options.log ?? ((message: string) => console.warn(message))
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
 
@@ -179,13 +190,21 @@ export async function startTriggers(
       logger: new Logger(() => (level, message) => {
         if (level === "warning" || level === "error") log(message)
       }),
-      parsedCronItems: parseCrontab(crontabFor(registry)),
+      parsedCronItems: parseCrontab(
+        [crontabFor(registry), tickets ? dispatchCrontab : ""]
+          .filter((line) => line !== "")
+          .join("\n")
+      ),
       taskList: {
         [SCHEDULE_TASK]: async (payload) => {
           await handleSlot(
             { db, registry, submit: (input) => executor.submit(input) },
             payload
           )
+        },
+        [DISPATCH_TASK]: async () => {
+          if (!tickets) return
+          await dispatchTickets({ db, registry, log, ...tickets })
         },
       },
     })

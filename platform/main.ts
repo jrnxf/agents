@@ -158,12 +158,35 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // the runs that the first one runs. The recovery comes before the first
     // slot: a due slot must not take the live slot of a recovered run.
     const live = executor
+    // One reader for the routes and the dispatcher, so they share tokens.
+    const ticketReader =
+      config.githubApp &&
+      createGitHubTicketReader(createGitHubGraphQL(config.githubApp))
+    const tickets =
+      ticketReader && config.githubOwnerLogin !== undefined
+        ? {
+            reader: ticketReader,
+            executor,
+            ownerLogin: config.githubOwnerLogin,
+          }
+        : undefined
+    if (
+      tickets === undefined &&
+      registry
+        .agents()
+        .some((agent) => agent.triggers.some((t) => t.kind === "tickets"))
+    ) {
+      log(
+        "An agent has a tickets trigger, but GITHUB_OWNER_LOGIN or the GitHub App is not set, so the dispatcher claims no ticket."
+      )
+    }
     const recovery: { report?: RecoverReport } = {}
     triggers = await startTriggers({
       databaseUrl: config.databaseUrl,
       db,
       registry,
       executor,
+      tickets,
       log,
       beforeSlots: async () => {
         recovery.report = await live.recover()
@@ -222,9 +245,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         version,
         relay: () => relay?.state() ?? relayOff,
         log,
-        ticketReader:
-          config.githubApp &&
-          createGitHubTicketReader(createGitHubGraphQL(config.githubApp)),
+        ticketReader,
         channel,
       },
       staticDir: options.staticDir,

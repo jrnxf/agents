@@ -661,6 +661,9 @@ export type ApiTicket = {
   title: string
   blockers: ApiTicketBlocker[]
   cancelledAt: string | null
+  // Set when the ticket changed since approval. It never runs from this list.
+  stoppedAt: string | null
+  stopReason: string | null
 }
 
 export type ApiTicketList = {
