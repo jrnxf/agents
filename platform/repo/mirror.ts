@@ -1,7 +1,8 @@
 // The mirror of a repository and the clone from it (M4 6.7, D12). The service
-// keeps one bare repository for each agent with a workspace, under the data
-// folder. It fetches into it from GitHub, with the token in the env of that
-// git process only, and gives the sandbox a bundle of the base commit. The
+// keeps one bare repository for each repository that runs use, under the data
+// folder. It fetches into it from GitHub, with a read token for that one
+// repository in the env of that git process only, and gives the sandbox a
+// bundle of the base commit. The
 // service made the mirror, so its config and hooks are its own. The mirror is
 // never checked out, and no git command of the service runs in a workspace.
 //
@@ -11,7 +12,7 @@
 import { randomUUID } from "node:crypto"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 
 import type { ToolSandbox } from "../define"
 import { SandboxError } from "../sandbox/types"
@@ -65,7 +66,7 @@ export type Checkout = {
 
 export type Mirrors = {
   /**
-   * Puts the base commit of a run into the mirror of its agent. With no base
+   * Puts the base commit of a run into the mirror of its repository. With no base
    * commit yet, that is the head of the default branch, which it fetches.
    */
   prepare(run: CloneRun, signal?: AbortSignal): Promise<Checkout>
@@ -74,8 +75,11 @@ export type Mirrors = {
 export type MirrorOptions = {
   /** The folder of the mirrors, in the data folder. */
   dir: string
-  /** The GitHub token of an agent. With none, the fetch sends no credential. */
-  token?: (agentId: string) => string | undefined
+  /**
+   * A read token for one repository (`owner/name`), made for this fetch. With
+   * none, the fetch sends no credential.
+   */
+  token?: (repository: string, signal?: AbortSignal) => Promise<string>
   /** Where a repository is. Default: GitHub. A test gives a local one. */
   remoteUrl?: (repository: string) => string
   /** The time limit of one git command. */
@@ -249,6 +253,22 @@ function untilAborted<T>(
   })
 }
 
+// The folder of the mirror of `owner/name`. GitHub names are not
+// case-sensitive, so one repository has one mirror. A name of dots alone
+// would leave the folder of the mirrors.
+function mirrorPath(dir: string, repository: string): string {
+  const [owner = "", name = ""] = repository.toLowerCase().split("/")
+  const part = /^(?!\.+$)[\w.-]+$/
+  if (
+    !part.test(owner) ||
+    !part.test(name) ||
+    repository.split("/").length !== 2
+  ) {
+    throw new Error(`"${repository}" is not a repository name (owner/name).`)
+  }
+  return resolve(dir, owner, `${name}.git`)
+}
+
 export function createMirrors(options: MirrorOptions): Mirrors {
   const {
     dir,
@@ -258,8 +278,8 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     log = () => undefined,
   } = options
 
-  // One git work at a time in each mirror: two runs of one agent can start
-  // together, and git fails on the lock of the other one.
+  // One git work at a time in each mirror: two runs on one repository can
+  // start together, and git fails on the lock of the other one.
   const turns = new Map<string, Promise<unknown>>()
   function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
     const next = (turns.get(key) ?? Promise.resolve()).then(work)
@@ -276,7 +296,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   ): Promise<Checkout> {
     // A stop can come while the run waits for its turn.
     signal?.throwIfAborted()
-    const mirror = resolve(dir, `${run.agentId}.git`)
+    const mirror = mirrorPath(dir, run.repository)
     // The ref keeps the commit in the mirror, and a bundle needs a ref.
     const ref = `refs/runs/${run.runId}`
     const git = (args: string[], signIn?: Credential) =>
@@ -289,13 +309,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         () => false
       )
 
-    await mkdir(dir, { recursive: true, mode: 0o700 })
+    await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })
     // Safe on a mirror that exists. With no template it has no hooks.
     await git(["init", "--bare", "--quiet", "--template=", mirror])
     const { baseCommit } = run
     if (baseCommit === null || !(await has(baseCommit))) {
       const url = remoteUrl(run.repository)
-      const secret = token?.(run.agentId)
+      const secret = await token?.(run.repository, signal)
       await inMirror(
         [
           "fetch",
@@ -329,7 +349,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   return {
     prepare: (run, signal) =>
       untilAborted(
-        inTurn(run.agentId, () => prepare(run, signal)),
+        inTurn(mirrorPath(dir, run.repository), () => prepare(run, signal)),
         signal
       ),
   }

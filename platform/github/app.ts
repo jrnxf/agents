@@ -1,6 +1,9 @@
-// The token provider of the GitHub App, and the one client that reads GitHub
-// with its tokens (M2 spec 5.4). No key, no token and no signed URL goes into
-// an error, and this file writes no log line.
+// The token provider of the GitHub App, and the one client that calls GitHub
+// with its tokens (M2 spec 5.4, M4 spec 6.7). One App serves all agents. Each
+// token names one repository and asks only for what its caller needs: a read
+// gets one read permission, and only the calls of `pr.open` get write. No key,
+// no token and no signed URL goes into an error, and this file writes no log
+// line.
 
 import { sign, type KeyObject } from "node:crypto"
 
@@ -12,6 +15,38 @@ export type GitHubClientOptions = {
   /** Tests inject one. */
   now?: () => Date
 }
+
+/**
+ * What a read token may do, besides Metadata: read, which every token has.
+ * Contents for code, commits and compares. Checks and Actions for the checks
+ * of a commit. Issues for the issues of the ticket loop.
+ */
+export type ReadPermission = "contents" | "checks" | "actions" | "issues"
+
+/**
+ * What one token asks for. No token asks for Workflows, Administration or any
+ * other permission (M4 spec 6.7).
+ */
+export type Access =
+  | { read: ReadPermission }
+  /** Contents and Pull requests: write, for `pr.open` only. */
+  | "write"
+
+/**
+ * The only writes of the client (M4 spec 6.7, step 4 and 5): a blob, a tree,
+ * a commit, a new reference, and a pull request. Each one creates. There is
+ * no path to update a reference, so a bug cannot move a branch that exists.
+ */
+export type CreatePath =
+  "git/blobs" | "git/trees" | "git/commits" | "git/refs" | "pulls"
+
+const createPaths: ReadonlySet<string> = new Set<CreatePath>([
+  "git/blobs",
+  "git/trees",
+  "git/commits",
+  "git/refs",
+  "pulls",
+])
 
 export type GitHubClient = {
   /**
@@ -32,8 +67,39 @@ export type GitHubClient = {
   request: (
     repo: string,
     path: string,
-    init?: { method?: string }
+    init?: {
+      method?: string
+      /** The one read permission of the token. Default: Contents. */
+      permission?: ReadPermission
+    }
   ) => Promise<Response>
+  /**
+   * Sends one POST that creates an object of `pr.open` in `repo`, with a
+   * token that has Contents and Pull requests: write for that one
+   * repository. It returns every status, and follows no redirect.
+   */
+  create: (repo: string, path: CreatePath, body: unknown) => Promise<Response>
+  /**
+   * A token for one repository, for a git process of the service (the fetch
+   * into the mirror). It throws as `request` does.
+   */
+  token: (repo: string, access: Access, signal?: AbortSignal) => Promise<string>
+  /**
+   * True when the App is installed on the repository. A run checks it before
+   * it starts (M4 spec 6.7). Throws when GitHub gives another answer.
+   */
+  installed: (repo: string, signal?: AbortSignal) => Promise<boolean>
+}
+
+// The permissions of the token request. Metadata: read comes with each one.
+function permissions(access: Access): Record<string, "read" | "write"> {
+  return access === "write"
+    ? { contents: "write", pull_requests: "write" }
+    : { [access.read]: "read" }
+}
+
+function accessKey(access: Access): string {
+  return access === "write" ? "write" : `read:${access.read}`
 }
 
 // An installation token lives one hour. The rest of the hour is the margin for
@@ -71,14 +137,18 @@ async function field(response: Response, name: string): Promise<unknown> {
   return (body as Record<string, unknown> | null)?.[name]
 }
 
+function checkRepo(repo: string) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    throw new Error(`"${repo}" is not a repository name (owner/name).`)
+  }
+}
+
 // The URL of a read. It stays below the repository of the call, so a value that
 // the model chose cannot move the request. The parsed URL has resolved each `.`
 // and `..` segment, also an encoded one, so such a segment in the name or in the
 // path breaks the prefix.
 function readUrl(apiUrl: string, repo: string, path: string): URL {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-    throw new Error(`"${repo}" is not a repository name (owner/name).`)
-  }
+  checkRepo(repo)
   const root = `${apiUrl}/repos/${repo}/`
   const url = new URL(root + path)
   if (path.startsWith("/") || !url.href.startsWith(root)) {
@@ -135,29 +205,26 @@ export function createGitHubClient(
   ).href.replace(/\/$/, "")
   const now = options.now ?? (() => new Date())
 
-  // One token for each repository. GitHub names are not case-sensitive.
+  // One token for each repository and access. GitHub names are not
+  // case-sensitive.
   const tokens = new Map<string, { token: string; until: number }>()
+  const keyOf = (repo: string, access: Access) =>
+    `${repo.toLowerCase()} ${accessKey(access)}`
 
-  // The only calls with the app token, and the only POST. Nothing outside this
-  // function can reach them. Like every call with a credential, they follow no
-  // redirect.
-  async function installationToken(repo: string, signal: AbortSignal) {
-    const key = repo.toLowerCase()
-    const time = now()
-    const kept = tokens.get(key)
-    if (kept && time.getTime() < kept.until) {
-      return { token: kept.token, reused: true }
-    }
-
-    const authorization = headers(appToken(app, time))
+  // The installation of a repository, or null when the App has none. The
+  // only calls with the app token, and the only other POST. Nothing outside
+  // this file can reach them. Like every call with a credential, they follow
+  // no redirect.
+  async function installation(repo: string, signal: AbortSignal) {
+    checkRepo(repo)
     const found = await fetch(`${apiUrl}/repos/${repo}/installation`, {
-      headers: authorization,
+      headers: headers(appToken(app, now())),
       redirect: "manual",
       signal,
     })
     if (found.status === 404) {
       await found.body?.cancel()
-      throw new Error(`The GitHub App has no installation on ${repo}.`)
+      return null
     }
     const id = await field(found, "id")
     if (!found.ok || typeof id !== "number") {
@@ -165,12 +232,34 @@ export function createGitHubClient(
         `GitHub answered ${found.status} to the installation lookup of ${repo}.`
       )
     }
+    return id
+  }
+
+  async function installationToken(
+    repo: string,
+    access: Access,
+    signal: AbortSignal
+  ) {
+    const key = keyOf(repo, access)
+    const time = now()
+    const kept = tokens.get(key)
+    if (kept && time.getTime() < kept.until) {
+      return { token: kept.token, reused: true }
+    }
+
+    const id = await installation(repo, signal)
+    if (id === null) {
+      throw new Error(`The GitHub App has no installation on ${repo}.`)
+    }
     const created = await fetch(
       `${apiUrl}/app/installations/${id}/access_tokens`,
       {
         method: "POST",
-        headers: authorization,
-        body: JSON.stringify({ repositories: [repo.split("/")[1]] }),
+        headers: headers(appToken(app, time)),
+        body: JSON.stringify({
+          repositories: [repo.split("/")[1]],
+          permissions: permissions(access),
+        }),
         redirect: "manual",
         signal,
       }
@@ -187,9 +276,28 @@ export function createGitHubClient(
 
   // Forgets a token that GitHub refused. A call that ran at the same time can
   // have put a new one in its place, and that one stays.
-  function forget(repo: string, token: string) {
-    const key = repo.toLowerCase()
+  function forget(repo: string, access: Access, token: string) {
+    const key = keyOf(repo, access)
     if (tokens.get(key)?.token === token) tokens.delete(key)
+  }
+
+  // Sends a call with a token, and once more with a new token when GitHub
+  // answers 401 to a token that the client kept. GitHub can end a token
+  // before its hour, for example after a revoke. A 403 keeps the token: it
+  // names a permission or a rate limit, and a new token would only use up
+  // the limit. A 401 means that GitHub did nothing, so a POST can go again.
+  async function withToken(
+    repo: string,
+    access: Access,
+    signal: AbortSignal,
+    send: (token: string) => Promise<Response>
+  ) {
+    const { token, reused } = await installationToken(repo, access, signal)
+    const response = await send(token)
+    if (response.status !== 401 || !reused) return response
+    await response.body?.cancel()
+    forget(repo, access, token)
+    return send((await installationToken(repo, access, signal)).token)
   }
 
   return {
@@ -201,29 +309,52 @@ export function createGitHubClient(
       }
       const url = readUrl(apiUrl, repo, path)
       const signal = AbortSignal.timeout(timeLimitMs)
-      const get = (token: string) =>
+      const access: Access = { read: init.permission ?? "contents" }
+      const response = await withToken(repo, access, signal, (token) =>
         fetch(url, {
           method: "GET",
           headers: headers(token),
           redirect: "manual",
           signal,
         })
-      const { token, reused } = await installationToken(repo, signal)
-      let response = await get(token)
-      // GitHub can end a token before its hour, for example after a revoke. A
-      // 403 keeps the token: it names a permission or a rate limit, and a new
-      // token would only use up the limit.
-      if (response.status === 401 && reused) {
-        await response.body?.cancel()
-        forget(repo, token)
-        response = await get((await installationToken(repo, signal)).token)
-      }
+      )
       const location = response.headers.get("location")
       if (response.status < 300 || response.status >= 400 || !location) {
         return response
       }
       await response.body?.cancel()
       return download(location, url, signal)
+    },
+
+    async create(repo, path, body) {
+      // The type holds the paths, and this check holds them for a caller
+      // that casts.
+      if (!createPaths.has(path)) {
+        throw new Error(`The GitHub client creates nothing at "${path}".`)
+      }
+      const url = readUrl(apiUrl, repo, path)
+      const signal = AbortSignal.timeout(timeLimitMs)
+      return withToken(repo, "write", signal, (token) =>
+        fetch(url, {
+          method: "POST",
+          headers: headers(token),
+          body: JSON.stringify(body),
+          redirect: "manual",
+          signal,
+        })
+      )
+    },
+
+    async token(repo, access, signal) {
+      const limit = AbortSignal.timeout(timeLimitMs)
+      const both = signal ? AbortSignal.any([signal, limit]) : limit
+      return (await installationToken(repo, access, both)).token
+    },
+
+    async installed(repo, signal) {
+      const limit = AbortSignal.timeout(timeLimitMs)
+      const both = signal ? AbortSignal.any([signal, limit]) : limit
+      return (await installation(repo, both)) !== null
     },
   }
 }

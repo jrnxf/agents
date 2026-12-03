@@ -5,7 +5,7 @@
 import { z } from "zod"
 
 import { defineTool } from "../../define"
-import type { GitHubClient } from "../../github/app"
+import type { GitHubClient, ReadPermission } from "../../github/app"
 import {
   configClient,
   cutToFit,
@@ -142,9 +142,10 @@ async function read<S extends z.ZodType>(
   client: GitHubClient,
   repo: string,
   path: string,
-  shape: S
+  shape: S,
+  permission: ReadPermission
 ): Promise<z.output<S>> {
-  const response = await client.request(repo, path)
+  const response = await client.request(repo, path, { permission })
   // The path without its query, so the text stays short.
   const what = `${path.split("?")[0]} of ${repo}`
   if (!response.ok) {
@@ -216,7 +217,8 @@ async function workflowRunOf(
     client,
     repo,
     `actions/runs?check_suite_id=${suiteId}`,
-    suiteRunsAnswer
+    suiteRunsAnswer,
+    "actions"
   )
   const run = workflow_runs[0]
   if (!run) return null
@@ -224,7 +226,8 @@ async function workflowRunOf(
     client,
     repo,
     `actions/runs/${run.id}/jobs?per_page=${checkLimits.perPage}`,
-    jobsAnswer
+    jobsAnswer,
+    "actions"
   )
   return {
     id: run.id,
@@ -252,7 +255,8 @@ async function workflowResults(
     client,
     repo,
     `actions/workflows/${workflowId}/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=${checkLimits.perPage}`,
-    workflowHistoryAnswer
+    workflowHistoryAnswer,
+    "actions"
   )
   return workflow_runs
     .filter(
@@ -278,7 +282,8 @@ async function* ownCommits(client: GitHubClient, repo: string, branch: string) {
       client,
       repo,
       `commits?sha=${encodeURIComponent(from)}&per_page=${checkLimits.perPage}`,
-      commitsAnswer
+      commitsAnswer,
+      "contents"
     )
     for (const { sha, parents } of commits) {
       firstParents.set(sha, parents[0]?.sha)
@@ -312,7 +317,8 @@ async function checkResults(
       client,
       repo,
       `commits/${encodeURIComponent(sha)}/check-runs?check_name=${encodeURIComponent(checkName)}&per_page=${checkLimits.perPage}`,
-      commitChecksAnswer
+      commitChecksAnswer,
+      "checks"
     )
     // A commit can hold two runs of the check. The one that ended last counts.
     const run = check_runs
@@ -386,12 +392,13 @@ export function createCheckTools(options: CheckToolOptions = {}) {
     handler: async (input) => {
       const github = client()
       const path = `check-suites/${input.suiteId}`
-      const found = await read(github, input.repo, path, suiteAnswer)
+      const found = await read(github, input.repo, path, suiteAnswer, "checks")
       const runs = await read(
         github,
         input.repo,
         `${path}/check-runs?per_page=${checkLimits.perPage}`,
-        checkRunsAnswer
+        checkRunsAnswer,
+        "checks"
       )
       const app = found.app?.slug ?? null
       // The failed checks come first and the check runs come last, so a cut
