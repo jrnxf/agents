@@ -25,13 +25,13 @@ export default defineAgent({
   id: "hello",
   description: "Greets a person and remembers who it greeted before.",
   model: "claude-haiku-5-5",
-  pool: "api",
+  pool: "plan",
   triggers: [manual({ input: { label: "Name", required: true } })],
   tools: [greet],
   // A write tool asks the owner before each call by default. This one only
   // counts, so it runs with no question.
   policy: { "hello.greet": "auto" },
-  budget: { usdPerMonth: 1, atBudget: "queue" },
+  budget: { usdPerWeek: 0.25, atBudget: "queue" },
   limits: { maxTurns: 4 },
   title: ({ input }) => `Greet ${String(input ?? "")}`.trim(),
   prompt: ({ input }) =>

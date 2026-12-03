@@ -39,8 +39,8 @@ The console has no user login. Anyone who can reach it can read every run, its t
 
 Each agent uses one pool. The service gives its child process exactly one credential.
 
-- Plan pool: set `CLAUDE_CODE_OAUTH_TOKEN`. Make it with `claude setup-token` under the plan login of the owner.
-- API pool: set `ANTHROPIC_API_KEY`. The agent of [examples/daily-digest](../examples/daily-digest) uses this pool.
+- Plan pool: set `CLAUDE_CODE_OAUTH_TOKEN`. Make it with `claude setup-token` under the plan login of the owner. The example agents use this pool.
+- API pool: set `ANTHROPIC_API_KEY`.
 
 A run fails at its start if its pool has no credential.
 

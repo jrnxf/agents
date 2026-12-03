@@ -56,7 +56,7 @@ export function createDailyDigest(
     id: "daily-digest",
     description: "Morning summary of feeds",
     model: "claude-haiku-5-5",
-    pool: "api",
+    pool: "plan",
     triggers: [
       // 07:00 UTC each day. A slot that the service missed still runs up to
       // 12 hours late.
@@ -65,7 +65,7 @@ export function createDailyDigest(
     ],
     tools: [feedTool, pageTool, kv.get, kv.set, options.mail ?? mailSend],
     policy: { "mail.send": "auto", "kv.set": "auto" },
-    budget: { usdPerMonth: 10, atBudget: "queue" },
+    budget: { usdPerWeek: 2.5, atBudget: "queue" },
     limits: { maxTurns: 40 },
     title: ({ now }) => `Digest for ${formatDay(now)}`,
     prompt: ({ now, input }) => digestPrompt(input, now),
