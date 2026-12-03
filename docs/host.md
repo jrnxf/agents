@@ -382,6 +382,8 @@ An external status app on another host can read ticket lists and blocker cards, 
 
 Every other route refuses the token. With no token set, these four routes answer a request with a bearer token with 404. The console does not use the token.
 
+The token is not a network limit. The service has no login, so a host that can reach it can also call it without the token. To limit the external host to these four routes, put a proxy between that host and the service.
+
 An approval or a release makes the dispatcher start runs, so keep the token secret. Each answer sends a push. Make the token with `openssl rand -hex 32`. It must have at least 32 characters. A change of the token is a change in the service and in the external app.
 
 ### Relay setup
