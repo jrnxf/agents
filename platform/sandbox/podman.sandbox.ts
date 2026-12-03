@@ -32,6 +32,7 @@ import { join } from "node:path"
 
 import {
   POSTGRES_START_TIMEOUT_MS,
+  hasPostgresPrograms,
   startPostgres,
 } from "../../platform/testing/postgres"
 import {
@@ -705,8 +706,16 @@ test(
 
 // The bug: "the sweeper of one service removes the sandboxes of another
 // service on the same Podman account", as neither has a row for the runs of
-// the other (45).
-test(
+// the other (45). It needs a database of its own, so it needs the Postgres
+// programs. A host whose database is on another machine has none, and skips
+// it.
+const postgresPrograms = hasPostgresPrograms()
+if (!postgresPrograms) {
+  console.warn(
+    "The sweeper test is skipped: initdb is not on PATH. Set PG_BIN to a Postgres 17 install to run it."
+  )
+}
+test.skipIf(!postgresPrograms)(
   "the sweeper removes the container, the volume and the proxy of a run with no row, and leaves those of another service (45)",
   async () => {
     const postgres = await startPostgres()

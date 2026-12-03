@@ -643,34 +643,40 @@ describe("the period of the spend", () => {
 })
 
 describe("the query of the newest samples", () => {
-  test("reads the samples through the window index", async () => {
-    const own = createDb(
-      await postgres.createDatabase().then(async (url) => {
-        await migrate(url)
-        return url
-      })
-    )
-    const client = await own.pool.connect()
-    try {
-      // A small table prefers a scan, so the test forbids it.
-      await client.query("BEGIN")
-      await client.query("SET LOCAL enable_seqscan = off")
-      await client.query("SET LOCAL enable_sort = off")
-      const { rows } = await client.query<{ "QUERY PLAN": string }>(
-        `EXPLAIN ${latestWindowSamplesSql}`,
-        ["plan"]
+  // The test makes its own database and runs every migration. On a loaded CI
+  // runner that takes more than 5 s, the default timeout of a test.
+  test(
+    "reads the samples through the window index",
+    async () => {
+      const own = createDb(
+        await postgres.createDatabase().then(async (url) => {
+          await migrate(url)
+          return url
+        })
       )
-      const plan = rows.map((row) => row["QUERY PLAN"]).join("\n")
-      expect(plan).toContain("run_events_usage_window_idx")
-      // The old index of 0009 is gone.
-      expect(plan).not.toContain("run_events_usage_sample_idx")
-      expect(plan).not.toContain("Seq Scan on run_events")
-    } finally {
-      await client.query("ROLLBACK")
-      client.release()
-      await own.close()
-    }
-  })
+      const client = await own.pool.connect()
+      try {
+        // A small table prefers a scan, so the test forbids it.
+        await client.query("BEGIN")
+        await client.query("SET LOCAL enable_seqscan = off")
+        await client.query("SET LOCAL enable_sort = off")
+        const { rows } = await client.query<{ "QUERY PLAN": string }>(
+          `EXPLAIN ${latestWindowSamplesSql}`,
+          ["plan"]
+        )
+        const plan = rows.map((row) => row["QUERY PLAN"]).join("\n")
+        expect(plan).toContain("run_events_usage_window_idx")
+        // The old index of 0009 is gone.
+        expect(plan).not.toContain("run_events_usage_sample_idx")
+        expect(plan).not.toContain("Seq Scan on run_events")
+      } finally {
+        await client.query("ROLLBACK")
+        client.release()
+        await own.close()
+      }
+    },
+    POSTGRES_START_TIMEOUT_MS
+  )
 })
 
 describe("GET /api/usage", () => {
