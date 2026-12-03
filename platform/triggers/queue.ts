@@ -103,7 +103,14 @@ export async function startTriggers(
   const log = options.log ?? ((message: string) => console.warn(message))
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
 
-  const lock = await tryServiceLock(options.databaseUrl, LOCK_APP)
+  // A lost lock lets a new start free the jobs of this queue and run them
+  // again, so the queue stops. The runs that it started go on.
+  const lock = await tryServiceLock(options.databaseUrl, LOCK_APP, () => {
+    log("The queue lock connection ended, so the queue stops.")
+    void stop().catch((error: unknown) =>
+      log(`The stop of the queue failed: ${describeError(error)}`)
+    )
+  })
   if (!lock) {
     throw new Error(
       "Another service instance holds the queue lock on this database."

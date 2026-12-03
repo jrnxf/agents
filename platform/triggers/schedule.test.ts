@@ -640,6 +640,43 @@ describe("startTriggers on a real queue", () => {
   }, 95_000)
 
   test(
+    "a lost queue lock stops the queue, so a new start that frees its jobs cannot run them a second time",
+    async () => {
+      const { url, db } = await freshDatabase()
+      const lines: string[] = []
+      const triggers = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry: makeRegistry([]),
+        executor: { submit: storingSubmit(db) },
+        log: (line) => lines.push(line),
+      })
+      try {
+        await db.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+           WHERE application_name = 'agents-queue-lock'`
+        )
+        await waitFor(
+          "the stop of the queue",
+          async () => {
+            const [row] = await db.query<{ count: string }>(
+              "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'agents-queue'"
+            )
+            return Number(row?.count) === 0 ? true : undefined
+          },
+          20_000
+        )
+        expect(lines).toContain(
+          "The queue lock connection ended, so the queue stops."
+        )
+      } finally {
+        await triggers.stop()
+      }
+    },
+    QUEUE_TEST_TIMEOUT_MS
+  )
+
+  test(
     "a stop inside the window runs the slot at the start, marked late",
     async () => {
       const { url, db } = await freshDatabase()

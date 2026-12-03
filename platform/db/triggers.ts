@@ -35,10 +35,13 @@ export type ServiceLock = { release: () => Promise<void> }
  * Takes the single-process lock of the service on a connection of its own.
  * Postgres drops the lock when the connection ends, also after a kill, so a
  * held lock means that a live service holds it. Returns null when it is held.
+ * `onLost` runs once when the connection ends before `release`: the lock is
+ * gone, and a new start can take it while this process still runs.
  */
 export async function tryServiceLock(
   databaseUrl: string,
-  applicationName: string
+  applicationName: string,
+  onLost: () => void = () => undefined
 ): Promise<ServiceLock | null> {
   const client = new Client({
     connectionString: databaseUrl,
@@ -61,7 +64,16 @@ export async function tryServiceLock(
     await client.end().catch(() => undefined)
     throw error
   }
-  return { release: () => client.end() }
+  let released = false
+  client.once("end", () => {
+    if (!released) onLost()
+  })
+  return {
+    release: () => {
+      released = true
+      return client.end()
+    },
+  }
 }
 
 /**
