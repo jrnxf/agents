@@ -21,7 +21,8 @@ export type GitHubClientOptions = {
  * Contents for code, commits and compares. Checks and Actions for the checks
  * of a commit. Issues for the issues of the ticket loop.
  */
-export type ReadPermission = "contents" | "checks" | "actions" | "issues"
+export type ReadPermission =
+  "contents" | "checks" | "actions" | "issues" | "pull_requests"
 
 /**
  * What one token asks for. No token asks for Workflows, Administration or any
@@ -150,6 +151,8 @@ function checkRepo(repo: string) {
 function readUrl(apiUrl: string, repo: string, path: string): URL {
   checkRepo(repo)
   const root = `${apiUrl}/repos/${repo}/`
+  // An empty path reads the repository itself.
+  if (path === "") return new URL(root.slice(0, -1))
   const url = new URL(root + path)
   if (path.startsWith("/") || !url.href.startsWith(root)) {
     throw new Error(

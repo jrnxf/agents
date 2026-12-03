@@ -30,6 +30,9 @@ export function fakeMirrors(
         },
       }
     },
+    receive: () => Promise.reject(new Error("The fake mirror takes no work.")),
+    kept: () => Promise.resolve(null),
+    blob: () => Promise.reject(new Error("The fake mirror has no blob.")),
   }
   return { mirrors, prepared }
 }
