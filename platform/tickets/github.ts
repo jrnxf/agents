@@ -202,12 +202,20 @@ function toBlockers(nodes: RawBlocker[]): BlockerRead[] {
 }
 
 // An error on a closer leaves the closer null, which reads as unknown and so
-// as not done. A missing issue is null. Every other error fails the read, so
-// a partial answer never looks like a full one.
+// as not done. A blocker that the token cannot read, such as one in a
+// repository that the token does not name, is a null node: it counts as a
+// hidden blocker. A missing issue is null. Every other error fails the read,
+// so a partial answer never looks like a full one.
 function checkErrors(errors: GraphQLError[], repository: string): void {
   for (const error of errors) {
     const path = error.path ?? []
     if (path.includes("closer")) continue
+    if (
+      (error.type === "FORBIDDEN" || error.type === "NOT_FOUND") &&
+      path.includes("blockedBy")
+    ) {
+      continue
+    }
     if (
       error.type === "NOT_FOUND" &&
       path.length === 2 &&

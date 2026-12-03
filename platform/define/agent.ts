@@ -316,13 +316,24 @@ export function defineAgent(definition: AgentDefinition): Agent {
       `the tool "${sandboxTool.name}" needs a sandbox, so the agent needs a workspace`
     )
   }
-  // A ticket run works on the repository of its ticket (ticket loop spec 7).
-  if (ticketRepositories(definition.triggers).length > 0 && !workspace) {
-    fail(
-      id,
-      "workspace",
-      "the tickets trigger starts runs that change a repository, so the agent needs a workspace"
-    )
+  // A ticket run works on the repository of its ticket (ticket loop spec 7),
+  // and a run clones the one repository of the workspace. So the trigger can
+  // name only that repository.
+  for (const repository of ticketRepositories(definition.triggers)) {
+    if (!workspace) {
+      fail(
+        id,
+        "workspace",
+        "the tickets trigger starts runs that change a repository, so the agent needs a workspace"
+      )
+    }
+    if (repository.toLowerCase() !== workspace.repository.toLowerCase()) {
+      fail(
+        id,
+        "triggers",
+        `the tickets trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`
+      )
+    }
   }
   if (typeof definition.title !== "function") {
     fail(id, "title", "it must be a function")

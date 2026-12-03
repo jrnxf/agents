@@ -11,9 +11,9 @@ import {
 } from "../../db/tickets"
 import type { Db } from "../../db/pool"
 import type { NotificationChannel } from "../../notify/channel"
-import type { Registry } from "../../registry"
 import type { TicketReader } from "../../tickets/github"
-import { proposeTicketList } from "../../tickets/propose"
+import { ticketAgentOf, type Registry } from "../../registry"
+import { proposeTicketList, TicketReadError } from "../../tickets/propose"
 import type {
   AnswerTicketListResponse,
   ApiTicketList,
@@ -106,7 +106,15 @@ export function ticketRoutes(deps: {
             "The GitHub App is not set up, so the service cannot read the issues."
           )
         }
-        const result = await proposeTicketList({ ...deps, reader }, proposal)
+        let result
+        try {
+          result = await proposeTicketList({ ...deps, reader }, proposal)
+        } catch (error) {
+          if (error instanceof TicketReadError) {
+            throw new HttpError(502, "unavailable", error.message)
+          }
+          throw error
+        }
         if (!result.proposed) {
           throw new HttpError(400, "bad_request", result.reasons.join(" "))
         }
@@ -129,6 +137,21 @@ export function ticketRoutes(deps: {
           )
         }
         const answer = parseBody(answerBody, await readBody(request))
+        if (answer.answer === "approve") {
+          // The agent file can change between propose and answer. An approval
+          // closes the open list, so a list that no agent can run must not.
+          const [row] = await deps.db.query<{ repository: string }>(
+            "SELECT repository FROM ticket_lists WHERE id = $1",
+            [id]
+          )
+          if (row && !ticketAgentOf(deps.registry, row.repository)) {
+            throw new HttpError(
+              409,
+              "conflict",
+              `No agent has a tickets trigger that names ${row.repository} now, so the list cannot run.`
+            )
+          }
+        }
         const result = await answerTicketList(deps.db, {
           listId: id,
           ...answer,
