@@ -1,6 +1,6 @@
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { rmSync, statSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -9,11 +9,38 @@ import { join } from "node:path"
 import { Client } from "pg"
 
 /**
- * The timeout for a `beforeAll` hook that starts a cluster. A start takes about
- * 1 s on an idle machine. Under a heavy load it takes more than 5 s, the
- * default timeout of a hook.
+ * The longest time of each step. A step that takes longer is stuck. Measured on
+ * 12 cores, idle and then at a load of 55 (the slowest run of about 180):
+ *
+ *   initdb            0.3s    12s
+ *   pg_ctl start -w   0.1s    1.6s
+ *   first connection  3ms     0.7s
+ *   CREATE DATABASE   17ms    1.2s
+ *   pg_ctl stop       0.1s    0.9s
  */
-export const POSTGRES_START_TIMEOUT_MS = 30_000
+const TIMEOUT_MS = {
+  initdb: 30_000,
+  start: 15_000,
+  ready: 10_000,
+  createDatabase: 10_000,
+  // Less than 5s, the default timeout of the `afterAll` hook that stops.
+  stop: 4_000,
+}
+
+/**
+ * The timeout for a `beforeAll` hook that starts a cluster. It is longer than
+ * all the steps of a start together, so a stuck step fails with its own message
+ * before the hook times out.
+ */
+export const POSTGRES_START_TIMEOUT_MS =
+  TIMEOUT_MS.initdb +
+  TIMEOUT_MS.start +
+  TIMEOUT_MS.ready +
+  // The connection and the query each have this limit.
+  2 * TIMEOUT_MS.createDatabase +
+  // The sweep of an orphan, and the stop after a failed start.
+  2 * TIMEOUT_MS.stop +
+  5_000
 
 export type TestPostgres = {
   /** URL of a fresh, empty database made for this cluster start. */
@@ -46,13 +73,47 @@ export function hasPostgresPrograms(): boolean {
 // Homebrew builds stop at start-up on macOS unless the locale is valid.
 const env = { ...process.env, LC_ALL: "C.UTF-8" }
 
-function run(command: string, args: string[]): void {
-  const result = spawnSync(command, args, { encoding: "utf8", env })
-  if (result.status !== 0) {
-    throw new Error(
-      `${command} ${args[0] ?? ""} failed: ${result.stderr || result.error?.message}`
-    )
+class StepError extends Error {
+  constructor(
+    message: string,
+    readonly timedOut: boolean
+  ) {
+    super(message)
   }
+}
+
+/** Runs one Postgres program, and kills it when it takes too long. */
+function run(
+  step: string,
+  program: string,
+  args: string[],
+  timeoutMs: number
+): void {
+  const result = spawnSync(binary(program), args, {
+    encoding: "utf8",
+    env,
+    timeout: timeoutMs,
+    // initdb catches SIGTERM and exits only when its current step ends. `bun
+    // test` also sends this signal when a hook times out during the call.
+    killSignal: "SIGKILL",
+  })
+  if (result.status === 0) return
+  const error = result.error as NodeJS.ErrnoException | undefined
+  const timedOut = error?.code === "ETIMEDOUT"
+  const end = result.signal
+    ? `signal ${result.signal}`
+    : `exit status ${result.status ?? "none"}`
+  const reason = timedOut ? "timed out" : error?.message
+  // initdb names the step that it is in on stdout.
+  const stdout = result.stdout?.trim().split("\n").slice(-5).join("\n")
+  throw new StepError(
+    [
+      `${step} failed${reason ? `: ${reason}` : ""} (timeout ${timeoutMs}ms, ${end})`,
+      `stderr: ${result.stderr?.trim() || "(empty)"}`,
+      `last stdout: ${stdout || "(empty)"}`,
+    ].join("\n"),
+    timedOut
+  )
 }
 
 function freePort(): Promise<number> {
@@ -78,16 +139,26 @@ const serverOptions = [
 ]
 
 async function waitUntilReady(url: string): Promise<void> {
-  const deadline = Date.now() + 15_000
+  const deadline = Date.now() + TIMEOUT_MS.ready
   for (;;) {
-    const client = new Client({ connectionString: url })
+    const client = new Client({
+      connectionString: url,
+      // A server that accepts and never answers would block with no limit.
+      // The value 0 means no limit, so the least value is 1.
+      connectionTimeoutMillis: Math.max(1, deadline - Date.now()),
+    })
     try {
       await client.connect()
       await client.end()
       return
     } catch (error) {
       await client.end().catch(() => undefined)
-      if (Date.now() > deadline) throw error
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `PostgreSQL ready check failed (timeout ${TIMEOUT_MS.ready}ms): ${(error as Error).message}`,
+          { cause: error }
+        )
+      }
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
   }
@@ -137,16 +208,30 @@ async function sweepOrphans(): Promise<void> {
           continue
         }
       }
-      spawnSync(
-        binary("pg_ctl"),
-        ["stop", "-m", "immediate", "-D", join(folder, "data")],
-        { stdio: "ignore", env }
-      )
+      try {
+        run(
+          "pg_ctl stop of an orphan",
+          "pg_ctl",
+          ["stop", "-m", "immediate", "-D", join(folder, "data")],
+          TIMEOUT_MS.stop
+        )
+      } catch (error) {
+        // pg_ctl also fails when the server is gone, which is normal here.
+        if ((error as StepError).timedOut) console.warn(error)
+      }
       await rm(folder, { recursive: true, force: true })
       console.log(`swept orphaned test postgres ${name}`)
     } catch {
       // Another process may sweep the same folder at once.
     }
+  }
+}
+
+function logTail(file: string): string {
+  try {
+    return readFileSync(file, "utf8").trim().split("\n").slice(-10).join("\n")
+  } catch {
+    return "(none)"
   }
 }
 
@@ -162,56 +247,78 @@ export async function startPostgres(): Promise<TestPostgres> {
   const folder = await mkdtemp(join(tmpdir(), FOLDER_PREFIX))
   await writeFile(join(folder, OWNER_FILE), String(process.pid))
   const data = join(folder, "data")
-  let running = false
 
-  const stopSync = () => {
-    if (running) {
-      running = false
-      spawnSync(binary("pg_ctl"), ["stop", "-D", data, "-m", "immediate"], {
-        stdio: "ignore",
-        env,
-      })
+  // Stops the server, if one runs, and removes the folder. It never throws:
+  // an error here would hide the error that came first.
+  const cleanUp = (mode: "fast" | "immediate") => {
+    try {
+      if (existsSync(join(data, "postmaster.pid"))) {
+        run(
+          "pg_ctl stop",
+          "pg_ctl",
+          ["stop", "-D", data, "-m", mode],
+          TIMEOUT_MS.stop
+        )
+      }
+    } catch (error) {
+      console.warn(error)
     }
-    rmSync(folder, { recursive: true, force: true })
+    try {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 3 })
+    } catch (error) {
+      console.warn(error)
+    }
   }
+  const stopSync = () => cleanUp("immediate")
 
   try {
-    run(binary("initdb"), [
-      "-D",
-      data,
-      "-U",
-      "postgres",
-      "--auth=trust",
-      "--no-sync",
-      "--encoding=UTF8",
-      "--locale=C",
-    ])
+    run(
+      "initdb",
+      "initdb",
+      [
+        "-D",
+        data,
+        "-U",
+        "postgres",
+        "--auth=trust",
+        "--no-sync",
+        "--encoding=UTF8",
+        "--locale=C",
+      ],
+      TIMEOUT_MS.initdb
+    )
 
     // A port can be taken between the check and the start, so retry.
     let port = 0
     for (let attempt = 0; ; attempt++) {
       port = await freePort()
-      const server = spawn(
-        binary("pg_ctl"),
-        [
-          "start",
-          "-w",
-          "-D",
-          data,
-          "-l",
-          join(folder, "server.log"),
-          "-o",
-          [...serverOptions, `port=${port}`].map((o) => `-c "${o}"`).join(" "),
-        ],
-        { stdio: "ignore", env }
-      )
-      const code = await new Promise<number | null>((resolve) =>
-        server.once("exit", resolve)
-      )
-      if (code === 0) break
-      if (attempt >= 4) throw new Error("PostgreSQL did not start")
+      try {
+        run(
+          "pg_ctl start",
+          "pg_ctl",
+          [
+            "start",
+            "-w",
+            "-D",
+            data,
+            "-l",
+            join(folder, "server.log"),
+            "-o",
+            [...serverOptions, `port=${port}`]
+              .map((o) => `-c "${o}"`)
+              .join(" "),
+          ],
+          TIMEOUT_MS.start
+        )
+        break
+      } catch (error) {
+        const failure = error as StepError
+        // A stuck start is not a taken port, so it gets no second try.
+        if (!failure.timedOut && attempt < 4) continue
+        failure.message += `\nserver log: ${logTail(join(folder, "server.log"))}`
+        throw failure
+      }
     }
-    running = true
     process.once("exit", stopSync)
 
     const adminUrl = `postgres://postgres@127.0.0.1:${port}/postgres`
@@ -219,10 +326,19 @@ export async function startPostgres(): Promise<TestPostgres> {
 
     const createDatabase = async () => {
       const name = `test_${randomBytes(8).toString("hex")}`
-      const admin = new Client({ connectionString: adminUrl })
-      await admin.connect()
+      const admin = new Client({
+        connectionString: adminUrl,
+        connectionTimeoutMillis: TIMEOUT_MS.createDatabase,
+        query_timeout: TIMEOUT_MS.createDatabase,
+      })
       try {
+        await admin.connect()
         await admin.query(`CREATE DATABASE ${name}`)
+      } catch (error) {
+        throw new Error(
+          `CREATE DATABASE failed (timeout ${TIMEOUT_MS.createDatabase}ms): ${(error as Error).message}`,
+          { cause: error }
+        )
       } finally {
         await admin.end()
       }
@@ -251,17 +367,11 @@ export async function startPostgres(): Promise<TestPostgres> {
       dropDatabase,
       stop: async () => {
         process.removeListener("exit", stopSync)
-        if (running) {
-          running = false
-          spawnSync(binary("pg_ctl"), ["stop", "-D", data, "-m", "fast"], {
-            stdio: "ignore",
-            env,
-          })
-        }
-        await rm(folder, { recursive: true, force: true })
+        cleanUp("fast")
       },
     }
   } catch (error) {
+    process.removeListener("exit", stopSync)
     stopSync()
     throw error
   }

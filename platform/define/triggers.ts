@@ -1,5 +1,7 @@
 import type { z } from "zod"
 
+import type { Json } from "../runtime/events"
+
 export type ScheduleOptions = {
   // Five fields: minute, hour, day of month, month, day of week.
   cron: string
@@ -17,11 +19,67 @@ export type ScheduleTrigger = Readonly<{
   catchUpMs: number
 }>
 
+// `Symbol.for`, so two copies of this module agree. No parsed JSON has a symbol
+// key, so a run input can never look like a grouped input.
+const groupedMark: unique symbol = Symbol.for("@jrnxf/agents.groupedInput")
+
+/** A run input with a group key. `withGroupKey` makes one. */
+export type GroupedInput = Readonly<{
+  [groupedMark]: true
+  input: Json
+  groupKey: string
+}>
+
+const maxGroupKeyLength = 500
+
+/**
+ * For `select`: the input of a run, with a group key. Two runs of one agent with
+ * the same key never run at one time: the later one waits in the queue until the
+ * earlier one ends. The key holds 1 to 500 characters, for example
+ * `acme/shop:main`.
+ */
+export function withGroupKey(
+  input: Exclude<Json, null>,
+  groupKey: string
+): GroupedInput {
+  if (
+    groupKey === "" ||
+    groupKey.length > maxGroupKeyLength ||
+    // A text column of Postgres takes no NUL.
+    groupKey.includes("\0")
+  ) {
+    throw new Error(
+      `A group key must hold 1 to ${maxGroupKeyLength} characters and no NUL.`
+    )
+  }
+  return Object.freeze({ [groupedMark]: true as const, input, groupKey })
+}
+
+export function isGroupedInput(value: unknown): value is GroupedInput {
+  return typeof value === "object" && value !== null && groupedMark in value
+}
+
+/**
+ * Picks the events that start a run, and makes the input of the run. It is a
+ * pure function with no I/O. `body` is the body as sent, after it passed the
+ * schema. Null means: no run, and nothing is stored for this delivery. A run
+ * with a group key comes from `withGroupKey`.
+ */
+export type WebhookSelect = (delivery: {
+  // The value of the event header, or null without one.
+  event: string | null
+  body: unknown
+  receivedAt: Date
+}) => Json | GroupedInput
+
 export type WebhookOptions = {
   // Checks the body before a run starts (spec 12: input from outside).
   input?: z.ZodType
   signatureHeader?: string
   deliveryIdHeader?: string
+  // The header that holds the name of the event, for `select` and the run.
+  eventHeader?: string
+  select?: WebhookSelect
 }
 
 export type WebhookTrigger = Readonly<{
@@ -29,6 +87,8 @@ export type WebhookTrigger = Readonly<{
   input?: z.ZodType
   signatureHeader: string
   deliveryIdHeader: string
+  eventHeader?: string
+  select?: WebhookSelect
 }>
 
 export type ManualInput = { label: string; required: boolean }
@@ -152,6 +212,8 @@ export function webhook(options: WebhookOptions = {}): WebhookTrigger {
     input: options.input,
     signatureHeader: signatureHeader.toLowerCase(),
     deliveryIdHeader: deliveryIdHeader.toLowerCase(),
+    eventHeader: options.eventHeader?.toLowerCase(),
+    select: options.select,
   })
 }
 

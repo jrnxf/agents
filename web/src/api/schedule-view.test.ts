@@ -129,11 +129,11 @@ describe("missedRows", () => {
       runNumber: 27,
       slot: "07:00",
       title: "Ran at restart, 07:26",
-      note: "The run started 26 min late.",
+      note: "The run started 26m late.",
     })
     // A run over an hour late says the hours.
     const [hours] = missedRows([{ ...late, startedAt: iso(at(27, 8, 5)) }], now)
     expect(hours?.title).toBe("Ran at restart, 08:05")
-    expect(hours?.note).toBe("The run started 1 h 05 min late.")
+    expect(hours?.note).toBe("The run started 1h 05m late.")
   })
 })

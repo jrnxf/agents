@@ -15,9 +15,21 @@ export type AtBudget = "ask" | "queue"
 // The structured output of a run (spec 5.3). The run feed shows `sentence`
 // and folds passed runs that share a `foldLabel`. T13 reads this. `url` is the
 // link of a result, such as a pull request (M4 7).
-export type AgentResult = { sentence: string; foldLabel?: string; url?: string }
+export type AgentResult = {
+  sentence: string
+  foldLabel?: string
+  notify?: boolean
+  url?: string
+}
 
-export type PromptContext = { now: Date; input: unknown }
+/** What the title of a run gets. It is made before the run has a number. */
+export type TitleContext = { now: Date; input: unknown }
+
+/**
+ * What the prompt of a run gets. The run number lets an agent name a run in its
+ * store and in a result, such as "as run #12" (M2 spec 7.2).
+ */
+export type PromptContext = TitleContext & { runNumber: number }
 
 // Plan pool: dollars at API prices for each 7-day window (spec 5.10).
 // API pool: dollars for each month.
@@ -81,7 +93,7 @@ type AgentShape = {
   limits: { maxTurns: number; maxMinutes?: number }
   /** Without it, a run gets no sandbox. */
   workspace?: WorkspaceDefinition
-  title: (context: PromptContext) => string
+  title: (context: TitleContext) => string
   prompt: (context: PromptContext) => string
   result?: z.ZodType<AgentResult>
 }

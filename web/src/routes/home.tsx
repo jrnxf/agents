@@ -153,9 +153,19 @@ function AgentRow({ row }: { row: HomeAgentRow }) {
                 {row.next}
               </StatusText>
             ) : (
-              <span className="block truncate">{row.next}</span>
+              <span
+                className={cn(
+                  "block truncate",
+                  row.broken && "text-destructive"
+                )}
+              >
+                {row.next}
+              </span>
             )}
-            <span className="block truncate text-xs text-muted-foreground num">
+            <span
+              className="block truncate text-xs text-muted-foreground num"
+              title={row.broken ? row.nextSub : undefined}
+            >
               {row.nextSub}
             </span>
           </span>

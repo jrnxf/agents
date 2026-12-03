@@ -17,6 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { createHmac } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Subprocess } from "bun"
@@ -24,9 +25,12 @@ import type { Subprocess } from "bun"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter } from "@/platform/db/runs"
+import type { MachineResponse } from "@/platform/http/api-types"
 import { serviceOf, startService, stopBoundMs } from "@/platform/main"
 import { recoveryPrompt } from "@/platform/runs/recovery"
+import { realClock } from "@/platform/triggers/relay"
 import type { FakeStep } from "@/tests/support/fake-claude"
+import { startFakeQueue } from "@/tests/support/fake-queue"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -208,6 +212,92 @@ test("a stop whose queue fails still stops the runs, the server and the pool", a
   // The pool is closed: a new query is refused.
   await expect(ownDb.query("SELECT 1")).rejects.toThrow()
 })
+
+async function machineOf(url: string): Promise<MachineResponse> {
+  const response = await fetch(`${url}/api/machine`)
+  expect(response.status).toBe(200)
+  return (await response.json()) as MachineResponse
+}
+
+test("with the relay settings the service pulls the queue and starts the run of a message, and with none the puller is off", async () => {
+  // Bug: the service never reads the queue of the relay, so no event from the
+  // internet starts a run. Or a service with no relay settings calls the
+  // queue API with no token.
+  const ownUrl = await postgres.createDatabase()
+  const ownDb = createDb(ownUrl)
+  const queue = startFakeQueue({ clock: realClock })
+  const secret = "relay-wiring-secret"
+  const body = JSON.stringify({ event: "pushed" })
+  const deliveryId = "relay-wiring-delivery"
+  queue.sendRelay({
+    agentId: "webhook-agent",
+    receivedAt: new Date().toISOString(),
+    headers: {
+      "content-type": "application/json",
+      "x-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
+      "x-delivery-id": deliveryId,
+    },
+    body: Buffer.from(body).toString("base64"),
+  })
+  const claude = fakeClaude("relay", [
+    { type: "wait_user" },
+    { type: "fixture", file: "text.jsonl" },
+  ])
+  const env = async (relay: boolean) => {
+    const port = await freePort()
+    return {
+      DATABASE_URL: ownUrl,
+      DATA_DIR: join(root, "relay-data"),
+      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
+      LISTEN_HOST: "127.0.0.1",
+      LISTEN_PORT: String(port),
+      ANTHROPIC_API_KEY: "api-key-for-tests",
+      WEBHOOK_SECRET_WEBHOOK_AGENT: secret,
+      ...(relay
+        ? {
+            CLOUDFLARE_ACCOUNT_ID: queue.relay.accountId,
+            CLOUDFLARE_RELAY_QUEUE_ID: queue.relay.queueId,
+            CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: queue.relay.queueToken,
+          }
+        : {}),
+    }
+  }
+  const options = {
+    agentsDir: join(import.meta.dir, "../tests/fixtures/agents"),
+    staticDir: join(root, "no-static"),
+    executable: claude.executable,
+    relayApiBase: queue.apiBase,
+    log: () => undefined,
+  }
+  try {
+    const service = await startService({ ...options, env: await env(true) })
+    try {
+      await until("the acknowledge of the message", () =>
+        queue.messages()[0]?.acked ? true : null
+      )
+      const runs = await ownDb.query<{ agent_id: string }>(
+        "SELECT agent_id FROM runs WHERE trigger_detail->>'deliveryId' = $1",
+        [deliveryId]
+      )
+      expect(runs.map((run) => run.agent_id)).toEqual(["webhook-agent"])
+      // The Relay card reads the state of the puller from the API.
+      const { relay } = await machineOf(service.url)
+      expect(relay.status === "on" && relay.lastHour.started).toBe(1)
+    } finally {
+      await service.stop()
+    }
+
+    const plain = await startService({ ...options, env: await env(false) })
+    try {
+      expect((await machineOf(plain.url)).relay).toEqual({ status: "off" })
+    } finally {
+      await plain.stop()
+    }
+  } finally {
+    await queue.stop()
+    await ownDb.close()
+  }
+}, 30_000)
 
 // Bug: a fresh install with an empty agents folder does not start, so the
 // host probe on GET /api/agents fails.

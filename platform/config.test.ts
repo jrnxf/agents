@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { generateKeyPairSync, sign, verify } from "node:crypto"
 
 import { ConfigError, loadConfig } from "./config"
 
@@ -20,6 +21,31 @@ const push = {
   VAPID_PUBLIC_KEY: "public-key",
   VAPID_PRIVATE_KEY: "private-key-secret",
   VAPID_SUBJECT: "mailto:owner@example.com",
+}
+
+const relay = {
+  CLOUDFLARE_ACCOUNT_ID: "example-account",
+  CLOUDFLARE_RELAY_QUEUE_ID: "example-queue",
+  CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: "queue-token-secret",
+}
+
+// A new pair for each test run, in the PKCS#1 form that GitHub gives.
+const appKeys = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs1", format: "pem" },
+})
+
+const base64 = (value: string) => Buffer.from(value).toString("base64")
+
+const githubApp = {
+  GITHUB_APP_ID: "123456",
+  GITHUB_APP_PRIVATE_KEY: base64(appKeys.privateKey),
+}
+
+const cloudflareBuilds = {
+  CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret",
+  CLOUDFLARE_ACCOUNT_ID: "example-account",
 }
 
 function failure(env: Record<string, string | undefined>): ConfigError {
@@ -48,6 +74,75 @@ describe("loadConfig", () => {
       privateKey: "private-key-secret",
       subject: "mailto:owner@example.com",
     })
+  })
+
+  // Bug: the owner sets the three relay values and the puller gets no queue,
+  // the wrong token or no delay between two pulls, so no webhook starts a run.
+  test("reads the relay group, with 10 seconds between two empty pulls", () => {
+    expect(loadConfig({ ...base, ...relay }).relay).toEqual({
+      accountId: "example-account",
+      queueId: "example-queue",
+      queueToken: "queue-token-secret",
+      pollSeconds: 10,
+    })
+    for (const seconds of [1, 3600]) {
+      const config = loadConfig({
+        ...base,
+        ...relay,
+        RELAY_POLL_SECONDS: String(seconds),
+      })
+      expect(config.relay?.pollSeconds).toBe(seconds)
+    }
+    expect(loadConfig(base).relay).toBeUndefined()
+  })
+
+  // Bug: the service starts, but it decodes the key wrong, so GitHub refuses
+  // each app token and no read tool works.
+  test("reads a GitHub App key that signs what its public half verifies", () => {
+    const app = loadConfig({ ...base, ...githubApp }).githubApp
+    if (app === undefined) throw new Error("expected the GitHub App group")
+    expect(app.appId).toBe(123456)
+    const data = Buffer.from("app token")
+    const signature = sign("RSA-SHA256", data, app.privateKey)
+    expect(verify("RSA-SHA256", data, appKeys.publicKey, signature)).toBe(true)
+    expect(loadConfig(base).githubApp).toBeUndefined()
+  })
+
+  // Bug: the service starts with a key that cannot sign RS256, and the owner
+  // learns it only when a check fails and the run cannot read it.
+  test.each([
+    ["a PEM file that is not in base64", appKeys.privateKey],
+    ["a cut value", base64(appKeys.privateKey).slice(0, 400)],
+    ["the public key", base64(appKeys.publicKey)],
+    [
+      "a key that is not RSA",
+      base64(
+        generateKeyPairSync("ec", {
+          namedCurve: "prime256v1",
+          publicKeyEncoding: { type: "spki", format: "pem" },
+          privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        }).privateKey
+      ),
+    ],
+  ])("rejects %s as the GitHub App key, without the value", (_, value) => {
+    const error = failure({
+      ...base,
+      ...githubApp,
+      GITHUB_APP_PRIVATE_KEY: value,
+    })
+    expect(error.variables).toEqual(["GITHUB_APP_PRIVATE_KEY"])
+    // No line of the value, and so no part of the key, is in the message.
+    for (const line of value.split("\n").filter((line) => line !== "")) {
+      expect(error.message).not.toContain(line.slice(0, 40))
+    }
+  })
+
+  // Bug: the build log tool gets no token, or the account id as its token.
+  test("reads the Cloudflare Builds group", () => {
+    expect(
+      loadConfig({ ...base, ...cloudflareBuilds }).cloudflareBuilds
+    ).toEqual({ token: "builds-token-secret", accountId: "example-account" })
+    expect(loadConfig(base).cloudflareBuilds).toBeUndefined()
   })
 
   test("treats empty values as absent", () => {
@@ -89,6 +184,10 @@ describe("loadConfig", () => {
     ["AGENT_PLAN_USD_PER_WEEK", "0"],
     ["PUBLIC_ORIGIN", "agents.example.com"],
     ["DATABASE_URL", "not a url"],
+    // Bug: a delay of 0 makes the puller use up the API rate limit.
+    ["RELAY_POLL_SECONDS", "0"],
+    ["RELAY_POLL_SECONDS", "3601"],
+    ["RELAY_POLL_SECONDS", "2.5"],
   ])("rejects %s=%s by name", (name, value) => {
     const error = failure({ ...base, [name]: value })
     expect(error.variables).toEqual([name])
@@ -106,6 +205,73 @@ describe("loadConfig", () => {
     ])
   })
 
+  // Bug: one relay value is missing, the service starts with no puller and
+  // says nothing, and the webhooks wait in the queue.
+  test("a half-set relay group names the missing variables", () => {
+    expect(
+      failure({ ...base, CLOUDFLARE_RELAY_QUEUE_ID: "example-queue" }).variables
+    ).toEqual(["CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])
+  })
+
+  // The account id is shared, so alone it turns on neither the relay nor the
+  // build log, and a missing one is named once for both.
+  test("the shared Cloudflare account id is asked for only by a group that is set", () => {
+    const config = loadConfig({ ...base, CLOUDFLARE_ACCOUNT_ID: "example" })
+    expect(config.relay).toBeUndefined()
+    expect(config.cloudflareBuilds).toBeUndefined()
+    expect(
+      failure({
+        ...base,
+        CLOUDFLARE_RELAY_QUEUE_ID: "example-queue",
+        CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: "queue-token-secret",
+        CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret",
+      }).variables
+    ).toEqual(["CLOUDFLARE_ACCOUNT_ID"])
+  })
+
+  // Bug: the client id of the App goes in as its id, and the start says
+  // nothing.
+  test("a GitHub App id that is not a whole number fails by name", () => {
+    const error = failure({
+      ...base,
+      ...githubApp,
+      GITHUB_APP_ID: "Iv1.example",
+    })
+    expect(error.variables).toEqual(["GITHUB_APP_ID"])
+    expect(error.message).not.toContain("Iv1.example")
+  })
+
+  // Bug: a placeholder id of 0 passes the start, and each read tool fails in
+  // the middle of a run.
+  test("a GitHub App id of 0 fails by name", () => {
+    expect(
+      failure({ ...base, ...githubApp, GITHUB_APP_ID: "0" }).variables
+    ).toEqual(["GITHUB_APP_ID"])
+  })
+
+  // Bug: one of the two App values is missing, the service starts, and each
+  // read tool fails in the middle of a run.
+  test("a half-set GitHub App group names the missing variable", () => {
+    expect(failure({ ...base, GITHUB_APP_ID: "123456" }).variables).toEqual([
+      "GITHUB_APP_PRIVATE_KEY",
+    ])
+    expect(
+      failure({
+        ...base,
+        GITHUB_APP_PRIVATE_KEY: githubApp.GITHUB_APP_PRIVATE_KEY,
+      }).variables
+    ).toEqual(["GITHUB_APP_ID"])
+  })
+
+  // Bug: one of the two values is missing, the service starts, and the build
+  // log tool fails in the middle of a run.
+  test("a half-set Cloudflare Builds group names the missing variable", () => {
+    expect(
+      failure({ ...base, CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret" })
+        .variables
+    ).toEqual(["CLOUDFLARE_ACCOUNT_ID"])
+  })
+
   test("a secret value never appears in an error message", () => {
     const secrets = [
       "pw-secret-db",
@@ -113,6 +279,9 @@ describe("loadConfig", () => {
       "private-key-secret",
       "token-secret",
       "hook-secret",
+      "queue-token-secret",
+      "builds-token-secret",
+      "app-key-secret",
     ]
     const errors = [
       failure({
@@ -124,6 +293,11 @@ describe("loadConfig", () => {
         WEBHOOK_SECRET_DAILY_DIGEST: secrets[4],
         LIVE_RUN_LIMIT: secrets[3],
         LISTEN_PORT: secrets[0],
+        CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: secrets[5],
+        RELAY_POLL_SECONDS: secrets[5],
+        CLOUDFLARE_BUILDS_READ_TOKEN: secrets[6],
+        GITHUB_APP_ID: secrets[7],
+        GITHUB_APP_PRIVATE_KEY: secrets[7],
       }),
     ]
     for (const error of errors) {

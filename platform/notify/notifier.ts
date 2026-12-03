@@ -1,8 +1,10 @@
 // The callers of the notification channel (spec 5.12). The notifier listens
 // to the executor and sends one notification when a run needs an approval,
-// when an agent reaches its budget, and when a run fails. The text holds the
-// agent, the question and the name of the call. It holds no tool output, no
-// tool input and no failure message, as those can carry output.
+// when an agent reaches its budget, when a run fails, and when a passed run
+// asks for one. The text holds the agent, the question and the name of the
+// call. It holds no tool output, no tool input and no failure message, as
+// those can carry output. The one exception (M2 spec 5.5): a passed run that
+// asks sends its title and its result sentence.
 //
 // A channel failure goes to the log. It never reaches the run: the executor
 // guards its listeners, and the send here is never awaited by the run.
@@ -56,10 +58,22 @@ export function startNotifier(options: {
   // sends the budget notice, so the notice finds it here. Each budget ask of
   // a run has its own approval, so each one has its own key.
   const budgetApproval = new Map<string, string>()
-  // The failed notice outlives its run, as a repeat of the end state must
-  // not send again. The set holds the newest ones only.
-  const failedSent = new Set<string>()
-  const failedLimit = 1000
+  // The notice of an end state outlives its run, as a repeat of the end state
+  // must not send again. A run ends one time, so a failed and a passed run
+  // share the set. It holds the newest ones only.
+  const endSent = new Set<string>()
+  const endLimit = 1000
+
+  /** True one time for each run. */
+  function claimEnd(runId: string): boolean {
+    if (endSent.has(runId)) return false
+    endSent.add(runId)
+    if (endSent.size > endLimit) {
+      const oldest = endSent.values().next().value
+      if (oldest !== undefined) endSent.delete(oldest)
+    }
+    return true
+  }
 
   function send(
     runId: string,
@@ -130,12 +144,7 @@ export function startNotifier(options: {
       }
       case "state": {
         const { run } = notice
-        if (run.state === "failed" && !failedSent.has(run.id)) {
-          failedSent.add(run.id)
-          if (failedSent.size > failedLimit) {
-            const oldest = failedSent.values().next().value
-            if (oldest !== undefined) failedSent.delete(oldest)
-          }
+        if (run.state === "failed" && claimEnd(run.id)) {
           deliver(
             `Run failed: ${run.agentId}`,
             `Run ${run.number} of ${run.agentId} failed${
@@ -143,6 +152,9 @@ export function startNotifier(options: {
             }.`,
             runUrl(run.id)
           )
+        }
+        if (run.state === "succeeded" && notice.notify && claimEnd(run.id)) {
+          deliver(run.title, run.resultSentence ?? "", runUrl(run.id))
         }
         if (isTerminalState(run.state)) {
           sent.delete(run.id)

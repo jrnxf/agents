@@ -9,6 +9,7 @@ import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
+import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
 import { agentRoutes } from "./routes/agents"
 import { controlRoutes } from "./routes/controls"
@@ -37,6 +38,12 @@ export type ServerDeps = {
   sandbox?: Sandbox
   // The version of the service, for the machine screen. Null if unknown.
   version?: string | null
+  // The state of the puller of the relay, for the machine screen. With none,
+  // the relay is off.
+  relay?: () => ApiRelay
+  // The log of the receive steps of the webhook route. With none, they write
+  // to the console.
+  log?: (message: string) => void
 }
 
 export type ServerOptions = {
@@ -93,6 +100,7 @@ export function defaultRoutes(
       dataDir: config.dataDir,
       liveRunLimit: config.liveRunLimit,
       version: deps.version ?? null,
+      relay: deps.relay,
     }),
     ...usageRoutes({
       ...deps,

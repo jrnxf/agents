@@ -60,6 +60,9 @@ type ApiAgentBase = {
   // The rule of each tool by name, after the defaults of spec 5.7.
   policy: Record<string, "auto" | "ask">
   limits: { maxTurns: number }
+  // Set when a tool of the agent requires an env variable that is not set.
+  // The agent is then broken, and no run of it starts.
+  missingEnv?: string[]
 }
 
 export type ApiAgent = ApiAgentBase &
@@ -154,6 +157,9 @@ export type ApiStep = {
 // POST /api/runs. `input` is the text of the input of the manual trigger.
 export type StartRunRequest = { agentId: string; input?: string }
 export type RunResponse = { run: ApiRun }
+// POST /hooks/:agent answers with a RunResponse, or with this when the filter
+// of the agent has no interest in the event. Then no run starts.
+export type IgnoredDeliveryResponse = { ignored: true }
 // POST /api/runs/:id/cancel. The run is `cancelled` in the answer.
 export type CancelRunResponse = { run: ApiRun }
 // POST /api/runs/:id/steer. A running run gets a steer for the running query.
@@ -482,6 +488,28 @@ export type ApiMachineSample = {
   queuedRuns: number
 }
 
+// The outcome of one message of the relay: the outcomes of the receive steps
+// (M2 spec 5.2), and `error` for a message that could not be handled.
+export type ApiRelayOutcome =
+  "started" | "repeat" | "ignored" | "rejected" | "busy" | "error"
+
+// The state of the puller of the relay (M2 spec 5.2), for the Relay card. It
+// lives in the memory of the service, so it starts new with the service.
+export type ApiRelay =
+  // The service has no relay settings, so no puller runs.
+  | { status: "off" }
+  | {
+      status: "on"
+      // The end of the last pull that the queue API took. Null before it.
+      lastGoodPullAt: string | null
+      // The messages of the last hour, by outcome.
+      lastHour: Record<ApiRelayOutcome, number>
+      // The last failure of the puller. The text holds no secret and no body.
+      lastError: { at: string; text: string } | null
+      // The start of a refusal of the queue API that goes on now.
+      refusedSince: string | null
+    }
+
 export type MachineResponse = {
   at: string
   cpu: { cpus: number; load1: number; load5: number; load15: number }
@@ -515,6 +543,7 @@ export type MachineResponse = {
   uptime: { startedAt: string; seconds: number }
   // Null when the service does not know its version.
   version: string | null
+  relay: ApiRelay
   // The last 24 hours, oldest first, one sample every 5 minutes.
   samples: ApiMachineSample[]
 }
@@ -538,9 +567,13 @@ export type ApiSchedule = {
   catchUp: string
   catchUpMs: number
   paused: boolean
+  // Set when the agent is broken (`missingEnv` of ApiAgent), so no slot makes
+  // a run.
+  broken?: true
   // The next slot, also when the owner skipped it.
   next: (ApiScheduleSlot & { skipped: boolean }) | null
-  // The next slot that makes a run. Null while the schedule is paused.
+  // The next slot that makes a run. Null while the schedule is paused or the
+  // agent is broken.
   nextRun: ApiScheduleSlot | null
 }
 

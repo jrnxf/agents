@@ -48,7 +48,11 @@ import { retryPrompt } from "@/platform/runs/executor"
 import type { RunOutcome } from "@/platform/runtime/runner"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
-import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
 import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -149,7 +153,7 @@ beforeAll(async () => {
   const url = await postgres.createDatabase()
   await migrate(url)
   db = createDb(url)
-})
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await db?.close()
@@ -210,7 +214,7 @@ test("a fork of a failed session has the context and goes on", async () => {
     sourceEnv: process.env,
     query: live,
   })
-  const context = { now: new Date(), input: null }
+  const context = { now: new Date(), input: null, runNumber: 1 }
 
   const first = runner.start({ agent, run: { id: "live-retry-1" }, context })
   const firstEvents: PlatformEvent[] = []
