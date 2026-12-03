@@ -206,7 +206,7 @@ test("one real run streams text, matches the tools and carries the _meta id", as
   const handle = runner.start({
     agent,
     run: { id: "live-smoke-run" },
-    context: { now: new Date(), input: null },
+    context: { now: new Date(), input: null, runNumber: 1 },
   })
   const events: PlatformEvent[] = []
   for await (const event of handle.events) events.push(event)

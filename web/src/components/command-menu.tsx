@@ -4,7 +4,7 @@ import { BotIcon, PlusIcon, type LucideIcon } from "lucide-react"
 
 import { newestRuns } from "@/api/home-view"
 import { useAgents, useRecentRuns } from "@/api/queries"
-import type { Run } from "@/api/view"
+import { startableAgents, type Run } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
 import { StatusIcon } from "@/components/run/status"
 import { screens } from "@/components/nav"
@@ -115,17 +115,13 @@ function MenuBody({
 
   const groups = React.useMemo<Group[]>(() => {
     const list = agents ?? []
-    const start: Item[] = list
-      .filter(
-        (a) => a.kind === "agent" && a.triggers.some((t) => t.kind === "manual")
-      )
-      .map((a) => ({
-        kind: "start",
-        value: `start:${a.id}`,
-        text: `Start a run of ${a.id}`,
-        agentId: a.id,
-        act: () => openFor(a.id),
-      }))
+    const start: Item[] = startableAgents(list).map((a) => ({
+      kind: "start",
+      value: `start:${a.id}`,
+      text: `Start a run of ${a.id}`,
+      agentId: a.id,
+      act: () => openFor(a.id),
+    }))
     const go: Item[] = [
       ...screens.map((screen): Item => ({
         kind: "screen",

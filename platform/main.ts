@@ -5,6 +5,9 @@
 //
 //   agents start           (platform/cli.ts)
 //
+// With the relay settings (M2 spec 5.2), the puller reads the queue of the
+// relay beside the queue worker.
+//
 // SIGTERM and SIGINT are the stop for a deploy: the queue stops, the live
 // streams die at once and their runs stay in `running`, and the next start
 // resumes them from the store. A kill with no stop goes the same way, as
@@ -18,6 +21,7 @@ import { migrate } from "./db/migrate"
 import { createDb, type Db } from "./db/pool"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
+import type { NotificationChannel } from "./notify/channel"
 import { startNotifier, type Notifier } from "./notify/notifier"
 import { createWebPushChannel } from "./notify/web-push"
 import { loadRegistry } from "./registry"
@@ -31,6 +35,13 @@ import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
 import { startTriggers, type Triggers } from "./triggers/queue"
+import {
+  relayOff,
+  startRelayPuller,
+  type RelayPuller,
+  type RelayState,
+} from "./triggers/relay"
+import { receiveDelivery } from "./triggers/webhook"
 
 export type ServiceOptions = {
   /** The env of the service. platform/config.ts names the variables. */
@@ -46,6 +57,11 @@ export type ServiceOptions = {
   query?: typeof query
   /** The claude binary. The tests pass a fake. */
   executable?: string
+  /**
+   * The queue API of the puller. The default is the Cloudflare API. The
+   * tests pass a server on the test machine.
+   */
+  relayApiBase?: string
   log?: (line: string) => void
 }
 
@@ -53,6 +69,8 @@ export type Service = {
   readonly url: string
   /** The runs that the start recovered, for the log and the tests. */
   readonly recovered: readonly string[]
+  /** The state of the puller, for the Relay card. Off with no relay settings. */
+  relay(): RelayState
   /**
    * The stop for a deploy. It resolves when the live runs let go and the
    * connections are closed. Returns the runs that stay in `running`.
@@ -76,13 +94,20 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   // The migrations run first, so a broken agent file never holds back a
   // migration. Then a missing folder or a broken agent file stops the start.
   await migrate(config.databaseUrl)
-  const registry = await loadRegistry(options.agentsDir)
+  const registry = await loadRegistry(options.agentsDir, options.env)
+  for (const { id } of registry.agents()) {
+    const missing = registry.missingEnv?.(id) ?? []
+    if (missing.length > 0) {
+      log(`The agent ${id} is broken. Not set: ${missing.join(", ")}.`)
+    }
+  }
   const db = createDb(config.databaseUrl)
   let executor: Executor | undefined
   let triggers: Triggers | undefined
   let server: HttpServer | undefined
   let sampler: MachineSampler | undefined
   let notifier: Notifier | undefined
+  let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
@@ -119,12 +144,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // The notifications of spec 5.12. The notifier listens before the
     // triggers and the recovery start, so a recovered run that fails or asks
     // an approval at once sends its push. With no VAPID keys push is off.
-    if (config.push !== undefined) {
-      notifier = startNotifier({
-        source: executor,
-        channel: createWebPushChannel({ db, vapid: config.push, log }),
-        log,
-      })
+    // The puller sends its notices through the same channel.
+    const channel: NotificationChannel | undefined =
+      config.push === undefined
+        ? undefined
+        : createWebPushChannel({ db, vapid: config.push, log })
+    if (channel !== undefined) {
+      notifier = startNotifier({ source: executor, channel, log })
     }
     // The lock comes before the recovery: a second process must not resume
     // the runs that the first one runs. The recovery comes before the first
@@ -157,6 +183,25 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         registry.agents().some((agent) => agent.workspace !== undefined),
       log,
     })
+    // After the recovery, as a slot: a message must not take the live slot
+    // of a recovered run. With no relay settings the service works as V1.
+    if (config.relay !== undefined) {
+      const deps = {
+        registry,
+        db,
+        executor,
+        webhookSecrets: config.webhookSecrets,
+        log,
+      }
+      relay = startRelayPuller({
+        relay: config.relay,
+        receive: (delivery) => receiveDelivery(deps, delivery),
+        ready: () => db.query("SELECT 1"),
+        channel,
+        log,
+        apiBase: options.relayApiBase,
+      })
+    }
     const version = await readVersion()
     sampler = startMachineSampler({
       db,
@@ -167,7 +212,15 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
     server = startServer({
       config,
-      deps: { registry, db, executor, sandbox, version },
+      deps: {
+        registry,
+        db,
+        executor,
+        sandbox,
+        version,
+        relay: () => relay?.state() ?? relayOff,
+        log,
+      },
       staticDir: options.staticDir,
     })
     return serviceOf({
@@ -177,10 +230,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       server,
       sampler,
       notifier,
+      relay,
       sweeper,
       recovered: report.recovered,
     })
   } catch (error) {
+    await relay?.stop().catch(() => undefined)
     notifier?.stop()
     await sweeper?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
@@ -218,14 +273,17 @@ export function serviceOf(parts: {
   server: HttpServer
   sampler?: Pick<MachineSampler, "stop">
   notifier?: Pick<Notifier, "stop">
+  relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
   recovered: string[]
 }): Service {
-  const { db, executor, triggers, server, sampler, notifier, sweeper } = parts
+  const { db, executor, triggers, server, sampler, notifier, relay, sweeper } =
+    parts
   let stopped: Promise<string[]> | undefined
   return {
     url: server.url,
     recovered: parts.recovered,
+    relay: () => relay?.state() ?? relayOff,
     stop() {
       stopped ??= (async () => {
         // Each part stops, also when an earlier one failed: a part left
@@ -240,7 +298,10 @@ export function serviceOf(parts: {
             return undefined
           }
         }
-        // The queue stops first, so no slot starts a run during the stop.
+        // The puller and the queue stop first, so no message and no slot
+        // starts a run during the stop. The puller ends its batch while the
+        // executor still takes runs, and leaves the rest in the queue.
+        await attempt(async () => relay?.stop())
         await attempt(() => triggers.stop())
         await attempt(async () => sampler?.stop())
         await attempt(async () => notifier?.stop())

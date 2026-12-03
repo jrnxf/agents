@@ -105,7 +105,11 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
   }
 }
 
-function toApiAgent(agent: Agent, file: string): ApiAgentEntry {
+function toApiAgent(
+  agent: Agent,
+  file: string,
+  missingEnv: readonly string[]
+): ApiAgentEntry {
   // Named fields only, so a later field of the definition (a function, a
   // schema) cannot leak into a response by accident.
   const shared = {
@@ -122,15 +126,20 @@ function toApiAgent(agent: Agent, file: string): ApiAgentEntry {
     })),
     policy: { ...agent.policy },
     limits: { maxTurns: agent.limits.maxTurns },
+    ...(missingEnv.length > 0 && { missingEnv: [...missingEnv] }),
   }
   return agent.pool === "plan"
     ? { ...shared, pool: "plan", budget: { ...agent.budget } }
     : { ...shared, pool: "api", budget: { ...agent.budget } }
 }
 
-export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
+export function toApiEntry(
+  entry: AgentEntry,
+  file: string,
+  missingEnv: readonly string[] = []
+): ApiAgentEntry {
   return entry.kind === "agent"
-    ? toApiAgent(entry, file)
+    ? toApiAgent(entry, file, missingEnv)
     : {
         kind: "placeholder",
         id: entry.id,
@@ -158,7 +167,11 @@ export function folderLabel(
 
 export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
   const toApi = (entry: AgentEntry) =>
-    toApiEntry(entry, deps.registry.source(entry.id)?.path ?? "")
+    toApiEntry(
+      entry,
+      deps.registry.source(entry.id)?.path ?? "",
+      deps.registry.missingEnv?.(entry.id)
+    )
   const find = (id: string | undefined) => {
     const entry = deps.registry.get(id ?? "")
     if (!entry) {
