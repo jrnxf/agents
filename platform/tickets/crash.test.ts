@@ -25,6 +25,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PoolClient } from "pg"
 import type { Subprocess } from "bun"
+import { runMigrations } from "graphile-worker"
 
 import { endRun } from "@/platform/db/approvals"
 import { migrate } from "@/platform/db/migrate"
@@ -151,12 +152,20 @@ async function start(
   return service
 }
 
+// Waits for a state, and fails with its name before the test times out.
+function waitUntil<T>(
+  what: string,
+  check: () => Promise<T | null>
+): Promise<T> {
+  return until(what, check, 45_000)
+}
+
 // The kill of the service, and the end of its lock on the queue, so the
 // next start can take it.
 async function kill(db: Db, service: ServiceProcess): Promise<void> {
   service.process.kill("SIGKILL")
   await service.process.exited
-  await until("the end of the dead service's queue lock", async () => {
+  await waitUntil("the end of the dead service's queue lock", async () => {
     const [row] = await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM pg_stat_activity
        WHERE datname = current_database()
@@ -211,7 +220,7 @@ async function gate(
   let waiting: number | undefined
   return {
     async reached() {
-      waiting = await until(`a backend at the gate ${name}`, async () => {
+      waiting = await waitUntil(`a backend at the gate ${name}`, async () => {
         const [row] = await db.query<{ pid: number }>(
           `SELECT pid FROM pg_locks
            WHERE locktype = 'advisory' AND NOT granted
@@ -227,7 +236,7 @@ async function gate(
       holder.release()
       if (waiting === undefined) return
       const pid = waiting
-      await until("the end of the backend at the gate", async () => {
+      await waitUntil("the end of the backend at the gate", async () => {
         const rows = await db.query(
           "SELECT 1 FROM pg_stat_activity WHERE pid = $1",
           [pid]
@@ -271,7 +280,7 @@ function expectNoStrandedClaim(state: {
 
 // Waits until no run is live, and gives the claims and the runs.
 async function settled(db: Db) {
-  return until("the end of the runs", async () => {
+  return waitUntil("the end of the runs", async () => {
     const state = await claimsAndRuns(db)
     const live = state.runs.some((run) =>
       ["queued", "running", "waiting"].includes(run.state)
@@ -333,15 +342,18 @@ test.each([
     const second = await start(setupDone, "finish")
     expect(second.recovered).toEqual([])
     await tick(db)
-    await until("the tick that waits for the lock of the loop", async () => {
-      const rows = await db.query(
-        `SELECT 1 FROM pg_locks
+    await waitUntil(
+      "the tick that waits for the lock of the loop",
+      async () => {
+        const rows = await db.query(
+          `SELECT 1 FROM pg_locks
          WHERE locktype = 'advisory' AND NOT granted AND pid <> $1
            AND NOT (classid = 0 AND objid = $2)`,
-        [dead, gateKey]
-      )
-      return rows.length > 0 ? true : null
-    })
+          [dead, gateKey]
+        )
+        return rows.length > 0 ? true : null
+      }
+    )
     await shut.open()
 
     const state = await settled(db)
@@ -376,23 +388,27 @@ test("a kill after the claim commits and before its run starts keeps the queued 
 test("a kill after the queue worker takes the job of a tick and before the tick runs leaves no claim and no run, and after the next start the next tick claims the ticket once", async () => {
   const setupDone = await setup()
   const { db } = setupDone
-  const first = await start(setupDone, "finish")
-  // The queue makes its tables at its first start. The worker takes a job
-  // with one UPDATE that sets its own id in locked_by.
+  // The gate goes on the queue's table before the start, so no cron fire
+  // runs past it. The worker takes a job with one UPDATE that sets the id
+  // of its pool in locked_by.
+  await runMigrations({ connectionString: setupDone.databaseUrl })
   const shut = await gate(
     db,
     "job_gate",
     "AFTER UPDATE ON graphile_worker._private_jobs",
     "OLD.locked_by IS NULL AND NEW.locked_by IS NOT NULL"
   )
+  const first = await start(setupDone, "finish")
   await tick(db)
   await shut.reached()
   await kill(db, first)
   await shut.open()
   // The take committed, so the dead worker holds the job. The queue keeps
   // such a job for 4 hours unless the start frees it.
+  // A cron fire while the worker waited at the gate adds a free job beside
+  // it, so only the held job counts.
   const held = await db.query<{ locked_by: string | null }>(
-    "SELECT locked_by FROM graphile_worker.jobs"
+    "SELECT locked_by FROM graphile_worker.jobs WHERE locked_by IS NOT NULL"
   )
   const dead = held[0]?.locked_by ?? null
   expect(held.length).toBe(1)
@@ -418,7 +434,7 @@ test("a kill while the run of a claim streams resumes the run at the next start,
   const { db } = setupDone
   const first = await start(setupDone, "hang")
   await tick(db)
-  const runId = await until("the start of the stream", async () => {
+  const runId = await waitUntil("the start of the stream", async () => {
     const [row] = await db.query<{ run_id: string }>(
       "SELECT run_id FROM run_events WHERE type = 'run.start'"
     )
@@ -547,12 +563,11 @@ test("a kill after the retry commits and before its run starts keeps attempt 2 w
   await failedClaim(setupDone)
   const shut = await runMoveGate(db, "retry_start_gate", "queued", ["running"])
   const first = await start(setupDone, "finish", 2)
-  const answer = retry(first, 1).catch(() => null)
-  await shut.reached()
+  // The answer comes before the kill: the retry committed.
+  const [answer] = await Promise.all([retry(first, 1), shut.reached()])
+  expect(answer.status).toBe(200)
   await kill(db, first)
   await shut.open()
-  // The answer came before the kill: the retry committed.
-  expect(((await answer) as Response | null)?.status).toBe(200)
   const killed = await claimsAndRuns(db)
   expect(
     killed.claims.map((claim) => [claim.state, claim.attempt, claim.run_id])
