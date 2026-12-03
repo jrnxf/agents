@@ -137,16 +137,27 @@ export function transition(
 const defaultResultSchema: z.ZodType<AgentResult> = z.object({
   sentence: z.string().trim().min(1),
   foldLabel: z.string().trim().min(1).optional(),
+  notify: z.boolean().optional(),
 })
 
 export type DerivedResult = {
   sentence: string | null
   foldLabel: string | null
+  /** The result asks for a notification (M2 spec 5.5). Not stored. */
+  notify: boolean
   /** Where the sentence came from. The UI can mark a run with no structured output. */
   source: "structured" | "text" | "failure" | "none"
 }
 
 const sentenceLimit = 200
+
+// The limit counts code points, so a cut never splits a surrogate pair.
+function clipSentence(text: string): string {
+  const points = Array.from(text)
+  return points.length > sentenceLimit
+    ? `${points.slice(0, sentenceLimit - 3).join("")}...`
+    : text
+}
 
 function firstLine(text: string | null): string | null {
   if (text === null) return null
@@ -154,10 +165,7 @@ function firstLine(text: string | null): string | null {
     .split("\n")
     .map((part) => part.trim())
     .find((part) => part !== "")
-  if (line === undefined) return null
-  return line.length > sentenceLimit
-    ? `${line.slice(0, sentenceLimit - 3)}...`
-    : line
+  return line === undefined ? null : clipSentence(line)
 }
 
 /**
@@ -165,7 +173,9 @@ function firstLine(text: string | null): string | null {
  * gives them as structured output. Spec 5.3 does not say what a run shows
  * without them, so this is the rule: the failure message of a failed run,
  * else the first line of the final text, else nothing. A run that shows a
- * fallback has no fold label, so it never folds with other runs.
+ * fallback has no fold label, so it never folds with other runs, and it
+ * never asks for a notification. The sentence of the agent and of the text
+ * is cut to 200 characters, as a notification can carry it.
  */
 export function deriveResult(input: {
   structuredOutput: unknown
@@ -180,15 +190,17 @@ export function deriveResult(input: {
     )
     if (parsed.success) {
       return {
-        sentence: parsed.data.sentence.trim(),
+        sentence: clipSentence(parsed.data.sentence.trim()),
         foldLabel: parsed.data.foldLabel?.trim() || null,
+        notify: parsed.data.notify === true,
         source: "structured",
       }
     }
   }
   const failure = input.failureMessage?.trim()
-  if (failure) return { sentence: failure, foldLabel: null, source: "failure" }
+  const fallback = { foldLabel: null, notify: false }
+  if (failure) return { ...fallback, sentence: failure, source: "failure" }
   const line = firstLine(input.text)
-  if (line !== null) return { sentence: line, foldLabel: null, source: "text" }
-  return { sentence: null, foldLabel: null, source: "none" }
+  if (line !== null) return { ...fallback, sentence: line, source: "text" }
+  return { ...fallback, sentence: null, source: "none" }
 }

@@ -1,6 +1,8 @@
-# Host
+# Run it on your own server
 
-This page lists what the host must provide. The host is outside this repository, so this page names no machine. It also covers the install, the start, the update and the logs.
+This page lists what a Linux server must provide to run agents all the time. The page calls that server the host. It also covers the install, the start, the update, the backups, the logs and the setup for [GitHub events](#github-events).
+
+The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/agents`, a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `agents` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
 
 ## What the host must provide
 
@@ -13,25 +15,35 @@ This page lists what the host must provide. The host is outside this repository,
 | Git | `git` on the `PATH` of the service. The service keeps one mirror for each agent with a workspace in the data folder. The tests run on 2.54 |
 | Memory | 16 GiB. Plan for 1 GiB for each live agent process, plus the service and Postgres |
 | Processors | 1 for each live agent process. The default limit is 4 live runs |
-| Disk | Room for the repository, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
+| Disk | Room for your project, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
-| Network in | The private network only. The browser and the phone reach the service there. No public path |
+| Network in | The private network only. The browser and the phone reach the service there. No public path. A relay takes the GitHub events, and the service pulls them. The console has no login, see [Access to the console](#access-to-the-console) |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
-| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. HTTPS to `github.com`, if an agent has a workspace. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
+| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. HTTPS to `github.com`, if an agent has a workspace. For GitHub events: HTTPS to the Cloudflare API, to the GitHub API and to the address that GitHub gives for a job log. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
-| Backup | A backup of the database. It lives outside this repository |
-| User account | One account with no login shell and no sudo. It owns the repository, the data folder and the process |
+| Backup | A copy of the database, the env file and the data folder on another machine. See [Backups](#backups) |
+| User account | One account with no login shell and no sudo. It owns the project, the data folder and the process |
 | Data folder | A folder that the account owns, for example `/srv/agents/data`. It is the value of `DATA_DIR` |
 | Secrets | In the environment of the service, from a file that only the account can read |
 
-The service reads no file as a secret store. All secrets come from the environment. See `.env.example` for each variable.
+The service reads no file as a secret store. All secrets come from the environment. The `.env.example` of your project lists each variable. The starter has one. [The keys](#the-keys) lists the variables for GitHub events.
+
+Deploy tooling can write the env file from an encrypted vault. On such a host, never edit the file by hand, because the next deploy removes the edit. To set a value, ask the owner to add the key to the deploy vault and to deploy again. Never put a secret value in a chat, a commit, a pull request or a log.
+
+## Access to the console
+
+The console has no user login. Anyone who can reach it can read every run, its transcript and its store, start and cancel runs, and approve or deny tool calls. So protect it on the network:
+
+- Keep `LISTEN_HOST` at its default, `127.0.0.1`. Then only a process on the host reaches the service.
+- Put an authenticating reverse proxy in front of it, or a network ACL that lets in only the devices of the owner. The proxy also ends TLS for `PUBLIC_ORIGIN`.
+- Never expose the port of the service, or the proxy without its check, to the internet.
 
 ## Claude credentials
 
 Each agent uses one pool. The service gives its child process exactly one credential.
 
 - Plan pool: set `CLAUDE_CODE_OAUTH_TOKEN`. Make it with `claude setup-token` under the plan login of the owner.
-- API pool: set `ANTHROPIC_API_KEY`. The `daily-digest` agent uses this pool.
+- API pool: set `ANTHROPIC_API_KEY`. The agent of [examples/daily-digest](../examples/daily-digest) uses this pool.
 
 A run fails at its start if its pool has no credential.
 
@@ -52,29 +64,27 @@ A run fails at its start if its pool has no credential.
    sudo -u postgres createdb agents --owner agents
    ```
 
-4. Clone the repository into `/srv/agents/app` and check out `main`.
-5. Install the dependencies and build the UI.
+4. Put your project into `/srv/agents/app`, for example with a clone of its repository. The account must own it.
+5. Install the dependencies. The package holds the built console, so there is no build step.
 
    ```
    cd /srv/agents/app
-   bun install --frozen-lockfile
-   bun run build
+   sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
    ```
 
-6. Copy `.env.example` to `/srv/agents/agents.env`. Fill each value. Set the mode to 0600 and the owner to the account.
+6. Copy the `.env.example` of your project to `/srv/agents/agents.env`. Fill each value. An empty value counts as not set. Set the mode to 0600 and the owner to the account. Skip this step if deploy tooling writes the file.
 
-   For phone notifications, make one VAPID key pair with the `web-push` package of the repository. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
-
-   ```
-   cd /srv/agents/app
-   bun x web-push generate-vapid-keys
-   ```
-7. Apply the migrations. The service also applies them at each start.
+   For phone notifications, make one VAPID key pair with the `web-push` package, which the app installs. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
 
    ```
    cd /srv/agents/app
-   set -a && . /srv/agents/agents.env && set +a
-   bun run db:migrate
+   sudo -u agents -H /usr/local/bin/bun x web-push generate-vapid-keys
+   ```
+7. Apply the migrations as the account. The service also applies them at each start. Bun reads the environment file with `--env-file`. Do not `source` the file in a shell: the shell runs any command in it, and the secrets stay in the shell after the step.
+
+   ```
+   cd /srv/agents/app
+   sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents migrate
    ```
 
 8. Create `/etc/systemd/system/agents.service`.
@@ -89,7 +99,7 @@ A run fails at its start if its pool has no credential.
    User=agents
    WorkingDirectory=/srv/agents/app
    EnvironmentFile=/srv/agents/agents.env
-   ExecStart=/usr/local/bin/bun run start
+   ExecStart=/usr/local/bin/bun ./node_modules/.bin/agents start
    Restart=on-failure
    TimeoutStopSec=90
 
@@ -97,7 +107,7 @@ A run fails at its start if its pool has no credential.
    WantedBy=multi-user.target
    ```
 
-   Set `ExecStart` to the real path of `bun` on the host.
+   Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service.
 
 9. Start it.
 
@@ -106,11 +116,11 @@ A run fails at its start if its pool has no credential.
    sudo systemctl enable --now agents
    ```
 
-10. Open `PUBLIC_ORIGIN` in a browser on the private network. The Agents list must show.
+10. Open `PUBLIC_ORIGIN` in a browser on the private network. The Agents list must show your agents.
 
 ## The sandbox
 
-An agent with a workspace runs its commands in a rootless Podman container, as the account of the service ([M4 spec](specs/m4-coding-agent.md), section 6). Set this up once, after the clone of the install.
+An agent with a workspace runs its commands in a rootless Podman container, as the account of the service ([M4 spec](specs/m4-coding-agent.md), section 6). Set this up once, after the install.
 
 1. Install the Debian 13 packages `podman` and `uidmap`. The tests run on Podman 5.4.2.
 
@@ -150,7 +160,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-     sh -c 'cd /srv/agents/app && bun run sandbox:build'
+     sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox build'
    ```
 
 6. Check the image. The label `agents.tools` lists each installed tool and its version.
@@ -160,16 +170,16 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
      sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:1'
    ```
 
-7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `platform/sandbox/egress.ts`.
+7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
    ```
 
-The image comes from `sandbox/Containerfile`: Debian 13 with git, ripgrep, Bun, Node, `build-essential` and `socat`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential` and `socat`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
 
-The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. `bun run test:sandbox` needs HTTPS to `registry.npmjs.org`.
+The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. The sandbox tests of this repository need HTTPS to `registry.npmjs.org`.
 
 The env file can set three limits and the instance of the sandboxes. Each has a default.
 
@@ -182,9 +192,23 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 
 The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
-A deploy does not build the image. Build it again after a merge that changes `sandbox/Containerfile`. Pull the proxy image again after a merge that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
+A deploy does not build the sandbox image or pull the proxy image. Build the image again after an update of `@jrnxf/agents` that changes `sandbox/Containerfile`. Pull the proxy image again after an update that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
 
-The checks ran Podman from a login session or a user session. No check has run it from the system unit of the service yet.
+On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. That test now skips when `initdb` is not on `PATH`.
+
+The suite is in this repository, not in the package. To run it on a host in that context:
+
+1. Clone this repository to a folder that the account owns. Check out the commit of the `@jrnxf/agents` version that your project installs, so that the suite tests the code and the images that the service runs.
+2. Run `bun install` in that folder as the account.
+3. Check that the sandbox image and the proxy image are in place, as in setup steps 5 to 7.
+4. Run the suite from a system unit:
+
+   ```
+   sudo systemd-run --wait --pipe --collect --uid=agents --gid=agents \
+     -p WorkingDirectory=/path/to/agents-checkout \
+     -E HOME=/srv/agents -E PATH=/usr/local/bin:/usr/bin:/bin \
+     bun run test:sandbox
+   ```
 
 ## How the service stops
 
@@ -192,28 +216,100 @@ SIGTERM stops the queue, then stops the live runs. A live run stays in `running`
 
 ## Update
 
-A merge to `main` deploys itself. Never deploy a branch that is not merged.
+An update is a new commit of your project: a change of an agent, or a new version of `@jrnxf/agents` in its `package.json` and `bun.lock`. The deploy lives in your project, not in this repository. Never deploy a branch that is not merged.
 
-1. The workflow `.github/workflows/deploy.yml` runs `bun run check` on the merged commit.
-2. When the check passes, the workflow moves the `deploy` branch to that commit. The move is fast-forward only. The workflow never reaches the host.
-3. The host pulls `deploy` on a timer, with its read-only deploy key. It installs the commit only if the commit is on `main` and descends from the commit that runs now.
-4. The host builds the commit in a new folder: `bun install --frozen-lockfile`, then `bun run build`. A failed build leaves the running version up.
-5. The host switches to the new folder and restarts the service. The service applies new migrations at start.
-6. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder.
+A safe shape for the deploy:
 
-The workflow cannot see the host, so its run is green once `deploy` moves. The result of the deploy is in the journal of the host. The host side lives outside this repository.
+1. CI of your project runs its type check, its tests and `agents check` on the merged commit. [examples/starter](../examples/starter) has such a workflow.
+2. The host gets the commit, for example on a timer with a read-only deploy key. It installs the commit only if it descends from the commit that runs now, so a force push cannot install an older commit.
+3. The host installs the commit in a new folder with `bun install --frozen-lockfile`. A failed install leaves the running version up.
+4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
+5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. Each step writes its result to the journal of the host.
 
-A host with no timer can deploy by hand: check out the commit on `deploy`, run steps 4 and 5, then open the UI. Check that live runs resumed and the Agents list shows.
+### Update by hand
+
+A host with no automation can update by hand. Take a [backup](#backups) before each update: a migration does not go back.
+
+In your project, on your own machine, move to the new version and check it. Name the version, because the starter pins an exact one.
+
+```
+bun add @jrnxf/agents@<new version>
+bun run typecheck
+bun test
+./node_modules/.bin/agents check
+```
+
+Commit `package.json` and `bun.lock`, and merge the change. Then on the host:
+
+```
+cd /srv/agents/app
+before=$(sudo -u agents git rev-parse HEAD)
+sudo -u agents -H git pull --ff-only
+sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
+sudo -u agents -H /usr/local/bin/bun ./node_modules/.bin/agents check
+sudo systemctl restart agents
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/api/agents
+```
+
+The service stays up until the restart. At its start, the new version applies its migrations, then serves. The last command must print your agents. Use the `LISTEN_HOST` and `LISTEN_PORT` of your env file. Then open the console, and check that live runs resumed.
+
+If `bun install` or `agents check` fails, go back to the commit that runs. The service did not change.
+
+```
+sudo -u agents -H git reset --hard "$before"
+sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
+```
+
+If you use sandboxes, run setup steps 5 to 7 of [The sandbox](#the-sandbox) again after an update of `@jrnxf/agents`. A build with no change in `sandbox/Containerfile` reuses its cache.
 
 ## Reset the database
 
-Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, with the service environment loaded.
+Use this during development, for example after test runs that you do not want to keep. Run each command on the host as the account, in the folder of your project, with the service environment from `--env-file`, as in step 7 of the install. For example:
 
-- `bun run db:reset` shows how many rows a reset deletes. It changes nothing.
-- `bun run db:reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
-- `bun run db:reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
+```
+cd /srv/agents/app
+sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents reset
+```
+
+- `./node_modules/.bin/agents reset` shows how many rows a reset deletes. It changes nothing.
+- `./node_modules/.bin/agents reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
+- `./node_modules/.bin/agents reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
 
 Both forms refuse while a run is queued, running or waiting.
+
+## Backups
+
+Back up three things, and keep the copies on another machine. A copy on the same disk does not survive a lost disk.
+
+- The database. It holds the agents' runs, transcripts, stores, budgets and phone subscriptions.
+- The env file. It holds every secret. Keep its copy encrypted, for example in a password manager.
+- The data folder (`DATA_DIR`). It holds the files of the Claude CLI and the working folder of each agent.
+
+Dump the database in the custom format of `pg_dump`. The service can keep running. Run it as the `postgres` account over the local socket, so no password goes on the command line.
+
+```
+cd /tmp
+sudo install -d -o postgres -g postgres -m 0700 /var/backups/agents
+sudo -u postgres pg_dump --format=custom --dbname=agents \
+  --file=/var/backups/agents/agents-$(date +%F).dump
+```
+
+Run it each day from a systemd timer, and copy the dumps off the host. In a crontab, write each `%` as `\%`: cron reads a bare `%` as a new line.
+
+Test a restore now and then. Restore into a separate database, so the live one stays as it is:
+
+```
+cd /tmp
+sudo -u postgres createdb agents_restore --owner agents
+sudo -u postgres pg_restore --no-owner --role=agents --dbname=agents_restore \
+  /var/backups/agents/agents-2026-12-01.dump
+sudo -u postgres psql --dbname=agents_restore -c 'select count(*) from pgmigrations'
+sudo -u postgres dropdb agents_restore
+```
+
+The count is the number of migrations of your version.
+
+To restore for real, stop the service. Drop the `agents` database, and create it again with the `createdb` line of install step 3. Restore into it with the same `pg_restore` command and `--dbname=agents`. Then start the service.
 
 ## Logs
 
@@ -226,10 +322,200 @@ journalctl -u agents -f
 
 Configuration errors name the variable and never print a value. The run history, the steps and the events are in the UI and in the database, not in the journal.
 
+A line of the relay puller starts with `Relay:`. A line of a relay notice starts with `Relay notice:`.
+
+Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent event-watcher, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it.
+
+To find a delivery that GitHub shows, search the journal for its GUID.
+
+```
+journalctl -u agents --since "3 days ago" | grep "id 00000000-0000-0000-0000-000000000001,"
+```
+
+## GitHub events
+
+The `event-watcher` agent starts a run when a check suite fails. GitHub cannot reach the host, so a relay takes each delivery.
+
+1. The GitHub App sends the event to `https://hooks.example.com/agents/event-watcher`.
+2. The relay, a Cloudflare Worker in `relay/`, checks the signature. Then it puts the delivery in the queue `agents-relay`.
+3. The service pulls the queue over HTTPS. It checks the signature again. Then it starts the run.
+
+`hooks.example.com` is an example. Use your own host name. The [event watcher spec](specs/m2-event-watcher.md) gives the design.
+
+### The keys
+
+| Key | Value |
+|---|---|
+| `WEBHOOK_SECRET_EVENT_WATCHER` | The webhook secret of the agent. The service, the relay and the GitHub App hold the same value |
+| `CLOUDFLARE_ACCOUNT_ID` | The ID of the Cloudflare account of the queue and the builds |
+| `CLOUDFLARE_RELAY_QUEUE_ID` | The ID of the queue |
+| `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN` | A Cloudflare API token that can read and write queues |
+| `RELAY_POLL_SECONDS` | Optional. The wait after a pull that gave fewer than 10 messages, from 1 to 3600 seconds. The default is 10 |
+| `GITHUB_APP_ID` | The App ID of the GitHub App |
+| `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
+| `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
+
+Three sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
+
+- `CLOUDFLARE_RELAY_QUEUE_ID` and `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the service pulls no queue.
+- `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error.
+- `CLOUDFLARE_BUILDS_READ_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the build log tool gives the model an error.
+
+To make the value of `GITHUB_APP_PRIVATE_KEY`, run this command. It prints the secret, so copy the output only to the deploy vault or to the env file.
+
+```
+base64 < path/to/key.pem | tr -d '\n'
+```
+
+Each value goes into the env of the service, as [What the host must provide](#what-the-host-must-provide) says.
+
+### Relay setup
+
+Do the relay setup first, because the GitHub App needs the URL of the relay. Run the commands in a clone of this repository.
+
+1. Make the webhook secret with `openssl rand -hex 32`. The same value goes to the service, to the Worker and to the GitHub App.
+2. Connect `wrangler` to the Cloudflare account with `bunx wrangler login`.
+3. Make the queue on the Workers Paid plan. The Free plan keeps a message for only 24h.
+
+   ```
+   bunx wrangler queues create agents-relay
+   ```
+
+4. Set the keep time of the queue. The default is 4 days. This command sets the maximum, 14 days.
+
+   ```
+   bunx wrangler queues update agents-relay --message-retention-period-secs 1209600
+   ```
+
+5. Add the HTTP pull consumer. Keep 3 retries, because the puller sends its notice on attempt 3.
+
+   ```
+   bunx wrangler queues consumer http add agents-relay --message-retries 3
+   ```
+
+6. Connect the Worker to Cloudflare Workers Builds, which then deploys it from `main`. For a new Worker, select Workers & Pages > Create application, connect GitHub and select the repository. For an existing Worker, select Settings > Builds > Connect. Use these settings:
+
+   - Worker name: `agents-relay`. It must equal the name in `relay/wrangler.jsonc`.
+   - Production branch: `main`.
+   - Root directory: `relay`.
+   - Deploy command: the default.
+   - Preview builds: disabled. In Settings > Build > Branch control, clear "Enable Preview Builds".
+
+7. Give the Worker its secret. Paste the value of step 1 at the prompt. The command makes a new version of the Worker and deploys it at once.
+
+   ```
+   cd relay
+   bunx wrangler secret put WEBHOOK_SECRET_EVENT_WATCHER
+   ```
+
+8. Make sure that the host name has a proxied DNS record. For a name with no server, the Cloudflare docs use an `A` record to `192.0.2.1` with the status "Proxied". Only the owner changes DNS.
+9. Add the route. In the Worker, select Settings > Domains & Routes > Add > Route. Select the zone. Set the pattern to `hooks.example.com/agents/*`.
+10. Make the queue token. Select My Profile > API Tokens > Create Token > Create Custom Token. Give it one permission: Account, Queues, Edit. Name it `agents-relay-queue-edit`. It is `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`.
+11. Make a second user token with one permission: Account, "Workers Builds Configuration", Read. Name it `agents-builds-read`. It is `CLOUDFLARE_BUILDS_READ_TOKEN`.
+12. Find the two IDs. The account ID is in Workers & Pages > Account Details > Account ID. The command `bunx wrangler queues info agents-relay` prints the queue ID.
+13. Add the relay keys and the build log keys to the env of the service, and deploy again.
+14. Open the Machine screen. The Relay card must show the time of the last good pull, not "Off".
+
+### GitHub App setup
+
+1. In GitHub, select your profile picture > Settings > Developer settings > GitHub Apps > New GitHub App.
+2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
+3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/event-watcher`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
+4. Under Repository permissions, give "Read-only" to Actions, Checks, Contents and Metadata. Give no write permission.
+5. Under "Subscribe to events", select "Check suite".
+6. Select "Only on this account". Then select "Create GitHub App".
+7. Copy the App ID. It is `GITHUB_APP_ID`.
+8. Make a private key. Select Edit > Credentials > Key pairs > New key. GitHub downloads a PEM file. It is the source of `GITHUB_APP_PRIVATE_KEY`.
+9. Install the App. Select Edit > Install App > Install > All repositories. The service can read only a repository that has the App.
+10. Make sure that GitHub sends JSON, because the relay answers 415 to a form body. The GitHub pages for the App setup name no content type field. The REST page for the webhook of an App gives `form` as the default. This command sets JSON. `APP_JWT` is a JSON Web Token of the App, made from the App ID and the private key as the GitHub page "Generating a JSON Web Token (JWT) for a GitHub App" shows. Nobody has tested the command.
+
+    ```
+    curl -X PATCH https://api.github.com/app/hook/config \
+      -H "authorization: Bearer $APP_JWT" \
+      -H 'accept: application/vnd.github+json' \
+      -d '{"content_type":"json"}'
+    ```
+
+11. Add `WEBHOOK_SECRET_EVENT_WATCHER` and the two App keys to the env of the service, and deploy again.
+
+The permission "Contents: Read-only" also lets the holder of a token comment on a commit. The service reads GitHub with `GET` requests only. Its only other requests make an access token.
+
+### Check the path
+
+Run the public path check from outside the private network. It is a one-time script of the event watcher build, kept outside this repository. It reads the webhook secret from `HOOK_SECRET` and takes the public URL of the route, such as `https://hooks.example.com/agents/event-watcher`. Read the secret with `read -rs HOOK_SECRET && export HOOK_SECRET`, so the shell history does not keep it.
+
+- The five requests must answer 401, 401, 413, 202 and 202.
+- The requests are `check_run` events, so they start no run. The Relay card counts 2 messages as ignored.
+- Each other request on the route `/agents/*` must answer 404.
+- The route covers only `/agents/*`, so Cloudflare sends each other path to the address of the DNS record. Such a path must answer 404, 521, 522 or 523. With 521, 522 or 523, no server took the request. The Cloudflare pages that were read do not say which status the address `192.0.2.1` gives.
+- The script marks each other answer with `FAIL` and exits with 1.
+- The script proves no part of criterion 52. Step 4 of "The public path check" in `docs/release.md` checks it by hand.
+
+Then run the delivery check, also a one-time script kept outside this repository. It reads the deliveries of the past 3 days of the App from GitHub, with the App ID and the private key. Each delivery after the relay setup must show OK. The script needs `curl`, `jq` and `openssl`.
+
+### Relay notices
+
+The service sends each notice on the notification channel. With no channel, a notice goes only to the log.
+
+| Notice | Meaning | Action |
+|---|---|---|
+| "Relay pull refused" | The queue API has refused the pull for 15m | Check `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN` and the queue |
+| "Relay acknowledge refused" | No acknowledge has worked for 15m | Check the queue |
+| "Relay message not handled" | On the last attempt of a message, the service could not handle it, or its delivery was busy. The queue can delete it | Read the log. Fix the cause. Redeliver the event |
+| "Relay messages rejected" | The service rejected 10 messages in a row. A rejected message is gone from the queue | Make sure that the host and the relay have the same secret. Redeliver the events |
+
+"Relay pull works again", "Relay acknowledge works again" and "Relay messages taken again" report that the problem ended.
+
+### Redeliver events
+
+The queue deletes a message that is older than its keep time. GitHub can redeliver only a delivery of the past 3 days. So with a keep time of 3 days or more, no redelivery can bring back a message that the queue deleted for its age. A long keep time is the protection against a long stop. For an older event, look at the failed checks on GitHub.
+
+A redelivery helps in these cases, if the delivery is 3 days old or less:
+
+- The delivery shows as failed at GitHub, for example because the relay answered 503.
+- The service rejected the message.
+- The service could not handle the message on its last attempt.
+- The delivery of the message was busy on its last attempt.
+- The keep time of the queue is less than 3 days, and the queue deleted the message.
+
+1. Fix the cause.
+2. In GitHub, select Settings > Developer settings > GitHub Apps. Select "Edit" for the App.
+3. Select "Advanced". Under "Recent deliveries", select the delivery.
+4. Select "Redeliver".
+5. Look at the Runs tab of the agent. An event that already started a run starts no second run.
+
+### Rate limit for unsigned requests
+
+A flood of unsigned requests costs Worker requests. No data says how often a URL of this kind gets a flood. The owner can add one rate limiting rule at Cloudflare.
+
+1. In the dashboard of the zone, select Security rules > Create rule > Rate limiting rules.
+2. Match a URI path that starts with `/agents/`. The Free zone plan has no host name field in these rules.
+3. Count the requests by IP address.
+4. Set the action to "Block".
+5. Set the request count, the period and the duration of the block. No measurement gives a threshold. Read your own rate from the delivery list of the App, and set a count well above it.
+
+The Free zone plan allows one rule, with a period of 10s and a block of 10s. A blocked delivery shows as failed at GitHub, so redeliver it within 3 days. The counters can lag a few seconds, and each Cloudflare data center counts alone.
+
+Do not use an allow list of GitHub addresses. GitHub does not recommend it, and a later agent can have another sender.
+
+### Add a webhook agent
+
+A second webhook agent needs no change in `platform/`, `web/` or `relay/`.
+
+1. Add its definition file to `agents/`.
+2. Add `WEBHOOK_SECRET_<AGENT_ID>` to the env of the service. `<AGENT_ID>` is the agent ID in capital letters, with `_` for each `-`.
+3. Give the Worker a secret with the same name and value.
+4. Send its events as JSON of 64 KiB or less to `https://hooks.example.com/agents/<agent id>`.
+
+The relay forwards only these headers: `x-hub-signature-256` or `x-signature-256`, `x-github-delivery` or `x-delivery-id`, `x-github-event`, `x-github-hook-id` and `content-type`. The trigger of the agent must read the signature and the delivery ID from these names.
+
 ## Not in this repository
 
+- Your agents and your project.
 - Provisioning of the host.
-- Backups of Postgres.
+- The timer and the off-host copy of the backups.
 - The process supervisor unit as a managed file.
-- The timer and the script that pull `deploy` on the host.
+- The deploy of your project to the host.
 - The reverse proxy and the certificate.
+- The queue, the route, the DNS record and the secrets of the relay at Cloudflare.
+- The Cloudflare tokens, the GitHub App and the rate limiting rule.

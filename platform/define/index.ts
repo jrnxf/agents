@@ -15,11 +15,14 @@ export {
   type PolicyRule,
   type Pool,
   type PromptContext,
+  type TitleContext,
   type Workspace,
   type WorkspaceDefinition,
   type WorkspaceLimits,
 } from "./agent"
 export { fromSdkName, toSdkName, type ToolName } from "./names"
+// The JSON value of a store entry and of a run input.
+export type { Json } from "../runtime/events"
 export {
   defineTool,
   ReconcileError,
@@ -40,11 +43,14 @@ export {
   parseDuration,
   schedule,
   webhook,
+  withGroupKey,
+  type GroupedInput,
   type ManualInput,
   type ManualTrigger,
   type ScheduleOptions,
   type ScheduleTrigger,
   type Trigger,
   type WebhookOptions,
+  type WebhookSelect,
   type WebhookTrigger,
 } from "./triggers"

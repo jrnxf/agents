@@ -23,3 +23,10 @@ export {
   type ReceivedMail,
   type TestSmtpServer,
 } from "./smtp"
+export {
+  startTestPlatform,
+  type ModelScript,
+  type ScriptTurn,
+  type TestPlatform,
+  type TestRun,
+} from "./platform"

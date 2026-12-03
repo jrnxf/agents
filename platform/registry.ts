@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
+import type { Env } from "./config"
 import type { Agent, AgentEntry, Placeholder } from "./define"
 
 export type Registry = {
@@ -13,6 +14,19 @@ export type Registry = {
   // The definition file of an entry as it was loaded: its path under the
   // name of the agents folder, and its text.
   source(id: string): AgentSource | undefined
+  // The absolute path of the folder the agents loaded from. A registry that a
+  // test builds by hand has none.
+  readonly folder?: string
+  // The env variables that the tools of an agent require and that are not
+  // set. An agent with one is broken: no run of it starts. A registry that a
+  // test builds by hand has none.
+  missingEnv?(id: string): readonly string[]
+}
+
+// An empty value is not set, as in loadConfig.
+function unsetVariables(agent: Agent, env: Env): readonly string[] {
+  const names = agent.tools.flatMap((tool) => tool.requires ?? [])
+  return [...new Set(names)].filter((name) => !env[name])
 }
 
 export type AgentSource = { path: string; text: string }
@@ -44,7 +58,11 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export async function loadRegistry(folder: string): Promise<Registry> {
+// With no `env`, as for `agents check`, no agent is broken.
+export async function loadRegistry(
+  folder: string,
+  env?: Env
+): Promise<Registry> {
   const root = resolve(folder)
   let names: string[]
   try {
@@ -56,15 +74,23 @@ export async function loadRegistry(folder: string): Promise<Registry> {
           entry.name.endsWith(".ts") &&
           !entry.name.endsWith(".d.ts") &&
           !entry.name.endsWith(".test.ts") &&
-          // The prompt text of an agent, such as digest-prompt.ts. It is not
+          // A part of an agent: its prompt text, such as digest-prompt.ts, or
+          // the event that it reads, such as watcher-event.ts. It is not
           // an agent, so it has no default export.
-          !entry.name.endsWith("-prompt.ts")
+          !entry.name.endsWith("-prompt.ts") &&
+          !entry.name.endsWith("-event.ts")
       )
       .map((entry) => entry.name)
       .sort()
   } catch (error) {
+    // A typo in the path must not look like a folder with no agents.
+    if (isRecord(error) && error.code === "ENOENT") {
+      throw new Error(`Agent folder "${root}" does not exist.`, {
+        cause: error,
+      })
+    }
     throw new Error(
-      `Agent folder "${folder}" cannot be read: ${describeError(error)}`,
+      `Agent folder "${root}" cannot be read: ${describeError(error)}`,
       { cause: error }
     )
   }
@@ -115,6 +141,11 @@ export async function loadRegistry(folder: string): Promise<Registry> {
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   const list: readonly AgentEntry[] = [...agents, ...placeholders]
   const byId = new Map(list.map((entry) => [entry.id, entry]))
+  const missing = new Map(
+    env === undefined
+      ? []
+      : agents.map((agent) => [agent.id, unsetVariables(agent, env)])
+  )
 
   return {
     list: () => list,
@@ -125,5 +156,7 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       return entry?.kind === "agent" ? entry : undefined
     },
     source: (id) => entries.get(id)?.source,
+    folder: root,
+    missingEnv: (id) => missing.get(id) ?? [],
   }
 }

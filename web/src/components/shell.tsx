@@ -4,7 +4,7 @@ import { BotIcon, PlusIcon, SearchIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { useAgents, useRun } from "@/api/queries"
-import { runStatusOf, toViewAgent } from "@/api/view"
+import { runStatusOf, startableAgents, toViewAgent } from "@/api/view"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
 import { Toaster } from "@/components/ui/toast"
@@ -33,6 +33,15 @@ import { UsageNavLink } from "@/components/usage-ring"
 const navRow =
   "group/nav flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium"
 
+/**
+ * False when the list has loaded and no agent can start by hand. The start
+ * dialog would be empty then, so the controls that open it are off.
+ */
+function useCanStart(): boolean {
+  const agents = useAgents().data
+  return agents === undefined || startableAgents(agents).length > 0
+}
+
 /** The agent of the open page: the agent page, or the page of one of its runs. */
 function useActiveAgent(pathname: string) {
   // The run page reads the same query, so this adds no request.
@@ -53,6 +62,7 @@ function Sidebar({
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const activeAgent = useActiveAgent(pathname)
   const { openFor } = useStartDialog()
+  const canStart = useCanStart()
   const live = useLive()
   const apiAgents = useAgents().data
   const agents = React.useMemo(
@@ -82,6 +92,7 @@ function Sidebar({
                 aria-label="Start a run"
                 aria-keyshortcuts="N"
                 data-slot="start-button"
+                disabled={!canStart}
                 className="ml-auto bg-background"
                 onClick={() => {
                   onNavigate?.()
@@ -155,6 +166,11 @@ function Sidebar({
               <Skeleton className={cn("h-3", width)} />
             </div>
           ))}
+        {apiAgents?.length === 0 && (
+          <span className="px-2 py-1.5 text-[0.8125rem] text-muted-foreground">
+            None
+          </span>
+        )}
         {agents.map((a) => {
           const own = live.filter((r) => r.agentId === a.id)
           // A run that waits for the owner shows before a run that works.
@@ -176,6 +192,10 @@ function Sidebar({
               <span className="ml-auto flex shrink-0 items-center text-[0.6875rem] text-muted-foreground num">
                 {shown ? (
                   <StatusIcon status={runStatusOf(shown.state)} />
+                ) : a.missingEnv.length > 0 ? (
+                  <span className="rounded-full border border-destructive/40 px-1.5 leading-4 text-destructive">
+                    broken
+                  </span>
                 ) : (
                   !a.setup && (
                     <span className="rounded-full border px-1.5 leading-4">
@@ -211,6 +231,7 @@ function ShellBody() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const activeAgent = useActiveAgent(pathname)
   const { state: startDialog, openFor } = useStartDialog()
+  const canStart = useCanStart()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
@@ -226,7 +247,7 @@ function ShellBody() {
         setMenuOpen((open) => !open)
         return
       }
-      if (event.key.toLowerCase() !== "n") return
+      if (event.key.toLowerCase() !== "n" || !canStart) return
       if (event.metaKey || event.ctrlKey || event.altKey) return
       if (isTextTarget(event.target)) return
       if (document.querySelector(openLayer) !== null) return
@@ -235,7 +256,7 @@ function ShellBody() {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [activeAgent, openFor, startDialog.open])
+  }, [activeAgent, canStart, openFor, startDialog.open])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {

@@ -1,9 +1,10 @@
 // The command that clears the database, for the owner during development.
 //
-//   bun run db:reset          shows what a reset deletes, and changes nothing
-//   bun run db:reset --yes    deletes the run history
-//   bun run db:reset --all --yes
-//                             deletes every table and applies the migrations again
+//   agents reset              shows what a reset deletes, and changes nothing
+//   agents reset --yes        deletes the run history
+//   agents reset --all --yes  deletes every table and applies the migrations again
+//
+// platform/cli.ts runs it. In this repository, `bun run db:reset` does too.
 //
 // The run history is each run with its steps, events, approvals, tool calls and
 // transcripts, the run numbers of each agent, the missed slots and the machine
@@ -12,12 +13,11 @@
 // webhook delivery ids, without their run links, so a reset never starts a
 // slot or a delivery again.
 
-import { loadConfig } from "../config"
 import { migrate } from "./migrate"
-import { createDb, type Db } from "./pool"
+import type { Db } from "./pool"
 
 export const resetUsage = `Usage:
-  bun run db:reset [--all] [--yes]`
+  agents reset [--all] [--yes]`
 
 /** The tables that a history reset empties, in the order of the report. */
 export const historyTables = [
@@ -160,18 +160,5 @@ export async function runReset(
   return {
     output: `Deleted the run history:\n${report(counts)}\nThe next run of each agent is #1.`,
     code: 0,
-  }
-}
-
-if (import.meta.main) {
-  const { databaseUrl } = loadConfig(process.env)
-  const db = createDb(databaseUrl)
-  try {
-    const result = await runReset(process.argv.slice(2), { db, databaseUrl })
-    const write = result.code === 0 ? console.log : console.error
-    write(result.output)
-    process.exitCode = result.code
-  } finally {
-    await db.close()
   }
 }

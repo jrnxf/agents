@@ -1,0 +1,58 @@
+# Checks every pull request and every push to main. This repository holds the
+# app only. An installer deploys their own project, which depends on the app.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# No job gets a permission it does not name.
+permissions: {}
+
+# A new push to a pull request cancels its old run. A run on main is never
+# cancelled.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # The tests start throwaway Postgres 17 clusters (platform/testing/postgres.ts).
+      PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install Postgres 17
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+
+      - run: bun install --frozen-lockfile
+
+      - name: Install Chromium for Playwright
+        run: bunx --bun playwright install --with-deps chromium
+
+      - run: bun run check
+
+      # The traces of the browser tests that failed, to read on another machine.
+      # The tests use fixture data and a fake model, so a trace holds no secret.
+      - name: Upload the Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-traces
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

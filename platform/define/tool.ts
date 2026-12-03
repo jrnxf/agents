@@ -86,6 +86,9 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // The tool works in the sandbox of the run, so only an agent with a
   // `workspace` can take it (M4 7).
   needsSandbox?: boolean
+  // The env variables that the tool cannot work without. When one is not set,
+  // the service marks the agent as broken and starts no run of it.
+  requires?: readonly string[]
   input: S
   // The view of the approval card. It may read the sandbox of the run. A
   // throw fails the call, and no card opens (M4 6.4).
@@ -122,6 +125,7 @@ export type AnyTool = Readonly<{
   description: string
   effect: ToolEffect
   needsSandbox?: boolean
+  requires?: readonly string[]
   input: z.ZodType
   approval?: (
     input: never,

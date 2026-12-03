@@ -80,11 +80,11 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await on.stop()
-  await off.stop()
-  await executor.close()
-  await db.close()
-  await postgres.stop()
+  await on?.stop()
+  await off?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
 })
 
 beforeEach(async () => {

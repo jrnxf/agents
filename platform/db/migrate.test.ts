@@ -16,7 +16,7 @@ describe("migrate", () => {
   }, POSTGRES_START_TIMEOUT_MS)
 
   afterAll(async () => {
-    await postgres.stop()
+    await postgres?.stop()
   })
 
   test("applies the migration files, then applies nothing", async () => {

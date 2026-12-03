@@ -1,0 +1,203 @@
+#!/usr/bin/env bun
+// The `agents` command. An installer runs it in their own project, which holds
+// the agent files in ./agents. This repository holds no agents, so `start`
+// and `check` fail here. Run them in a project such as examples/starter.
+//
+// The agents come from the working folder. Every file of the app itself
+// (the migrations, the built UI, the sandbox image files, the recordings of
+// `dev`) resolves from the place of its module, never from the working folder.
+//
+// Each command imports its module when it runs, so `agents --help` loads
+// nothing, and `start` does not load the fake service.
+
+import { resolve } from "node:path"
+
+const usage = `Usage: agents <command>
+
+Commands:
+  start                  Run the service with the agents of ./agents
+  check                  Load the agents of ./agents and print their ids
+  migrate                Apply the database migrations
+  store list|get|set     Read or write the store of an agent
+  reset [--all] [--yes]  Delete the run history, or every table with --all
+  sandbox build [flags]  Build the sandbox image agents-sandbox:1. Flags go to podman build
+  dev                    Play recorded runs with the fake service. No key is needed`
+
+/** The agents folder of a working folder. */
+function agentsDirOf(cwd: string): string {
+  return resolve(cwd, "agents")
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function start(): Promise<void> {
+  const { startService, stopOnSignals } = await import("./main")
+  const service = await startService({
+    env: process.env,
+    agentsDir: agentsDirOf(process.cwd()),
+  })
+  console.log(`Service at ${service.url}`)
+  stopOnSignals(service)
+}
+
+// Loads the agents as `start` does, with no database and no key, so a
+// project can check its agent files in CI.
+async function check(): Promise<number> {
+  const { loadRegistry } = await import("./registry")
+  const dir = agentsDirOf(process.cwd())
+  const entries = (await loadRegistry(dir)).list()
+  if (entries.length === 0) {
+    console.log(`No agents in ${dir}`)
+    return 0
+  }
+  for (const entry of entries) {
+    console.log(
+      entry.kind === "placeholder" ? `${entry.id} (placeholder)` : entry.id
+    )
+  }
+  return 0
+}
+
+async function migrateCommand(): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { migrate } = await import("./db/migrate")
+  const { databaseUrl } = loadConfig(process.env)
+  const applied = await migrate(databaseUrl)
+  console.log(
+    applied.length > 0
+      ? `Applied: ${applied.join(", ")}`
+      : "No migrations to apply"
+  )
+  return 0
+}
+
+async function store(args: readonly string[]): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { loadRegistry } = await import("./registry")
+  const { createDb } = await import("./db/pool")
+  const { runStoreCommand } = await import("./db/store-cli")
+  const { databaseUrl } = loadConfig(process.env)
+  const registry = await loadRegistry(agentsDirOf(process.cwd()))
+  const db = createDb(databaseUrl)
+  try {
+    const result = await runStoreCommand(args, { db, registry })
+    const write = result.code === 0 ? console.log : console.error
+    write(result.output)
+    return result.code
+  } finally {
+    await db.close()
+  }
+}
+
+async function reset(args: readonly string[]): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { createDb } = await import("./db/pool")
+  const { runReset } = await import("./db/reset")
+  const { databaseUrl } = loadConfig(process.env)
+  const db = createDb(databaseUrl)
+  try {
+    const result = await runReset(args, { db, databaseUrl })
+    const write = result.code === 0 ? console.log : console.error
+    write(result.output)
+    return result.code
+  } finally {
+    await db.close()
+  }
+}
+
+async function sandboxBuild(flags: readonly string[]): Promise<number> {
+  const { buildSandboxImage } = await import("./sandbox/podman-image")
+  return buildSandboxImage(flags)
+}
+
+// The fake service of the UI work. Optional variables change what a run of
+// the `echo` fixture agent plays:
+//   LISTEN_PORT     the port (the default is 3000).
+//   FAKE_RECORDING  a recording of tests/fixtures/sdk with the tools of that
+//                   agent. `echo-read` (the default) is 2 steps, `notes-plan`
+//                   is 12 steps, enough to fold the earlier ones.
+//   FAKE_DELAY_MS   milliseconds between two messages (the default is 30).
+//                   A larger value keeps a run live for longer.
+//   FAKE_DELTA_DELAY_MS  the same for the text and thinking deltas only
+//                   (the default is FAKE_DELAY_MS).
+async function dev(): Promise<void> {
+  const { z } = await import("zod")
+  const { startFakeService } = await import("../scripts/fake-service")
+  const env = z
+    .object({
+      LISTEN_PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+      FAKE_RECORDING: z
+        .string()
+        .regex(/^[a-z0-9.-]+$/)
+        .default("echo-read"),
+      FAKE_DELAY_MS: z.coerce.number().int().min(0).max(60_000).default(30),
+      FAKE_DELTA_DELAY_MS: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .max(60_000)
+        .optional(),
+    })
+    .parse(process.env)
+  // The signal handlers come first. A stop that arrives while the service
+  // starts waits for the start, then stops it, so the exit code stays 0.
+  let stopping = false
+  type FakeService = Awaited<ReturnType<typeof startFakeService>>
+  const state: { service?: FakeService } = {}
+  const stopAndExit = async (service: FakeService) => {
+    await service.stop()
+    process.exit(0)
+  }
+  const stop = () => {
+    if (stopping) return
+    stopping = true
+    if (state.service) void stopAndExit(state.service)
+  }
+  process.on("SIGINT", stop)
+  process.on("SIGTERM", stop)
+  const started = await startFakeService({
+    port: env.LISTEN_PORT,
+    recording: env.FAKE_RECORDING,
+    delayMs: env.FAKE_DELAY_MS,
+    deltaDelayMs: env.FAKE_DELTA_DELAY_MS,
+  })
+  state.service = started
+  if (stopping) return stopAndExit(started)
+  console.log(`Service at ${started.url}`)
+}
+
+/**
+ * Runs one command. Returns the exit code, or null for a command that keeps
+ * serving until a signal stops it.
+ */
+async function runCommand(args: readonly string[]): Promise<number | null> {
+  const [command, ...rest] = args
+  const none = rest.length === 0
+  if (command === "--help" || command === "-h" || command === "help") {
+    console.log(usage)
+    return 0
+  }
+  if (command === "start" && none) return start().then(() => null)
+  if (command === "check" && none) return check()
+  if (command === "migrate" && none) return migrateCommand()
+  if (command === "store") return store(rest)
+  if (command === "reset") return reset(rest)
+  if (command === "sandbox" && rest[0] === "build") {
+    return sandboxBuild(rest.slice(1))
+  }
+  if (command === "dev" && none) return dev().then(() => null)
+  console.error(usage)
+  return 1
+}
+
+if (import.meta.main) {
+  try {
+    const code = await runCommand(process.argv.slice(2))
+    if (code !== null) process.exitCode = code
+  } catch (error) {
+    console.error(message(error))
+    process.exit(1)
+  }
+}
