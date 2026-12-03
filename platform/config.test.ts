@@ -24,9 +24,9 @@ const push = {
 }
 
 const relay = {
-  RELAY_ACCOUNT_ID: "example-account",
-  RELAY_QUEUE_ID: "example-queue",
-  RELAY_QUEUE_TOKEN: "queue-token-secret",
+  CLOUDFLARE_ACCOUNT_ID: "example-account",
+  CLOUDFLARE_RELAY_QUEUE_ID: "example-queue",
+  CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: "queue-token-secret",
 }
 
 // A new pair for each test run, in the PKCS#1 form that GitHub gives.
@@ -44,8 +44,8 @@ const githubApp = {
 }
 
 const cloudflareBuilds = {
-  CLOUDFLARE_BUILDS_TOKEN: "builds-token-secret",
-  CLOUDFLARE_BUILDS_ACCOUNT_ID: "example-account",
+  CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret",
+  CLOUDFLARE_ACCOUNT_ID: "example-account",
 }
 
 function failure(env: Record<string, string | undefined>): ConfigError {
@@ -209,8 +209,24 @@ describe("loadConfig", () => {
   // says nothing, and the webhooks wait in the queue.
   test("a half-set relay group names the missing variables", () => {
     expect(
-      failure({ ...base, RELAY_ACCOUNT_ID: "example-account" }).variables
-    ).toEqual(["RELAY_QUEUE_ID", "RELAY_QUEUE_TOKEN"])
+      failure({ ...base, CLOUDFLARE_RELAY_QUEUE_ID: "example-queue" }).variables
+    ).toEqual(["CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])
+  })
+
+  // The account id is shared, so alone it turns on neither the relay nor the
+  // build log, and a missing one is named once for both.
+  test("the shared Cloudflare account id is asked for only by a group that is set", () => {
+    const config = loadConfig({ ...base, CLOUDFLARE_ACCOUNT_ID: "example" })
+    expect(config.relay).toBeUndefined()
+    expect(config.cloudflareBuilds).toBeUndefined()
+    expect(
+      failure({
+        ...base,
+        CLOUDFLARE_RELAY_QUEUE_ID: "example-queue",
+        CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: "queue-token-secret",
+        CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret",
+      }).variables
+    ).toEqual(["CLOUDFLARE_ACCOUNT_ID"])
   })
 
   // Bug: the client id of the App goes in as its id, and the start says
@@ -251,13 +267,9 @@ describe("loadConfig", () => {
   // log tool fails in the middle of a run.
   test("a half-set Cloudflare Builds group names the missing variable", () => {
     expect(
-      failure({ ...base, CLOUDFLARE_BUILDS_TOKEN: "builds-token-secret" })
+      failure({ ...base, CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret" })
         .variables
-    ).toEqual(["CLOUDFLARE_BUILDS_ACCOUNT_ID"])
-    expect(
-      failure({ ...base, CLOUDFLARE_BUILDS_ACCOUNT_ID: "example-account" })
-        .variables
-    ).toEqual(["CLOUDFLARE_BUILDS_TOKEN"])
+    ).toEqual(["CLOUDFLARE_ACCOUNT_ID"])
   })
 
   test("a secret value never appears in an error message", () => {
@@ -281,9 +293,9 @@ describe("loadConfig", () => {
         WEBHOOK_SECRET_DAILY_DIGEST: secrets[4],
         LIVE_RUN_LIMIT: secrets[3],
         LISTEN_PORT: secrets[0],
-        RELAY_QUEUE_TOKEN: secrets[5],
+        CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: secrets[5],
         RELAY_POLL_SECONDS: secrets[5],
-        CLOUDFLARE_BUILDS_TOKEN: secrets[6],
+        CLOUDFLARE_BUILDS_READ_TOKEN: secrets[6],
         GITHUB_APP_ID: secrets[7],
         GITHUB_APP_PRIVATE_KEY: secrets[7],
       }),

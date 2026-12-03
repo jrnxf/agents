@@ -133,16 +133,15 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: text.optional(),
   VAPID_PRIVATE_KEY: text.optional(),
   VAPID_SUBJECT: text.optional(),
-  RELAY_ACCOUNT_ID: text.optional(),
-  RELAY_QUEUE_ID: text.optional(),
-  RELAY_QUEUE_TOKEN: text.optional(),
+  CLOUDFLARE_ACCOUNT_ID: text.optional(),
+  CLOUDFLARE_RELAY_QUEUE_ID: text.optional(),
+  CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: text.optional(),
   RELAY_POLL_SECONDS: integer
     .pipe(z.number().int().min(1).max(3600))
     .default(10),
   GITHUB_APP_ID: integer.pipe(z.number().int().positive()).optional(),
   GITHUB_APP_PRIVATE_KEY: rsaPrivateKey.optional(),
-  CLOUDFLARE_BUILDS_TOKEN: text.optional(),
-  CLOUDFLARE_BUILDS_ACCOUNT_ID: text.optional(),
+  CLOUDFLARE_BUILDS_READ_TOKEN: text.optional(),
 })
 
 const mailVariables = [
@@ -160,10 +159,10 @@ const pushVariables = [
   "VAPID_SUBJECT",
 ] as const
 
+// The relay and the build log share one Cloudflare account id.
 const relayVariables = [
-  "RELAY_ACCOUNT_ID",
-  "RELAY_QUEUE_ID",
-  "RELAY_QUEUE_TOKEN",
+  "CLOUDFLARE_RELAY_QUEUE_ID",
+  "CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN",
 ] as const
 
 export const githubAppVariables = [
@@ -172,9 +171,23 @@ export const githubAppVariables = [
 ] as const
 
 export const cloudflareBuildsVariables = [
-  "CLOUDFLARE_BUILDS_TOKEN",
-  "CLOUDFLARE_BUILDS_ACCOUNT_ID",
+  "CLOUDFLARE_BUILDS_READ_TOKEN",
+  "CLOUDFLARE_ACCOUNT_ID",
 ] as const
+
+// A group is on when any key of `set` is present. Then each key of `set` and
+// `needs` must be present. A shared key goes in `needs` only, so a group that
+// is off does not ask for it.
+const variableGroups: {
+  set: readonly string[]
+  needs: readonly string[]
+}[] = [
+  { set: mailVariables, needs: [] },
+  { set: pushVariables, needs: [] },
+  { set: relayVariables, needs: ["CLOUDFLARE_ACCOUNT_ID"] },
+  { set: githubAppVariables, needs: [] },
+  { set: ["CLOUDFLARE_BUILDS_READ_TOKEN"], needs: ["CLOUDFLARE_ACCOUNT_ID"] },
+]
 
 // One secret per agent id: WEBHOOK_SECRET_DAILY_DIGEST belongs to the agent
 // `daily-digest`. Agent ids are kebab-case, so `_` maps back to `-`.
@@ -216,21 +229,17 @@ export function loadConfig(source: Env) {
     }
   }
 
-  for (const group of [
-    mailVariables,
-    pushVariables,
-    relayVariables,
-    githubAppVariables,
-    cloudflareBuildsVariables,
-  ]) {
-    const missing = group.filter((name) => env[name] === undefined)
-    if (missing.length > 0 && missing.length < group.length) {
-      for (const variable of missing) {
-        problems.push({
-          variable,
-          problem: `required because the rest of its group is set (${group.join(", ")})`,
-        })
-      }
+  const reported = new Set<string>()
+  for (const { set, needs } of variableGroups) {
+    if (!set.some((name) => env[name] !== undefined)) continue
+    const group = [...set, ...needs]
+    for (const variable of group) {
+      if (env[variable] !== undefined || reported.has(variable)) continue
+      reported.add(variable)
+      problems.push({
+        variable,
+        problem: `required because the rest of its group is set (${group.join(", ")})`,
+      })
     }
   }
 
@@ -282,13 +291,13 @@ export function loadConfig(source: Env) {
       : undefined
 
   const relay =
-    values.RELAY_ACCOUNT_ID !== undefined &&
-    values.RELAY_QUEUE_ID !== undefined &&
-    values.RELAY_QUEUE_TOKEN !== undefined
+    values.CLOUDFLARE_ACCOUNT_ID !== undefined &&
+    values.CLOUDFLARE_RELAY_QUEUE_ID !== undefined &&
+    values.CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN !== undefined
       ? {
-          accountId: values.RELAY_ACCOUNT_ID,
-          queueId: values.RELAY_QUEUE_ID,
-          queueToken: values.RELAY_QUEUE_TOKEN,
+          accountId: values.CLOUDFLARE_ACCOUNT_ID,
+          queueId: values.CLOUDFLARE_RELAY_QUEUE_ID,
+          queueToken: values.CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN,
           pollSeconds: values.RELAY_POLL_SECONDS,
         }
       : undefined
@@ -303,11 +312,11 @@ export function loadConfig(source: Env) {
       : undefined
 
   const cloudflareBuilds =
-    values.CLOUDFLARE_BUILDS_TOKEN !== undefined &&
-    values.CLOUDFLARE_BUILDS_ACCOUNT_ID !== undefined
+    values.CLOUDFLARE_BUILDS_READ_TOKEN !== undefined &&
+    values.CLOUDFLARE_ACCOUNT_ID !== undefined
       ? {
-          token: values.CLOUDFLARE_BUILDS_TOKEN,
-          accountId: values.CLOUDFLARE_BUILDS_ACCOUNT_ID,
+          token: values.CLOUDFLARE_BUILDS_READ_TOKEN,
+          accountId: values.CLOUDFLARE_ACCOUNT_ID,
         }
       : undefined
 

@@ -51,10 +51,10 @@ type Get = <S extends z.ZodType>(path: string, shape: S) => Promise<z.output<S>>
 // nothing can repeat the token.
 function refusal(status: number): string {
   if (status === 401 || status === 403) {
-    return `Cloudflare refused the token (HTTP ${status}). The owner must check CLOUDFLARE_BUILDS_TOKEN.`
+    return `Cloudflare refused the token (HTTP ${status}). The owner must check CLOUDFLARE_BUILDS_READ_TOKEN.`
   }
   if (status === 404) {
-    return "Cloudflare has no such build in the account of CLOUDFLARE_BUILDS_ACCOUNT_ID (HTTP 404)."
+    return "Cloudflare has no such build in the account of CLOUDFLARE_ACCOUNT_ID (HTTP 404)."
   }
   return `Cloudflare answered with HTTP ${status}.`
 }
@@ -120,7 +120,7 @@ export function createBuildLogTool(options: BuildLogToolOptions = {}) {
       const config = getConfig()
       if (config === undefined) {
         throw new Error(
-          "The Cloudflare build log is not set up. Set CLOUDFLARE_BUILDS_TOKEN and CLOUDFLARE_BUILDS_ACCOUNT_ID."
+          "The Cloudflare build log is not set up. Set CLOUDFLARE_BUILDS_READ_TOKEN and CLOUDFLARE_ACCOUNT_ID."
         )
       }
       const get: Get = async (path, shape) => {

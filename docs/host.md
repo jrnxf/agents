@@ -346,20 +346,19 @@ The `event-watcher` agent starts a run when a check suite fails. GitHub cannot r
 | Key | Value |
 |---|---|
 | `WEBHOOK_SECRET_EVENT_WATCHER` | The webhook secret of the agent. The service, the relay and the GitHub App hold the same value |
-| `RELAY_ACCOUNT_ID` | The ID of the Cloudflare account of the queue |
-| `RELAY_QUEUE_ID` | The ID of the queue |
-| `RELAY_QUEUE_TOKEN` | A Cloudflare API token that can read and write queues |
+| `CLOUDFLARE_ACCOUNT_ID` | The ID of the Cloudflare account of the queue and the builds |
+| `CLOUDFLARE_RELAY_QUEUE_ID` | The ID of the queue |
+| `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN` | A Cloudflare API token that can read and write queues |
 | `RELAY_POLL_SECONDS` | Optional. The wait after a pull that gave fewer than 10 messages, from 1 to 3600 seconds. The default is 10 |
 | `GITHUB_APP_ID` | The App ID of the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
-| `CLOUDFLARE_BUILDS_TOKEN` | A Cloudflare user token that can only read Workers Builds |
-| `CLOUDFLARE_BUILDS_ACCOUNT_ID` | The ID of the Cloudflare account that runs the builds |
+| `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 
-Three sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service.
+Three sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
 
-- `RELAY_ACCOUNT_ID`, `RELAY_QUEUE_ID` and `RELAY_QUEUE_TOKEN`. With none, the service pulls no queue.
+- `CLOUDFLARE_RELAY_QUEUE_ID` and `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the service pulls no queue.
 - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error.
-- `CLOUDFLARE_BUILDS_TOKEN` and `CLOUDFLARE_BUILDS_ACCOUNT_ID`. With none, the build log tool gives the model an error.
+- `CLOUDFLARE_BUILDS_READ_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the build log tool gives the model an error.
 
 To make the value of `GITHUB_APP_PRIVATE_KEY`, run this command. It prints the secret, so copy the output only to the deploy vault or to the env file.
 
@@ -410,8 +409,8 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 8. Make sure that the host name has a proxied DNS record. For a name with no server, the Cloudflare docs use an `A` record to `192.0.2.1` with the status "Proxied". Only the owner changes DNS.
 9. Add the route. In the Worker, select Settings > Domains & Routes > Add > Route. Select the zone. Set the pattern to `hooks.example.com/agents/*`.
-10. Make the queue token. Select My Profile > API Tokens > Create Token > Create Custom Token. Give it one permission: Account, Queues, Edit. It is `RELAY_QUEUE_TOKEN`.
-11. Make a second user token with one permission: Account, "Workers Builds Configuration", Read. It is `CLOUDFLARE_BUILDS_TOKEN`.
+10. Make the queue token. Select My Profile > API Tokens > Create Token > Create Custom Token. Give it one permission: Account, Queues, Edit. Name it `agents-relay-queue-edit`. It is `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`.
+11. Make a second user token with one permission: Account, "Workers Builds Configuration", Read. Name it `agents-builds-read`. It is `CLOUDFLARE_BUILDS_READ_TOKEN`.
 12. Find the two IDs. The account ID is in Workers & Pages > Account Details > Account ID. The command `bunx wrangler queues info agents-relay` prints the queue ID.
 13. Add the relay keys and the build log keys to the env of the service, and deploy again.
 14. Open the Machine screen. The Relay card must show the time of the last good pull, not "Off".
@@ -459,7 +458,7 @@ The service sends each notice on the notification channel. With no channel, a no
 
 | Notice | Meaning | Action |
 |---|---|---|
-| "Relay pull refused" | The queue API has refused the pull for 15m | Check `RELAY_QUEUE_TOKEN` and the queue |
+| "Relay pull refused" | The queue API has refused the pull for 15m | Check `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN` and the queue |
 | "Relay acknowledge refused" | No acknowledge has worked for 15m | Check the queue |
 | "Relay message not handled" | On the last attempt of a message, the service could not handle it, or its delivery was busy. The queue can delete it | Read the log. Fix the cause. Redeliver the event |
 | "Relay messages rejected" | The service rejected 10 messages in a row. A rejected message is gone from the queue | Make sure that the host and the relay have the same secret. Redeliver the events |

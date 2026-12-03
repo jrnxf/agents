@@ -562,7 +562,7 @@ describe("the puller", () => {
 
     expect(harness.sent).toHaveLength(1)
     expect(noticeAt! - start).toBeGreaterThanOrEqual(refusedNoticeMs)
-    expect(harness.sent[0]?.body).toContain("RELAY_QUEUE_TOKEN")
+    expect(harness.sent[0]?.body).toContain("CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN")
     const refused = harness.puller.state()
     expect(refused.status === "on" && refused.lastError?.text).toContain("403")
 
@@ -599,7 +599,9 @@ describe("the puller", () => {
 
     expect(harness.sent).toHaveLength(1)
     expect(harness.sent[0]?.body).toContain("The queue refused the acknowledge")
-    expect(harness.sent[0]?.body).not.toContain("RELAY_QUEUE_TOKEN")
+    expect(harness.sent[0]?.body).not.toContain(
+      "CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN"
+    )
     const refused = harness.puller.state()
     if (refused.status !== "on") throw new Error(refused.status)
     expect(refused.lastError?.text).toContain(

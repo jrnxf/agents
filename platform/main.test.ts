@@ -255,9 +255,9 @@ test("with the relay settings the service pulls the queue and starts the run of 
       WEBHOOK_SECRET_WEBHOOK_AGENT: secret,
       ...(relay
         ? {
-            RELAY_ACCOUNT_ID: queue.relay.accountId,
-            RELAY_QUEUE_ID: queue.relay.queueId,
-            RELAY_QUEUE_TOKEN: queue.relay.queueToken,
+            CLOUDFLARE_ACCOUNT_ID: queue.relay.accountId,
+            CLOUDFLARE_RELAY_QUEUE_ID: queue.relay.queueId,
+            CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: queue.relay.queueToken,
           }
         : {}),
     }

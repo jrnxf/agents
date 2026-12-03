@@ -228,8 +228,8 @@ describe("cloudflare.build_log", () => {
     const result = await callAsModel({ config: () => undefined }, { buildId })
 
     expect(result).toMatchObject({ isError: true, failure: null })
-    expect(result.text).toContain("CLOUDFLARE_BUILDS_TOKEN")
-    expect(result.text).toContain("CLOUDFLARE_BUILDS_ACCOUNT_ID")
+    expect(result.text).toContain("CLOUDFLARE_BUILDS_READ_TOKEN")
+    expect(result.text).toContain("CLOUDFLARE_ACCOUNT_ID")
   })
 
   // Bug: text from a stranger leads the model to send an id with a path, which

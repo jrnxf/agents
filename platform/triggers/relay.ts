@@ -233,7 +233,7 @@ const callTexts: Record<
     refused: "The queue API refused the pull",
     refusedNotice: {
       title: "Relay pull refused",
-      body: "The queue API has refused the puller for 15 minutes. Check RELAY_QUEUE_TOKEN and the queue.",
+      body: "The queue API has refused the puller for 15 minutes. Check CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN and the queue.",
     },
     worksNotice: {
       title: "Relay pull works again",

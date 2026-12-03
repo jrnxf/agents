@@ -395,10 +395,11 @@ This milestone does not clean the table.
 
 | Variable | Purpose |
 |---|---|
-| `RELAY_ACCOUNT_ID`, `RELAY_QUEUE_ID`, `RELAY_QUEUE_TOKEN` | The queue of the relay and the token that can pull it. All three or none |
+| `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account of the relay queue and the builds. Shared by the two Cloudflare groups |
+| `CLOUDFLARE_RELAY_QUEUE_ID`, `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN` | The queue of the relay and the token that can pull it. Both or none, and with them the account id |
 | `RELAY_POLL_SECONDS` | Default 10 |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The App of 5.4. Both or none |
-| `CLOUDFLARE_BUILDS_TOKEN`, `CLOUDFLARE_BUILDS_ACCOUNT_ID` | A user token (My Profile, API Tokens) with one permission: Account, "Workers Builds Configuration", Read (the Cloudflare tool decision, the Cloudflare log check) |
+| `CLOUDFLARE_BUILDS_READ_TOKEN` | Needs the account id. A user token (My Profile, API Tokens) with one permission: Account, "Workers Builds Configuration", Read (the Cloudflare tool decision, the Cloudflare log check) |
 | `WEBHOOK_SECRET_EVENT_WATCHER` | Exists in V1 (webhook secret variable). The same value is a secret of the Worker |
 
 A tool names the variables that it needs (`requires`). The service checks them when it loads the agents. An agent with a variable that is not set is broken:
