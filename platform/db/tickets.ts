@@ -824,7 +824,8 @@ export async function retryTicketClaim(
 /**
  * The owner's release of a claim at `needs_human`: the loop lets go of the
  * ticket for good. No list runs it again, and its list counts it as ended.
- * Its dependents are not released (see 0027_ticket_release.sql).
+ * Its dependents are not released (see 0027_ticket_release.sql): they wait
+ * until the owner closes its issue, which asks a blocker card.
  */
 export async function releaseTicketClaim(
   db: Db,
@@ -925,16 +926,17 @@ function toCard(
 /** A blocker of a waiting ticket, as a tick read it. */
 export type SeenBlocker = PinnedBlocker & {
   /**
-   * Null when the blocker is open. Else how it closed with no merged pull
-   * request. A blocker that a merge closed is not passed.
+   * How the blocker closed with no merged pull request. Null when it is open
+   * or a merge closed it: then it asks no card, and ends a card that asks.
    */
   closed: CardCloseReason | null
 }
 
 /**
  * Keeps one card per blocker of a list (spec 5.4). A blocker that closed with
- * no merged pull request gets a pending card. One that opens again ends its
- * card and drops its answer, so a release does not hold after a new close.
+ * no merged pull request gets a pending card. One that opens again, or that a
+ * merge closed since, ends its card and drops its answer: a release does not
+ * hold after a new close, and a cancel cannot drop the work of a done blocker.
  * Returns the cards that ask the owner from this call on, one push each.
  */
 export async function syncBlockerCards(
@@ -994,8 +996,9 @@ export async function syncBlockerCards(
 }
 
 /**
- * The blocker cards, the oldest first. `pending` gives only the cards of
- * approved lists: a card of a closed list takes no answer.
+ * The blocker cards. `pending` gives only the cards of approved lists, the
+ * oldest first: a card of a closed list takes no answer. Any other filter
+ * gives the newest first, so the limit cuts the oldest history.
  */
 export async function listTicketCards(
   db: Db,
@@ -1006,7 +1009,10 @@ export async function listTicketCards(
      JOIN ticket_lists l ON l.id = c.list_id
      WHERE ($1::text IS NULL OR c.state = $1)
        AND ($1::text IS DISTINCT FROM 'pending' OR l.state = 'approved')
-     ORDER BY c.created_at, c.id
+     ORDER BY
+       CASE WHEN $1::text = 'pending' THEN c.created_at END,
+       CASE WHEN $1::text = 'pending' THEN c.id END,
+       c.created_at DESC, c.id DESC
      LIMIT 200`,
     [options.state ?? null]
   )
