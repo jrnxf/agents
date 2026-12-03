@@ -64,28 +64,18 @@ export async function tryServiceLock(
   return { release: () => client.end() }
 }
 
-export async function recordWorker(db: Db, workerId: string): Promise<void> {
-  await db.query(
-    "INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING",
-    [workerId]
+/**
+ * The ids that hold a job of the queue. Call it only with the service lock
+ * held: then each one is the worker pool of a process that is gone (spec
+ * 5.5). A locked named queue is always locked by the pool of one of its
+ * jobs, so these ids free the queues too.
+ */
+export async function listJobLockers(db: Db): Promise<string[]> {
+  const rows = await db.query<{ locked_by: string }>(
+    `SELECT DISTINCT locked_by FROM graphile_worker.jobs
+     WHERE locked_by IS NOT NULL ORDER BY locked_by`
   )
-}
-
-export async function listWorkerIds(db: Db): Promise<string[]> {
-  const rows = await db.query<{ worker_id: string }>(
-    "SELECT worker_id FROM queue_workers ORDER BY started_at"
-  )
-  return rows.map((row) => row.worker_id)
-}
-
-export async function forgetWorkers(
-  db: Db,
-  workerIds: string[]
-): Promise<void> {
-  await db.query(
-    "DELETE FROM queue_workers WHERE worker_id = ANY($1::text[])",
-    [workerIds]
-  )
+  return rows.map((row) => row.locked_by)
 }
 
 /**
