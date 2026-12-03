@@ -8,6 +8,7 @@ import {
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import {
+  answerTicketList,
   claimTicket,
   insertTicketList,
   type ClaimResult,
@@ -51,12 +52,12 @@ async function approvedList(repository: string): Promise<string> {
       blockedBy: [],
     })),
   })
-  // The answer of the owner is a later task. Approve the list as it would.
-  await db.query(
-    `UPDATE ticket_lists SET state = 'approved', answered_at = now()
-     WHERE id = $1`,
-    [list.id]
-  )
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) throw new Error(`Not approved: ${approved.reason}`)
   return list.id
 }
 

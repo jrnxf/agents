@@ -44,6 +44,7 @@ const KIND_WORD = {
   schedule: "schedule",
   webhook: "webhook",
   manual: "manual",
+  tickets: "tickets",
 } as const
 
 /** The triggers of an agent, in the order of its file. */
@@ -77,6 +78,14 @@ export function triggerRows(
         detail: trigger.checksInput
           ? "A signed delivery starts a run. The agent checks the body."
           : "A signed delivery starts a run.",
+      }
+    }
+    if (trigger.kind === "tickets") {
+      return {
+        key,
+        kind: "event",
+        label: "Tickets",
+        detail: `An approved ticket list of ${trigger.repositories.join(", ")} starts a run for each ready ticket.`,
       }
     }
     return {

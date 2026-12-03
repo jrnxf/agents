@@ -19,6 +19,7 @@ Commands:
   check                  Load the agents of ./agents and print their ids
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
+  tickets propose|list   Propose a ticket list, or show the ticket lists
   reset [--all] [--yes]  Delete the run history, or every table with --all
   sandbox build [flags]  Build the sandbox image agents-sandbox:1. Flags go to podman build
   dev                    Play recorded runs with the fake service. No key is needed`
@@ -83,6 +84,37 @@ async function store(args: readonly string[]): Promise<number> {
   const db = createDb(databaseUrl)
   try {
     const result = await runStoreCommand(args, { db, registry })
+    const write = result.code === 0 ? console.log : console.error
+    write(result.output)
+    return result.code
+  } finally {
+    await db.close()
+  }
+}
+
+async function tickets(args: readonly string[]): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { loadRegistry } = await import("./registry")
+  const { createDb } = await import("./db/pool")
+  const { createGitHubGraphQL } = await import("./github/app")
+  const { createGitHubTicketReader } = await import("./tickets/github")
+  const { createWebPushChannel } = await import("./notify/web-push")
+  const { runTicketsCommand } = await import("./tickets/cli")
+  const config = loadConfig(process.env)
+  const registry = await loadRegistry(agentsDirOf(process.cwd()))
+  const db = createDb(config.databaseUrl)
+  const log = (line: string) => console.error(line)
+  try {
+    const result = await runTicketsCommand(args, {
+      db,
+      registry,
+      reader:
+        config.githubApp &&
+        createGitHubTicketReader(createGitHubGraphQL(config.githubApp)),
+      channel:
+        config.push && createWebPushChannel({ db, vapid: config.push, log }),
+      log,
+    })
     const write = result.code === 0 ? console.log : console.error
     write(result.output)
     return result.code
@@ -183,6 +215,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   if (command === "check" && none) return check()
   if (command === "migrate" && none) return migrateCommand()
   if (command === "store") return store(rest)
+  if (command === "tickets") return tickets(rest)
   if (command === "reset") return reset(rest)
   if (command === "sandbox" && rest[0] === "build") {
     return sandboxBuild(rest.slice(1))
