@@ -154,7 +154,7 @@ const verdicts = measures.map((m) => {
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 const fmtDiff = (m: Measure, d: number) => {
   if (m.key === "pass") return `${d > 0 ? "+" : ""}${Math.round(d * 100)} points`
-  return `${d > 0 ? "+" : ""}${m.fmt(d)}`
+  return `${d > 0 ? "+" : d < 0 ? "-" : ""}${m.fmt(Math.abs(d))}`
 }
 
 // The summary chart: one panel per measure, a dot per arm at the pooled
@@ -240,7 +240,7 @@ const toolTotals = arms
     }
     const list = Object.entries(t)
       .sort((a, b) => b[1][0] - a[1][0])
-      .map(([k, [n, e]]) => `<li><code>${esc(k)}</code> ${n} calls, ${e} errors (${n ? Math.round((e / n) * 100) : 0}%)</li>`)
+      .map(([k, [n, e]]) => `<li><code>${esc(k)}</code> ${n} calls, ${e} ${e === 1 ? "error" : "errors"} (${n ? Math.round((e / n) * 100) : 0}%)</li>`)
       .join("")
     return `<div><h4>${ARM_NAME[arm]}</h4><ul>${list}</ul></div>`
   })
@@ -280,6 +280,7 @@ code{font-size:12.5px}ul{padding-left:20px;margin:4px 0}
 <ul>
 <li><b style="color:var(--a)">Host tools</b>: the Agent SDK <code>claude</code> runs on the host in an empty folder with no built-in tools. It gets the platform tools shell.run, fs.read, fs.search, fs.write and fs.edit as MCP tools, and they work in the Podman sandbox.</li>
 <li><b style="color:var(--b)">In sandbox</b>: <code>claude</code> runs in the same sandbox image with its built-in tools Bash, Read, Edit, Write, Grep and Glob, and no network. It reaches the model only through a host proxy on a mounted Unix socket. The container holds only a placeholder key. The proxy adds the plan token.</li>
+${arms.includes("alias") ? `<li><b>Aliased tools</b> (an extra arm): the host tools arm, but <code>toolAliases</code> gives the platform tools the built-in names, so the model sees Bash, Read and so on. It tests if the names alone change how the model works. It shows in the per-task tables. The winner table compares only the two main arms.</li>` : ""}
 </ul>
 <p>Equal in both arms: the model, the system prompt, the task prompt, the image, the repository snapshot (a copy of one golden volume), the limits (4 GB, 4 processors, 150 turns, 30 minutes) and the hidden checks. Known differences: the sandbox arm has no subagent and no todo tool, to match the five platform tools. The sandbox arm container has <code>HTTPS_PROXY</code> set for the model relay, and the host arm container has none. Neither has any other network.</p>
 
@@ -318,6 +319,10 @@ ${infra.length ? `<p class="bad">Runs lost to an infrastructure error (not count
 <li>Blind quality: a separate model (Opus 5.5) scored each passing diff on a fixed rubric of five criteria, with no arm name, no transcript and no run id, in random order.</li>
 <li>The arm order swaps from job to job. Three jobs ran at once on one 12-core machine, so wall times include some shared load for both arms.</li>
 <li>Total cost at API prices: $${totalCost.toFixed(2)}.</li>
+<li>Model: both arms use <code>claude-sonnet-5-5</code>, because the spec sets <code>model: "sonnet"</code>. The results may differ for Opus.</li>
+<li>The tasks were easier than planned. Most runs took 5 to 10 turns. The rename and the log task almost never failed, so they say little about the arms. Most failures came from agents that stopped before they ran the full test suite of the repository. This happened in both arms.</li>
+<li>The hidden test patch of the axios task also tests Blob bodies, which the issue never asks for. The check skips that one test. The first axios runs were checked again on their saved diffs with the fixed check.</li>
+<li>Three runs per task per arm is a small sample. A difference counts only when the 95% bootstrap interval leaves out zero. Most per-task intervals are wide.</li>
 </ul>
 </main></body></html>`
 writeFileSync(htmlFile, html)
