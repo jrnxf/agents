@@ -168,6 +168,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
             reader: ticketReader,
             executor,
             ownerLogin: config.githubOwnerLogin,
+            channel,
           }
         : undefined
     if (

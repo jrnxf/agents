@@ -1,30 +1,50 @@
 // The dispatcher of the ticket loop (ticket loop spec 5.2): a queue cron job
 // that runs every minute and makes no model call. At each tick, for each
-// repository with an approved list, it reads the tickets from GitHub in one
-// query, stops the tickets that changed since approval, and claims the first
-// ready ticket with its run when the loop has no live run (spec 5.3, 5.5).
+// repository with an approved list or a claim at `pr_open`, it reads the
+// tickets and the pull requests from GitHub in one query (criterion 77). It
+// moves each claim whose pull request merged or closed (spec 5.3), stops the
+// tickets that changed since approval, keeps one blocker card for each
+// blocker that closed with no merge (spec 5.4), and claims the first ready
+// ticket with its run when the loop has no live run (spec 5.3, 5.5).
 //
-// The claim states after `running` (`pr_open`, `needs_human`, `done`), the
-// retry and the blocker card are not here.
+// The move of a claim at the end of its run is in ../db/approvals.ts
+// (`endRun`), and the retry of the owner is in ./retry.ts.
 
 import {
   claimTicket,
   closeEndedTicketList,
+  listOpenPullRequestClaims,
   listTicketClaims,
   listTicketLists,
   loopHasLiveRun,
+  movePullRequestClaim,
   releasedBlockers,
   stopTicket,
+  syncBlockerCards,
+  type CardCloseReason,
   type ClaimResult,
+  type OpenPullRequestClaim,
+  type SeenBlocker,
+  type TicketCard,
   type TicketClaim,
   type TicketItem,
   type TicketList,
 } from "../db/tickets"
 import type { Db } from "../db/pool"
+import type { NotificationChannel } from "../notify/channel"
+import { runUrl } from "../notify/notifier"
 import type { Json } from "../runtime/events"
 import { ticketAgentOf, type Registry } from "../registry"
 import { RunRejectedError, type Executor } from "../runs/executor"
-import type { TicketReader } from "./github"
+import { claimMoveOnPullRequest, parsePullRequestUrl } from "./claim-moves"
+import {
+  closedByMerge,
+  type BlockerRead,
+  type IssueRead,
+  type TicketReader,
+  type TickRead,
+} from "./github"
+import { blockerCardNotice, needsHumanNotice } from "./notices"
 import { ticketStatus, type TicketStatus } from "./ready"
 
 export const DISPATCH_TASK = "tickets:dispatch"
@@ -62,6 +82,8 @@ export type DispatchDeps = {
   executor: Pick<Executor, "submitWith">
   /** The login whose add of the ready label counts (`GITHUB_OWNER_LOGIN`). */
   ownerLogin: string
+  /** With none, push is off and the console shows the claims and cards. */
+  channel?: NotificationChannel
   log?: (message: string) => void
 }
 
@@ -72,6 +94,10 @@ export type DispatchReport = {
   claimed: TicketClaim | null
   /** The tickets that stopped at this tick, as changed since approval. */
   stopped: { listId: string; issueNumber: number; reason: string }[]
+  /** The claims at `pr_open` that moved at this tick. */
+  moved: TicketClaim[]
+  /** The blocker cards that ask the owner from this tick on. */
+  cards: TicketCard[]
   /** The lists that ended at this tick: each ticket is done or cancelled. */
   closed: string[]
   /** The repositories whose read failed. The next tick reads them again. */
@@ -98,6 +124,41 @@ function runInput(list: TicketList, item: TicketItem): TicketRunInput {
   }
 }
 
+// How a blocker closed, when no merged pull request closed it, or null for
+// an open blocker. Undefined when it is done by a merge, and asks no card.
+function closeOf(blocker: BlockerRead): CardCloseReason | null | undefined {
+  if (blocker.state === "OPEN") return null
+  if (closedByMerge(blocker)) return undefined
+  if (blocker.stateReason === "NOT_PLANNED") return "not_planned"
+  if (blocker.stateReason === "DUPLICATE") return "duplicate"
+  return "no_merged_pull_request"
+}
+
+// The blockers of the open tickets that wait in a list, each one once.
+function seenBlockers(
+  items: readonly TicketItem[],
+  read: TickRead["issues"],
+  statuses: ReadonlyMap<number, TicketStatus>
+): SeenBlocker[] {
+  const seen = new Map<string, SeenBlocker>()
+  for (const item of items) {
+    if (statuses.get(item.issueNumber)?.kind === "changed") continue
+    const issue: IssueRead | null = read.get(item.issueNumber) ?? null
+    if (issue === null || issue.state !== "OPEN") continue
+    for (const blocker of issue.blockedBy) {
+      const closed = closeOf(blocker)
+      if (closed === undefined || seen.has(blocker.nodeId)) continue
+      seen.set(blocker.nodeId, {
+        nodeId: blocker.nodeId,
+        repository: blocker.repository,
+        number: blocker.number,
+        closed,
+      })
+    }
+  }
+  return [...seen.values()]
+}
+
 /** One tick of the dispatcher. It throws only when the database fails. */
 export async function dispatchTickets(
   deps: DispatchDeps
@@ -108,14 +169,37 @@ export async function dispatchTickets(
     statuses: new Map(),
     claimed: null,
     stopped: [],
+    moved: [],
+    cards: [],
     closed: [],
     failed: [],
   }
+
+  async function push(
+    notice: { title: string; body: string; url: string },
+    what: string
+  ): Promise<void> {
+    if (!deps.channel) return
+    await deps.channel.send(notice).catch((error: unknown) => {
+      log(`The push of ${what} failed: ${describeError(error)}`)
+    })
+  }
+
   // The oldest approval first. A repository has one approved list.
   const lists = (await listTicketLists(db, { state: "approved" })).toSorted(
     (a, b) => (a.answeredAt?.getTime() ?? 0) - (b.answeredAt?.getTime() ?? 0)
   )
-  if (lists.length === 0) return report
+  // A claim at `pr_open` moves also when no approved list holds its ticket
+  // now, as when a newer list replaced its list.
+  const pullRequestClaims = await listOpenPullRequestClaims(db)
+  if (lists.length === 0 && pullRequestClaims.length === 0) return report
+  const repositories = [
+    ...new Set([
+      ...lists.map((list) => list.repository),
+      ...pullRequestClaims.map((claim) => claim.repository),
+    ]),
+  ]
+  const listOf = new Map(lists.map((list) => [list.repository, list]))
   const claims = new Set(
     (
       await listTicketClaims(db, [...new Set(lists.map((l) => l.repository))])
@@ -128,35 +212,72 @@ export async function dispatchTickets(
   // A claim under the lock checks again. This read only saves a claim try.
   let busy = await loopHasLiveRun(db)
 
-  for (const list of lists) {
-    if (await closeEndedTicketList(db, list.id)) {
+  for (const repository of repositories) {
+    let list = listOf.get(repository)
+    if (list && (await closeEndedTicketList(db, list.id))) {
       report.closed.push(list.id)
-      continue
+      list = undefined
     }
-    const open = list.items.filter(
+    const open = (list?.items ?? []).filter(
       (item) =>
         item.cancelledAt === null &&
         item.stoppedAt === null &&
-        !claims.has(claimKey(list.repository, item.issueNumber))
+        !claims.has(claimKey(repository, item.issueNumber))
     )
-    if (open.length === 0) continue
+    const pulls = new Map<number, OpenPullRequestClaim[]>()
+    for (const claim of pullRequestClaims) {
+      if (claim.repository !== repository) continue
+      const number = parsePullRequestUrl(claim.prUrl)?.number
+      if (number === undefined) {
+        log(
+          `The claim of ${repository}#${claim.issueNumber} has no pull request link.`
+        )
+        continue
+      }
+      pulls.set(number, [...(pulls.get(number) ?? []), claim])
+    }
+    if (open.length === 0 && pulls.size === 0) continue
 
-    let read
+    let read: TickRead
     try {
-      read = await reader.readIssues(
-        list.repository,
-        open.map((item) => item.issueNumber)
+      read = await reader.readTick(
+        repository,
+        open.map((item) => item.issueNumber),
+        [...pulls.keys()]
       )
     } catch (error) {
       log(
-        `The dispatcher could not read the tickets of ${list.repository}: ${describeError(error)}`
+        `The dispatcher could not read the tickets of ${repository}: ${describeError(error)}`
       )
-      report.failed.push(list.repository)
+      report.failed.push(repository)
       continue
     }
 
+    for (const [number, waiting] of pulls) {
+      const pr = read.pullRequests.get(number) ?? null
+      for (const claim of waiting) {
+        const move = claimMoveOnPullRequest(
+          { ...claim, prNumber: number },
+          claim.agentId,
+          repository,
+          pr
+        )
+        if (move === null || move.state === "pr_open") continue
+        const moved = await movePullRequestClaim(db, claim, move)
+        if (moved === null) continue
+        report.moved.push(moved)
+        if (moved.state === "needs_human") {
+          await push(
+            needsHumanNotice(moved, runUrl(moved.runId)),
+            `${repository}#${moved.issueNumber}`
+          )
+        }
+      }
+    }
+
+    if (!list || open.length === 0) continue
     const context = {
-      repository: list.repository,
+      repository,
       ownerLogin: deps.ownerLogin,
       released: released.get(list.id) ?? new Set<string>(),
     }
@@ -166,7 +287,7 @@ export async function dispatchTickets(
     for (const item of open) {
       const status = ticketStatus(
         item,
-        read.get(item.issueNumber) ?? null,
+        read.issues.get(item.issueNumber) ?? null,
         context
       )
       statuses.set(item.issueNumber, status)
@@ -180,24 +301,35 @@ export async function dispatchTickets(
       if (await stopTicket(db, stop)) report.stopped.push(stop)
     }
 
+    const cards = await syncBlockerCards(
+      db,
+      list.id,
+      seenBlockers(open, read.issues, statuses)
+    )
+    for (const card of cards) {
+      report.cards.push(card)
+      await push(blockerCardNotice(card), `the blocker card ${card.id}`)
+    }
+
     if (busy || report.claimed !== null || ready.length === 0) continue
-    const found = ticketAgentOf(deps.registry, list.repository)
+    const found = ticketAgentOf(deps.registry, repository)
     if (found === undefined) {
       log(
-        `No agent has a tickets trigger that names ${list.repository}, so its list claims no ticket.`
+        `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`
       )
       continue
     }
+    const claimFrom = list
     // The first ready ticket in list order. A refusal for this ticket alone
     // (a claim or a cancel since the read) goes on to the next one.
     for (const item of ready) {
       const outcome: { result?: ClaimResult } = {}
       try {
         await deps.executor.submitWith(
-          { agentId: found.agent.id, input: runInput(list, item) as Json },
+          { agentId: found.agent.id, input: runInput(claimFrom, item) as Json },
           async (run) => {
             outcome.result = await claimTicket(db, {
-              listId: list.id,
+              listId: claimFrom.id,
               issueNumber: item.issueNumber,
               run,
             })
@@ -210,7 +342,7 @@ export async function dispatchTickets(
         // The agent cannot run (no env, or the service stops). The next tick
         // tries again.
         log(
-          `The dispatcher could not claim #${item.issueNumber} of ${list.repository}: ${describeError(error)}`
+          `The dispatcher could not claim #${item.issueNumber} of ${repository}: ${describeError(error)}`
         )
         break
       }

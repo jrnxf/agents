@@ -1,6 +1,6 @@
 // GitHub as the ticket reader sees it, for tests: each fixture is the GraphQL
-// answer for one issue, read by the real reader of ./github. A test can change
-// a fixture between two reads, as an edit on GitHub does.
+// answer for one issue or pull request, read by the real reader of ./github.
+// A test can change a fixture between two reads, as an edit on GitHub does.
 
 import type { GitHubGraphQL } from "../github/app"
 import { readyLabel } from "./github"
@@ -30,6 +30,12 @@ export type FakeIssue = {
   hidden?: number
   // Blockers that GitHub gives as null nodes, each with a FORBIDDEN error.
   forbidden?: number
+}
+
+/** A pull request of `acme/shop`. */
+export type FakePullRequest = {
+  state: "OPEN" | "CLOSED" | "MERGED"
+  headRefName: string
 }
 
 /** A blocker that a merged pull request into the default branch closed. */
@@ -89,15 +95,55 @@ function rawIssue(number: number, fixture: FakeIssue) {
   }
 }
 
-// Each alias `iN` reads the issue of `$nN`. A number with no fixture gets
-// null and a NOT_FOUND error, as GitHub answers for a missing issue or a pull
-// request.
-export function fakeGraphQL(issues: Record<number, FakeIssue>): GitHubGraphQL {
+// Each alias `iN` reads the issue of `$nN`, and `pN` the pull request of
+// `$pN`. A number with no fixture gets null and a NOT_FOUND error, as GitHub
+// answers for a missing issue or pull request. Each `bN` lists the open pull
+// requests from the branch `$bN`.
+export function fakeGraphQL(
+  issues: Record<number, FakeIssue>,
+  pullRequests: Record<number, FakePullRequest> = {}
+): GitHubGraphQL {
   return {
     async query(_repository, _permissions, _query, variables) {
       const repository: Record<string, unknown> = {}
       const errors = []
       for (const [key, value] of Object.entries(variables)) {
+        const pull = /^p(\d+)$/.exec(key)
+        if (pull) {
+          const alias = `p${pull[1]}`
+          const fixture = pullRequests[value as number]
+          repository[alias] = fixture
+            ? {
+                number: value,
+                state: fixture.state,
+                merged: fixture.state === "MERGED",
+                headRefName: fixture.headRefName,
+              }
+            : null
+          if (!fixture) {
+            errors.push({
+              type: "NOT_FOUND",
+              path: ["repository", alias],
+              message: "Could not resolve to a PullRequest.",
+            })
+          }
+          continue
+        }
+        const branch = /^b(\d+)$/.exec(key)
+        if (branch) {
+          repository[`b${branch[1]}`] = {
+            nodes: Object.entries(pullRequests)
+              .filter(
+                ([, pr]) => pr.state === "OPEN" && pr.headRefName === value
+              )
+              .map(([number, pr]) => ({
+                number: Number(number),
+                url: `https://github.com/acme/shop/pull/${number}`,
+                headRefName: pr.headRefName,
+              })),
+          }
+          continue
+        }
         const match = /^n(\d+)$/.exec(key)
         if (!match) continue
         const alias = `i${match[1]}`

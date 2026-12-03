@@ -5,6 +5,7 @@
 
 import type { PoolClient } from "pg"
 
+import { claimMoveOnRunEnd, type ClaimMove } from "../tickets/claim-moves"
 import { ticketRevision } from "../tickets/revision"
 import type { Db } from "./pool"
 import { createRunIn, inTransaction, type NewRun, type RunRecord } from "./runs"
@@ -16,7 +17,12 @@ const LOOP_LOCK_KEY = 7_204_190_114
 
 export type TicketListState = "pending" | "approved" | "denied" | "closed"
 
-export type TicketClaimState = "running" | "pr_open" | "needs_human" | "done"
+/**
+ * `released`: the owner let go of a ticket at `needs_human`. It never runs
+ * again from the loop, and its list counts it as ended.
+ */
+export type TicketClaimState =
+  "running" | "pr_open" | "needs_human" | "done" | "released"
 
 /** A blocker of a ticket. It can be in another repository. */
 export type PinnedBlocker = {
@@ -579,8 +585,9 @@ export async function stopTicket(
 }
 
 /**
- * Closes an approved list whose tickets have all ended: each one is `done`
- * or cancelled (spec 5.1). True when this call closed it. The claims stay.
+ * Closes an approved list whose tickets have all ended: each one is `done`,
+ * released or cancelled (spec 5.1). True when this call closed it. The
+ * claims stay.
  */
 export async function closeEndedTicketList(
   db: Db,
@@ -598,10 +605,519 @@ export async function closeEndedTicketList(
              ON c.repository = l.repository
             AND c.issue_number = i.issue_number
            WHERE i.list_id = l.id AND i.cancelled_at IS NULL
-             AND c.state IS DISTINCT FROM 'done'
+             AND COALESCE(c.state, '') NOT IN ('done', 'released')
          )`,
       [listId]
     )
     return (rowCount ?? 0) > 0
   })
+}
+
+/**
+ * Moves the `running` claim of a ticket run that ends (spec 5.3), in the
+ * transaction of the run's end write, so a run never ends with its claim
+ * left at `running`. Null when the run is not the current run of a running
+ * claim, as a manual run of the same agent.
+ */
+export async function settleTicketClaimIn(
+  client: PoolClient,
+  run: RunRecord,
+  resultUrl: string | null
+): Promise<TicketClaim | null> {
+  if (run.trigger.kind !== "ticket") return null
+  if (
+    run.state !== "succeeded" &&
+    run.state !== "failed" &&
+    run.state !== "cancelled"
+  ) {
+    return null
+  }
+  const { rows } = await client.query<ClaimRow>(
+    `SELECT * FROM ticket_claims
+     WHERE run_id = $1 AND state = 'running'
+     FOR UPDATE`,
+    [run.id]
+  )
+  const claim = rows[0]
+  if (!claim) return null
+  const move = claimMoveOnRunEnd(
+    { state: run.state, number: run.number },
+    claim.repository,
+    resultUrl
+  )
+  return writeMove(client, claim, move)
+}
+
+async function writeMove(
+  client: PoolClient,
+  claim: ClaimRow,
+  move: ClaimMove
+): Promise<TicketClaim> {
+  const { rows } = await client.query<ClaimRow>(
+    `UPDATE ticket_claims SET
+       state = $3,
+       reason = $4,
+       pr_url = COALESCE($5, pr_url),
+       updated_at = now()
+     WHERE repository = $1 AND issue_number = $2
+     RETURNING *`,
+    [
+      claim.repository,
+      claim.issue_number,
+      move.state,
+      move.state === "needs_human" ? move.reason : null,
+      move.state === "pr_open" ? move.prUrl : null,
+    ]
+  )
+  const row = rows[0]
+  if (!row) throw new Error("The move of the claim returned no row.")
+  return toClaim(row)
+}
+
+/** A claim at `pr_open`, with the agent of its run for the branch name. */
+export type OpenPullRequestClaim = TicketClaim & {
+  prUrl: string
+  agentId: string
+}
+
+/** The claims at `pr_open`, of every repository (spec 5.2 step 1). */
+export async function listOpenPullRequestClaims(
+  db: Db
+): Promise<OpenPullRequestClaim[]> {
+  const rows = await db.query<ClaimRow & { agent_id: string }>(
+    `SELECT c.*, r.agent_id FROM ticket_claims c
+     JOIN runs r ON r.id = c.run_id
+     WHERE c.state = 'pr_open'
+     ORDER BY c.repository, c.issue_number`
+  )
+  return rows.map((row) => ({
+    ...toClaim(row),
+    prUrl: row.pr_url ?? "",
+    agentId: row.agent_id,
+  }))
+}
+
+/**
+ * Moves a `pr_open` claim on what a tick read of its pull request (spec
+ * 5.3). Null when the claim moved or got a new run since the read.
+ */
+export async function movePullRequestClaim(
+  db: Db,
+  claim: Pick<TicketClaim, "repository" | "issueNumber" | "runId">,
+  move: Exclude<ClaimMove, { state: "pr_open" }>
+): Promise<TicketClaim | null> {
+  return inTransaction(db, async (client) => {
+    const { rows } = await client.query<ClaimRow>(
+      `SELECT * FROM ticket_claims
+       WHERE repository = $1 AND issue_number = $2 AND run_id = $3
+         AND state = 'pr_open'
+       FOR UPDATE`,
+      [claim.repository, claim.issueNumber, claim.runId]
+    )
+    const row = rows[0]
+    if (!row) return null
+    return writeMove(client, row, move)
+  })
+}
+
+/**
+ * Why the owner's retry or release of a claim did not apply. `moved`: the
+ * claim is not at `needs_human` with the attempt that the owner saw.
+ * `not_listed`: no approved list holds the ticket, or it is cancelled or
+ * stopped there. `busy`: the loop has a live run (spec 5.5).
+ */
+export type ClaimAnswerRefusal = "not_found" | "moved" | "not_listed" | "busy"
+
+export type RetryClaimResult =
+  | { retried: true; claim: TicketClaim; run: RunRecord }
+  | { retried: false; reason: ClaimAnswerRefusal; claim?: TicketClaim }
+
+// Locks a claim at `needs_human` with the attempt that the owner saw.
+async function lockAnswerableClaim(
+  client: PoolClient,
+  key: { repository: string; issueNumber: number; attempt: number }
+): Promise<
+  | { ok: true; row: ClaimRow }
+  | { ok: false; reason: "not_found" | "moved"; claim?: TicketClaim }
+> {
+  const { rows } = await client.query<ClaimRow>(
+    `SELECT * FROM ticket_claims
+     WHERE repository = $1 AND issue_number = $2
+     FOR UPDATE`,
+    [key.repository, key.issueNumber]
+  )
+  const row = rows[0]
+  if (!row) return { ok: false, reason: "not_found" }
+  if (row.state !== "needs_human" || row.attempt !== key.attempt) {
+    return { ok: false, reason: "moved", claim: toClaim(row) }
+  }
+  return { ok: true, row }
+}
+
+/**
+ * The owner's retry of a claim at `needs_human` (spec 5.3 step 3): under
+ * the lock of the loop, the attempt goes up by 1, the claim goes back to
+ * `running`, and its new run is made, in one transaction. The claim moves to
+ * `listId`, the approved list that holds the ticket now, whose pinned text
+ * the run reads. The caller ran the checks of steps 1 and 2 first.
+ */
+export async function retryTicketClaim(
+  db: Db,
+  retry: {
+    repository: string
+    issueNumber: number
+    /** The attempt that the owner saw. The new run is attempt + 1. */
+    attempt: number
+    listId: string
+    run: Omit<NewRun, "trigger" | "retryOf" | "fork">
+  }
+): Promise<RetryClaimResult> {
+  return inTransaction(db, async (client) => {
+    await takeLoopLock(client)
+    const locked = await lockAnswerableClaim(client, retry)
+    if (!locked.ok) {
+      return { retried: false, reason: locked.reason, claim: locked.claim }
+    }
+    const { rows: listed } = await client.query<{ ok: boolean }>(
+      `SELECT (l.state = 'approved' AND i.cancelled_at IS NULL
+               AND i.stopped_at IS NULL AND l.repository = $3) AS ok
+       FROM ticket_lists l
+       JOIN ticket_list_items i ON i.list_id = l.id
+       WHERE l.id = $1 AND i.issue_number = $2
+       FOR SHARE OF l, i`,
+      [retry.listId, retry.issueNumber, retry.repository]
+    )
+    if (listed[0]?.ok !== true) {
+      return {
+        retried: false,
+        reason: "not_listed",
+        claim: toClaim(locked.row),
+      }
+    }
+    const { rows: held } = await client.query<{ busy: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM ticket_claims WHERE state = 'running') AS busy"
+    )
+    if (held[0]?.busy) {
+      return { retried: false, reason: "busy", claim: toClaim(locked.row) }
+    }
+    const run = await createRunIn(client, {
+      ...retry.run,
+      trigger: {
+        kind: "ticket",
+        detail: { repository: retry.repository, issue: retry.issueNumber },
+      },
+    })
+    const { rows } = await client.query<ClaimRow>(
+      `UPDATE ticket_claims SET
+         state = 'running', attempt = attempt + 1, run_id = $3, list_id = $4,
+         reason = NULL, pr_url = NULL, updated_at = now()
+       WHERE repository = $1 AND issue_number = $2
+       RETURNING *`,
+      [retry.repository, retry.issueNumber, run.id, retry.listId]
+    )
+    const row = rows[0]
+    if (!row) throw new Error("The retry of the claim returned no row.")
+    return { retried: true, claim: toClaim(row), run }
+  })
+}
+
+/**
+ * The owner's release of a claim at `needs_human`: the loop lets go of the
+ * ticket for good. No list runs it again, and its list counts it as ended.
+ * Its dependents are not released (see 0027_ticket_release.sql).
+ */
+export async function releaseTicketClaim(
+  db: Db,
+  key: { repository: string; issueNumber: number; attempt: number }
+): Promise<
+  | { released: true; claim: TicketClaim }
+  | { released: false; reason: "not_found" | "moved"; claim?: TicketClaim }
+> {
+  return inTransaction(db, async (client) => {
+    await takeLoopLock(client)
+    const locked = await lockAnswerableClaim(client, key)
+    if (!locked.ok) {
+      return { released: false, reason: locked.reason, claim: locked.claim }
+    }
+    const { rows } = await client.query<ClaimRow>(
+      `UPDATE ticket_claims SET state = 'released', reason = NULL,
+         updated_at = now()
+       WHERE repository = $1 AND issue_number = $2
+       RETURNING *`,
+      [key.repository, key.issueNumber]
+    )
+    const row = rows[0]
+    if (!row) throw new Error("The release of the claim returned no row.")
+    return { released: true, claim: toClaim(row) }
+  })
+}
+
+/** How a blocker closed with no merged pull request (spec 5.4). */
+export type CardCloseReason =
+  "not_planned" | "duplicate" | "no_merged_pull_request"
+
+export type TicketCardState = "pending" | "answered" | "closed"
+
+export type TicketCard = {
+  id: string
+  listId: string
+  /** The repository of the list. */
+  repository: string
+  blocker: PinnedBlocker
+  closeReason: CardCloseReason
+  state: TicketCardState
+  /** Goes up by 1 with each change. An answer must name it. */
+  version: number
+  answer: "release" | "cancel" | null
+  answerNote: string | null
+  answeredAt: Date | null
+  createdAt: Date
+  /** The tickets of the list that wait on the blocker, in list order. */
+  dependents: number[]
+}
+
+type CardRow = {
+  id: string
+  list_id: string
+  blocker_node_id: string
+  blocker_repository: string
+  blocker_number: number
+  close_reason: CardCloseReason
+  state: TicketCardState
+  version: number
+  answer: "release" | "cancel" | null
+  answer_note: string | null
+  answered_at: Date | null
+  created_at: Date
+}
+
+function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
+  return items
+    .filter((item) => item.blocked_by.some((b) => b.nodeId === nodeId))
+    .map((item) => item.issue_number)
+}
+
+function toCard(
+  row: CardRow,
+  repository: string,
+  items: readonly ItemRow[]
+): TicketCard {
+  return {
+    id: row.id,
+    listId: row.list_id,
+    repository,
+    blocker: {
+      nodeId: row.blocker_node_id,
+      repository: row.blocker_repository,
+      number: row.blocker_number,
+    },
+    closeReason: row.close_reason,
+    state: row.state,
+    version: row.version,
+    answer: row.answer,
+    answerNote: row.answer_note,
+    answeredAt: row.answered_at,
+    createdAt: row.created_at,
+    dependents: dependentsOf(items, row.blocker_node_id),
+  }
+}
+
+/** A blocker of a waiting ticket, as a tick read it. */
+export type SeenBlocker = PinnedBlocker & {
+  /**
+   * Null when the blocker is open. Else how it closed with no merged pull
+   * request. A blocker that a merge closed is not passed.
+   */
+  closed: CardCloseReason | null
+}
+
+/**
+ * Keeps one card per blocker of a list (spec 5.4). A blocker that closed with
+ * no merged pull request gets a pending card. One that opens again ends its
+ * card and drops its answer, so a release does not hold after a new close.
+ * Returns the cards that ask the owner from this call on, one push each.
+ */
+export async function syncBlockerCards(
+  db: Db,
+  listId: string,
+  blockers: readonly SeenBlocker[]
+): Promise<TicketCard[]> {
+  if (blockers.length === 0) return []
+  return inTransaction(db, async (client) => {
+    // The lock keeps a sync and an answer of one card apart.
+    await takeLoopLock(client)
+    const { rows: lists } = await client.query<{ repository: string }>(
+      "SELECT repository FROM ticket_lists WHERE id = $1 AND state = 'approved'",
+      [listId]
+    )
+    const list = lists[0]
+    if (!list) return []
+    const asked: CardRow[] = []
+    for (const blocker of blockers) {
+      if (blocker.closed === null) {
+        await client.query(
+          `UPDATE ticket_cards SET state = 'closed', answer = NULL,
+             answer_note = NULL, answered_at = NULL, version = version + 1
+           WHERE list_id = $1 AND blocker_node_id = $2 AND state <> 'closed'`,
+          [listId, blocker.nodeId]
+        )
+        continue
+      }
+      const { rows } = await client.query<CardRow>(
+        `INSERT INTO ticket_cards
+           (list_id, blocker_node_id, blocker_repository, blocker_number,
+            close_reason)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (list_id, blocker_node_id) DO UPDATE SET
+           state = 'pending', close_reason = EXCLUDED.close_reason,
+           version = ticket_cards.version + 1
+         WHERE ticket_cards.state = 'closed'
+         RETURNING *`,
+        [
+          listId,
+          blocker.nodeId,
+          blocker.repository,
+          blocker.number,
+          blocker.closed,
+        ]
+      )
+      if (rows[0]) asked.push(rows[0])
+    }
+    if (asked.length === 0) return []
+    const { rows: items } = await client.query<ItemRow>(
+      `SELECT ${itemColumns} FROM ticket_list_items
+       WHERE list_id = $1 ORDER BY position`,
+      [listId]
+    )
+    return asked.map((row) => toCard(row, list.repository, items))
+  })
+}
+
+/**
+ * The blocker cards, the oldest first. `pending` gives only the cards of
+ * approved lists: a card of a closed list takes no answer.
+ */
+export async function listTicketCards(
+  db: Db,
+  options: { state?: TicketCardState } = {}
+): Promise<TicketCard[]> {
+  const rows = await db.query<CardRow & { repository: string }>(
+    `SELECT c.*, l.repository FROM ticket_cards c
+     JOIN ticket_lists l ON l.id = c.list_id
+     WHERE ($1::text IS NULL OR c.state = $1)
+       AND ($1::text IS DISTINCT FROM 'pending' OR l.state = 'approved')
+     ORDER BY c.created_at, c.id
+     LIMIT 200`,
+    [options.state ?? null]
+  )
+  const items = await itemsOf(db, [...new Set(rows.map((row) => row.list_id))])
+  return rows.map((row) =>
+    toCard(row, row.repository, items.get(row.list_id) ?? [])
+  )
+}
+
+export type TicketCardAnswer = {
+  cardId: string
+  answer: "release" | "cancel"
+  /** The version of the card that the owner saw. */
+  version: number
+  note?: string
+}
+
+export type CardAnswerResult =
+  | { answered: true; card: TicketCard }
+  | {
+      answered: false
+      reason: AnswerRefusal
+      state?: TicketCardState
+      version?: number
+    }
+
+/**
+ * The owner's answer on a blocker card (spec 5.4). Release marks the blocker
+ * done for this list. Cancel drops the tickets of the list that wait on it
+ * and have no claim. The answer must name the version of the card, and the
+ * list must be approved.
+ */
+export async function answerTicketCard(
+  db: Db,
+  answer: TicketCardAnswer
+): Promise<CardAnswerResult> {
+  return inTransaction(db, async (client) => {
+    await takeLoopLock(client)
+    const { rows } = await client.query<
+      CardRow & { repository: string; list_state: TicketListState }
+    >(
+      `SELECT c.*, l.repository, l.state AS list_state
+       FROM ticket_cards c JOIN ticket_lists l ON l.id = c.list_id
+       WHERE c.id = $1
+       FOR UPDATE OF c`,
+      [answer.cardId]
+    )
+    const row = rows[0]
+    if (!row) return { answered: false, reason: "not_found" }
+    if (row.state !== "pending" || row.list_state !== "approved") {
+      return {
+        answered: false,
+        reason: "answered",
+        state: row.list_state === "approved" ? row.state : "closed",
+        version: row.version,
+      }
+    }
+    if (row.version !== answer.version) {
+      return {
+        answered: false,
+        reason: "changed",
+        state: row.state,
+        version: row.version,
+      }
+    }
+    const { rows: updated } = await client.query<CardRow>(
+      `UPDATE ticket_cards SET state = 'answered', answer = $2,
+         answer_note = $3, answered_at = now(), version = version + 1
+       WHERE id = $1
+       RETURNING *`,
+      [row.id, answer.answer, answer.note ?? null]
+    )
+    const card = updated[0]
+    if (!card) throw new Error("The answer of the card returned no row.")
+    const { rows: items } = await client.query<ItemRow>(
+      `SELECT ${itemColumns} FROM ticket_list_items
+       WHERE list_id = $1 ORDER BY position`,
+      [row.list_id]
+    )
+    if (answer.answer === "cancel") {
+      await client.query(
+        `UPDATE ticket_list_items i SET cancelled_at = now()
+         WHERE i.list_id = $1 AND i.issue_number = ANY($2::int[])
+           AND i.cancelled_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM ticket_claims c
+             WHERE c.repository = $3 AND c.issue_number = i.issue_number
+           )`,
+        [row.list_id, dependentsOf(items, row.blocker_node_id), row.repository]
+      )
+    }
+    return { answered: true, card: toCard(card, row.repository, items) }
+  })
+}
+
+/**
+ * The agents of each run of a ticket, for the branches of its attempts
+ * (spec 5.3 retry step 2).
+ */
+export async function ticketRunAgents(
+  db: Db,
+  repository: string,
+  issueNumber: number
+): Promise<string[]> {
+  const rows = await db.query<{ agent_id: string }>(
+    `SELECT DISTINCT agent_id FROM runs
+     WHERE trigger_kind = 'ticket'
+       AND lower(trigger_detail->>'repository') = $1
+       AND trigger_detail->>'issue' = $2
+     ORDER BY agent_id`,
+    [repository, String(issueNumber)]
+  )
+  return rows.map((row) => row.agent_id)
 }

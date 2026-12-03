@@ -656,6 +656,25 @@ export type ApiTicketListState = "pending" | "approved" | "denied" | "closed"
 
 export type ApiTicketBlocker = { repository: string; number: number }
 
+// `released`: the owner let go of the ticket at `needs_human`. It never runs
+// again from the loop, and its list counts it as ended.
+export type ApiTicketClaimState =
+  "running" | "pr_open" | "needs_human" | "done" | "released"
+
+// The claim of a ticket (spec 5.3). A retry or a release names `attempt`.
+export type ApiTicketClaim = {
+  repository: string
+  issue: number
+  state: ApiTicketClaimState
+  attempt: number
+  // The run of the current attempt.
+  runId: string
+  // Why the ticket needs the owner. Set only at `needs_human`.
+  reason: string | null
+  prUrl: string | null
+  updatedAt: string
+}
+
 export type ApiTicket = {
   number: number
   title: string
@@ -664,6 +683,9 @@ export type ApiTicket = {
   // Set when the ticket changed since approval. It never runs from this list.
   stoppedAt: string | null
   stopReason: string | null
+  // The claim of the ticket, from this list or an older one. Null when the
+  // loop has not claimed it.
+  claim: ApiTicketClaim | null
 }
 
 export type ApiTicketList = {
@@ -700,3 +722,47 @@ export type AnswerTicketListRequest = {
   note?: string
 }
 export type AnswerTicketListResponse = { list: ApiTicketList }
+
+// POST /api/ticket-claims/retry and /api/ticket-claims/release: the owner's
+// answer on a ticket at `needs_human` (spec 5.3). 404 for a ticket with no
+// claim. 409 when the claim moved, when a check of the retry fails (the
+// message says which, with the link of an open pull request), or when the
+// loop has a live run. 502 when GitHub fails.
+export type TicketClaimRequest = {
+  repository: string
+  issue: number
+  attempt: number
+}
+export type TicketClaimResponse = { claim: ApiTicketClaim }
+
+// A card for a blocker that closed with no merged pull request (spec 5.4).
+export type ApiTicketCard = {
+  id: string
+  listId: string
+  repository: string
+  blocker: ApiTicketBlocker
+  closeReason: "not_planned" | "duplicate" | "no_merged_pull_request"
+  // `closed`: it ended with no answer, as the blocker opened again.
+  state: "pending" | "answered" | "closed"
+  // An answer names this version. A stale one gets 409.
+  version: number
+  answer: "release" | "cancel" | null
+  note: string | null
+  answeredAt: string | null
+  createdAt: string
+  // The tickets of the list that wait on the blocker.
+  dependents: number[]
+}
+
+// GET /api/ticket-cards?state=pending: the oldest cards first.
+export type TicketCardsResponse = { cards: ApiTicketCard[] }
+
+// POST /api/ticket-cards/:id/answer. Release marks the blocker done for its
+// list. Cancel drops the dependents that have no claim. 409 when the version
+// changed or the card was answered.
+export type AnswerTicketCardRequest = {
+  answer: "release" | "cancel"
+  version: number
+  note?: string
+}
+export type AnswerTicketCardResponse = { card: ApiTicketCard }
