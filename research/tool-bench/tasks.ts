@@ -101,8 +101,9 @@ ${applyHidden(["test/unit/adapters/http.js"])}
 node_modules/.bin/mocha test/unit/adapters/http.js --timeout 30000 --exit -g "FormData" > /tmp/f2p.log 2>&1 || { tail -60 /tmp/f2p.log; exit 1; }
 grep -q "should allow passing FormData" /tmp/f2p.log
 tail -5 /tmp/f2p.log
-# One old test needs the internet, so it cannot pass here.
-node_modules/.bin/mocha test/unit/adapters/http.js --timeout 30000 --exit -g "should support HTTPS protocol" --invert > /tmp/all.log 2>&1 || { tail -60 /tmp/all.log; exit 1; }`,
+# One old test needs the internet, so it cannot pass here. The hidden patch
+# also tests Blob bodies, which the issue never asks for, so that test is out.
+node_modules/.bin/mocha test/unit/adapters/http.js --timeout 30000 --exit -g "should support HTTPS protocol|should support Blob" --invert > /tmp/all.log 2>&1 || { tail -60 /tmp/all.log; exit 1; }`,
   // The gold diff has no test of its own, so the gold script adds the
   // benchmark test as the agent's test.
   gold: `${applyGold} && git apply /tmp/hidden/test.diff`,
