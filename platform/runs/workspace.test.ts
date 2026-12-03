@@ -453,6 +453,25 @@ describe("the repository of a run", () => {
     )
   })
 
+  // Bug: a ticket run opens its pull request from a branch that the ticket
+  // loop does not look for, so its claim never moves to done.
+  test("of a ticket run gets the branch of its issue and attempt", async () => {
+    const { executor, prepared } = setup()
+    const run = await executor.submit({
+      agentId: "ws-asker",
+      trigger,
+      ticket: { issue: 12, attempt: 2 },
+    })
+    await executor.idle()
+    expect((await getRun(db, run.id))?.ticket).toEqual({
+      issue: 12,
+      attempt: 2,
+    })
+    expect(prepared.map((clone) => clone.branch)).toEqual([
+      "agent/ws-asker/issue-12-2",
+    ])
+  })
+
   // Bug: after a lost volume the run goes on with no repository, or on a newer
   // commit than the base commit in its record.
   test("is cloned again from its base commit when the volume is gone", async () => {
