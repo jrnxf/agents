@@ -19,7 +19,7 @@ const labelPage = 100
 // The newest label events of an issue that a read looks through for the last
 // add of the ready label (spec 5.2 step 1). An older add counts as none, so
 // the ticket waits until the owner adds the label again.
-const labelEventPage = 20
+export const labelEventPage = 20
 
 /** The label that lets the dispatcher claim a ticket (spec 5.2). */
 export const readyLabel = "ready-for-agent"
@@ -210,7 +210,10 @@ function readyLabeledBy(issue: NonNullable<RawIssue>): string | null {
   const events = issue.labelEvents?.nodes ?? []
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index]
-    if (event?.label?.name === readyLabel) return event.actor?.login ?? null
+    // GitHub label names do not depend on case.
+    if (event?.label?.name?.toLowerCase() === readyLabel) {
+      return event.actor?.login ?? null
+    }
   }
   return null
 }

@@ -23,7 +23,7 @@ import {
 import type { Db } from "../db/pool"
 import type { Json } from "../runtime/events"
 import { ticketAgentOf, type Registry } from "../registry"
-import type { Executor } from "../runs/executor"
+import { RunRejectedError, type Executor } from "../runs/executor"
 import type { TicketReader } from "./github"
 import { ticketStatus, type TicketStatus } from "./ready"
 
@@ -32,9 +32,10 @@ export const DISPATCH_TASK = "tickets:dispatch"
 /**
  * The crontab line of the dispatcher: every minute, one attempt, and no
  * backfill, as the next tick does the work of a missed one. The fixed job key
- * keeps one tick in the queue: a fire while a tick waits replaces it. The
- * queue has one worker, so two ticks never run at one time, and the lock of
- * the loop holds a claim apart from a second process (spec 5.2).
+ * keeps one fire in the queue: a fire while one waits replaces it. The task
+ * starts the tick beside the worker and skips a fire while a tick runs (see
+ * ../triggers/queue.ts). The lock of the loop holds a claim apart from a
+ * second process (spec 5.2).
  */
 export const dispatchCrontab = `* * * * * ${DISPATCH_TASK} ?id=tickets-dispatch&jobKey=tickets-dispatch&max=1`
 
@@ -204,6 +205,8 @@ export async function dispatchTickets(
           }
         )
       } catch (error) {
+        // A database failure fails the tick.
+        if (!(error instanceof RunRejectedError)) throw error
         // The agent cannot run (no env, or the service stops). The next tick
         // tries again.
         log(

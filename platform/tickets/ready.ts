@@ -5,6 +5,7 @@
 import type { TicketItem } from "../db/tickets"
 import {
   closedByMerge,
+  labelEventPage,
   readyLabel,
   type BlockerRead,
   type IssueRead,
@@ -92,15 +93,20 @@ export function ticketStatus(
         "The issue has sub-issues, and an issue with sub-issues never runs.",
     }
   }
-  if (!issue.labels.includes(readyLabel)) {
+  // GitHub label names do not depend on case.
+  if (!issue.labels.some((label) => label.toLowerCase() === readyLabel)) {
     return {
       kind: "waiting",
       reason: `The issue has no ${readyLabel} label.`,
     }
   }
-  if (
-    issue.readyLabeledBy?.toLowerCase() !== context.ownerLogin.toLowerCase()
-  ) {
+  if (issue.readyLabeledBy === null) {
+    return {
+      kind: "waiting",
+      reason: `The add of the ${readyLabel} label is older than the last ${labelEventPage} label changes. Remove the label and add it again.`,
+    }
+  }
+  if (issue.readyLabeledBy.toLowerCase() !== context.ownerLogin.toLowerCase()) {
     return {
       kind: "waiting",
       reason: `The ${readyLabel} label is not from ${context.ownerLogin}.`,

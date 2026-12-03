@@ -29,6 +29,11 @@ const cases: Case[] = [
     status: "ready",
   },
   {
+    name: "the label in another case",
+    live: { labels: ["Ready-For-Agent"] },
+    status: "ready",
+  },
+  {
     name: "a blocker that a merge into the default branch closed",
     live: {
       blockedBy: [
