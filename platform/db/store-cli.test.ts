@@ -27,8 +27,8 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await db.close()
-  await postgres.stop()
+  await db?.close()
+  await postgres?.stop()
 })
 
 const run = (...args: string[]) => runStoreCommand(args, { db, registry })

@@ -27,7 +27,11 @@ import { runnerContract, type Scenario } from "./runner-contract"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 const now = () => 1_000
-const context = { now: new Date("2026-11-28T07:00:00Z"), input: null }
+const context = {
+  now: new Date("2026-11-28T07:00:00Z"),
+  input: null,
+  runNumber: 1,
+}
 
 function load(name: string): SDKMessage[] {
   return readFileSync(join(fixtureDir, `${name}.jsonl`), "utf8")

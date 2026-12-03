@@ -45,9 +45,11 @@ export type ScheduleView = {
   catchUp: string
   catchUpMs: number
   paused: boolean
+  /** A tool of the agent has an env variable that is not set. */
+  broken?: true
   /** The next slot after now, also when the owner skipped it. */
   next: (LocalSlot & { skipped: boolean }) | null
-  /** The next slot that makes a run. Null while the schedule is paused. */
+  /** The next slot that makes a run. Null while paused or broken. */
   nextRun: LocalSlot | null
 }
 
@@ -207,6 +209,7 @@ export function createScheduleControls(deps: {
     const upcoming = upcomingSlots(item.trigger, at.getTime(), skipped.size + 1)
     const first = upcoming[0]
     const nextRun = upcoming.find((slot) => !skipped.has(slot.key))
+    const broken = Boolean(deps.registry.missingEnv?.(item.agentId).length)
     return {
       id,
       agentId: item.agentId,
@@ -218,7 +221,8 @@ export function createScheduleControls(deps: {
       catchUpMs: item.trigger.catchUpMs,
       paused,
       next: first ? { ...first, skipped: skipped.has(first.key) } : null,
-      nextRun: paused ? null : (nextRun ?? null),
+      nextRun: paused || broken ? null : (nextRun ?? null),
+      ...(broken && { broken }),
     }
   }
 

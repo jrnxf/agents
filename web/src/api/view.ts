@@ -25,6 +25,8 @@ export type Agent = {
   blurb: string
   file: string
   setup: boolean
+  /** The env variables that are not set. With one, no run can start. */
+  missingEnv: string[]
   pool: Pool
   model: string
   budget: string
@@ -244,6 +246,7 @@ export function startableAgents(
   return entries.filter(
     (entry) =>
       entry.kind === "agent" &&
+      !entry.missingEnv &&
       entry.triggers.some((trigger) => trigger.kind === "manual")
   )
 }
@@ -254,6 +257,7 @@ export function toViewAgent(entry: ApiAgentEntry): Agent {
     return {
       ...base,
       setup: false,
+      missingEnv: [],
       pool: "plan",
       model: "-",
       budget: "-",
@@ -264,6 +268,7 @@ export function toViewAgent(entry: ApiAgentEntry): Agent {
   return {
     ...base,
     setup: true,
+    missingEnv: entry.missingEnv ?? [],
     pool: entry.pool,
     model: entry.model,
     budget: budgetLine(entry),
