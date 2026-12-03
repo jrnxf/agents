@@ -1,7 +1,8 @@
 // The ticket loop routes (ticket loop spec 5.1, 5.3, 5.4, 8): the lists, the
 // owner's retry or release of a claim, and the blocker cards. The console uses
 // them with the guards of every route: Host, Origin and Content-Type, in
-// guards.ts. The bearer token of the external status app comes later.
+// guards.ts. The four routes of section 8, marked `acceptsTicketToken`, also
+// take the bearer token of the external status app.
 
 import { z } from "zod"
 
@@ -16,8 +17,9 @@ import {
   type TicketList,
 } from "../../db/tickets"
 import type { Db } from "../../db/pool"
-import type { NotificationChannel } from "../../notify/channel"
+import type { Notification, NotificationChannel } from "../../notify/channel"
 import type { TicketReader } from "../../tickets/github"
+import { cardAnswerNotice, listAnswerNotice } from "../../tickets/notices"
 import { ticketAgentOf, type Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
 import { proposeTicketList, TicketReadError } from "../../tickets/propose"
@@ -174,10 +176,22 @@ export function ticketRoutes(deps: {
   channel?: NotificationChannel
   log?: (message: string) => void
 }): Route[] {
+  const log = deps.log ?? ((message: string) => console.warn(message))
+  // Not awaited: a slow push service must not hold the answer, which stands.
+  const push = (notice: Notification) => {
+    deps.channel?.send(notice).catch((error: unknown) => {
+      log(
+        `The push "${notice.title}" failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
+    })
+  }
   return [
     {
       method: "GET",
       path: "/api/ticket-lists",
+      acceptsTicketToken: true,
       handler: async ({ url }) => {
         const state = url.searchParams.get("state")
         if (
@@ -233,6 +247,7 @@ export function ticketRoutes(deps: {
     {
       method: "POST",
       path: "/api/ticket-lists/:id/answer",
+      acceptsTicketToken: true,
       handler: async ({ params, request }) => {
         const id = params.id ?? ""
         if (!uuidPattern.test(id)) {
@@ -263,6 +278,7 @@ export function ticketRoutes(deps: {
           ...answer,
         })
         if (result.answered) {
+          push(listAnswerNotice(result.list))
           const [list] = await withClaims(deps.db, [result.list])
           if (!list) throw new Error("The list is gone.")
           const body: AnswerTicketListResponse = { list }
@@ -339,6 +355,7 @@ export function ticketRoutes(deps: {
     {
       method: "GET",
       path: "/api/ticket-cards",
+      acceptsTicketToken: true,
       handler: async ({ url }) => {
         const state = url.searchParams.get("state")
         if (
@@ -361,6 +378,7 @@ export function ticketRoutes(deps: {
     {
       method: "POST",
       path: "/api/ticket-cards/:id/answer",
+      acceptsTicketToken: true,
       handler: async ({ params, request }) => {
         const id = params.id ?? ""
         if (!uuidPattern.test(id)) {
@@ -376,6 +394,7 @@ export function ticketRoutes(deps: {
           ...answer,
         })
         if (result.answered) {
+          push(cardAnswerNotice(result.card))
           const body: AnswerTicketCardResponse = {
             card: toApiTicketCard(result.card),
           }
