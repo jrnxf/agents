@@ -334,7 +334,11 @@ export function createGitHubGraphQL(
       ) {
         throw new Error("A GraphQL read needs read permissions only.")
       }
-      if (/^\s*(mutation|subscription)\b/.test(query)) {
+      // An operation starts the document or follows the closing brace of the
+      // one before it. A comment could hide the keyword, so comments go
+      // first. A field named "mutation" is refused too, which is safe.
+      const operations = query.replace(/#[^\n]*/g, "")
+      if (/(?:^|\})\s*(?:mutation|subscription)\b/.test(operations)) {
         throw new Error("The GraphQL client sends queries only.")
       }
       const signal = AbortSignal.timeout(timeLimitMs)

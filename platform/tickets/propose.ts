@@ -39,6 +39,19 @@ export type ProposeRequest = {
   issues: readonly number[]
 }
 
+/** GitHub failed, so propose could not read the issues. */
+export class TicketReadError extends Error {
+  constructor(repository: string, cause: unknown) {
+    super(
+      `The service could not read the issues of ${repository} from GitHub: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause }
+    )
+    this.name = "TicketReadError"
+  }
+}
+
 export type ProposeResult =
   | { proposed: true; list: TicketList }
   /** Each reason is one sentence for the owner. */
@@ -114,6 +127,32 @@ export function ticketReason(
   return null
 }
 
+/**
+ * The tickets of the list that wait on each other in a ring, so none of them
+ * can ever be ready. `blockers` holds the blockers in the list of each ticket.
+ */
+export function blockerRings(blockers: Map<number, number[]>): number[][] {
+  const rings: number[][] = []
+  const done = new Set<number>()
+  const path: number[] = []
+  const onPath = new Set<number>()
+  function visit(ticket: number): void {
+    if (onPath.has(ticket)) {
+      rings.push(path.slice(path.indexOf(ticket)))
+      return
+    }
+    if (done.has(ticket)) return
+    path.push(ticket)
+    onPath.add(ticket)
+    for (const next of blockers.get(ticket) ?? []) visit(next)
+    path.pop()
+    onPath.delete(ticket)
+    done.add(ticket)
+  }
+  for (const ticket of blockers.keys()) visit(ticket)
+  return rings
+}
+
 async function readAll(
   reader: TicketReader,
   repository: string,
@@ -151,13 +190,19 @@ export async function proposeTicketList(
       ],
     }
   }
-  // The name as the trigger writes it, so each list of one repository has
-  // one spelling.
-  const repository = named.repository
+  // GitHub names are not case-sensitive, and the tables key a repository by
+  // its text. One spelling for every list keeps one open list and one claim
+  // for each ticket, also after the trigger changes the case.
+  const repository = named.repository.toLowerCase()
 
-  const read = await readAll(deps.reader, repository, [
-    ...new Set([request.specIssue, ...request.issues]),
-  ])
+  let read: Map<number, IssueRead | null>
+  try {
+    read = await readAll(deps.reader, repository, [
+      ...new Set([request.specIssue, ...request.issues]),
+    ])
+  } catch (error) {
+    throw new TicketReadError(repository, error)
+  }
   const reasons: string[] = []
   if (!read.get(request.specIssue)) {
     reasons.push(
@@ -189,6 +234,20 @@ export async function proposeTicketList(
         number: blocker.number,
       })),
     })
+  }
+  const inList = new Map(
+    items.map((item) => [
+      item.issueNumber,
+      item.blockedBy
+        .filter((blocker) => blocker.repository.toLowerCase() === repository)
+        .map((blocker) => blocker.number),
+    ])
+  )
+  for (const ring of blockerRings(inList)) {
+    const names = [...ring, ring[0]].map((number) => `#${number}`)
+    reasons.push(
+      `${names[0]} waits on itself through ${names.join(" → ")}, so it can never run.`
+    )
   }
   if (reasons.length > 0) return { proposed: false, reasons }
 

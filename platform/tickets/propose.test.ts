@@ -29,6 +29,8 @@ type Fixture = {
   blockedBy?: Blocker[]
   // More blockers than the token can read.
   hidden?: number
+  // Blockers that GitHub gives as null nodes, each with a FORBIDDEN error.
+  forbidden?: number
 }
 
 function rawIssue(number: number, fixture: Fixture) {
@@ -56,6 +58,7 @@ function rawIssue(number: number, fixture: Fixture) {
         : [],
     },
   }))
+  const forbidden = Array.from({ length: fixture.forbidden ?? 0 }, () => null)
   return {
     id: `I_${number}`,
     number,
@@ -66,9 +69,9 @@ function rawIssue(number: number, fixture: Fixture) {
     labels: { nodes: [{ name: "ready-for-agent" }] },
     subIssues: { totalCount: fixture.subIssues ?? 0 },
     blockedBy: {
-      totalCount: nodes.length + (fixture.hidden ?? 0),
+      totalCount: nodes.length + forbidden.length + (fixture.hidden ?? 0),
       pageInfo: { hasNextPage: false, endCursor: null },
-      nodes,
+      nodes: [...nodes, ...forbidden],
     },
   }
 }
@@ -87,6 +90,13 @@ function fakeGraphQL(issues: Record<number, Fixture>): GitHubGraphQL {
         const alias = `i${match[1]}`
         const fixture = issues[value as number]
         repository[alias] = fixture ? rawIssue(value as number, fixture) : null
+        for (let k = 0; k < (fixture?.forbidden ?? 0); k++) {
+          errors.push({
+            type: "FORBIDDEN",
+            path: ["repository", alias, "blockedBy", "nodes", k],
+            message: "Resource not accessible by integration",
+          })
+        }
         if (!fixture) {
           errors.push({
             type: "NOT_FOUND",
@@ -152,6 +162,9 @@ const github: Record<number, Fixture> = {
   12: {
     blockedBy: [{ number: 2, state: "OPEN", repository: "acme/other" }],
   },
+  14: { forbidden: 1 },
+  15: { blockedBy: [{ number: 16, state: "OPEN" }] },
+  16: { blockedBy: [{ number: 15, state: "OPEN" }] },
 }
 
 const agent = {
@@ -181,7 +194,7 @@ function refused(reasons: string[]): number[] {
 test("propose refuses each issue that must not run, and lets the rest through", async () => {
   const result = await propose(
     "acme/shop",
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
   )
   expect(result.proposed).toBe(false)
   if (result.proposed) return
@@ -198,6 +211,8 @@ test("propose refuses each issue that must not run, and lets the rest through", 
     11, // a blocker the App cannot read
     12, // an open blocker with the same number in another repository
     13, // no such issue
+    14, // a blocker GitHub gives as a null node, with FORBIDDEN
+    15, // 15 and 16 wait on each other
   ])
 })
 

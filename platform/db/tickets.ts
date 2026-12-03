@@ -271,16 +271,23 @@ async function itemsOf(
   return byList
 }
 
-/** The newest lists first, with their tickets. */
+/**
+ * The newest lists first, with their tickets. The limit leaves out only
+ * denied and closed lists: a pending or approved list always shows, and a
+ * repository has at most one of each.
+ */
 export async function listTicketLists(
   db: Db,
   options: { state?: TicketListState; limit?: number } = {}
 ): Promise<TicketList[]> {
   const rows = await db.query<ListRow>(
-    `SELECT * FROM ticket_lists
-     WHERE $1::text IS NULL OR state = $1
-     ORDER BY created_at DESC, id
-     LIMIT $2`,
+    `SELECT * FROM (
+       SELECT *, row_number() OVER (ORDER BY created_at DESC, id) AS rank
+       FROM ticket_lists
+       WHERE $1::text IS NULL OR state = $1
+     ) l
+     WHERE rank <= $2 OR state IN ('pending', 'approved')
+     ORDER BY created_at DESC, id`,
     [options.state ?? null, options.limit ?? 50]
   )
   const items = await itemsOf(
