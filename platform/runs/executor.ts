@@ -136,7 +136,10 @@ export class RunRejectedError extends Error {
   constructor(
     reason: RunRejection,
     agentId: string,
-    /** For "missing_env": the variables that are not set. */
+    /**
+     * For "missing_env": the variables that are not set. For
+     * "not_installed": the repository.
+     */
     missing: readonly string[] = []
   ) {
     super(
@@ -146,14 +149,17 @@ export class RunRejectedError extends Error {
           ? `The agent "${agentId}" is a placeholder and cannot run yet.`
           : reason === "missing_env"
             ? missingEnvMessage(agentId, missing)
-            : "The service is shutting down and takes no new runs."
+            : reason === "not_installed"
+              ? `The agent "${agentId}" cannot run: the GitHub App is not installed on ${missing[0]}.`
+              : "The service is shutting down and takes no new runs."
     )
     this.name = "RunRejectedError"
     this.reason = reason
   }
 }
 
-type RunRejection = "unknown_agent" | "placeholder" | "missing_env" | "closed"
+type RunRejection =
+  "unknown_agent" | "placeholder" | "missing_env" | "not_installed" | "closed"
 
 function missingEnvMessage(
   agentId: string,
@@ -344,6 +350,11 @@ export type ExecutorDeps = {
    * none, such a run fails at its start.
    */
   mirrors?: Mirrors
+  /**
+   * The GitHub App (M4 6.7). A run of an agent with a workspace starts only
+   * when the App is installed on its repository. With none, no run checks it.
+   */
+  github?: { installed(repository: string): Promise<boolean> }
   /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
   sandboxLimits?: {
     memoryTotalMb?: number
@@ -1626,6 +1637,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const missing = registry.missingEnv?.(entry.id) ?? []
       if (missing.length > 0) {
         throw new RunRejectedError("missing_env", entry.id, missing)
+      }
+      // Before the run row: a run on a repository that the App cannot reach
+      // would only fail at its clone (M4 6.7).
+      const repository = entry.workspace?.repository
+      if (
+        repository !== undefined &&
+        deps.github !== undefined &&
+        !(await deps.github.installed(repository))
+      ) {
+        throw new RunRejectedError("not_installed", entry.id, [repository])
       }
       const title = safeTitle(entry, input.input ?? null)
       return serial(async () => {

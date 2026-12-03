@@ -66,7 +66,9 @@ export function hookRoutes(deps: {
           )
         } catch (error) {
           if (error instanceof RunRejectedError) {
-            throw error.reason === "closed" || error.reason === "missing_env"
+            throw error.reason === "closed" ||
+              error.reason === "missing_env" ||
+              error.reason === "not_installed"
               ? new HttpError(503, "unavailable", error.message)
               : notFound()
           }

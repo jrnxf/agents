@@ -265,7 +265,11 @@ describe("the token of the mirror", () => {
   const mirrorsOf = (port: number | undefined, timeoutMs?: number) =>
     createMirrors({
       dir: join(root, "mirrors"),
-      token: (agentId) => (agentId === "coder" ? token : undefined),
+      // A token for the repository of the run only.
+      token: (name) =>
+        name === repository
+          ? Promise.resolve(token)
+          : Promise.reject(new Error(`No token for ${name}.`)),
       remoteUrl: (name) => `http://127.0.0.1:${port}/${name}.git`,
       timeoutMs,
     })

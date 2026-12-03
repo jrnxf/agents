@@ -358,7 +358,7 @@ The `event-watcher` agent starts a run when a check suite fails. GitHub cannot r
 Three sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
 
 - `CLOUDFLARE_RELAY_QUEUE_ID` and `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the service pulls no queue.
-- `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error.
+- `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error, and an agent with a workspace cannot run.
 - `CLOUDFLARE_BUILDS_READ_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the build log tool gives the model an error.
 
 To make the value of `GITHUB_APP_PRIVATE_KEY`, run this command. It prints the secret, so copy the output only to the deploy vault or to the env file.
@@ -421,7 +421,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 1. In GitHub, select your profile picture > Settings > Developer settings > GitHub Apps > New GitHub App.
 2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
 3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/event-watcher`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
-4. Under Repository permissions, give "Read-only" to Actions, Checks, Contents and Metadata. Give no write permission.
+4. Under Repository permissions, give "Read-only" to Actions, Checks, Issues and Metadata. Give "Read and write" to Contents and Pull requests. Give no other permission, and no Workflows permission: GitHub then refuses a commit of an agent that changes a workflow file.
 5. Under "Subscribe to events", select "Check suite".
 6. Select "Only on this account". Then select "Create GitHub App".
 7. Copy the App ID. It is `GITHUB_APP_ID`.
@@ -438,7 +438,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 11. Add `WEBHOOK_SECRET_EVENT_WATCHER` and the two App keys to the env of the service, and deploy again.
 
-The permission "Contents: Read-only" also lets the holder of a token comment on a commit. The service reads GitHub with `GET` requests only. Its only other requests make an access token.
+One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write, and it only creates: a blob, a tree, a commit, a new branch and a pull request. It never moves a branch that exists. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
 
 ### Check the path
 
