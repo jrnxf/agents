@@ -794,11 +794,11 @@ describe("an agent whose tool needs a credential that is not set", () => {
     // One variable is set. Each other variable of the two shipped tools is not.
     const loaded = await loadRegistry(
       join(import.meta.dir, "../../tests/fixtures/broken-agents"),
-      { CLOUDFLARE_BUILDS_ACCOUNT_ID: "example" }
+      { CLOUDFLARE_ACCOUNT_ID: "example" }
     )
     expect(loaded.missingEnv?.("ci-reader")).toEqual([
       ...githubAppVariables,
-      "CLOUDFLARE_BUILDS_TOKEN",
+      "CLOUDFLARE_BUILDS_READ_TOKEN",
     ])
 
     const executor = createExecutor({
