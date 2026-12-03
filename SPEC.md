@@ -138,7 +138,7 @@ Run states:
 
 Rules:
 
-- Each run has a number that counts up for its agent, a trigger (`schedule`, `webhook`, `manual` or `retry`), an input, a title, and at its end a result sentence.
+- Each run has a number that counts up for its agent, a trigger (`schedule`, `webhook`, `manual`, `retry` or `ticket`), an input, a title, and at its end a result sentence.
 - The agent gives the result sentence, and an optional fold label, as structured output. The run feed shows the result sentence first, and folds three or more passed runs in a row that have the same fold label.
 - A step is one model turn part (text or thinking) or one tool call. Steps have numbers that count up in the run.
 - The service stores each step with its duration, token counts and cost. Per-step cost is an estimate. See risk R8.

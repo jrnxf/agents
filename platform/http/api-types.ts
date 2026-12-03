@@ -113,7 +113,7 @@ export type ApiRun = {
   number: number
   state: ApiRunState
   trigger: {
-    kind: "schedule" | "webhook" | "manual" | "retry"
+    kind: "schedule" | "webhook" | "manual" | "retry" | "ticket"
     detail: ApiJson | null
   }
   retryOf: string | null
