@@ -164,7 +164,7 @@ V1 needs no isolation, because an agent can only call the tools of its definitio
 | A1 | The secrets of the service: the database URL, both Claude credentials, the webhook secrets, the mail and push credentials | The env of the service process, and the env file on the host |
 | A2 | The database: run history, sessions, stores, approvals | Postgres on the host |
 | A3 | The host and the private network behind it | The machine |
-| A4 | The private key of the GitHub App of the coding agent. It can make a token for any repository where the App is installed | The env of the service |
+| A4 | The private key of the one GitHub App of the platform. Every agent uses it: the coding agent and the event watcher. It can make a token for any repository where the App is installed | The env of the service |
 | A5 | The default branch and the other branches of each repository of the owner | GitHub |
 | A6 | The plan limits and the API credits | Anthropic |
 | A7 | The memory, the processors and the disk of the host, which the other agents share | The machine |
@@ -320,7 +320,7 @@ All are defined tools (`defineTool`), in `platform/tools/`. The agent file picks
 | `fs.search` | read | `auto` | Searches file contents or file names with ripgrep in the container |
 | `fs.write` | write | `auto` | Writes a whole file. Result: the diff |
 | `fs.edit` | write | `auto` | Replaces one exact string in a file. It fails when the string is absent or not unique. Result: the diff |
-| `pr.open` | write | `ask` | Pushes the commits of the run to its branch and opens one pull request (6.7). Input: `title`, `body` |
+| `pr.open` | write | `ask` | Pushes the commits of the run to its branch and opens one pull request (6.7). Input: `title`, `body`. It refuses a closing keyword. A ticket run gets its issue from the run, not from the input |
 
 Rules:
 
@@ -420,12 +420,13 @@ The sweeper also stops the start of a new run with a workspace when the free dis
 
 ### 6.7 Credentials for clone, push and pull request
 
-The credential is a GitHub App of the coding agent, installed on all repositories of the owner (D4, picked on 2026-12-02). Its id and private key are in the env of the service (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`). The key never enters the container and never enters the child env (K3 stays as it is). It is not the App of the event watcher (M2), which can only read. A separate App keeps that key read-only.
+The credential is one GitHub App for all agents of the platform (D4, picked on 2026-12-02). The coding agent and the event watcher (M2) use the same App. There is no second App. Its id and private key are in the env of the service, with one set of names for all agents: `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The key never enters the container and never enters the child env (K3 stays as it is). The App can write, so each token asks only for what its caller needs. The event watcher asks only for read tokens.
 
 The service makes a token for each call to GitHub, not one for the run, because a run can wait on an approval for longer than the life of a token (F24). Each token names only the repository of the run:
 
 - A fetch into the mirror gets a token with Contents: read.
 - `pr.open` gets a token with Contents: write and Pull requests: write.
+- A read of an issue or of the checks of a pull request gets a token with Issues: read or Checks: read. The event watcher and the ticket loop make these reads.
 - No token gets Workflows, Administration or any other permission.
 
 The repository of a run is typed by the owner at the start (D19). Before the run starts, the service asks GitHub if the App is installed on it. If not, the start fails with that reason, and no run row is made.
@@ -443,8 +444,8 @@ Push and pull request, inside `pr.open`:
 1. In the container: `git bundle create` of `<base>..HEAD`. The handler reads the bytes. A size limit applies (a config value, default 50 MB, no data).
 2. In the mirror: fetch from the bundle with `transfer.fsckObjects`, into a ref that only the service uses.
 3. The service checks: the new head descends from the base commit that it cloned, and the list of changed files comes from its own `git diff` in the mirror.
-4. The service makes the branch `agent/<agent id>/<run number>` with the GitHub API, not with `git push` (F27). It creates a blob for each changed file, one tree on the base tree, and one commit whose parent is the base commit. Then it creates the reference. The pull request holds one commit. A change to a submodule fails the call with that reason. The model does not choose the branch name.
-5. The service opens the pull request with the title and the body of the model. It adds a line with the run number and a link to the run.
+4. The service makes the branch `agent/<agent id>/<run number>` with the GitHub API. A ticket run (ticket loop spec) gets the branch `agent/<agent id>/issue-<n>-<attempt>`. The issue number and the attempt come from the run, as a service-side input that the claim code sets. They are never a tool input. The service never uses `git push` (F27). It creates a blob for each changed file, one tree on the base tree, and one commit whose parent is the base commit. Then it creates the reference. The pull request holds one commit. A change to a submodule fails the call with that reason. The model does not choose the branch name.
+5. The service opens the pull request with the title and the body of the model. The pull request holds no run number and no link to the run, for every run: the repository can be public, and the run URL is a private address. The run page links to the pull request. For a ticket run, the service writes `Closes #<n>` as the first line of the body. The model does not. Before step 4, the service refuses a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL in the title, the body, or a commit message of the run. A squash merge copies the commit messages, and a keyword would close an unrelated issue. The model gets the error, and can reword and try again.
 6. The result is the URL of the pull request.
 
 Evidence: C7 ran steps 1 to 4 against a hostile workspace, and showed that a git command of the service in the workspace would run a program of the workspace (F22 says the same).
@@ -453,8 +454,8 @@ The approval card of `pr.open`: the question "Open this pull request?". The effe
 
 What the App must be:
 
-- Repository permissions: Contents read and write, Pull requests read and write, Metadata read. Nothing else. No Workflows permission, so GitHub refuses a commit that changes a workflow file (F23). C9 tests it.
-- Installed on all repositories of the owner, so a new repository needs no step.
+- Repository permissions: Contents read and write, Pull requests read and write, Issues read, Checks read, Metadata read. Nothing else. No Workflows permission, so GitHub refuses a commit that changes a workflow file (F23). C9 tests it.
+- Installed on the repositories that agents use. The ticket loop spec asks for the repositories of a trigger only. A coding agent run also needs the repository that the owner types at the start (D19). The owner installed the App on all repositories on 2026-12-02, which covers both.
 - No ruleset is needed. The service only creates references (F27), so a bug of the service cannot move a branch that exists. C9 records the error that GitHub gives for a create of a branch that exists. A ruleset on a public repository, such as the one of this repository (`docs/host.md`, Update), is one more guard where it is free.
 
 `docs/host.md` gets these steps. The owner makes the App and puts its key in the host vault. The service checks at start that the App settings are there when an agent has a workspace, as it checks the Claude credential.
@@ -674,6 +675,8 @@ Credentials and GitHub:
 42. The service only creates references: no code path updates or deletes one, and a test holds that. A write token names one repository and cannot commit a workflow file.
 43. No git command of the service runs in a workspace. A hostile git config in the workspace runs no program outside the sandbox.
 43a. A run on a repository where the App is not installed does not start, and says why.
+43b. A pull request holds no run number and no run link. A ticket run's pull request starts with `Closes #<n>`, on the branch `agent/<agent id>/issue-<n>-<attempt>`.
+43c. `pr.open` refuses a closing keyword before `#` or an issue URL in the title, the body or a commit message, and the model gets the reason.
 
 Lifecycle:
 
@@ -767,7 +770,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | S16 | The model obeys text in the repository and writes a hostile change | It can reach only the pull request. The owner approves the push and reviews the pull request. Nothing merges by itself |
 | S17 | The approval card could show the words of the model and not the real change | The fields and the file list come from the mirror of the service (6.7 step 3). A test denies a call whose model text and real diff differ, and checks what the card showed |
 | S18 | A measured disk limit can be passed for up to one minute before the run fails | The free-disk guard of 6.6 keeps room. C8 says if a real quota is possible |
-| S20 | A thief of the App key can write to every repository of the App, and to the default branch of a private repository with no ruleset | The key lives only in the host vault and the env of the service. A homelab review of the host, asked for on 2026-12-02, checks where the key can leak. This repository cannot deploy from a stolen key: the host installs only a commit on `main`, and only an admin can update `main` (`docs/host.md`, Update). No data gives the chance of a theft |
+| S20 | A thief of the App key can write to every repository of the App, and to the default branch of a private repository with no ruleset. It can also read their issues and checks. The event watcher holds the same key, so a leak from either agent counts | The key lives only in the host vault and the env of the service. A homelab review of the host, asked for on 2026-12-02, checks where the key can leak. This repository cannot deploy from a stolen key: the host installs only a commit on `main`, and only an admin can update `main` (`docs/host.md`, Update). No data gives the chance of a theft |
 | S21 | The owner types a wrong repository | The service refuses one where the App is not installed. A wrong one where it is installed shows on the approval card of `pr.open`, before anything is written |
 | S19 | Podman in the service path is new: its speed and its errors under load are not known | C8 records the time of one exec. `test:sandbox` runs before each release |
 
@@ -834,7 +837,7 @@ Module `repo`:
 |---|---|---|---|
 | T13 | The mirror for each repository: fetch with a read token, the bundle into the workspace, the clone with no origin | Sonnet | 9 |
 | T14 | Async approval views with context | Sonnet | 9 |
-| T15 | `pr.open`: the bundle out, the checks, the push, the pull request, the card with the real file list, the `reconcile`. C7 as a test | Opus | 35 |
+| T15 | `pr.open`: the bundle out, the checks, the push, the pull request, the card with the real file list, the `reconcile`, the ticket input with its branch and `Closes` line, the refusal of closing keywords. C7 as a test | Opus | 35 |
 | T16 | The App settings in the config, the start check, the token call for one repository and one permission set, the installation check at the start of a run, the repository field of the start form, the GitHub steps in `docs/host.md` | Opus | 23 |
 | Review | `/code-review` on the module, findings fixed | Opus, Sonnet | 22 |
 
