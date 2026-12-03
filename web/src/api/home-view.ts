@@ -65,11 +65,11 @@ export function inWords(atMs: number, nowMs: number): string {
   return `in ${rest}m`
 }
 
-/** A typical length in round words: "about 4 min", "about 40 s". */
+/** A typical length in round words: "about 4m", "about 40s". */
 export function aboutDuration(secs: number): string {
   return secs < 90
-    ? `about ${Math.max(1, Math.round(secs))} s`
-    : `about ${Math.round(secs / 60)} min`
+    ? `about ${Math.max(1, Math.round(secs))}s`
+    : `about ${Math.round(secs / 60)}m`
 }
 
 /** The mean length of the finished runs in seconds, or null with none. */
@@ -117,6 +117,8 @@ function liveOf(live: ApiLiveRun[], agentId: string): ApiLiveRun | undefined {
 export type HomeAgentRow = {
   id: string
   setup: boolean
+  /** A tool of the agent has an env variable that is not set. */
+  broken: boolean
   /** The line under the id. */
   sub: string
   trigger: { kind: TriggerKind; label: string }
@@ -150,6 +152,7 @@ export function homeAgentRow(
     return {
       id: entry.id,
       setup: false,
+      broken: false,
       sub: entry.description,
       trigger: { kind: "manual", label: "Not set up yet" },
       live: undefined,
@@ -183,7 +186,11 @@ export function homeAgentRow(
   let next: string
   let nextSub: string
   const slot = nextSlot(schedules)
-  if (live) {
+  const broken = entry.missingEnv !== undefined
+  if (broken) {
+    next = "Broken"
+    nextSub = `Not set: ${entry.missingEnv?.join(", ")}`
+  } else if (live) {
     next =
       live.state === "running"
         ? "Running now"
@@ -214,12 +221,13 @@ export function homeAgentRow(
   return {
     id: entry.id,
     setup: true,
+    broken,
     sub:
       seconds === null
         ? `${entry.model} on ${pool}`
         : `${entry.model} on ${pool}, ${aboutDuration(seconds)}`,
     trigger,
-    live,
+    live: broken ? undefined : live,
     next,
     nextSub,
     strip,

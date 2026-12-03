@@ -98,6 +98,7 @@ describe("deriveResult", () => {
     ).toEqual({
       sentence: "Digest sent, 4 items",
       foldLabel: "digest sent",
+      notify: false,
       source: "structured",
     })
   })
@@ -105,7 +106,54 @@ describe("deriveResult", () => {
   test("the fold label is optional", () => {
     expect(
       deriveResult({ structuredOutput: { sentence: "Done" }, text: null })
-    ).toEqual({ sentence: "Done", foldLabel: null, source: "structured" })
+    ).toEqual({
+      sentence: "Done",
+      foldLabel: null,
+      notify: false,
+      source: "structured",
+    })
+  })
+
+  // The bug: a run asks to tell the owner, the shape check drops the field,
+  // and no push reaches the phone. Or a result that is not valid still asks,
+  // and the push holds the raw text of the model.
+  test("a run asks for a notification only through a valid result", () => {
+    const asked = { sentence: "Check failed on main", notify: true }
+    expect(deriveResult({ structuredOutput: asked, text: null }).notify).toBe(
+      true
+    )
+    for (const structuredOutput of [
+      { sentence: "Fixed since", notify: false },
+      { sentence: "Fixed since" },
+      { sentence: 5, notify: true },
+      null,
+    ]) {
+      expect(deriveResult({ structuredOutput, text: "Some text" }).notify).toBe(
+        false
+      )
+    }
+  })
+
+  // The bug: a long sentence with a pasted log goes whole to the phone.
+  test("cuts a long sentence of structured output to 200 characters", () => {
+    const result = deriveResult({
+      structuredOutput: { sentence: "a".repeat(500), notify: true },
+      text: null,
+    })
+    expect(result.sentence).toBe(`${"a".repeat(197)}...`)
+  })
+
+  // The bug: the cut falls inside an emoji, and the push holds half of a
+  // character.
+  test("the cut of a long sentence keeps an emoji whole", () => {
+    const result = deriveResult({
+      structuredOutput: {
+        sentence: `${"a".repeat(196)}😀${"b".repeat(10)}`,
+        notify: true,
+      },
+      text: null,
+    })
+    expect(result.sentence).toBe(`${"a".repeat(196)}😀...`)
   })
 
   test("an unparsable structured output falls back to the first line of the text", () => {
@@ -114,7 +162,12 @@ describe("deriveResult", () => {
         structuredOutput: { sentence: 5 },
         text: "\n  Sent the mail.  \nMore detail follows.",
       })
-    ).toEqual({ sentence: "Sent the mail.", foldLabel: null, source: "text" })
+    ).toEqual({
+      sentence: "Sent the mail.",
+      foldLabel: null,
+      notify: false,
+      source: "text",
+    })
   })
 
   test("an empty sentence does not parse", () => {
@@ -126,7 +179,12 @@ describe("deriveResult", () => {
 
   test("with no structured output it uses the text", () => {
     expect(deriveResult({ structuredOutput: null, text: "All good." })).toEqual(
-      { sentence: "All good.", foldLabel: null, source: "text" }
+      {
+        sentence: "All good.",
+        foldLabel: null,
+        notify: false,
+        source: "text",
+      }
     )
   })
 
@@ -149,6 +207,7 @@ describe("deriveResult", () => {
     ).toEqual({
       sentence: "The run ended with error_max_turns.",
       foldLabel: null,
+      notify: false,
       source: "failure",
     })
   })
@@ -167,6 +226,7 @@ describe("deriveResult", () => {
     expect(deriveResult({ structuredOutput: null, text: null })).toEqual({
       sentence: null,
       foldLabel: null,
+      notify: false,
       source: "none",
     })
   })

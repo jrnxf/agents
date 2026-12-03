@@ -40,6 +40,8 @@ export type NewRun = {
   input?: Json
   title: string
   pool: RunPool
+  /** Runs of one agent with the same key do not run at one time (M2 5.3). */
+  groupKey?: string
   /** The failed run that a retry follows (spec 5.8). */
   retryOf?: string
   /** A retry from the failed step: what the new run starts with. */
@@ -74,6 +76,7 @@ export type RunRecord = {
   input: Json | null
   title: string
   pool: RunPool
+  groupKey: string | null
   resultSentence: string | null
   foldLabel: string | null
   failedStep: number | null
@@ -142,6 +145,7 @@ type RunRow = {
   input: Json | null
   title: string
   pool: RunPool
+  group_key: string | null
   result_sentence: string | null
   fold_label: string | null
   failed_step: number | null
@@ -175,6 +179,7 @@ function toRun(row: RunRow): RunRecord {
     input: row.input,
     title: row.title,
     pool: row.pool,
+    groupKey: row.group_key,
     resultSentence: row.result_sentence,
     foldLabel: row.fold_label,
     failedStep: row.failed_step,
@@ -299,8 +304,8 @@ export async function createRunIn(
   const { rows } = await client.query<RunRow>(
     `INSERT INTO runs
        (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
-        title, pool, session_id, mapper_state)
-     VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json)
+        title, pool, session_id, mapper_state, group_key)
+     VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json, $11)
      RETURNING *`,
     [
       run.agentId,
@@ -313,6 +318,7 @@ export async function createRunIn(
       run.pool,
       run.fork?.sessionId ?? null,
       jsonText(run.fork?.mapperState),
+      run.groupKey ?? null,
     ]
   )
   const row = rows[0]
@@ -325,6 +331,34 @@ export async function createRunIn(
     }
   }
   return toRun(row)
+}
+
+/**
+ * True when another run of the same agent with the same group key has started
+ * and not ended. False for a run with no key.
+ */
+export async function isGroupKeyTaken(db: Db, runId: string): Promise<boolean> {
+  const rows = await db.query(
+    `SELECT 1 FROM runs mine JOIN runs other
+       ON other.agent_id = mine.agent_id AND other.group_key = mine.group_key
+     WHERE mine.id = $1 AND other.id <> mine.id
+       AND other.state IN ('running', 'waiting')
+     LIMIT 1`,
+    [runId]
+  )
+  return rows.length > 0
+}
+
+/**
+ * True for the error of a move that would start a second run of one group key:
+ * another worker started one after the check of isGroupKeyTaken.
+ */
+export function isGroupKeyConflict(error: unknown): boolean {
+  const { code, constraint } = (error ?? {}) as {
+    code?: string
+    constraint?: string
+  }
+  return code === "23505" && constraint === "runs_group_key_idx"
 }
 
 /** The retries of a run, oldest first: the other end of `retryOf`. */

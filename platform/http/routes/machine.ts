@@ -4,7 +4,8 @@ import { json, type Route } from "../router"
 
 // GET /api/machine (spec 7): the host, Postgres, the runs and the samples of
 // the last 24 hours. It reads the host at each request, so the cards show
-// now, and the sparklines come from the stored samples.
+// now, and the sparklines come from the stored samples. The state of the
+// puller of the relay comes with it (M2 spec, the Relay card decision).
 export function machineRoutes(deps: MachineDeps): Route[] {
   return [
     {

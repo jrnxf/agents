@@ -213,10 +213,17 @@ Schedule:
 
 Webhook:
 
-- `POST /hooks/:agent` starts a run. The body is the input.
-- Each webhook has a secret. The route checks an HMAC signature of the body and rejects a request without a valid one.
-- The route stores a delivery id and ignores a repeat.
-- V1 tests this route with signed local requests. A path from the public internet is part of M2.
+- `POST /hooks/:agent` starts a run, for a sender on the private network. The body is the input, unless the trigger has `select`.
+- Each webhook has a secret. The receive steps check an HMAC signature of the body and reject a request without a valid one.
+- The receive steps store a delivery id and ignore a repeat.
+- A trigger can set `eventHeader`, the name of the header that holds the event name. The receive steps give the event name to `select`. Without the field, `select` gets `null`.
+- A trigger can set `select`, a pure function with no I/O. It gets the event name, the body that passed the schema and the time of receipt. It returns the input of the run, or `null`.
+- `select` can return the input with a group key, from `withGroupKey`. Runs of one agent with the same key do not run at one time: a later one stays queued until the earlier one ends. The [event watcher spec](docs/specs/m2-event-watcher.md) gives the rules in 5.3.
+- `null` gives the outcome `ignored`: no run starts, and no delivery record is stored. The route answers 200 with `{"ignored": true}`.
+- `select` runs after the check of the signature and the schema, and before the claim of the delivery id.
+- A delivery from the public internet goes to the relay, the Cloudflare Worker in `relay/`. The relay takes `POST /agents/<agent id>`, checks the signature and puts the delivery in a queue.
+- The service pulls the queue over HTTPS. The puller and the route use the same receive steps, so the service checks the signature again. With no relay settings, the service pulls no queue.
+- The [event watcher spec](docs/specs/m2-event-watcher.md) gives the outcomes, the retries and the notifications of the puller.
 
 Manual:
 
@@ -258,8 +265,11 @@ A test reads the `tools` array of the `system:init` message and compares it with
 ### 5.12 Notifications
 
 - The service sends a notification to the phone when a run needs an approval, when an agent reaches its budget, and when a run fails.
+- It also sends one notification when a run ends as `succeeded` and its result has `notify: true`. The title is the title of the run, the body is the result sentence, and the URL is the page of the run.
+- The relay puller sends its own notifications, for example when the queue API refuses the pull (5.9).
 - A tap on an approval notification opens the approval screen of that run.
-- The notification text holds the agent, the question and the title of the call. It holds no tool output.
+- The text of an approval notification holds the agent, the question and the title of the call.
+- A notification holds no tool output. The one exception is the result sentence of a run with `notify: true`, 200 characters at most. That sentence can quote tool output.
 
 The callers send through one small channel interface: send a notification with a title, a body and a URL. A second channel (Pushover, or APNs later) joins behind that interface with no change to the callers.
 
@@ -272,14 +282,15 @@ The first channel is Web Push, sent by the service itself:
 - When the push service answers 404 or 410 for a subscription, the service deletes that subscription.
 - On an iPhone, Web Push needs iOS 16.4 or later, and the UI must be on the Home Screen. Apple requires no developer account for it.
 - The service needs outbound HTTPS to the push services of the browser vendors. The phone needs the private network only to open the UI.
-- Not verified: that an iPhone accepts a service worker and a push subscription on an origin of a private network. See risk R12.
+- Verified on 2026-11-30: an iPhone accepts a service worker and a push subscription on an origin of a private network. See risk R12.
 
 ### 5.13 Access and secrets
 
 - The service listens only on the private network. V1 has no login. See assumption A7.
 - The API rejects a request whose `Host` or `Origin` is not the configured origin. Routes that change state accept only JSON. This blocks a call from another web page in the browser of the owner.
-- The webhook route is the only route for machines. It needs the signature.
-- All secrets come from the environment: the two Claude credentials, the database URL, the webhook secrets, and the credentials for mail and push. The repository holds a `.env.example` with names and no values.
+- The webhook route and the puller of the relay are the only entries for machines. Both need the signature.
+- All secrets come from the environment: the two Claude credentials, the database URL, the webhook secrets, and the credentials for mail and push. The token of the relay queue, the private key of the GitHub App and the token for the Cloudflare builds come from there too. The repository holds a `.env.example` with names and no values.
+- The relay holds a copy of the webhook secret of each agent that it serves.
 
 ### 5.14 HTTP surface
 
@@ -506,14 +517,16 @@ platform/            The service
 platform/define/     defineAgent, defineTool, triggers
 platform/runtime/    Runner, session store, event mapping, resume, ledger
 platform/runs/       Run records, lifecycle, event log
-platform/triggers/   Cron, webhook, manual
+platform/triggers/   Cron, webhook, manual, relay puller
 platform/controls/   Cancel, steer, approvals, retry
 platform/budget/     Usage samples and budget rules
 platform/notify/     Notifications
 platform/http/       Routes and SSE
 platform/db/         Database access and migrations
-platform/tools/      Built-in tools: key-value store, fetch, files, shell
+platform/github/     GitHub App token and read client
+platform/tools/      Built-in tools: key-value store, fetch, files, shell, GitHub and Cloudflare reads
 platform/cli.ts      The `agents` command
+relay/               Cloudflare Worker that takes webhooks from the internet
 web/                 The UI
 web/src/components/ui/   shadcn components
 web/src/components/run/  Transcript, steps, run view
@@ -592,6 +605,8 @@ Never:
 - Deploy a branch that is not merged.
 - Remove or skip a failing test to get a pass.
 - Add an agent credit line to a commit or a pull request.
+- Open a route of the service to the internet.
+- Give the event watcher a tool that writes outside its store.
 
 ## 15. Success criteria
 
@@ -666,7 +681,6 @@ Engineering:
 - An observability product. The run history is enough.
 - Shell tools and a sandbox. They arrive with M4.
 - A second runner. The boundary exists and V1 has one runner.
-- A public path for webhooks. It arrives with M2.
 - A web search tool. It arrives with M3. Its cost under the subscription is not checked.
 - The Plan and Sources parts of the transcript. No V1 agent makes them. They arrive with M3.
 - Stream text that survives a crash. The resumed turn writes the text again.
@@ -724,3 +738,24 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | R10 | The billing rule for the Agent SDK under a subscription changed once (a change was announced, then paused, in June 2026) | The pool is one value for each agent. An agent can move to the API pool with one edit |
 | R11 | The docs give the monthly API credit amount for "Max" and do not split the tiers | The amount is a config value |
 | R12 | Web Push on an iPhone needs an origin that the phone trusts. No source says if a service worker and a push subscription work on an origin of a private network | The first task of `notify` is a check on the phone of the owner with a page that only subscribes and shows one push. If it fails, the fallback is Pushover, the pick of the owner on 2026-11-27: one HTTP POST from the service, a `url` parameter of 512 characters at most that opens the approval screen on a tap, $4.99 once for each platform, an account and an API token. Pushover carries the notification text in clear, so the rule "the notification text holds no tool output" (5.12) matters more there. Pushover cannot approve or deny inside the notification |
+
+The event watcher adds the risks below. Section 15 of the [event watcher spec](docs/specs/m2-event-watcher.md) gives the evidence.
+
+| Name | Risk | Plan |
+|---|---|---|
+| Silent puller | The puller can stop with no sign: a token that ended, a queue that was removed, or a change of the queue API | The service sends a notification after 15 minutes of refused calls. The Relay card shows the last good pull. Tests cover a refused pull and a refused acknowledge |
+| Delivery page | GitHub shows 202 for every delivery that the relay queues, so its delivery page cannot show that the host missed one | The Relay card counts the outcomes of the last hour. The service logs one line for each delivery with its outcome. The delivery check of `docs/release.md` reads the deliveries |
+| Other apps events | A GitHub App may not get the `check_suite` events of another app, such as the Cloudflare checks | Closed on 2026-11-30: the App got 5 completed check suites of Cloudflare |
+| Long stop | A stop longer than the keep time of the queue loses events. The keep time is 4 days by default and 14 days at most | The relay setup sets 14 days. GitHub redelivers only the past 3 days, so a redelivery cannot bring back a message that the queue deleted at an age of 3 days or more (`docs/host.md`) |
+| Unsigned flood | A flood of unsigned requests costs Worker requests. No data says how often a URL of this kind gets one | The owner can set one rate limiting rule at Cloudflare, outside this repository. No allow list of GitHub addresses: GitHub does not recommend it |
+| Cloudflare token | A Cloudflare token beside untrusted text could change what a deploy runs | Closed on 2026-11-30: a user token with read access read a build and its log, and a change of a trigger got 403 |
+| Commit comment | The GitHub credential can create a commit comment, because the read permission for contents allows it | Accepted. The model gets no built-in tool, the tools send fixed `GET` requests, the token never enters the `claude` child, and the client of the tools refuses any other method. A leaked token can comment for one hour at most |
+| Wrong signature | A model that obeys text in a log writes a broad failure signature, and a later real failure stays silent as a repeat | A repeat is still a run in the feed. A signature counts only with no green run after it. The owner can delete the key in the Store tab. No guarantee: the model makes the signature |
+| Live run slots | A burst of failures takes the 4 live run slots, and a schedule of another agent starts late | The catch-up window of the schedule covers a late start. If this is a problem, a limit of live runs for each agent is a later platform change |
+| Secret in a log | A job can print a secret into its log. The diagnosis can quote it, and the result sentence can carry it into the notification | GitHub hides the secrets that it knows. Web Push encrypts the payload. The prompt says to quote no value that looks like a credential. No guarantee |
+| Web Push | Web Push on the phone of the owner was not verified (R12) | Closed on 2026-11-30: the phone check passed on an iPhone. Pushover stays the fallback for a later phone that fails |
+| Small model | No data says how well a small model tells a flake from a new break | The triage quality check runs fixture failures with a known answer. It is not written yet. A poor result moves the model up one size, and the budget with it |
+| Message order | The queue gives no order. A run can read a failure and a later event of the same check in the wrong order | Each run reads the present state first. No rule depends on the order |
+| Removed log | GitHub can remove a log before the run reads it | The tool says so, and the diagnosis uses the diff and the check |
+| Secret copies | The webhook secret has copies on the host, at the relay and in the GitHub App. A change of one copy alone stops the runs | If the host holds another value than the relay, the service rejects the messages, and 10 rejected messages in a row send a notification. If the relay holds another value than the App, the delivery shows as failed at GitHub |
+| Re-run | GitHub may not send `check_suite` for every re-run of a failed job. No source was found | Open until the delivery check after the relay setup. A missed re-run means a missed fix or a missed repeat, not a missed first failure |

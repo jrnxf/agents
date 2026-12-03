@@ -192,6 +192,10 @@ function Sidebar({
               <span className="ml-auto flex shrink-0 items-center text-[0.6875rem] text-muted-foreground num">
                 {shown ? (
                   <StatusIcon status={runStatusOf(shown.state)} />
+                ) : a.missingEnv.length > 0 ? (
+                  <span className="rounded-full border border-destructive/40 px-1.5 leading-4 text-destructive">
+                    broken
+                  </span>
                 ) : (
                   !a.setup && (
                     <span className="rounded-full border px-1.5 leading-4">

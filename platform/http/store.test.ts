@@ -86,10 +86,10 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await server.stop()
-  await executor.close()
-  await db.close()
-  await postgres.stop()
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
 })
 
 describe("GET /api/agents/:id/store", () => {
