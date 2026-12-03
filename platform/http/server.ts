@@ -9,6 +9,7 @@ import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
+import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
 import { agentRoutes } from "./routes/agents"
 import { controlRoutes } from "./routes/controls"
@@ -37,12 +38,20 @@ export type ServerDeps = {
   sandbox?: Sandbox
   // The version of the service, for the machine screen. Null if unknown.
   version?: string | null
+  // The state of the puller of the relay, for the machine screen. With none,
+  // the relay is off.
+  relay?: () => ApiRelay
+  // The log of the receive steps of the webhook route. With none, they write
+  // to the console.
+  log?: (message: string) => void
 }
 
 export type ServerOptions = {
   config: Config
   deps: ServerDeps
-  // The built UI. Default `web/dist`, relative to the working directory.
+  // The built UI. The default is `web/dist` of the app, from the place of
+  // this file: in the project of an installer, the working folder is that
+  // project, and the app is a package under it.
   staticDir?: string
   // 0 picks a free port, for tests. Default `config.listenPort`.
   port?: number
@@ -91,6 +100,7 @@ export function defaultRoutes(
       dataDir: config.dataDir,
       liveRunLimit: config.liveRunLimit,
       version: deps.version ?? null,
+      relay: deps.relay,
     }),
     ...usageRoutes({
       ...deps,
@@ -199,11 +209,13 @@ async function serveStatic(
   })
 }
 
+const defaultStaticDir = resolve(import.meta.dir, "../../web/dist")
+
 const notFound = () => new HttpError(404, "not_found", "Not found.")
 
 export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
-  const staticRoot = resolve(options.staticDir ?? "web/dist")
+  const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
   const liveBuffer = createLiveBuffer(deps.executor)
   const router = new Router([
     ...defaultRoutes(deps, config, {

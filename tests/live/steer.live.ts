@@ -205,7 +205,7 @@ test("a steer during a tool call reaches the next model turn", async () => {
   const handle = runner.start({
     agent: defineAgent(definition),
     run: { id: "live-steer-read" },
-    context: { now: new Date(), input: null },
+    context: { now: new Date(), input: null, runNumber: 1 },
   })
   const steer: { id: string | null } = { id: null }
   onWaitStart = () => {
@@ -247,7 +247,7 @@ test("a queued steer is taken back before the model reads it", async () => {
   const handle = runner.start({
     agent: defineAgent(definition),
     run: { id: "live-steer-remove" },
-    context: { now: new Date(), input: null },
+    context: { now: new Date(), input: null, runNumber: 1 },
   })
   const steer: { id: string | null; removal: Promise<string> | null } = {
     id: null,

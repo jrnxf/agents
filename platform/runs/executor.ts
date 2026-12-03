@@ -32,6 +32,10 @@
 // a pause after a rejection by the plan is a budget approval, on the path
 // of the call approvals.
 //
+// A group key (M2 5.3) holds a queued run the same way while another run of its
+// agent with that key has started and not ended. The index
+// `runs_group_key_idx` refuses the second start, also for two workers.
+//
 // SSE (T15) builds on subscribe() and subscribeAll().
 //
 // The workspace (M4 6.6) is here too: platform/runs/workspace.ts makes the
@@ -71,6 +75,8 @@ import {
   markRunningSince,
   getRun,
   getRunningMs,
+  isGroupKeyConflict,
+  isGroupKeyTaken,
   listRunsInState,
   moveRun,
   setRunSession,
@@ -125,22 +131,35 @@ import { createWorkspaces } from "./workspace"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
-  readonly reason: "unknown_agent" | "placeholder" | "closed"
+  readonly reason: RunRejection
 
   constructor(
-    reason: "unknown_agent" | "placeholder" | "closed",
-    agentId: string
+    reason: RunRejection,
+    agentId: string,
+    /** For "missing_env": the variables that are not set. */
+    missing: readonly string[] = []
   ) {
     super(
       reason === "unknown_agent"
         ? `No agent with id "${agentId}".`
         : reason === "placeholder"
           ? `The agent "${agentId}" is a placeholder and cannot run yet.`
-          : "The service is shutting down and takes no new runs."
+          : reason === "missing_env"
+            ? missingEnvMessage(agentId, missing)
+            : "The service is shutting down and takes no new runs."
     )
     this.name = "RunRejectedError"
     this.reason = reason
   }
+}
+
+type RunRejection = "unknown_agent" | "placeholder" | "missing_env" | "closed"
+
+function missingEnvMessage(
+  agentId: string,
+  missing: readonly string[]
+): string {
+  return `The agent "${agentId}" cannot run. Not set: ${missing.join(", ")}.`
 }
 
 /**
@@ -150,7 +169,8 @@ export class RunRejectedError extends Error {
  */
 export type ExecutorNotice =
   | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
-  | { type: "state"; run: RunRecord }
+  /** `notify`: the result of a passed run asks for a notification. */
+  | { type: "state"; run: RunRecord; notify?: boolean }
   /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
   | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
 
@@ -158,6 +178,8 @@ export type SubmitInput = {
   agentId: string
   trigger: RunTrigger
   input?: Json
+  /** Runs of one agent with the same key do not run at one time (M2 5.3). */
+  groupKey?: string
   /** The failed run that a retry follows (T27). */
   retryOf?: string
   /** A retry from the failed step: the run forks the failed session. */
@@ -350,6 +372,13 @@ export function diskLimitMessage(diskGb: number): string {
 /** The wait before a run that waits for disk is checked again. */
 const diskRecheckMs = 60_000
 
+/**
+ * The wait before a run that waits for its group key is checked again. The end
+ * of a run of this executor checks it at once, so this is for a run that
+ * another worker ends.
+ */
+const groupRecheckMs = 5000
+
 const GIB = 1024 ** 3
 
 function describeError(error: unknown): string {
@@ -438,17 +467,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     log,
     keepDays: limits.keepDays,
   })
-  // Counts the times that room became free. A claim that held its run while
-  // this changed checks the run again.
+  // Counts the times that room or a group key became free. A claim that held its
+  // run while this changed checks the run again.
   let freed = 0
   const admission = createAdmission({
     sandbox: deps.sandbox,
     memoryTotalMb: limits.memoryTotalMb,
     minFreeDiskGb: limits.minFreeDiskGb,
-    onRoom() {
-      freed++
-      unpark()
-    },
+    onRoom: wake,
     log,
   })
   // The live runs whose sandbox runs, for the kill of a cancel.
@@ -499,9 +525,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  function notifyState(run: RunRecord): void {
+  function notifyState(run: RunRecord, notify?: boolean): void {
     for (const listener of allListeners) {
-      guarded(() => listener({ type: "state", run }))
+      guarded(() => listener({ type: "state", run, notify }))
     }
   }
 
@@ -554,6 +580,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     admission.release(runId)
     settleIdle()
     return true
+  }
+
+  // Something that a held run can wait for became free.
+  function wake(): void {
+    freed++
+    unpark()
   }
 
   // The held runs go back to the front of the queue, in their order, and
@@ -611,15 +643,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       let held = false
       const done = claimed
         .then(async (work) => {
-          if (work === "held") held = true
-          if (work === null || work === "held") return
+          if (work === "held") {
+            held = true
+            return
+          }
+          // A claim that failed a run frees its group key.
+          if (work === null) return wake()
           await execute(work)
-          // The end of a run frees the memory of its sandbox. It can also
-          // free the budget of a held run: a new period, or a ceiling sample
-          // that fell. A claim that held a run does not come here, so this
-          // does not loop.
+          // The end of a run frees its group key and the memory of its
+          // sandbox. It can also free the budget of a held run: a new period,
+          // or a ceiling sample that fell. A claim that held a run does not
+          // come here, so this does not loop.
           admission.release(id)
-          unpark()
+          wake()
         })
         .finally(() => {
           starting.get(id)?.()
@@ -843,14 +879,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     switch (outcome.status) {
       case "finished": {
-        await storeRunResult(db, run.id, {
+        const result = await storeRunResult(db, run.id, {
           structuredOutput: outcome.result.structuredOutput,
           text: outcome.result.text,
           schema: agent.result,
         })
         const ended = await endRun(db, run.id, "succeeded")
         for (const event of ended.events) notifyEvent(ended.run, event)
-        notifyState(ended.run)
+        notifyState(ended.run, result.notify)
         await workspaces.end(run.id, "succeeded")
         return
       }
@@ -963,6 +999,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // The canceller ends a waiting run that is held for room: it takes its
     // place in no queue after this.
     if (!active.has(runId)) drop(runId)
+    // A cancel of a waiting run ends it with no stream, and frees its key.
+    wake()
     await workspaces.end(runId, "cancelled")
     return cancelled
   }
@@ -1031,12 +1069,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
+  // The backstop behind submit(): a run that an earlier start of the service
+  // took, and whose agent is broken now, fails before it calls the model.
+  async function failBroken(run: RunRecord): Promise<boolean> {
+    const missing = registry.missingEnv?.(run.agentId) ?? []
+    if (missing.length === 0) return false
+    await fail(run, missingEnvMessage(run.agentId, missing), null, {
+      kind: "start",
+    })
+    return true
+  }
+
   // A run that an earlier process left in `running`. The recovery rebuilds
   // its stream from the store and says how it goes on. Never throws.
   async function claimRecovered(runId: string): Promise<Claimed | null> {
     const run = await getRun(db, runId)
     // A cancel came first.
     if (run === null || run.state !== "running") return null
+    if (await failBroken(run)) return null
     const entry = registry.getAgent(run.agentId)
     if (entry === undefined) {
       await fail(
@@ -1124,11 +1174,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return "held"
   }
 
+  // A run that waits for its group key blocks no run that waits for memory.
+  function holdForGroup(runId: string): "held" {
+    admission.release(runId)
+    scheduleRecheck(new Date(clock().getTime() + groupRecheckMs))
+    return "held"
+  }
+
   // Moves a queued run, or a waiting run for its resume, to running. Never
   // throws. The pump claims one run at a time, so the runs start in the
   // order of the queue, also when two slots free up together. A run that
   // cannot start is failed or left, and the result is null. A run that the
-  // budget or the room holds keeps its state, and the result is "held".
+  // budget, the room or its group key holds keeps its state, and the result
+  // is "held".
   async function claim(runId: string): Promise<Claimed | "held" | null> {
     try {
       if (recovering.has(runId)) {
@@ -1183,6 +1241,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           return "held"
         }
       }
+      // Before the room, so a run that waits for its key takes no memory. A
+      // resume has its key already.
+      if (!isResume && (await isGroupKeyTaken(db, runId))) {
+        return holdForGroup(runId)
+      }
       const room = await roomFor(runId, isResume ? "waiting" : "queued")
       if (room === "held") return "held"
       let run: RunRecord
@@ -1197,6 +1260,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run = await moveRun(db, runId, "running")
         }
       } catch (error) {
+        // Another worker started a run of this key after the check above.
+        if (isGroupKeyConflict(error)) return holdForGroup(runId)
         // Someone moved the run first, for example a cancel of a queued run.
         log(`The run ${runId} did not start: ${describeError(error)}`)
         return null
@@ -1208,6 +1273,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, room.fail, null, { kind: "start" })
         return null
       }
+      if (await failBroken(run)) return null
       const entry = registry.getAgent(run.agentId)
       if (entry === undefined) {
         await fail(
@@ -1432,7 +1498,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const input = {
           agent: entry,
           run: { id: run.id, number: run.number },
-          context: { now: clock(), input: run.input },
+          context: { now: clock(), input: run.input, runNumber: run.number },
           decide: budget?.decide ?? decide,
           ledger,
           store: createAgentStore(db, entry.id),
@@ -1557,6 +1623,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (entry.kind !== "agent") {
         throw new RunRejectedError("placeholder", input.agentId)
       }
+      const missing = registry.missingEnv?.(entry.id) ?? []
+      if (missing.length > 0) {
+        throw new RunRejectedError("missing_env", entry.id, missing)
+      }
       const title = safeTitle(entry, input.input ?? null)
       return serial(async () => {
         // close() may have run while this call waited its turn.
@@ -1565,6 +1635,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           agentId: entry.id,
           trigger: input.trigger,
           input: input.input,
+          groupKey: input.groupKey,
           title,
           pool: entry.pool,
           retryOf: input.retryOf,

@@ -1,3 +1,5 @@
+import { isAbsolute, relative, sep } from "node:path"
+
 import { z } from "zod"
 
 import type { Agent, AgentEntry, Trigger } from "../../define"
@@ -103,7 +105,11 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
   }
 }
 
-function toApiAgent(agent: Agent, file: string): ApiAgentEntry {
+function toApiAgent(
+  agent: Agent,
+  file: string,
+  missingEnv: readonly string[]
+): ApiAgentEntry {
   // Named fields only, so a later field of the definition (a function, a
   // schema) cannot leak into a response by accident.
   const shared = {
@@ -120,15 +126,20 @@ function toApiAgent(agent: Agent, file: string): ApiAgentEntry {
     })),
     policy: { ...agent.policy },
     limits: { maxTurns: agent.limits.maxTurns },
+    ...(missingEnv.length > 0 && { missingEnv: [...missingEnv] }),
   }
   return agent.pool === "plan"
     ? { ...shared, pool: "plan", budget: { ...agent.budget } }
     : { ...shared, pool: "api", budget: { ...agent.budget } }
 }
 
-export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
+export function toApiEntry(
+  entry: AgentEntry,
+  file: string,
+  missingEnv: readonly string[] = []
+): ApiAgentEntry {
   return entry.kind === "agent"
-    ? toApiAgent(entry, file)
+    ? toApiAgent(entry, file, missingEnv)
     : {
         kind: "placeholder",
         id: entry.id,
@@ -138,9 +149,29 @@ export function toApiEntry(entry: AgentEntry, file: string): ApiAgentEntry {
       }
 }
 
+/**
+ * The agents folder as the console shows it: relative to the working folder
+ * when it is inside it ("agents/"). A folder outside the working folder
+ * gives null, so the response never holds a full path of the server.
+ */
+export function folderLabel(
+  folder: string | undefined,
+  cwd = process.cwd()
+): string | null {
+  if (folder === undefined) return null
+  const path = relative(cwd, folder)
+  if (path === "") return `.${sep}`
+  const inside = path.split(sep)[0] !== ".." && !isAbsolute(path)
+  return inside ? `${path}${sep}` : null
+}
+
 export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
   const toApi = (entry: AgentEntry) =>
-    toApiEntry(entry, deps.registry.source(entry.id)?.path ?? "")
+    toApiEntry(
+      entry,
+      deps.registry.source(entry.id)?.path ?? "",
+      deps.registry.missingEnv?.(entry.id)
+    )
   const find = (id: string | undefined) => {
     const entry = deps.registry.get(id ?? "")
     if (!entry) {
@@ -155,6 +186,7 @@ export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
       handler: () => {
         const body: AgentListResponse = {
           agents: deps.registry.list().map(toApi),
+          folder: folderLabel(deps.registry.folder),
         }
         return json(body)
       },

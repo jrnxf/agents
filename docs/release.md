@@ -1,15 +1,15 @@
 # Release check
 
-Run these steps in order before each release. A merge to `main` deploys itself, once `bun run check` passes on the merged commit in CI (`.github/workflows/deploy.yml`). Never deploy a branch that is not merged.
+Run these steps in order before each release of the app. A merge to `main` deploys no part of the app: this repository holds the app and no agents. The one thing that deploys from `main` is the relay Worker in `relay/`. Cloudflare Workers Builds deploys it, once the owner connects it. CI runs `bun run check` on each pull request and on `main` (`.github/workflows/check.yml`). A host gets a new version when its project updates `@jrnxf/agents`. See "Update" in `docs/host.md`.
 
 ## Before the merge
 
-1. Run `bun run check`. It must pass with no warning (criterion 28). It runs typecheck, lint, format check, `bun test` and the Playwright tests. It takes about 3 to 4 minutes.
+1. Run `bun run check`. It must pass with no warning (criteria 28 and 68). It runs typecheck, lint, format check, `bun test` (with the tests of `relay/`), the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `agents check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
 2. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
    - `CLAUDE_CODE_OAUTH_TOKEN` for the plan-pool tests. With none, those tests use the stored login of the machine.
-   - `ANTHROPIC_API_KEY` for the API-pool tests, such as the digest. The digest test skips with no key. Do not release on a skipped digest test.
+   - `ANTHROPIC_API_KEY` for the API-pool tests.
 
-   Run one file with `bun run test:live <part of the name>`, for example `bun run test:live digest`. Run all files before a release. Also run it before a change of the Agent SDK version.
+   Run one file with `bun run test:live <part of the name>`, for example `bun run test:live steer`. Run all files before a release. Also run it before a change of the Agent SDK version.
 3. Do the phone check (criterion 22). Use an iPhone with iOS 16.4 or later, and the UI on its Home Screen.
    1. Open `PUBLIC_ORIGIN` on the phone over the private network. Check that the browser trusts the certificate.
    2. Add the UI to the Home Screen. Open it from there.
@@ -24,14 +24,14 @@ Run these steps in order before each release. A merge to `main` deploys itself, 
 
 ## After the merge
 
-5. Wait for the workflow run on the merge commit. Both jobs must pass. The second job moves `deploy`, and the host installs it a few minutes later. See "Update" in `docs/host.md`.
-6. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+5. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
+6. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## The 7-day digest check
 
-Criterion 27: on the host, the digest runs for 7 days in a row with no manual action. A first release waits for this check.
+Criterion 27: on the host, the digest runs for 7 days in a row with no manual action. A first release waits for this check. The host runs the owner's project, which holds the digest agent of [examples/daily-digest](../examples/daily-digest).
 
-1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host with the service environment loaded, run `bun run store set daily-digest feeds '["https://example.com/feed.xml"]'`, and check it with `bun run store get daily-digest feeds`.
+1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host in the folder of the project, run `./node_modules/.bin/agents store set daily-digest feeds '["https://example.com/feed.xml"]'` as the account, with the service environment from `--env-file`, as in step 7 of the install in `docs/host.md`. Check it with `./node_modules/.bin/agents store get daily-digest feeds` in the same way.
 2. Set the mail variables (`SMTP_*`, `MAIL_FROM`, `MAIL_TO`) and `ANTHROPIC_API_KEY`.
 3. Note the start day. The schedule is 07:00 UTC each day.
 4. Each day for 7 days, check the run feed of `daily-digest`. Do not start or retry a run by hand.
@@ -39,6 +39,42 @@ Criterion 27: on the host, the digest runs for 7 days in a row with no manual ac
 6. After day 7, the check passes if all 7 slots ran with no manual action. If the service was down at a slot, the run must start late inside the 12-hour catch-up window and say so in its transcript.
 
 A failed day restarts the count. Fix the cause first.
+
+## The event watcher checks
+
+Run these checks on the host after the relay setup and the GitHub App setup of `docs/host.md`. Run a check again after a change of the part that it covers. Use a scratch repository that has the GitHub App and a check that you can break.
+
+### The public path check
+
+1. From outside the private network, run the public path check, as "Check the path" in `docs/host.md` shows. It must show no `FAIL` line (criterion 50).
+2. If a path outside the route of the relay answers 404, find the server that sent it. No answer may come from the service (criterion 51).
+3. Check that the router and the host have no port forward and no tunnel to the host (criterion 51).
+4. Do this step by hand, because the script of step 1 proves no part of criterion 52. Break the check of the scratch repository. In the GitHub App, read the time of the delivery. In the UI, read the start time of the run. The run must start 30s or less after the delivery, and only one run must start (criterion 52).
+
+### The delivery check
+
+1. Run the delivery check, as "Check the path" in `docs/host.md` shows. Each delivery after the relay setup must show OK.
+2. Redeliver the delivery of a run, as "Redeliver events" in `docs/host.md` shows. No second run may start (criterion 54).
+3. Run a failed job of the scratch repository again. Check if GitHub sends a new `check_suite` delivery, and record the result in the event watcher spec.
+
+### The stopped service check
+
+1. Stop the service.
+2. Make 3 check suites fail on the scratch repository.
+3. Start the service inside the keep time of the queue.
+4. Check that 3 runs start with no other action (criterion 55).
+
+### The GitHub credential check
+
+Run the GitHub credential check of the event watcher spec (section 2.1), a one-time script kept outside this repository, with an installation token of the App. The read of a repository without the App must fail (criterion 62). Do not turn on its write probe.
+
+### The host trial
+
+1. Break the check of the scratch repository with one commit.
+2. Check that the phone gets one notification in 5m or less.
+3. Check that the diagnosis names the commit that broke the check.
+4. Make the check pass again.
+5. Do steps 1 to 4 three times. All 3 tries must pass (criterion 67).
 
 ## Version and tag
 

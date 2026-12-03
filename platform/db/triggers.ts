@@ -321,10 +321,14 @@ export type DeliveryClaim =
   // starts its run.
   | { claimed: false; runId: string | null }
 
+/** The age at which the next call takes over a delivery claim with no run. */
+export const deliveryClaimExpiryMs = 5 * 60_000
+
 /**
- * Takes a webhook delivery id of an agent. A claim that has no run after 5
- * minutes is the trace of a crash between the claim and the start, so the
- * next call takes it over, as claimSlot does for a schedule slot. A delivery
+ * Takes a webhook delivery id of an agent. A claim that has no run after
+ * `deliveryClaimExpiryMs` is the trace of a crash between the claim and the
+ * start, so the next call takes it over, as claimSlot does for a schedule
+ * slot. A delivery
  * that has a run (found by the delivery id in the detail of the run) is never
  * taken over, also when the write of the run id failed.
  */
@@ -338,13 +342,13 @@ export async function claimDelivery(
      ON CONFLICT (agent_id, delivery_id) DO UPDATE
        SET claimed_at = now(), claim_token = gen_random_uuid()
        WHERE webhook_deliveries.run_id IS NULL
-         AND webhook_deliveries.claimed_at < now() - interval '5 minutes'
+         AND webhook_deliveries.claimed_at < now() - make_interval(secs => $3)
          AND NOT EXISTS (
            SELECT 1 FROM runs
            WHERE runs.agent_id = $1 AND runs.trigger_kind = 'webhook'
              AND runs.trigger_detail->>'deliveryId' = $2)
      RETURNING claim_token`,
-    [agentId, deliveryId]
+    [agentId, deliveryId, deliveryClaimExpiryMs / 1000]
   )
   const token = taken[0]?.claim_token
   if (token !== undefined) return { claimed: true, token }

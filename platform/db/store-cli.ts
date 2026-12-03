@@ -2,16 +2,14 @@
 // owner. The Store tab of the UI does the same. Both use the checks in
 // ./store-checks.ts, so they agree on what a valid write is.
 //
-//   bun run store list <agent>
-//   bun run store get <agent> <key>
-//   bun run store set <agent> <key> <json>
+//   agents store list <agent>
+//   agents store get <agent> <key>
+//   agents store set <agent> <key> <json>
+//
+// platform/cli.ts runs it, with the agents of ./agents.
 
-import { resolve } from "node:path"
-
-import { loadConfig } from "../config"
 import type { Registry } from "../registry"
-import { loadRegistry } from "../registry"
-import { createDb, type Db } from "./pool"
+import type { Db } from "./pool"
 import { createAgentStore, listStore, setOwnerValue } from "./store"
 import {
   checkStoreAgent,
@@ -21,9 +19,9 @@ import {
 } from "./store-checks"
 
 export const storeUsage = `Usage:
-  bun run store list <agent>
-  bun run store get <agent> <key>
-  bun run store set <agent> <key> <json>`
+  agents store list <agent>
+  agents store get <agent> <key>
+  agents store set <agent> <key> <json>`
 
 /** The outcome of one command: the text to print and the exit code. */
 export type StoreCommandResult = { output: string; code: 0 | 1 }
@@ -71,21 +69,4 @@ export async function runStoreCommand(
   }
 
   return fail(storeUsage)
-}
-
-if (import.meta.main) {
-  const { databaseUrl } = loadConfig(process.env)
-  const registry = await loadRegistry(resolve(import.meta.dir, "../../agents"))
-  const db = createDb(databaseUrl)
-  try {
-    const result = await runStoreCommand(process.argv.slice(2), {
-      db,
-      registry,
-    })
-    const write = result.code === 0 ? console.log : console.error
-    write(result.output)
-    process.exitCode = result.code
-  } finally {
-    await db.close()
-  }
 }

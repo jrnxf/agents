@@ -36,6 +36,7 @@ function toApiSchedule(view: ScheduleView): ApiSchedule {
     catchUp: view.catchUp,
     catchUpMs: view.catchUpMs,
     paused: view.paused,
+    ...(view.broken && { broken: view.broken }),
     next: view.next ? { ...slot(view.next), skipped: view.next.skipped } : null,
     nextRun: view.nextRun ? slot(view.nextRun) : null,
   }

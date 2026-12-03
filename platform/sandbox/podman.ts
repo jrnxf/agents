@@ -192,7 +192,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     if (result.exitCode === 1) {
       throw new SandboxError(
         "no_image",
-        `The sandbox image ${image} is not on this machine. Build it with: bun run sandbox:build`
+        `The sandbox image ${image} is not on this machine. Build it with: agents sandbox build`
       )
     }
     if (result.exitCode !== 0) fail(runId, "image exists", result)

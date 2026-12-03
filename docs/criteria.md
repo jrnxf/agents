@@ -1,6 +1,6 @@
 # Criteria map
 
-Each criterion of spec section 15 has a test or a named manual check. Kinds: unit (`bun test`), e2e (`bun run test:e2e`), live (`bun run test:live`, the owner runs it, see `docs/release.md`), manual.
+Each criterion of spec section 15, and each criterion of the [event watcher spec](specs/m2-event-watcher.md), has a test or a named manual check. Numbers 29 to 49 belong to the coding agent milestone, and this page does not map them yet. Kinds: unit (`bun test`), e2e (`bun run test:e2e`), live (`bun run test:live`, the owner runs it, see `docs/release.md`), manual.
 
 | # | Criterion | Test or check | Kind |
 |---|---|---|---|
@@ -29,9 +29,33 @@ Each criterion of spec section 15 has a test or a named manual check. Kinds: uni
 | 23 | Screens match the prototype | Owner compares each screen with the UI rules of `SPEC.md` section 7. | manual |
 | 24 | No blue | The owner checks each screen in light and dark before a release | manual |
 | 25 | Keyboard and accessibility scan | The owner runs an axe scan and a keyboard walk of each screen before a release | manual |
-| 26 | Digest mail | `tests/digest.test.ts` (feed server and mail server on the test machine); `tests/live/digest.live.ts` with a real model | unit, live |
-| 27 | Digest for 7 days | "The 7-day digest check" in `docs/release.md` | manual |
+| 26 | Digest mail | `examples/daily-digest/agents/daily-digest.test.ts` (scripted model, feed server and mail server on the test machine). The pack check runs it against the packed app | unit |
+| 27 | Digest for 7 days | The owner's project runs the digest on the host for 7 days. "The 7-day digest check" in `docs/release.md` lists the steps | manual |
 | 28 | `bun run check` | Run it before each release (`docs/release.md` step 1) | unit, e2e |
+
+## Event watcher
+
+| # | Criterion | Test or check | Kind |
+|---|---|---|---|
+| 50 | Relay answers 404, one 401, 413 and 202 | `relay/src/index.test.ts` "answers 404 to %s %s", "answers 401 to %s", "gives one answer to an agent with and without a secret", "answers 413 to a declared length above 64 KiB", "answers 413 to one counted byte above 64 KiB", "answers 202 and queues the id, time, headers and bytes"; "The public path check" in `docs/release.md` | unit, manual |
+| 51 | No port or tunnel of the host is reachable from the internet | "The public path check" in `docs/release.md` | manual |
+| 52 | A signed delivery starts one run in 30s or less | "The public path check" in `docs/release.md`, step 4 | manual |
+| 53 | A second webhook agent is one file and one secret | `tests/definition.test.ts` "no source file of platform/ or web/ imports from agents/ or tests/", "no source file of platform/ or web/ names an agent id"; `relay/src/index.test.ts` "takes only the secret of the agent in the path"; `platform/main.test.ts` "with the relay settings the service pulls the queue and starts the run of a message, and with none the puller is off" | unit |
+| 54 | A queue duplicate and a GitHub redelivery start no second run | `platform/triggers/relay.test.ts` "a message that comes again after a lost acknowledge starts no second run"; `platform/triggers/webhook.test.ts` "a repeat of the delivery id starts none and answers 200 with the run", "two requests at once with one id start one run"; "The delivery check" in `docs/release.md` | unit, manual |
+| 55 | A service that is down while 3 events arrive starts 3 runs | `relay.test.ts` "a stop in the middle of a batch ends the batch and leaves the rest in the queue"; "The stopped service check" in `docs/release.md` | unit, manual |
+| 56 | A stop in the middle of a batch loses none and starts none twice | `relay.test.ts` "a stop in the middle of a batch ends the batch and leaves the rest in the queue" | unit |
+| 57 | A database that is down for 10m loses no message and no message uses more than 3 attempts | `relay.test.ts` "a database that is down for 10 minutes loses no message and uses 3 attempts or fewer" | unit |
+| 58 | A pull refused for 15m sends one notification, and one more after | `relay.test.ts` "a pull refused for 15 minutes sends one notification, and one more when it works again" | unit |
+| 59 | A passed suite, a fork and a ping start no run | the event watcher test (kept with the agent, outside this repository) "gives null for each event that must start no run", "pushes a new failure one time, and again after a green run"; `webhook.test.ts` "an event that select drops starts no run, writes no row and answers 200" | unit |
+| 60 | The run input is what `select` returned | `webhook.test.ts` "the run takes what select returned, and keeps the delivery id and event name" | unit |
+| 61 | Read tools only but `kv.set`, init equals the definition, no `web.fetch` | the event watcher test (kept with the agent, outside this repository) "can write only to its own store and cannot fetch a web page", "pushes a new failure one time, and again after a green run"; `platform/runtime/init-check.test.ts` "a mismatch names the missing and the extra tools" | unit |
+| 62 | No read of a repository without the App, and GET only | `platform/github/app.test.ts` "throws for every method but GET, before a request leaves", "names a repository where the App is not installed", "reads with a token for that one repository"; "The GitHub credential check" in `docs/release.md` | unit, manual |
+| 63 | The App key, a token and a log URL are in no event and no child env | `platform/runtime/env.test.ts` "only allowlisted names pass from the source"; `app.test.ts` "follows a redirect with no token, and hides its URL", "keeps the URL out of the error of a failed download", "keeps the credentials out of a refused token call"; `platform/tools/github/content.test.ts` "gives the model %s as an error with no URL and no token" | unit |
+| 64 | A log of 5 MB is cut to 20 000 characters, and a removed log is said | `content.test.ts` "gives the end of a log of 5 MB with no control codes, and marks the cut", "gives no log and the reason when %s" | unit |
+| 65 | A new failure notifies, a repeat does not, and it notifies again after a green run | the event watcher test (kept with the agent, outside this repository) "pushes a new failure one time, and again after a green run", "the fold label decides the push, not the notify of the model" | unit |
+| 66 | `notify: true` sends one notification with the run page | `platform/notify/notifier.test.ts` "sends once for a passed run that asks: its title, its sentence and its page", "sends nothing for a passed run that does not ask" | unit |
+| 67 | A broken check on the host reaches the phone, 3 of 3 tries | "The host trial" in `docs/release.md` | manual |
+| 68 | `bun run check` with the relay tests | Run it before each release (`docs/release.md` step 1). `bun test` runs `relay/src/index.test.ts` | unit, e2e |
 
 ## Gaps
 
@@ -43,4 +67,13 @@ Each criterion of spec section 15 has a test or a named manual check. Kinds: uni
 - 22: the 10 s limit and the real push need the phone. The test code does not time it.
 - 23: the match with the prototype is a judgment of the owner.
 - 25: the keyboard test walks each screen and drives the main controls. It does not press every control of Schedule, Machine and Usage.
+- 26: no test runs the digest with a real model. The live digest test needed internals of the app, so it moved out with the agent.
 - 27: needs 7 days on the host.
+- 51: the public path check asks the public host name only. It does not scan the host for an open port or a tunnel, so the owner looks for them. The criterion asks for a 404 on each path of the UI and the API. The route of the relay does not cover these paths, so the script also passes 521, 522 and 523. It cannot tell which server sent a 404.
+- 52: all of this criterion is a manual check, step 4 of "The public path check" in `docs/release.md`. By hand, the owner checks that a run starts, that only one run starts, and that it starts 30s or less after the delivery. The public path check script proves no part of it. Its signed requests are `check_run` events, which start no run, and it cannot read the service.
+- 53: `tests/definition.test.ts` reads `platform/` and `web/src/`. No test reads `relay/` for an agent name.
+- 55: the test uses a fake queue, and 2 messages wait through the stop. It does not test the keep time. The manual check covers 3 events and a real queue.
+- 61: the init check reads a recorded `system:init` line. No live test runs the event watcher.
+- 63: no test searches the events of a run for the key, a token or a log URL. The tests cover the errors that reach the model and the env filter.
+- 65: the test uses a recorded model. The triage quality check of the event watcher spec is the first test with a real model, and it is not written.
+- 67: needs the host, the relay and the phone.

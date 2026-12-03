@@ -87,6 +87,21 @@ function failedRun(overrides: Partial<RunRecord> = {}): ExecutorNotice {
   }
 }
 
+function succeededRun(notify: boolean): ExecutorNotice {
+  return {
+    type: "state",
+    notify,
+    run: {
+      id: "run-11",
+      agentId: "watcher",
+      number: 4,
+      state: "succeeded",
+      title: "Check of example/app",
+      resultSentence: "example/app: test failed on main: a missing file",
+    } as RunRecord,
+  }
+}
+
 describe("the notifier", () => {
   test("sends for an approval: agent, question, call, and a link to its screen", async () => {
     const { emit, sent } = setup()
@@ -166,6 +181,30 @@ describe("the notifier", () => {
         url: "/runs/run-9",
       },
     ])
+  })
+
+  // The bug: a run finds a broken check and the phone gets nothing, gets it
+  // two times, or gets it with no way to open the run.
+  test("sends once for a passed run that asks: its title, its sentence and its page", async () => {
+    const { emit, sent } = setup()
+    emit(succeededRun(true))
+    emit(succeededRun(true))
+    await flush()
+    expect(sent).toEqual([
+      {
+        title: "Check of example/app",
+        body: "example/app: test failed on main: a missing file",
+        url: "/runs/run-11",
+      },
+    ])
+  })
+
+  // The bug: each passed run, such as a repeat of a failure, wakes the phone.
+  test("sends nothing for a passed run that does not ask", async () => {
+    const { emit, sent } = setup()
+    emit(succeededRun(false))
+    await flush()
+    expect(sent).toEqual([])
   })
 
   test("no text holds tool output, input or the failure message", async () => {
