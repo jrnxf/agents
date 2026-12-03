@@ -14,37 +14,31 @@ export function ticketBranch(
   return `agent/${agentId}/issue-${issueNumber}-${attempt}`
 }
 
-/** The start of the branch of each attempt of a ticket. */
-export function ticketBranchPrefix(
-  agentId: string,
-  issueNumber: number
-): string {
-  return `agent/${agentId}/issue-${issueNumber}-`
-}
-
-/** True when `branch` is the branch of some attempt of the ticket. */
-export function isTicketBranch(
-  branch: string,
-  agentId: string,
-  issueNumber: number
-): boolean {
-  const prefix = ticketBranchPrefix(agentId, issueNumber)
-  return (
-    branch.startsWith(prefix) && /^[1-9]\d*$/.test(branch.slice(prefix.length))
-  )
-}
-
 /**
- * The repository and number of a pull request URL on github.com, or null.
- * The repository is in lower case, as the claims store it.
+ * The repository and number of a pull request link on github.com, or null.
+ * A page of the pull request (`/files`), a query or a fragment after its
+ * number still names it. The repository is in lower case, as the claims
+ * store it.
  */
 export function parsePullRequestUrl(
   url: string
 ): { repository: string; number: number } | null {
-  const match =
-    /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(
-      url
-    )
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.port !== "" ||
+    (parsed.hostname !== "github.com" && parsed.hostname !== "www.github.com")
+  ) {
+    return null
+  }
+  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/.exec(
+    parsed.pathname
+  )
   if (!match) return null
   const number = Number(match[3])
   if (!Number.isSafeInteger(number)) return null

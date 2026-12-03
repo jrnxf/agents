@@ -17,6 +17,7 @@ import {
   answerTicketList,
   getTicketClaim,
   insertTicketList,
+  listTicketCards,
   type NewTicketItem,
 } from "../db/tickets"
 import type { Agent } from "../define"
@@ -30,6 +31,7 @@ import {
 import { dispatchTickets, type DispatchDeps } from "./dispatch"
 import {
   fakeGraphQL,
+  mergedCloser,
   type FakeIssue,
   type FakePullRequest,
 } from "./fake-github"
@@ -139,7 +141,7 @@ test("a ticket claim moves through its run end, its pull request, and the owner'
   // The run ends with a pull request of the ticket's repository.
   const ended = await succeed(
     claimed.runId,
-    "https://github.com/ACME/shop/pull/7"
+    "https://github.com/ACME/shop/pull/7/files"
   )
   expect(ended.ticket).toMatchObject({
     state: "pr_open",
@@ -306,4 +308,41 @@ test("a blocker that closed with no merge asks the owner once, and a release let
   expect(released.answered).toBe(true)
   expect((await tick(github, pushes)).claimed?.issueNumber).toBe(6)
   expect(pushes).toHaveLength(1)
+})
+
+test("a card ends when a merge closes its blocker since, so a cancel cannot drop the dependents of done work", async () => {
+  const blocker = { nodeId: "I_8", repository: "acme/shop", number: 8 }
+  await approveList([item(9, [blocker])])
+  const github: GitHub = {
+    issues: {
+      9: {
+        blockedBy: [{ number: 8, state: "CLOSED", stateReason: "DUPLICATE" }],
+      },
+    },
+    pulls: {},
+  }
+  const pushes: Notification[] = []
+  const [card] = (await tick(github, pushes)).cards
+  if (card === undefined) throw new Error("no card")
+
+  // The blocker opens and closes by a merge between two ticks.
+  github.issues[9] = {
+    blockedBy: [
+      {
+        number: 8,
+        state: "CLOSED",
+        stateReason: "COMPLETED",
+        closer: mergedCloser,
+      },
+    ],
+  }
+  await tick(github, pushes)
+  expect(await listTicketCards(db, { state: "pending" })).toEqual([])
+  expect(
+    await answerTicketCard(db, {
+      cardId: card.id,
+      answer: "cancel",
+      version: card.version,
+    })
+  ).toMatchObject({ answered: false, reason: "answered", state: "closed" })
 })

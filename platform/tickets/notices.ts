@@ -20,9 +20,14 @@ export function needsHumanNotice(
   }
 }
 
-/** The push of a new blocker card (spec 5.4). */
-export function blockerCardNotice(card: TicketCard): Notification {
-  const count = card.dependents.length
+/**
+ * The push of a new blocker card (spec 5.4). `count` is the dependents that
+ * an answer can still move: not cancelled, not stopped, and with no claim.
+ */
+export function blockerCardNotice(
+  card: TicketCard,
+  count: number
+): Notification {
   const dependents = count === 1 ? "1 dependent" : `${count} dependents`
   const how =
     card.closeReason === "not_planned"

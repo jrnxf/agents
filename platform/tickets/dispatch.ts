@@ -124,11 +124,10 @@ function runInput(list: TicketList, item: TicketItem): TicketRunInput {
   }
 }
 
-// How a blocker closed, when no merged pull request closed it, or null for
-// an open blocker. Undefined when it is done by a merge, and asks no card.
-function closeOf(blocker: BlockerRead): CardCloseReason | null | undefined {
-  if (blocker.state === "OPEN") return null
-  if (closedByMerge(blocker)) return undefined
+// How a blocker closed, when no merged pull request closed it. Null for a
+// blocker that is open, or done by a merge: it asks no card, and ends one.
+function closeOf(blocker: BlockerRead): CardCloseReason | null {
+  if (blocker.state === "OPEN" || closedByMerge(blocker)) return null
   if (blocker.stateReason === "NOT_PLANNED") return "not_planned"
   if (blocker.stateReason === "DUPLICATE") return "duplicate"
   return "no_merged_pull_request"
@@ -146,13 +145,12 @@ function seenBlockers(
     const issue: IssueRead | null = read.get(item.issueNumber) ?? null
     if (issue === null || issue.state !== "OPEN") continue
     for (const blocker of issue.blockedBy) {
-      const closed = closeOf(blocker)
-      if (closed === undefined || seen.has(blocker.nodeId)) continue
+      if (seen.has(blocker.nodeId)) continue
       seen.set(blocker.nodeId, {
         nodeId: blocker.nodeId,
         repository: blocker.repository,
         number: blocker.number,
-        closed,
+        closed: closeOf(blocker),
       })
     }
   }
@@ -306,9 +304,11 @@ export async function dispatchTickets(
       list.id,
       seenBlockers(open, read.issues, statuses)
     )
+    const waiting = new Set(open.map((item) => item.issueNumber))
     for (const card of cards) {
       report.cards.push(card)
-      await push(blockerCardNotice(card), `the blocker card ${card.id}`)
+      const count = card.dependents.filter((n) => waiting.has(n)).length
+      await push(blockerCardNotice(card, count), `the blocker card ${card.id}`)
     }
 
     if (busy || report.claimed !== null || ready.length === 0) continue
