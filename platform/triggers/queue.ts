@@ -6,8 +6,8 @@
 // Start order matters:
 // 1. Take the single-process lock. A held lock means that a live service
 //    runs on this database, and the start fails.
-// 2. Release the jobs of dead workers. With the lock held, every worker id in
-//    `queue_workers` belongs to a process that is gone (spec 5.5: only one
+// 2. Release the jobs of dead workers. With the lock held, every job that a
+//    worker holds belongs to a process that is gone (spec 5.5: only one
 //    service process exists). The queue keeps such a job locked for 4 hours.
 // 3. Read the last heartbeat, and run the hook `beforeSlots` (the recovery of
 //    the runs of the last process).
@@ -18,7 +18,6 @@
 //    that fails before this step leaves the old heartbeat, so the next start
 //    still sees the whole outage. The stop writes one only after this step.
 import { EventEmitter } from "node:events"
-import { randomBytes } from "node:crypto"
 
 import {
   Logger,
@@ -31,10 +30,8 @@ import {
 
 import { createDb, type Db } from "../db/pool"
 import {
-  forgetWorkers,
-  listWorkerIds,
+  listJobLockers,
   readHeartbeat,
-  recordWorker,
   tryServiceLock,
   writeHeartbeat,
   type MissedSlots,
@@ -89,8 +86,6 @@ export type TriggerOptions = {
 }
 
 export type Triggers = {
-  /** The id of the queue worker of this process. */
-  readonly workerId: string
   /** The missed entries that this start stored. */
   readonly missed: readonly MissedSlots[]
   /** Stops the queue and the heartbeat and closes the connections. */
@@ -129,7 +124,6 @@ export async function startTriggers(
   // The writes of the heartbeat go one after the other, so that the write of
   // the stop is the last one.
   let beating: Promise<void> = Promise.resolve()
-  let workerId: string | undefined
   // True once the first heartbeat of this start is written.
   let started = false
   let stopped: Promise<void> | undefined
@@ -154,7 +148,6 @@ export async function startTriggers(
         // shows no gap to the next start. A start that failed has stored no
         // heartbeat, and the stop keeps the old one, so the outage stays.
         if (started) await writeHeartbeat(db, new Date()).catch(() => undefined)
-        if (workerId) await forgetWorkers(db, [workerId]).catch(() => undefined)
         await lock.release()
       }
     })()
@@ -165,17 +158,14 @@ export async function startTriggers(
     // The library makes its schema on first use. The unlock needs it.
     const utils = await makeWorkerUtils({ pgPool: pool })
     try {
-      const dead = await listWorkerIds(db)
-      if (dead.length > 0) {
-        await utils.forceUnlockWorkers(dead)
-        await forgetWorkers(db, dead)
-      }
+      // The queue locks a job with the random id of its worker pool, and
+      // gives no way to set it, so the lock ids are read from the jobs.
+      const dead = await listJobLockers(db)
+      if (dead.length > 0) await utils.forceUnlockWorkers(dead)
     } finally {
       await utils.release()
     }
 
-    workerId = `agents-${randomBytes(6).toString("hex")}`
-    await recordWorker(db, workerId)
     const lastBeat = await readHeartbeat(db)
     await options.beforeSlots?.()
 
@@ -184,13 +174,9 @@ export async function startTriggers(
       events.once("cron:started", ({ start }) => resolve(start))
     })
 
-    // The library reads `workerId` of the options when `concurrency` is 1,
-    // but its `RunnerOptions` type does not list it. A variable avoids the
-    // check of extra properties on a fresh object. One worker is enough: a
-    // task only starts a run and returns.
-    const workerOptions = { concurrency: 1, workerId }
     runner = await run({
-      ...workerOptions,
+      // One worker is enough: a task only starts a run and returns.
+      concurrency: 1,
       pgPool: pool,
       noHandleSignals: true,
       pollInterval: options.pollIntervalMs ?? DEFAULT_POLL_MS,
@@ -261,7 +247,7 @@ export async function startTriggers(
       )
     }, heartbeatMs)
 
-    return { workerId, missed, stop }
+    return { missed, stop }
   } catch (error) {
     await stop().catch(() => undefined)
     throw error

@@ -808,8 +808,9 @@ describe("startTriggers on a real queue", () => {
         registry,
         executor: { submit },
       })
-      const deadWorker = first.workerId
       await first.stop()
+      // The queue locks a job with the random id of its worker pool.
+      const deadWorker = "pool-0123456789abcdef01"
 
       // A job that a killed worker held: locked, and the lock lasts 4 hours.
       const ts = slot.toISOString()
@@ -829,11 +830,6 @@ describe("startTriggers on a real queue", () => {
        WHERE task_id = (SELECT id FROM graphile_worker._private_tasks WHERE identifier = 'schedule')`,
         [deadWorker]
       )
-      // The record of the dead worker is still there, as after a kill -9.
-      await db.query(
-        `INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING`,
-        [deadWorker]
-      )
 
       const second = await startTriggers({
         databaseUrl: url,
@@ -848,10 +844,6 @@ describe("startTriggers on a real queue", () => {
           20_000
         )
         expect(run.trigger.kind).toBe("schedule")
-        const workers = await db.query<{ worker_id: string }>(
-          "SELECT worker_id FROM queue_workers"
-        )
-        expect(workers.map((row) => row.worker_id)).toEqual([second.workerId])
       } finally {
         await second.stop()
       }
@@ -872,8 +864,9 @@ describe("startTriggers on a real queue", () => {
         registry,
         executor: { submit },
       })
-      const deadWorker = first.workerId
       await first.stop()
+      // The queue locks a job with the random id of its worker pool.
+      const deadWorker = "pool-0123456789abcdef01"
       // The service was down since an hour ago. The job of the slot of 30
       // minutes ago was locked by the worker that died.
       const down = new Date(Date.now() - 60 * MINUTE)
@@ -896,10 +889,6 @@ describe("startTriggers on a real queue", () => {
       await db.query(
         `UPDATE graphile_worker._private_jobs
        SET locked_by = $1, locked_at = now(), attempts = 1`,
-        [deadWorker]
-      )
-      await db.query(
-        "INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING",
         [deadWorker]
       )
 
