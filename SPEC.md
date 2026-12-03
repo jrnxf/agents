@@ -288,7 +288,7 @@ The first channel is Web Push, sent by the service itself:
 
 - The service listens only on the private network. V1 has no login. See assumption A7.
 - The API rejects a request whose `Host` or `Origin` is not the configured origin. Routes that change state accept only JSON. This blocks a call from another web page in the browser of the owner.
-- The webhook route and the puller of the relay are the only entries for machines. Both need the signature.
+- The webhook route, the puller of the relay and the four ticket routes with the ticket API token are the only entries for machines. The first two need the signature. The ticket routes need the token (ticket loop spec 8).
 - All secrets come from the environment: the two Claude credentials, the database URL, the webhook secrets, and the credentials for mail and push. The token of the relay queue, the private key of the GitHub App and the token for the Cloudflare builds come from there too. The repository holds a `.env.example` with names and no values.
 - The relay holds a copy of the webhook secret of each agent that it serves.
 
