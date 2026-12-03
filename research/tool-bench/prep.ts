@@ -2,10 +2,12 @@
 // Usage: bun research/tool-bench/prep.ts [repo ...]
 
 import { podman, prepareVolume } from "./harness"
-import { commitSetup, goldenRunId, repos, type RepoId } from "./repos"
+import { commitSetup, goldenRunId, repos as round1Repos } from "./repos"
+import { round2Repos } from "./round2"
 
-const wanted = (process.argv.slice(2) as RepoId[]).filter((r) => r in repos)
-const list = wanted.length > 0 ? wanted : (Object.keys(repos) as RepoId[])
+const repos: Record<string, { setup: string }> = { ...round1Repos, ...round2Repos }
+const wanted = process.argv.slice(2).filter((r) => r in repos)
+const list = wanted.length > 0 ? wanted : Object.keys(round1Repos)
 await Promise.all(
   list.map(async (repo) => {
     const runId = goldenRunId(repo)

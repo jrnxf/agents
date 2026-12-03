@@ -2,7 +2,7 @@
 // clones and installs it into a golden volume. A run starts from a copy of
 // its golden volume, so each arm gets the same bytes.
 
-const clone = (url: string, sha: string) => `mkdir repo && cd repo
+export const clone = (url: string, sha: string) => `mkdir repo && cd repo
 git init -q
 git remote add origin ${url}
 git fetch -q --depth 1 origin ${sha}
@@ -63,6 +63,6 @@ find . -path ./node_modules -prune -o -path ./.git -prune -o -path ./.yarn -prun
 
 export type RepoId = keyof typeof repos
 
-export function goldenRunId(repo: RepoId) {
+export function goldenRunId(repo: string) {
   return `bench-golden-${repo}`
 }

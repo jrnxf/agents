@@ -13,14 +13,17 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import type { RepoId } from "./repos"
+import { round2Tasks } from "./round2"
 
 export type Kind = "symptom-fix" | "big-file-edit" | "rename" | "log-debug" | "feature-tests" | "search"
 
 export type Task = {
   id: string
   kind: Kind
-  repo: RepoId
+  /** A key of repos in repos.ts, or of round2Repos in round2.ts. */
+  repo: string
+  /** The bench round: 1 for the first six tasks, 2 for the harder set. */
+  round?: 1 | 2
   source: string
   setup?: string
   prompt: string
@@ -184,5 +187,10 @@ grep -E "Tests " /tmp/unit.log`,
   gold: "cd /work/repo && sed -i 's/charCodeAt(2) > 90/charCodeAt(2) > 122/' packages/shared/src/general.ts",
 }
 
-export const tasks: Task[] = [vueHydration, fmtLocale, vueRename, vueLogs, axiosFormData, babelRename]
+const round1: Task[] = [vueHydration, fmtLocale, vueRename, vueLogs, axiosFormData, babelRename].map((t) => ({ ...t, round: 1 }))
+// Round 2 carries over the round 1 task with mixed results and long runs.
+const carried: Task = { ...vueHydration, round: 2, prompt: `${vueHydration.prompt}\n\nBefore you stop, run the tests that cover your change and make sure they pass.` }
+export const tasks: Task[] = [...round1, ...round2Tasks]
+/** The tasks of one round. Round 2 also holds the carried round 1 task, under the same id. */
+export const tasksOfRound = (round: 1 | 2) => (round === 1 ? round1 : [carried, ...round2Tasks])
 export const taskById = Object.fromEntries(tasks.map((t) => [t.id, t])) as Record<string, Task>

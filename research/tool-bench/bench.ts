@@ -4,7 +4,7 @@
 // can resume.
 //
 // Usage: bun research/tool-bench/bench.ts <out dir> --reps 1 [--from 1]
-//        [--tasks a,b] [--arms host,sandbox] [--jobs 3]
+//        [--tasks a,b] [--arms host,sandbox] [--jobs 3] [--round 1]
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -12,7 +12,7 @@ import { parseArgs } from "node:util"
 
 import { runArm, scanForToken, startProxy, type Arm } from "./harness"
 import { closeRun, ensureDir, openRun, runCheck, takeDiff } from "./suite"
-import { tasks } from "./tasks"
+import { tasksOfRound } from "./tasks"
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -22,12 +22,14 @@ const { values, positionals } = parseArgs({
     tasks: { type: "string" },
     arms: { type: "string", default: "host,sandbox" },
     jobs: { type: "string", default: "3" },
+    round: { type: "string", default: "1" },
   },
 })
 const out = positionals[0]
 if (!out) throw new Error("usage: bench.ts <out dir> [options]")
 ensureDir(out)
 const arms = values.arms!.split(",") as Arm[]
+const tasks = tasksOfRound(Number(values.round) as 1 | 2)
 const chosen = values.tasks ? tasks.filter((t) => values.tasks!.split(",").includes(t.id)) : tasks
 const first = Number(values.from)
 const last = first + Number(values.reps) - 1
@@ -35,7 +37,9 @@ const last = first + Number(values.reps) - 1
 const jobs: { task: (typeof tasks)[number]; rep: number; order: Arm[] }[] = []
 for (let rep = first; rep <= last; rep++) {
   chosen.forEach((task, i) => {
-    const order = (rep + i) % 2 === 0 ? arms : [...arms].reverse()
+    // Rotate the arms, so each arm goes first, second and third equally often.
+    const k = (rep + i) % arms.length
+    const order = [...arms.slice(k), ...arms.slice(0, k)]
     jobs.push({ task, rep, order })
   })
 }

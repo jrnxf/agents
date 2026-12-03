@@ -2,8 +2,9 @@
 // gold script. Usage: bun research/tool-bench/validate.ts [task id ...]
 
 import { closeRun, openRun, runCheck } from "./suite"
-import { tasks } from "./tasks"
+import { tasksOfRound } from "./tasks"
 
+const tasks = tasksOfRound(Number(process.env.BENCH_ROUND ?? "1") as 1 | 2)
 const wanted = process.argv.slice(2)
 const list = wanted.length > 0 ? tasks.filter((t) => wanted.includes(t.id)) : tasks
 const noProxy = { port: 0, socketDir: "" }

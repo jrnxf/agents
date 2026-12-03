@@ -1,5 +1,9 @@
 # The image of the tool bench: the sandbox image of the coding agent, plus the
-# claude binary that the pinned Agent SDK bundles. Both arms run on it, so the
+# claude binary that the pinned Agent SDK bundles. Every arm runs on it, so the
 # image is the same for each arm. Build it with research/tool-bench/build.sh.
 FROM localhost/agents-sandbox:1
 COPY claude /usr/local/bin/claude
+# Round 2 only: uv installs the Python of each task into the volume, as the
+# sandbox image has no Python. The version 1 tag has no uv.
+COPY --from=ghcr.io/astral-sh/uv:0.8.22 /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/work/.tools/python UV_CACHE_DIR=/work/.cache/uv UV_NO_PROGRESS=1
