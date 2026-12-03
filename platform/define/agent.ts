@@ -6,7 +6,7 @@ import type { AnyTool } from "./tool"
 import { isEgressHost } from "../sandbox/hosts"
 import type { SandboxLimits } from "../sandbox/types"
 import { schedulePeriodMs } from "../triggers/slots"
-import type { Trigger } from "./triggers"
+import { ticketRepositories, type Trigger } from "./triggers"
 
 export type Pool = "plan" | "api"
 export type PolicyRule = "auto" | "ask"
@@ -314,6 +314,14 @@ export function defineAgent(definition: AgentDefinition): Agent {
       id,
       "workspace",
       `the tool "${sandboxTool.name}" needs a sandbox, so the agent needs a workspace`
+    )
+  }
+  // A ticket run works on the repository of its ticket (ticket loop spec 7).
+  if (ticketRepositories(definition.triggers).length > 0 && !workspace) {
+    fail(
+      id,
+      "workspace",
+      "the tickets trigger starts runs that change a repository, so the agent needs a workspace"
     )
   }
   if (typeof definition.title !== "function") {

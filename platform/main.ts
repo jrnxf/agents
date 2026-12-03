@@ -19,11 +19,13 @@ import type { query } from "@anthropic-ai/claude-agent-sdk"
 import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
 import { createDb, type Db } from "./db/pool"
+import { createGitHubGraphQL } from "./github/app"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import type { NotificationChannel } from "./notify/channel"
 import { startNotifier, type Notifier } from "./notify/notifier"
 import { createWebPushChannel } from "./notify/web-push"
+import { createGitHubTicketReader } from "./tickets/github"
 import { loadRegistry } from "./registry"
 import {
   createExecutor,
@@ -220,6 +222,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         version,
         relay: () => relay?.state() ?? relayOff,
         log,
+        ticketReader:
+          config.githubApp &&
+          createGitHubTicketReader(createGitHubGraphQL(config.githubApp)),
+        channel,
       },
       staticDir: options.staticDir,
     })

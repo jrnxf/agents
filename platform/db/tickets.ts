@@ -179,7 +179,11 @@ function toClaim(row: ClaimRow): TicketClaim {
 const itemColumns = `issue_number, position, node_id, revision, title, body,
   blocked_by, cancelled_at`
 
-/** Stores a `pending` list with its pinned tickets, in one transaction. */
+/**
+ * Stores a `pending` list with its pinned tickets, in one transaction. A
+ * pending list of the same repository closes with no answer: the newer list
+ * replaces it, so the owner never answers a list that is out of date.
+ */
 export async function insertTicketList(
   db: Db,
   list: NewTicketList
@@ -188,6 +192,14 @@ export async function insertTicketList(
     throw new Error("A ticket list needs at least one ticket.")
   }
   return inTransaction(db, async (client) => {
+    // The lock keeps the close of the older list and an answer to it apart.
+    await takeLoopLock(client)
+    await client.query(
+      `UPDATE ticket_lists
+       SET state = 'closed', closed_at = now(), version = version + 1
+       WHERE repository = $1 AND state = 'pending'`,
+      [list.repository]
+    )
     const { rows } = await client.query<ListRow>(
       `INSERT INTO ticket_lists (repository, spec_issue) VALUES ($1, $2)
        RETURNING *`,
@@ -238,6 +250,135 @@ export async function getTicketList(
     [listId]
   )
   return toList(row, items)
+}
+
+async function itemsOf(
+  db: Db,
+  listIds: readonly string[]
+): Promise<Map<string, ItemRow[]>> {
+  const byList = new Map<string, ItemRow[]>()
+  if (listIds.length === 0) return byList
+  const rows = await db.query<ItemRow & { list_id: string }>(
+    `SELECT list_id, ${itemColumns} FROM ticket_list_items
+     WHERE list_id = ANY($1::uuid[]) ORDER BY list_id, position`,
+    [listIds]
+  )
+  for (const row of rows) {
+    const items = byList.get(row.list_id) ?? []
+    items.push(row)
+    byList.set(row.list_id, items)
+  }
+  return byList
+}
+
+/** The newest lists first, with their tickets. */
+export async function listTicketLists(
+  db: Db,
+  options: { state?: TicketListState; limit?: number } = {}
+): Promise<TicketList[]> {
+  const rows = await db.query<ListRow>(
+    `SELECT * FROM ticket_lists
+     WHERE $1::text IS NULL OR state = $1
+     ORDER BY created_at DESC, id
+     LIMIT $2`,
+    [options.state ?? null, options.limit ?? 50]
+  )
+  const items = await itemsOf(
+    db,
+    rows.map((row) => row.id)
+  )
+  return rows.map((row) => toList(row, items.get(row.id) ?? []))
+}
+
+export type TicketListAnswer = {
+  listId: string
+  answer: "approve" | "deny"
+  /** The version of the list that the owner saw. */
+  version: number
+  note?: string
+}
+
+/**
+ * Why an answer did not apply. `answered`: the list is not pending any more,
+ * so it was answered or closed. `changed`: the list has another version.
+ */
+export type AnswerRefusal = "not_found" | "answered" | "changed"
+
+export type AnswerResult =
+  | { answered: true; list: TicketList }
+  | {
+      answered: false
+      reason: AnswerRefusal
+      /** The state and version now, when the list exists. */
+      state?: TicketListState
+      version?: number
+    }
+
+/**
+ * Approves or denies a pending list (spec 5.1). The answer must name the
+ * version of the list. An approval closes the approved list of the same
+ * repository first: a repository has one open list. The claims of the closed
+ * list stay, so a ticket it claimed gets no second run.
+ */
+export async function answerTicketList(
+  db: Db,
+  answer: TicketListAnswer
+): Promise<AnswerResult> {
+  return inTransaction(db, async (client) => {
+    // The lock orders the answer after a claim of the list that it closes,
+    // and two approvals of one repository one after the other.
+    await takeLoopLock(client)
+    const { rows } = await client.query<ListRow>(
+      "SELECT * FROM ticket_lists WHERE id = $1 FOR UPDATE",
+      [answer.listId]
+    )
+    const row = rows[0]
+    if (!row) return { answered: false, reason: "not_found" }
+    if (row.state !== "pending") {
+      return {
+        answered: false,
+        reason: "answered",
+        state: row.state,
+        version: row.version,
+      }
+    }
+    if (row.version !== answer.version) {
+      return {
+        answered: false,
+        reason: "changed",
+        state: row.state,
+        version: row.version,
+      }
+    }
+    if (answer.answer === "approve") {
+      await client.query(
+        `UPDATE ticket_lists
+         SET state = 'closed', closed_at = now(), version = version + 1
+         WHERE repository = $1 AND state = 'approved'`,
+        [row.repository]
+      )
+    }
+    const { rows: updated } = await client.query<ListRow>(
+      `UPDATE ticket_lists
+       SET state = $2, answer_note = $3, answered_at = now(),
+           version = version + 1
+       WHERE id = $1
+       RETURNING *`,
+      [
+        row.id,
+        answer.answer === "approve" ? "approved" : "denied",
+        answer.note ?? null,
+      ]
+    )
+    const answered = updated[0]
+    if (!answered) throw new Error("The answer of the list returned no row.")
+    const { rows: items } = await client.query<ItemRow>(
+      `SELECT ${itemColumns} FROM ticket_list_items
+       WHERE list_id = $1 ORDER BY position`,
+      [row.id]
+    )
+    return { answered: true, list: toList(answered, items) }
+  })
 }
 
 /**

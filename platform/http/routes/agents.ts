@@ -102,6 +102,8 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
         kind: "manual",
         input: trigger.input ? { ...trigger.input } : null,
       }
+    case "tickets":
+      return { kind: "tickets", repositories: [...trigger.repositories] }
   }
 }
 
