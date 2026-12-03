@@ -1,6 +1,6 @@
 # Spec: the ticket loop
 
-Status: draft for the owner's review. The owner accepted the design on 2026-12-03, after six review rounds. Nothing in it is built. One pick is open: where `claude` runs (section 5.6).
+Status: draft for the owner's review. The owner accepted the design on 2026-12-03, after six review rounds. Nothing in it is built. Two picks are open: where `claude` runs (section 5.6), and whether the write App goes on the pilot repository only (section 5.5). Section 12.3 lists both.
 Date: 2026-12-03
 
 This is a delta spec against `SPEC.md`. It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.7" means section 5.7 of `SPEC.md`. It builds on the coding agent spec (`docs/specs/m4-coding-agent.md`) and on the change to that spec in pull request 39 (the coding agent works on any repository through a GitHub App). Section 2 says where it depends on them.
@@ -150,6 +150,8 @@ Approve: the card shows the repository, the spec issue, and each ticket with its
 What a list fixes:
 
 - A ticket runs only if its revision and its `blockedBy` list equal the pinned ones. A ticket that changed drops out, and the console marks it "changed since approval". It runs again only after the owner approves a new list.
+
+When a list ends: a list is open until each of its tickets is `done` or cancelled. The owner can also close an open list in the console. A repository has one open list at a time. A new list for the same repository replaces the open one when the owner approves it. The open list closes. Its claims stay, so a ticket with a claim in the new list keeps its state and gets no second run. A changed ticket therefore needs only a new list with its new text.
 - The run's input is the pinned title and body, not the live text. A later edit cannot change what a run reads.
 - Comments are not input. Labels are not pinned: the label is a pause switch (5.2).
 
@@ -161,7 +163,7 @@ A graphile-worker cron job, `tickets:dispatch`, runs every minute. It makes no m
 
 At each tick, for each repository with an approved list:
 
-1. One GraphQL query reads the approved issues: state, `stateReason`, title, body, labels, the last `LabeledEvent` of `ready-for-agent` with its actor, `blockedBy`, `subIssues`, and for each blocker its last `ClosedEvent` with its `closer` (the issue fields, the closer).
+1. One GraphQL query reads the approved issues: state, `stateReason`, title, body, labels, the last `LabeledEvent` with its actor (the newest timeline items, filtered to `LABELED_EVENT`), `blockedBy`, `subIssues`, and for each blocker its last `ClosedEvent` with its `closer` (the issue fields, the closer). The same query reads the state and `merged` flag of the pull request of each `pr_open` claim. The query asks for the last item of each timeline, so it needs no second page. If a connection still has more pages (more than 50 blockers or sub-issues), the job reads the next page, and the ticket is not ready until it has every page.
 2. A ticket is ready when all of these hold:
    - It is open, in an approved list, with its pinned revision and blockers.
    - It has the label `ready-for-agent`, and the actor of its last `LabeledEvent` for that label is the owner's login (`GITHUB_OWNER_LOGIN`). A label from another login does not count.
@@ -169,6 +171,8 @@ At each tick, for each repository with an approved list:
    - Each blocker is done (5.4).
    - It has no claim.
 3. If the loop has no live run (5.5), the job claims the first ready ticket in list order and makes its run (5.3).
+
+Two ticks never overlap. The job has a fixed graphile-worker job key, so a cron fire while a tick still runs adds no second job. The claim transaction also takes a Postgres advisory lock for the loop, and checks again for a live claim under that lock. So a slow tick and a fresh tick cannot each claim a different ticket.
 
 Why a timer and not a webhook: GitHub sends no event that says "this ticket is now unblocked". A merge event names the pull request, not the tickets that wait on it, so the job must read GitHub anyway. A timer also recovers after a lost event, a crash or a restart, with no sweep.
 
@@ -195,9 +199,14 @@ Claim states:
 
 At `needs_human`, the owner gets one push. The service also moves the label from `ready-for-agent` to `ready-for-human`, if the pilot setup proves that the App can (label permission). If it cannot, the console shows the state, and the owner moves the label.
 
-Retry: the dispatcher never starts a second run for a claimed ticket by itself. A retry comes from the owner. Before the retry run starts, the service asks GitHub for the branch `agent/<agent id>/issue-<n>` and for a pull request from it. If either exists, the retry is refused with its link. The service never deletes a branch (pull request 39 only creates references).
+Retry: the dispatcher never starts a second run for a claimed ticket by itself. A retry comes from the owner, on a `needs_human` claim, in the console. The steps:
 
-So the branch name of a ticket run is `agent/<agent id>/issue-<n>`, not `agent/<agent id>/<run number>`. A manual run keeps the run number. "Create a reference" for a branch that exists fails, which is a second guard (branch name).
+1. The service checks the ticket as the dispatcher would: the pinned revision and blockers, each blocker done, no sub-issues. The label is not checked, because the owner's click is the newer signal. If a check fails, the retry is refused with the reason.
+2. The service asks GitHub for an open pull request from a branch of this ticket. If one exists, the retry is refused with its link.
+3. In one transaction, under the loop lock, the service adds 1 to the claim's attempt number, sets the claim to `running`, and makes the new run.
+4. The service moves the label back to `ready-for-agent`, if it can (label permission).
+
+The branch of a ticket run is `agent/<agent id>/issue-<n>-<attempt>`, not `agent/<agent id>/<run number>`. A manual run keeps the run number. A new attempt gets a new branch, so a branch left by an earlier attempt (a pull request closed with no merge, or a `pr.open` that made the branch and then failed) never blocks a retry. The service never deletes a branch (pull request 39 only creates references). The console shows the old branches of a ticket, and the owner deletes them. "Create a reference" for a branch that exists fails, which is a second guard against two runs of one attempt (branch name).
 
 Evidence: the run create, submit and queued recovery lines. The design's risk table asks for a test of a crash between each pair of writes: criteria 74 and 75.
 
@@ -231,7 +240,7 @@ The agent must work with the repository's `CLAUDE.md`, skills and subagents. Tod
 
 Where `claude` runs waits on the owner's pick, which the tool bench round 2 settles. Round 1 was a tie (section 3.1). This spec names both paths. The build of this section starts after the pick.
 
-| | Path A: `claude` in the sandbox | Path B: `claude` on the host, own tools in the sandbox |
+| | The sandbox path: `claude` in the sandbox | The host path: `claude` on the host, own tools in the sandbox |
 |---|---|---|
 | What changes | `claude` runs inside the Podman container with its built-in tools and `settingSources: ["project"]`. It reads `CLAUDE.md` and its imports, the skills and the subagents of the clone itself. The plan token reaches the model through a proxy on the host. `pr.open` stays a tool of the service | No change to the runner. `settingSources: []` stays. The service reads `CLAUDE.md`, the files it imports, and the names and descriptions of `.claude/skills/*/SKILL.md` from the mirror at the base commit, and puts them in the system prompt. Subagents are not available |
 | What it costs | Code in the sandbox can switch off the policy hooks and the approvals of the in-sandbox tools, because those hooks run in the same process. The ledger cannot hold the in-sandbox calls. A crash restarts the run from the start: 0.07 to 0.38 USD per run on the round 1 tasks | The platform keeps its five tools. A skill's full text costs context. A subagent of the repository never runs |
@@ -241,14 +250,14 @@ Where `claude` runs waits on the owner's pick, which the tool bench round 2 sett
 
 Until the pick: the prompt of a ticket run holds the TDD rules, and tells the agent to read `CLAUDE.md` and `AGENTS.md` with its file tools. This is a stopgap, not the design.
 
-On `jrnxf/kb`, `CLAUDE.md` is one import line, `@AGENTS.md` (the pilot repository read). Path B must follow `@` imports, or the prompt gets one useless line.
+On `jrnxf/kb`, `CLAUDE.md` is one import line, `@AGENTS.md` (the pilot repository read). The host path must follow `@` imports, or the prompt gets one useless line.
 
 The agent can end with no pull request and a reason: "cannot do". Its run succeeds with no `result.url`, and the claim goes to `needs_human` (5.3). Known causes: an edit of a workflow file (the App has no Workflows permission), network beyond the egress list, and tests that need Postgres or a browser.
 
 ### 5.7 The pull request text
 
 - The service writes the line `Closes #<n>` from the claim, as the first line of the body. The model does not.
-- `pr.open` refuses a model body or title with a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL. The model gets the error and can try again. A wrong keyword would close an unrelated issue when the pull request merges (closing keywords).
+- `pr.open` refuses a model body or title with a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL. It also refuses a commit message on the branch with such a keyword, because GitHub closes an issue from a commit message that reaches the default branch, and a squash merge copies the messages. The model gets the error, and can reword its commits and try again. A wrong keyword would close an unrelated issue when the pull request merges (closing keywords).
 - The pull request holds no run number and no link to the run. The repository can be public, and the run URL is a private address. This removes step 5 of coding agent spec 6.7 (PR run link) for every run, not only ticket runs.
 - The run page links to the pull request through `result.url`.
 
@@ -271,7 +280,7 @@ What the loop changes:
 | The approval | A ticket runs only in the form that the owner approved | Pinned revision and blockers (5.1). The input is the pinned text |
 | The label switch | A label from another account starts nothing | The actor check (5.2) |
 | Issues | A pull request of the loop closes its own ticket only | The service writes the line, and `pr.open` refuses a keyword from the model (5.7) |
-| The API token | It can read lists and answer cards. It cannot start a run, approve a tool call, or read a run | Its routes are only those of section 8 |
+| The API token | It can read lists and answer cards. So it can start runs: an approve or a release makes the dispatcher claim tickets. It can do this only for a list or a card that the service already made, never for issues of its own choice. It cannot propose a list, approve a tool call, or read a run | Its routes are only those of section 8. In the pilot, `pr.open` still asks the owner, so a run started with a stolen token writes nothing to GitHub without the owner. The token approval risk (section 14) |
 | Other repositories | A run writes to the pilot repository only | The App is installed there only, and the trigger names its repositories (5.5) |
 
 ## 7. Platform surface
@@ -282,7 +291,7 @@ What the loop changes:
 | `defineAgent` | A new trigger, `tickets({ repositories: ["owner/repo"] })`. An agent with it must have a workspace |
 | Run trigger | A new trigger kind, `ticket`, with the repository and the issue number in the detail. The `runs.trigger_kind` check gets the value |
 | `pr.open` | The closing line from the claim, the keyword refusal, no run link, the ticket branch name |
-| Database | Three tables: `ticket_lists` (the record and its state), `ticket_list_items` (the pinned issue, revision and blockers), `ticket_claims` (5.3). One table for owner cards: `ticket_cards`, for the list approval and the blocker card. One migration, numbered after the last one on `main` when it lands |
+| Database | Three tables: `ticket_lists` (the record and its state), `ticket_list_items` (the pinned issue, revision and blockers), `ticket_claims` (5.3, with its state, run, attempt number and reason). One table for owner cards: `ticket_cards`, for the list approval and the blocker card. One migration, numbered after the last one on `main` when it lands |
 | Config | `GITHUB_OWNER_LOGIN`. `TICKETS_API_TOKEN` (section 8). The renamed App env names (section 9) |
 | HTTP | The routes of section 8 |
 | CLI | `agents tickets propose`, `agents tickets list` |
@@ -352,9 +361,9 @@ The dispatcher:
 
 73. A ticket with all blockers done and the label from the owner's login is claimed on the next tick. A label from another login starts nothing.
 74. A kill of the service between any two writes of 5.3 leaves either no claim and no run, or one claim with one run. After a start, the run goes on with no user action.
-75. Two ticks at the same time claim a ticket one time.
+75. Two ticks at the same time claim one ticket in total, also when two different tickets are ready.
 76. With one live run of the loop, no second ticket is claimed, also while that run is `queued` for budget or `waiting`.
-77. A tick makes one GraphQL request per repository, and no model call.
+77. A tick makes one GraphQL request per repository when no connection has a second page, and no model call. The request also reads the pull request of each `pr_open` claim.
 
 Blockers:
 
@@ -363,10 +372,10 @@ Blockers:
 
 The run and the pull request:
 
-80. A ticket run's input is the pinned text. Its branch is `agent/<agent id>/issue-<n>`.
-81. The pull request body starts with `Closes #<n>` of its ticket. A model body with a closing keyword is refused before any write. The pull request holds no run link.
+80. A ticket run's input is the pinned text. Its branch is `agent/<agent id>/issue-<n>-<attempt>`.
+81. The pull request body starts with `Closes #<n>` of its ticket. A model title, body or commit message with a closing keyword is refused before any write. The pull request holds no run link.
 82. A run that fails or ends with no URL puts its ticket at `needs_human`, and the owner gets one push.
-83. A retry of a ticket with a branch or a pull request on GitHub does not start, and names the link.
+83. A retry of a ticket with an open pull request on GitHub does not start, and names the link. A retry after a pull request closed with no merge starts on a new branch, `issue-<n>-<attempt + 1>`. A retry of a ticket that changed since approval, or whose blocker is not done, does not start.
 84. A merged pull request moves its claim to `done`. One closed with no merge moves it to `needs_human`.
 
 Access:
@@ -405,7 +414,7 @@ Each is open to the owner's correction.
 | The revision decision | A revision is a hash of the title and the body. Labels and comments are not in it | 5.1. Labels change as the loop works. Comments are not input |
 | The label switch decision | `ready-for-agent` from the owner's login is a pause switch, on top of the list | The actor field (the closer). The design names it |
 | The claim table decision | One claim per ticket, written with its run in one transaction | Run create, delivery claim, queued recovery |
-| The branch decision | A ticket run's branch is `agent/<agent id>/issue-<n>` | The retry check needs a key per ticket. "Create a reference" fails on a branch that exists (branch name) |
+| The branch decision | A ticket run's branch is `agent/<agent id>/issue-<n>-<attempt>` | The retry check needs a key per ticket. The attempt number lets a retry start after a closed pull request, because the service never deletes a branch. "Create a reference" fails on a branch that exists (branch name) |
 | The no auto retry decision | The dispatcher never starts a second run for a ticket by itself | No data on how often a retry passes. A retry costs a run |
 | The blocker card decision | A blocker closed without a merged pull request gets one card, not a silent release | The design's conflicts table, the closer |
 | The card table decision | List and blocker cards live in their own table, not in `approvals` | Approvals |
@@ -416,7 +425,7 @@ Each is open to the owner's correction.
 
 | Name | Question | Options | State |
 |---|---|---|---|
-| The where-claude-runs pick | Where does `claude` run for the coding agent? | A: in the sandbox. B: on the host (5.6) | Waits on the tool bench round 2. The build of 5.6 waits on it. The rest of the loop does not |
+| The where-claude-runs pick | Where does `claude` run for the coding agent? | The sandbox path. The host path (5.6) | Waits on the tool bench round 2. The build of 5.6 waits on it. The rest of the loop does not |
 | The install pick | Install the write App on the pilot repository only, against "all repositories" in pull request 39? | Pilot only (this spec). All repositories (pull request 39) | The owner confirms in review |
 
 ## 13. Assumptions
@@ -425,7 +434,7 @@ Each one is a guess of the author, not a decision.
 
 | Name | Assumption |
 |---|---|
-| The one list assumption | One repository has one approved list at a time. A second list for it waits until the first ends |
+| The one list assumption | One repository has one open list at a time. A newly approved list replaces it (5.1). No data says the owner needs two lists at once on one repository |
 | The order assumption | Ready tickets run in the order of the list, which is the order `/to-tickets` filed them |
 | The owner login assumption | One GitHub login is the owner. No second person can approve |
 | The default branch assumption | Every pull request of the loop targets the default branch |
@@ -446,6 +455,7 @@ Each one is a guess of the author, not a decision.
 | The sandbox limit risk | Some tickets cannot run in the sandbox: a workflow file edit, a download outside the egress list, a test that needs Postgres or a browser | "Cannot do" moves the ticket to `needs_human` (5.3). On `jrnxf/kb`, the browser tests and the Claude Code CLI download are not measured in the sandbox |
 | The App key risk | The write App key can write to every repository it is installed on | Installed on the pilot repository only, and the trigger allowlist (5.5) |
 | The label permission risk | The label move may need Issues (write). The fact comes from a model summary of the docs | The label proof in section 9. The fallback: the owner moves labels |
+| The token approval risk | A stolen `TICKETS_API_TOKEN` approves a pending list or releases a blocker, and runs start that the owner did not approve | The token reaches only pending records that the service made. The owner gets a push for each answer, also one from the token. `pr.open` stays `ask` in the pilot. Before `pr.open` turns `auto`, the owner decides whether the token may still approve |
 | The rate risk | A large list makes one GraphQL query cost more points | No data. The pilot logs the cost of each query. One query per repository per minute is far below 5 000 points an hour for small lists |
 | The merge wait risk | Only the first wave runs while the owner is away | Accepted in the pilot. Stacked branches are deferred |
 
@@ -476,11 +486,11 @@ Not before. This branch adds only this file.
 - 5.14: add the routes of section 8.
 - 15: add criteria 69 to 89.
 - 19: add the risks of section 14.
-- If path A of 5.6 is picked: 5.11 and 14 "Always" get the exception for agents with a workspace.
+- If the sandbox path of 5.6 is picked: 5.11 and 14 "Always" get the exception for agents with a workspace.
 
 The coding agent spec (after pull request 39):
 
-- 6.7 step 4: a ticket run's branch is `agent/<agent id>/issue-<n>`.
+- 6.7 step 4: a ticket run's branch is `agent/<agent id>/issue-<n>-<attempt>`.
 - 6.7 step 5: no run line and no run link. The service writes `Closes #n` for a ticket run, and refuses a closing keyword from the model.
 - The App permissions: add Issues (read) and Checks (read). Install on the repositories of the trigger only.
 - Config: the renamed env names.
@@ -505,4 +515,6 @@ Sizes come from the V1 build log, as in the coding agent spec: a mean of 23 agen
 | 12 | The setup of section 9 | Owner | wait |
 | 13 | The pilot run, criterion 87 | Owner and agent | wait |
 
-Total: about 224 agent minutes before the pilot, plus 5.6 after the pick.
+CI: the last eight green runs of `bun run check` on this repository took 4.2 to 8.0 minutes, with a median of 4.7 (GitHub run timing, 2026-12-03). Tasks 1 to 10 are one pull request each: 10 runs of about 5 minutes is about 50 minutes. Deploy: the host gets a new commit of `main`, for example on a timer (`docs/host.md:221`). No data on its delay. It is not counted.
+
+Total: about 224 agent minutes for the tasks, plus 50 for CI, so about 274 minutes before the pilot. Section 5.6 comes after the pick.
