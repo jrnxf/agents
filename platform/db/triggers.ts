@@ -35,10 +35,13 @@ export type ServiceLock = { release: () => Promise<void> }
  * Takes the single-process lock of the service on a connection of its own.
  * Postgres drops the lock when the connection ends, also after a kill, so a
  * held lock means that a live service holds it. Returns null when it is held.
+ * `onLost` runs once when the connection ends before `release`: the lock is
+ * gone, and a new start can take it while this process still runs.
  */
 export async function tryServiceLock(
   databaseUrl: string,
-  applicationName: string
+  applicationName: string,
+  onLost: () => void = () => undefined
 ): Promise<ServiceLock | null> {
   const client = new Client({
     connectionString: databaseUrl,
@@ -61,31 +64,30 @@ export async function tryServiceLock(
     await client.end().catch(() => undefined)
     throw error
   }
-  return { release: () => client.end() }
+  let released = false
+  client.once("end", () => {
+    if (!released) onLost()
+  })
+  return {
+    release: () => {
+      released = true
+      return client.end()
+    },
+  }
 }
 
-export async function recordWorker(db: Db, workerId: string): Promise<void> {
-  await db.query(
-    "INSERT INTO queue_workers (worker_id) VALUES ($1) ON CONFLICT DO NOTHING",
-    [workerId]
+/**
+ * The ids that hold a job of the queue. Call it only with the service lock
+ * held: then each one is the worker pool of a process that is gone (spec
+ * 5.5). A locked named queue is always locked by the pool of one of its
+ * jobs, so these ids free the queues too.
+ */
+export async function listJobLockers(db: Db): Promise<string[]> {
+  const rows = await db.query<{ locked_by: string }>(
+    `SELECT DISTINCT locked_by FROM graphile_worker.jobs
+     WHERE locked_by IS NOT NULL ORDER BY locked_by`
   )
-}
-
-export async function listWorkerIds(db: Db): Promise<string[]> {
-  const rows = await db.query<{ worker_id: string }>(
-    "SELECT worker_id FROM queue_workers ORDER BY started_at"
-  )
-  return rows.map((row) => row.worker_id)
-}
-
-export async function forgetWorkers(
-  db: Db,
-  workerIds: string[]
-): Promise<void> {
-  await db.query(
-    "DELETE FROM queue_workers WHERE worker_id = ANY($1::text[])",
-    [workerIds]
-  )
+  return rows.map((row) => row.locked_by)
 }
 
 /**
