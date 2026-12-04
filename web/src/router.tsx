@@ -17,6 +17,7 @@ import {
   recentQuery,
   runQuery,
   scheduleQuery,
+  ticketsQuery,
   sourceQuery,
   storeQuery,
   usageQuery,
@@ -62,6 +63,7 @@ const homeRoute = createRoute({
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
       queryClient.ensureQueryData(scheduleQuery),
+      queryClient.ensureQueryData(ticketsQuery),
     ])
     await Promise.all(
       agents.agents.map((agent) =>
