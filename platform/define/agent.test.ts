@@ -8,6 +8,7 @@ import {
   effectiveInputSchema,
   manual,
   schedule,
+  tickets,
 } from "@/platform/define"
 
 const rssFetch = defineTool({
@@ -121,6 +122,34 @@ describe("defineAgent", () => {
       expect(message).toContain("daily-digest")
       expect(message).toContain(field)
     }
+  })
+
+  // The bugs: a ticket of one repository runs in a clone of another, and its
+  // pull request lands there. And an agent whose result has no url ends each
+  // ticket at needs_human, as its claim never sees the pull request.
+  test("a tickets trigger names only the repository of the workspace, and its result has a url", () => {
+    const triggers = [tickets({ repositories: ["Example/Project"] })]
+    const workspace = { repository: "example/project" }
+    const result = z.object({ sentence: z.string(), url: z.string() })
+    expect(defineAgent({ ...base, triggers, workspace, result }).id).toBe(
+      "daily-digest"
+    )
+    expect(failure(() => defineAgent({ ...base, triggers, result }))).toContain(
+      "workspace"
+    )
+    expect(
+      failure(() =>
+        defineAgent({
+          ...base,
+          triggers,
+          workspace: { repository: "example/other" },
+          result,
+        })
+      )
+    ).toContain("triggers")
+    expect(
+      failure(() => defineAgent({ ...base, triggers, workspace }))
+    ).toContain("result.url")
   })
 
   test("the budget field must fit the pool", () => {

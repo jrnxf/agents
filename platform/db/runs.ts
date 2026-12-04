@@ -30,7 +30,7 @@ import type {
 } from "../runtime/events"
 import type { Db } from "./pool"
 
-export type TriggerKind = "schedule" | "webhook" | "manual" | "retry"
+export type TriggerKind = "schedule" | "webhook" | "manual" | "retry" | "ticket"
 export type RunTrigger = { kind: TriggerKind; detail?: Json }
 export type RunPool = "plan" | "api"
 
@@ -278,49 +278,59 @@ function queryOf(client: PoolClient): Query {
  * in the same transaction, so no reader sees a fork without its steps.
  */
 export async function createRun(db: Db, run: NewRun): Promise<RunRecord> {
-  return inTransaction(db, async (client) => {
-    // The upsert takes a row lock until the commit, so two creates for one
-    // agent run one after the other. A rollback gives the number back.
-    const counter = await client.query<{ last_number: number }>(
-      `INSERT INTO agent_run_counters (agent_id, last_number)
-       VALUES ($1, 1)
-       ON CONFLICT (agent_id)
-       DO UPDATE SET last_number = agent_run_counters.last_number + 1
-       RETURNING last_number`,
-      [run.agentId]
-    )
-    const number = counter.rows[0]?.last_number
-    const { rows } = await client.query<RunRow>(
-      `INSERT INTO runs
-         (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
-          title, pool, session_id, mapper_state, group_key)
-       VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json, $11)
-       RETURNING *`,
-      [
-        run.agentId,
-        number,
-        run.trigger.kind,
-        jsonText(run.trigger.detail),
-        run.retryOf ?? null,
-        jsonText(run.input),
-        run.title,
-        run.pool,
-        run.fork?.sessionId ?? null,
-        jsonText(run.fork?.mapperState),
-        run.groupKey ?? null,
-      ]
-    )
-    const row = rows[0]
-    if (!row) throw new Error("The insert of the run returned no row.")
-    if (run.fork !== undefined) {
-      const query = queryOf(client)
-      await appendEventsWith(query, row.id, run.fork.events)
-      for (const step of run.fork.steps) {
-        await upsertStepWith(query, row.id, step)
-      }
+  return inTransaction(db, (client) => createRunIn(client, run))
+}
+
+/**
+ * `createRun` in the open transaction of the caller. The run commits or rolls
+ * back with the other writes of that transaction, as the claim of a ticket
+ * needs (ticket loop spec 5.3). The caller must call it after `BEGIN`.
+ */
+export async function createRunIn(
+  client: PoolClient,
+  run: NewRun
+): Promise<RunRecord> {
+  // The upsert takes a row lock until the commit, so two creates for one
+  // agent run one after the other. A rollback gives the number back.
+  const counter = await client.query<{ last_number: number }>(
+    `INSERT INTO agent_run_counters (agent_id, last_number)
+     VALUES ($1, 1)
+     ON CONFLICT (agent_id)
+     DO UPDATE SET last_number = agent_run_counters.last_number + 1
+     RETURNING last_number`,
+    [run.agentId]
+  )
+  const number = counter.rows[0]?.last_number
+  const { rows } = await client.query<RunRow>(
+    `INSERT INTO runs
+       (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
+        title, pool, session_id, mapper_state, group_key)
+     VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json, $11)
+     RETURNING *`,
+    [
+      run.agentId,
+      number,
+      run.trigger.kind,
+      jsonText(run.trigger.detail),
+      run.retryOf ?? null,
+      jsonText(run.input),
+      run.title,
+      run.pool,
+      run.fork?.sessionId ?? null,
+      jsonText(run.fork?.mapperState),
+      run.groupKey ?? null,
+    ]
+  )
+  const row = rows[0]
+  if (!row) throw new Error("The insert of the run returned no row.")
+  if (run.fork !== undefined) {
+    const query = queryOf(client)
+    await appendEventsWith(query, row.id, run.fork.events)
+    for (const step of run.fork.steps) {
+      await upsertStepWith(query, row.id, step)
     }
-    return toRun(row)
-  })
+  }
+  return toRun(row)
 }
 
 /**

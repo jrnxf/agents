@@ -150,9 +150,10 @@ export function unscheduledWords(triggers: ApiUnscheduled["triggers"]): string {
   const ways = [
     ...(triggers.includes("manual") ? ["by hand"] : []),
     ...(triggers.includes("webhook") ? ["by webhook"] : []),
+    ...(triggers.includes("tickets") ? ["from approved tickets"] : []),
   ]
   if (ways.length === 0) return "It has no trigger."
   return ways.length === 1
     ? `It starts ${ways[0]} only.`
-    : `It starts ${ways.join(" or ")}.`
+    : `It starts ${ways.slice(0, -1).join(", ")} or ${ways.at(-1)}.`
 }
