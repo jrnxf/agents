@@ -9,7 +9,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import type { ToolSandbox } from "../define"
+import { ToolError, type ToolSandbox } from "../define"
 import type { CommandStatus } from "../sandbox"
 import { createMirrors, hasClone, type Mirrors } from "./mirror"
 
@@ -542,4 +542,43 @@ describe("the intake of a bundle", () => {
     },
     30_000
   )
+})
+
+describe("the work of a run", () => {
+  // Bug: "a small bundle with one very large file takes all the memory of
+  // the service", as a pack holds a file of zeros in a thousandth of its
+  // size, and the service reads each file whole to send it to GitHub.
+  test("a file over the size limit fails the receive, before a card", async () => {
+    const hub = github()
+    const base = await hub.commit("one")
+    const mirrors = createMirrors({
+      dir: join(root, "mirrors"),
+      remoteUrl: (name) => join(root, "github", `${name}.git`),
+      maxFileBytes: 1024,
+    })
+    await mirrors.prepare(run("1"))
+
+    const work = join(root, "agent")
+    git(root, "clone", "--quiet", hub.bare, work)
+    const receive = async (callId: string, name: string, bytes: number) => {
+      await Bun.write(join(work, name), new Uint8Array(bytes))
+      git(work, "add", name)
+      git(work, "commit", "--quiet", "-m", name)
+      const file = join(root, `${callId}.bundle`)
+      git(work, "bundle", "create", "--quiet", file, `${base}..HEAD`)
+      return mirrors.receive(
+        { repository, runId: "1", callId, base },
+        await Bun.file(file).bytes()
+      )
+    }
+
+    const fits = await receive("call-1", "small.bin", 1024)
+    expect(fits.files.map((file) => file.path)).toEqual(["small.bin"])
+    const error = await receive("call-2", "large.bin", 1025).then(
+      () => undefined,
+      (caught: unknown) => caught
+    )
+    expect(error).toBeInstanceOf(ToolError)
+    expect((error as Error).message).toContain("large.bin")
+  })
 })
