@@ -39,7 +39,14 @@ import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
-import { buildQueryOptions, policyHooks, prepareRunDirs } from "./options"
+import {
+  buildQueryOptions,
+  buildSandboxQueryOptions,
+  policyHooks,
+  prepareRunDirs,
+} from "./options"
+import { isSessionId } from "./sandboxed"
+import type { ToolFailure } from "./wrap-tools"
 import { policyDecision } from "./policy"
 import {
   createEventChannel,
@@ -320,43 +327,59 @@ function launch(
     undeliveredSteers: undelivered(),
   })
 
+  const { container } = input
   let run: Query
   let options: Options | null = null
   try {
-    options = {
-      ...buildQueryOptions({
-        agent,
-        run: input.run,
-        context: input.context,
-        dirs: prepareRunDirs(deps.dataDir, agent.id),
-        credentials: deps.credentials,
-        sourceEnv: deps.sourceEnv,
-        sessionStore: deps.sessionStore,
-        abortController,
-        ledger: input.ledger ?? memoryLedger(),
-        store: input.store,
-        sandbox: input.sandbox,
-        onToolFailure: (toolFailure) => {
-          // The input stays open until stop() sends the interrupt.
-          failure ??= { kind: "tool", ...toolFailure }
-          settleInit(false)
-          // The step of the failed call still ends at its result. Nothing
-          // after it is mapped: the CLI model goes on until the interrupt
-          // lands, and a retry fork must not see those steps. Usage and
-          // cost pass, because the outcome carries the result of the run.
-          mapper.seal()
-          // No interrupted mark: the tool failure stays the reason.
-          if (!interrupting) interrupting = stop(false)
-        },
-        hooks: policyHooks(agent, { gate, decide }),
+    // The id of a resume becomes an argument of a command in the sandbox
+    // (M4 6.5).
+    if (container !== undefined && resume && !isSessionId(resume.sessionId)) {
+      throw new Error(`The session id "${resume.sessionId}" is not a UUID.`)
+    }
+    const common = {
+      agent,
+      run: input.run,
+      context: input.context,
+      abortController,
+      ledger: input.ledger ?? memoryLedger(),
+      store: input.store,
+      sandbox: input.sandbox,
+      onToolFailure: (toolFailure: ToolFailure) => {
+        // The input stays open until stop() sends the interrupt.
+        failure ??= { kind: "tool", ...toolFailure }
+        settleInit(false)
+        // The step of the failed call still ends at its result. Nothing
+        // after it is mapped: the CLI model goes on until the interrupt
+        // lands, and a retry fork must not see those steps. Usage and
+        // cost pass, because the outcome carries the result of the run.
+        mapper.seal()
+        // No interrupted mark: the tool failure stays the reason.
+        if (!interrupting) interrupting = stop(false)
+      },
+      hooks: policyHooks(agent, {
+        gate,
+        decide,
+        builtins: container !== undefined,
       }),
+    }
+    options = {
+      ...(container === undefined
+        ? buildQueryOptions({
+            ...common,
+            dirs: prepareRunDirs(deps.dataDir, agent.id),
+            credentials: deps.credentials,
+            sourceEnv: deps.sourceEnv,
+            sessionStore: deps.sessionStore,
+          })
+        : buildSandboxQueryOptions({ ...common, container })),
       ...(resume
         ? {
             resume: resume.sessionId,
             ...(resume.forkSession ? { forkSession: true } : {}),
           }
         : {}),
-      ...(deps.executable
+      // The child of a container is the binary of its image.
+      ...(deps.executable && container === undefined
         ? { pathToClaudeCodeExecutable: deps.executable }
         : {}),
     }
@@ -391,8 +414,24 @@ function launch(
       for await (const message of run) {
         if (message.type === "system" && message.subtype === "init") {
           sessionId = message.session_id
-          const check = checkInitTools(agent, message.tools)
-          if (check.ok) {
+          const check = checkInitTools(
+            agent,
+            message.tools,
+            container !== undefined
+          )
+          if (container !== undefined && !isSessionId(message.session_id)) {
+            // The id comes from the sandbox, and a resume passes it to a
+            // command (M4 6.5).
+            sessionId = null
+            fail({
+              kind: "start",
+              message: "The session id of the child is not a UUID.",
+            })
+            abortController.abort()
+          } else if (check.ok) {
+            // Before any call: the hook waits for the verdict, so a session
+            // with a call has its id in the workspace row.
+            await container?.onSession?.(message.session_id)
             settleInit(true)
           } else {
             fail({
