@@ -1,6 +1,6 @@
 # 0003: `claude` runs in the sandbox
 
-Status: accepted by the owner on 2026-12-04, as a draft. The scratch test of the M4 spec (section 3.1) must pass before the build starts. Spec: M4 sections 5, 6.3 to 6.5, 6.11 and 6.12.
+Status: accepted by the owner on 2026-12-04, as a draft. The scratch test of the M4 spec (section 3.1) passed on 2026-12-04. Spec: M4 sections 5, 6.3 to 6.5, 6.11 and 6.12.
 
 ## Question
 
@@ -35,7 +35,7 @@ The seven points of the second read, which the spec carries:
 3. The sign-in: see below.
 4. `claude` starts at `/work/repo` with `settingSources: ["project"]` and a strict MCP config, with the Agent tool and the Skill tool on.
 5. The per-call crash recovery goes away. The workspace stays as the stop left it, and the resumed session looks at it first.
-6. A scratch test runs before the build.
+6. A scratch test runs before the build. It ran on 2026-12-04, and its six checks pass.
 7. `shell.run` and the `fs` tools go, with their tests, once the new path works.
 
 ## The sign-in

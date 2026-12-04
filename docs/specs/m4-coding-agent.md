@@ -1,6 +1,6 @@
 # Spec: M4 - the coding agent
 
-Status: design A of this spec is built. On 2026-12-04 the owner changed decision D1 to design B: `claude` runs inside the sandbox. The text below is changed for design B. That part is a draft and is not built. The results of the scratch test are not in yet, and each point that waits for them starts with **Open (scratch test)**.
+Status: design A of this spec is built. On 2026-12-04 the owner changed decision D1 to design B: `claude` runs inside the sandbox. The text below is changed for design B. That part is a draft and is not built. The scratch test ran on 2026-12-04 and its six checks pass (3.1). The points that it found for the build are marked "Scratch test:" in the text.
 Date: 2026-11-30. Changed for design B: 2026-12-04
 
 This is the delta spec for milestone M4 of `SPEC.md` (section 2). It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.6" means section 5.6 of `SPEC.md`.
@@ -52,7 +52,7 @@ Each check is a one-time script, kept outside this repository. The results are s
 | C9 | What can the GitHub credential do, and what is closed to it? | Yes: the GitHub App and a scratch repository | The script must change for the App (6.7). Not run |
 | C10 | Does a small model finish coding tasks with the tool set of 6.3, and how many commands does a run make? | Yes: the cost is above a few cents | Replaced by the tool bench |
 | Tool bench | Do the defined tools of design A, the built-in tools with `claude` in the sandbox, or the defined tools under the built-in names finish more hard tasks? | Yes: the plan quota | Done on 2026-12-03 |
-| Scratch test | Does design B work on the sandbox of this spec: the `CLAUDE.md`, a subagent and a skill of the repository, a host tool with the imported commit, a kill and a resume during a Bash call, the cap of the model proxy, and the peak memory under 2 GiB? | Yes: a plan token | Written. Not run: its first run got a revoked token |
+| Scratch test | Does design B work on the sandbox of this spec: the `CLAUDE.md`, a subagent and a skill of the repository, a host tool with the imported commit, a kill and a resume during a Bash call, the cap of the model proxy, and the peak memory under 2 GiB? | Yes: a plan token | Run on 2026-12-04. All six checks pass, with the points of 3.1 for the build |
 
 Results:
 
@@ -79,13 +79,13 @@ Results:
   | The defined tools under the built-in names | 30 % | 0.11 M |
 
   The gaps between the pass rates are within chance. So the bench gives no quality reason for either design, and it shows that the built-in tools use more tokens. Not covered: the sandbox arm had no subagent, no skill and no todo tool, and it ran at 4 GB, not at the 2 GiB of 6.9. The code and the report are on the branch `research/tool-bench` (`research/tool-bench/report.ts`).
-- Scratch test. **Open (scratch test):** no result yet. Its code is `research/sandbox-scratch/scratch.ts` and `capproxy.ts`, and it is not committed yet. It has five checks. Each one gets its result here:
-  - markers: a marker word in the `CLAUDE.md`, in a subagent and in a skill of the repository each reach the answer of the model. Result: open.
-  - host tool: a tool of an in-process SDK server on the host works from `claude` in the container. The host imports the commit as a bundle and keeps its SHA, and a later commit in the sandbox does not move it. Result: open.
-  - resume: the host side of the `claude` process is killed during a Bash call of 40 s. The check lists the processes that are left, then resumes the session. Result: open.
-  - cap: the proxy allows one model and 3 model requests, and the run ends with a clear error. Result: open.
-  - bare: one report says that `claude --bare` ignores `CLAUDE_CODE_OAUTH_TOKEN`. No source was read for it. The runner does not start `claude` with `--bare`, and the scratch test starts it with and without the flag to confirm or refute the report. This check is new in the plan and is not in the scratch code yet. Result: open.
-  - memory: the peak memory of one hard bench task, with `claude` in a container of 2 GiB, and the count of memory kills. Result: open.
+- Scratch test, run on 2026-12-04. Its code and a results file are on the branch `research/sandbox-scratch` (`research/sandbox-scratch/README.md`). The runs used `claude` 2.1.332, the model `claude-sonnet-5-5`, and a container with 2 GiB, 4 processors and a limit of 2048 processes. All six checks pass:
+  - markers: pass. A marker word in the `CLAUDE.md`, in a subagent and in a skill of the repository each reached the answer of the model. The skill word needs the Skill tool in the `tools` list: with `skills: "all"` alone, the model saw the skill and had no tool to load it.
+  - host tool: pass. A tool of an in-process SDK server on the host worked from `claude` in the container. The host imported the commit as a bundle and kept its SHA, which was the HEAD of the sandbox. A later commit in the sandbox did not move the ref of the host. The bench clone is shallow, so the check copied the shallow list to the host repository first.
+  - resume: pass, with a cleanup. The host side of the `claude` process was killed with SIGKILL during a Bash call of 40 s. `claude`, its shell and the command were all still alive in the container. After a kill of those processes, the session resumed from its file in the volume. The model looked at the workspace first, ran the command again and finished the task.
+  - cap: pass. With one allowed model, a run made 3 model requests with no refusal, so `claude` asked for no other model. The proxy refused the 4th request, and the run ended in 5 s with the message of the proxy in its result. The result message had `subtype: "success"` and `is_error: true`. The status of the refusal matters: with 402 `claude` sent 1 request and gave the plain message, with 403 it put "Failed to authenticate" before the message, and with 400 it sent the request 5 more times. A model that is not on the list was refused at the first request.
+  - bare: confirmed. `claude --bare` with a placeholder only in `CLAUDE_CODE_OAUTH_TOKEN` printed "Not logged in" and sent no request. Without `--bare`, a placeholder worked in `ANTHROPIC_API_KEY` (sent as `x-api-key`) and in `CLAUDE_CODE_OAUTH_TOKEN` (sent as `authorization`). `ANTHROPIC_API_KEY` also worked with `--bare`. The runner does not start `claude` with `--bare`.
+  - memory: pass. 10 runs of 6 bench tasks, 1 to 2 minutes and 4 to 15 turns each, had no memory kill. The process memory comes from samples 2 s apart, so the true peak can be higher. A babel task with jest used 1.68 GiB of process memory, and its peak with the file cache reached the limit of 2.00 GiB. A vue task with vitest used 1.13 GiB. Four Python tasks peaked at 0.20 to 0.55 GiB with the file cache. The largest count of processes and threads was 128. Not covered: a session of an hour, and a run with 2 processors, which is the default of 6.9.
 - One measurement outside the checks is in 6.9, under "Memory of a test suite".
 - The host, read on 2026-11-30 with no change made. It is not the machine that `docs/host.md` plans: Postgres has a machine of its own, and the service machine is smaller.
   - An unprivileged LXC container with Debian 13. Its user namespace maps 65 536 ids, so a sub-id range for the service account must fit inside them.
@@ -282,7 +282,7 @@ How design B answers the three costs:
 
 What design B gives up is in section 14: the transcript is no longer proof of what ran (S22), code in the sandbox can spend model quota until the run ends (S23), and recovery after a crash is coarser (S24).
 
-**Decision D1: design B**, picked by the owner on 2026-12-04. The evidence is the tool bench, the two reads and the three answers above. The scratch test (3.1) must pass before the build starts.
+**Decision D1: design B**, picked by the owner on 2026-12-04. The evidence is the tool bench, the two reads and the three answers above. The scratch test (3.1) passed on 2026-12-04.
 
 The runner boundary of V1 5.2 stays as it is. M4 adds no second runner: the SDK runner gets a second way to start its child, in the container of the run (F8). The `Sandbox` interface (6.2) stays the boundary to the container, and a remote sandbox can join behind it later.
 
@@ -372,17 +372,17 @@ Not on: the built-in web tools (D16, and the container has no network), every MC
 |---|---|---|---|
 | `pr.open` | write | `ask` | Sends the commits of the run to its branch and opens one pull request (6.7). Input: `title`, `body`. It refuses a closing keyword. A ticket run gets its issue from the run, not from the input |
 
-**Open (scratch test):** that a host tool works from `claude` in the container (the host tool check of 3.1).
+Scratch test: a host tool works from `claude` in the container (the host tool check of 3.1).
 
 How `claude` starts:
 
 - The runner starts it with `Sandbox.attach`, as the user of the container, in `/work/repo`. The binary comes from the image (6.12).
 - `settingSources: ["project"]`: it reads the `CLAUDE.md` and the `.claude/` folder of the repository, and no setting of a user or of the host.
 - `strictMcpConfig: true`, with the host tools as the only server.
-- `tools` is the list above, and `skills` is `"all"`.
+- `tools` is the list above, and `skills` is `"all"`. The Skill tool must be in the list: `skills` alone does not let the model load a skill (3.1, the markers check).
 - `permissionMode: "default"`, with the hook of 6.4. V1 tested the wait of an `ask` tool only in this mode. The scratch test ran with `bypassPermissions`, which has no test of a wait.
 - The env is a fixed list: `PATH`, `HOME=/work/.home`, `LANG`, `CLAUDE_CONFIG_DIR=/work/.claude-config`, the address of the model proxy and the placeholder credential (6.11), the address of the egress relay, `NO_PROXY` for the loopback, the Bash limits (6.9), `DISABLE_AUTOUPDATER=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. Nothing of the env of the service passes.
-- The start never passes `--bare`: one report says that it makes `claude` ignore the plan token variable (3.1, the bare check).
+- The start never passes `--bare`: with it, `claude` ignores `CLAUDE_CODE_OAUTH_TOKEN` and sends no request (3.1, the bare check).
 
 Rules:
 
@@ -446,7 +446,7 @@ Design A gave each command a record and each tool a `reconcile`, so a recovery k
 
 **A command belongs to `claude`, and `claude` belongs to the service.** The channel between them is the standard input and output of one `podman exec`. When the service stops, the channel closes.
 
-**Open (scratch test):** which processes are left in the container after the host side of the channel is killed during a Bash call, and whether the resumed session goes on (the resume check of 3.1).
+Scratch test: after a SIGKILL of the host side of the channel during a Bash call, `claude`, its shell and the command stay alive in the container. An orphan `claude` can go on and call the model. So step 2 below is required, and it comes before the resume. After that kill the session resumed, and the model checked the workspace and ran the command again (the resume check of 3.1). Not tested: a command that the model starts in the background.
 
 The recovery of a run that was `running`:
 
@@ -590,9 +590,9 @@ Every value is a field of `workspace.limits` in the agent definition, with a pla
 
 | Limit | Default | Enforced by | Evidence for the default |
 |---|---|---|---|
-| Memory of the sandbox | 2 GiB, no swap | cgroup (`--memory`, `--memory-swap`) | The largest step measured on the host, `bun install`, peaked at 1.3 GiB with the file cache (3.1). The browser tests are not measured. With design B the `claude` process counts in this limit: a short V1 run used 312 to 335 MiB (K14), and the tool bench ran at 4 GB. **Open (scratch test):** the peak of a hard task with `claude` inside a 2 GiB container. If it does not fit, the default grows, and the memory total below changes with it |
+| Memory of the sandbox | 2 GiB, no swap | cgroup (`--memory`, `--memory-swap`) | The largest step measured on the host, `bun install`, peaked at 1.3 GiB with the file cache (3.1). The browser tests are not measured. With design B the `claude` process counts in this limit: a short V1 run used 312 to 335 MiB (K14), and the tool bench ran at 4 GB. Scratch test (3.1): 10 runs of 6 bench tasks with `claude` inside a 2 GiB container had no memory kill. The margin is small for a JavaScript test suite with parallel workers: a babel task with jest used 1.68 GiB of process memory with 4 processors. No run used the 2 processors of this table, and no run took more than 2 minutes. If the default grows, the memory total below changes with it |
 | Processors | 2 | cgroup (`--cpus`). C8 found the `cpu` controller delegated to the account (F18) | The typecheck used 31 s of processor in 10 s, so about 3 processors at once (3.1). With 2 it runs slower, and it still ends |
-| Processes | 512 | cgroup (`--pids-limit`) | No data. The vendor example uses 600 (F9). The threads of `claude` count now. The tool bench and the scratch test ran with 2048, so 512 is not tested with `claude` inside. The task that puts `claude` in Podman probes it |
+| Processes | 512 | cgroup (`--pids-limit`) | The vendor example uses 600 (F9). The threads of `claude` count now. The scratch test ran with a limit of 2048, and its largest count was 128, in a jest run with 4 processors (3.1). So 512 holds four times the largest count seen, and the limit itself is not tested with `claude` inside. The task that puts `claude` in Podman probes it |
 | Disk of the workspace | 4 GiB | The service measures the volume each minute, and fails the run above the limit. A volume cannot hold its own limit: the host file system is ext4 with no project quota (C8, F21) | Install, typecheck, lint and build grew a clone of this repository to 1.24 GiB (3.1). F15 gives 5 GiB for an agent |
 | Time of one command | 120 s, and `commandSec` (600 s) at most | The built-in Bash tool, through `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` in the env of `claude`. The `claude` process enforces it inside the sandbox, so it helps the model and is not a guarantee. The time limit of the run is the guarantee | F14 |
 | Time of the run | 60 minutes of `running` time | The executor. The run fails with a clear reason. Wait time does not count | No data. M3 names runs of 30 to 60 minutes |
@@ -627,7 +627,7 @@ The lines of the platform:
 
 The last line lowers the chance that the model obeys X1. It is not a guarantee, and no guarantee in 4.4 depends on it. The `CLAUDE.md` of a repository is itself text that the model obeys, so a repository with a hostile `CLAUDE.md` gets a hostile run (S26).
 
-**Open (scratch test):** that the marker words of the `CLAUDE.md`, of a subagent and of a skill reach the model with this start (the markers check of 3.1). The scratch test set no system prompt, so the preset with added lines gets its first test in the task that puts `claude` in Podman.
+Scratch test: the marker words of the `CLAUDE.md`, of a subagent and of a skill reach the model with this start (the markers check of 3.1). The scratch test set no system prompt, so the preset with added lines gets its first test in the task that puts `claude` in Podman.
 
 ### 6.11 The model proxy
 
@@ -669,7 +669,7 @@ The setting of a run comes from the `pool` of its agent, which picks the credent
 
 The env of `claude` in the sandbox holds `ANTHROPIC_BASE_URL` with the address of the relay, and a placeholder where `claude` expects a credential, so that it starts. The placeholder is a fixed word and not a secret.
 
-**Open (scratch test):** which variable takes the placeholder when the proxy adds a plan token. The scratch test puts it in `ANTHROPIC_API_KEY`, and `CLAUDE_CODE_OAUTH_TOKEN` is the variable of a plan token. The cap check of 3.1 also says if a run works when the proxy allows only the model of the agent.
+Scratch test (3.1, the bare and cap checks): the placeholder works in `ANTHROPIC_API_KEY` and in `CLAUDE_CODE_OAUTH_TOKEN`, when `claude` starts without `--bare`. The proxy removes the header of either one. The runner puts it in `ANTHROPIC_API_KEY`, as the scratch test did for every check: that variable also works with `--bare`. A run works when the proxy allows only the model of the agent. The proxy refuses with status 402: `claude` then stops after one request and shows the message of the proxy. With 400 it sends the request 5 more times, and with 403 it calls the refusal a failed sign-in. A run that ends at a refusal has a result with `subtype: "success"` and `is_error: true`, so the executor takes the reason from the record of the proxy, as above, and not from the result.
 
 What supports the pick, and what does not:
 
@@ -912,7 +912,7 @@ Each is open to the owner's correction.
 |---|---|---|
 | D9 | Changed on 2026-12-04. An agent with a workspace gets the built-in SDK tools of 6.3, inside the sandbox. An agent with no workspace keeps `tools: []` | D1, the tool bench. C5 and F1 still hold outside a sandbox |
 | D10 | Changed on 2026-12-04. The `claude` child of a workspace agent runs in the container, in `/work/repo`. The workspace is still never a host path that the service opens | D1, C5 (the symlink read), F22 |
-| D11 | Changed on 2026-12-04. The per-call record and the `reconcile` of a command go. A recovery keeps the workspace and resumes the session, which looks at the workspace first. The detached exec stays for the commands of the service | 6.5. **Open (scratch test):** the resume check |
+| D11 | Changed on 2026-12-04. The per-call record and the `reconcile` of a command go. A recovery keeps the workspace and resumes the session, which looks at the workspace first. The detached exec stays for the commands of the service | 6.5, the resume check of 3.1 |
 | D12 | Commits cross the border as a bundle. The service never runs git in a workspace | C7, F22 |
 | D13 | The container has no network. The only way out is a proxy with a host list and the address rule | F9, F19, C5 (the SDK proxy also blocks loopback and private addresses) |
 | D14 | Changed on 2026-12-04. The built-in Bash tool cuts its own output at 30 000 characters. The platform keeps no full log | F14 |
@@ -991,10 +991,10 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | S19 | Podman in the service path is new: its speed and its errors under load are not known | C8 records the time of one exec. `test:sandbox` runs before each release |
 | S22 | The transcript is no longer proof of what ran. The events of a run come from a process in the sandbox, and code there can forge a call, a result or a cost | The service acts on no event (D22). What the owner approves is computed by the service: the file list on the card and the commit. The diff of the pull request is the proof of the work. The lines of the two proxies come from the host |
 | S23 | Code in the sandbox can call the model through the proxy with its own prompts, and so spend the quota of the plan, until the run ends | The spend cap of the run, the model list, the time limit of the run, and the socket that closes when the container stops (6.11). The worst case of one run is its cap plus the requests in flight |
-| S24 | Recovery is coarser. After a crash or a deploy, a cut command has no result, and the model can run a command two times. A deploy ends a long test suite | The workspace stays, and the resumed session looks at it first (6.5). A command holds no credential, so a second run of it changes only the workspace. **Open (scratch test):** the resume check |
+| S24 | Recovery is coarser. After a crash or a deploy, a cut command has no result, and the model can run a command two times. A deploy ends a long test suite | The workspace stays, and the resumed session looks at it first (6.5). A command holds no credential, so a second run of it changes only the workspace. The resume check passed (3.1), after a kill of the processes that the old `claude` left |
 | S25 | The vendor could read the host proxy as an app that "intermediates" a plan token (F32), and its terms let it act without notice. No vendor page shows the proxy with a plan token | The owner is the only user, which is the case that the plan limits assume. Docker Sandboxes do the same with the sign-in of Claude Code (F31). The switch to an API key is one word in the agent file (6.11) |
 | S26 | The settings of the target repository now steer the run: its `CLAUDE.md`, its hooks, its subagents and its skills. A hostile repository, or a hostile change inside the run, gets a hostile session | All of it runs in the container. It can reach the pull request, the model quota up to the cap, and the hosts of the egress list, and nothing else (4.4). The owner types the repository of each run (D19) |
-| S27 | `claude` now counts in the limits of the sandbox. 2 GiB and 512 processes are not tested with it inside: the bench and the scratch test use 2048 processes, and the bench used 4 GB | **Open (scratch test):** the memory check. The task that puts `claude` in Podman probes the process limit. The defaults of 6.9 move if either fails |
+| S27 | `claude` now counts in the limits of the sandbox. The scratch test had no memory kill in 10 runs at 2 GiB, and one JavaScript test suite used 1.68 GiB of process memory (3.1). 512 processes are not tested: the scratch test ran with 2048 and counted 128 at most. A session of an hour is not measured | The task that puts `claude` in Podman probes the process limit, and measures the memory of a long run with 2 processors. The defaults of 6.9 move if either fails |
 | S28 | Live output depends on an env variable for a command prefix that no check has tried. The steps of a subagent are dropped by the mapper today | The transcript task tests the prefix first. Without it, a running command shows its time only (section 8) |
 
 ## 15. Out of scope
@@ -1113,8 +1113,8 @@ Gates, before any build:
 | Task | What | Who | Minutes |
 |---|---|---|---|
 | Sign-in | The pick of 6.11. Done on 2026-12-04: the plan token, added by the host proxy | Owner | wait |
-| Scratch test | A new plan token for the test, then its five checks (3.1): about 5 short runs and 1 long run | Owner, then Fable | wait + 40 |
-| Record | The results of the scratch test go into each **Open (scratch test)** point of this spec. A check that fails changes the design before the build | Fable | 15 |
+| Scratch test | A new plan token for the test, then its six checks (3.1) | Owner, then Fable | Done on 2026-12-04 |
+| Record | The results of the scratch test go into this spec. A check that fails changes the design before the build | Fable | Done on 2026-12-04. No check failed |
 
 Three tasks in parallel. Each has its own branch and pull request, and each ends with `/code-review` and its fixes.
 
