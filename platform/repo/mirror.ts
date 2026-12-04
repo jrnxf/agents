@@ -84,6 +84,12 @@ export type MirrorOptions = {
    * none, the fetch sends no credential.
    */
   token?: (repository: string, signal?: AbortSignal) => Promise<string>
+  /**
+   * Forgets a token that GitHub refused (a 401), so the next `token` call
+   * makes a new one. GitHub can end a token before its hour, for example
+   * after a revoke.
+   */
+  refused?: (repository: string, token: string) => void
   /** Where a repository is. Default: GitHub. A test gives a local one. */
   remoteUrl?: (repository: string) => string
   /** The time limit of one git command. */
@@ -124,6 +130,22 @@ function oneLine(text: string, secrets: string[] = []): string {
     .join(" ")
     .slice(-ERROR_CHARS)
 }
+
+/** A git command that failed. `refused` is true when the server answered 401. */
+class GitError extends Error {
+  constructor(
+    message: string,
+    readonly refused: boolean
+  ) {
+    super(message)
+    this.name = "GitError"
+  }
+}
+
+// What git prints when the server refuses the credential: a 401 with no
+// prompt to ask for another one.
+const REFUSED =
+  /Authentication failed|could not read (Username|Password)|returned error: 401/
 
 type GitOptions = {
   timeoutMs: number
@@ -180,8 +202,9 @@ async function runGit(
       )
     }
     if (exitCode !== 0) {
-      throw new Error(
-        `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`
+      throw new GitError(
+        `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`,
+        REFUSED.test(stderr)
       )
     }
     return stdout
@@ -286,6 +309,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   const {
     dir,
     token,
+    refused,
     remoteUrl = (repository) => `https://github.com/${repository}.git`,
     timeoutMs = GIT_TIMEOUT_MS,
     log = () => undefined,
@@ -322,23 +346,37 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         () => false
       )
 
-    // One fetch into the ref.
-    const fetchRef = async (source: string): Promise<void> => {
+    // One fetch into the ref, and once more with a new token when GitHub
+    // refused the token, which the provider can have kept.
+    const fetchRef = async (source: string, again = true): Promise<void> => {
       const url = remoteUrl(run.repository)
       const secret = await token?.(run.repository, signal)
-      await inMirror(
-        [
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--no-write-fetch-head",
-          // The maintenance runs below, with no token in its env.
-          "--no-auto-maintenance",
-          url,
-          `+${source}:${ref}`,
-        ],
-        secret === undefined ? undefined : credential(url, secret)
-      )
+      try {
+        await inMirror(
+          [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            // The maintenance runs below, with no token in its env.
+            "--no-auto-maintenance",
+            url,
+            `+${source}:${ref}`,
+          ],
+          secret === undefined ? undefined : credential(url, secret)
+        )
+      } catch (error) {
+        if (
+          !again ||
+          secret === undefined ||
+          refused === undefined ||
+          !(error instanceof GitError && error.refused)
+        ) {
+          throw error
+        }
+        refused(run.repository, secret)
+        await fetchRef(source, false)
+      }
     }
 
     await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })

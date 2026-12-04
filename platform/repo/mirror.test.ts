@@ -331,6 +331,33 @@ describe("the token of the mirror", () => {
     }
   })
 
+  // Bug: GitHub ended the kept token (a revoke), and every run on the
+  // repository fails until the token would have expired.
+  test("asks for a new token once when the server refuses the token", async () => {
+    const commit = await github().commit("one")
+    const server = privateServer()
+    const handed = ["revoked-token", token]
+    const forgotten: string[] = []
+    try {
+      const mirrors = createMirrors({
+        dir: join(root, "mirrors"),
+        token: async () => handed.shift() ?? "none-left",
+        refused: (_name, old) => forgotten.push(old),
+        remoteUrl: (name) => `http://127.0.0.1:${server.port}/${name}.git`,
+      })
+      expect((await cloneRun(mirrors, "1")).baseCommit).toBe(commit)
+      expect(forgotten).toEqual(["revoked-token"])
+
+      // A second refusal fails the run, with no loop.
+      handed.push("bad-1", "bad-2", "bad-3")
+      await rm(join(root, "mirrors"), { recursive: true })
+      await failureOf(mirrors.prepare(run("2")))
+      expect(forgotten).toEqual(["revoked-token", "bad-1"])
+    } finally {
+      await server.stop(true)
+    }
+  })
+
   // Bug: a refusal that repeats the credential puts the token into the reason
   // of the failed run, which the feed shows and the log keeps.
   test("is in no error text, also when the server repeats it", async () => {
