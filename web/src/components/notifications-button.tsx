@@ -1,13 +1,20 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BellIcon, BellOffIcon, BellRingIcon } from "lucide-react"
+import {
+  BellIcon,
+  BellOffIcon,
+  BellRingIcon,
+  TriangleAlertIcon,
+} from "lucide-react"
 import type {
+  PushDevicesResponse,
   PushKeyResponse,
   PushSubscribeResponse,
   PushUnsubscribeResponse,
 } from "@platform/http/api-types"
 
 import { api } from "@/api/client"
+import { refresh } from "@/api/refresh"
 import { Toggle } from "@/components/ui/toggle"
 import { cn } from "@/lib/utils"
 
@@ -36,6 +43,8 @@ const keyQuery = {
     api.get<PushKeyResponse>("/api/push/key", signal),
   staleTime: Infinity,
 }
+
+const devicesKey = ["push", "devices"] as const
 
 // How long the page waits for the service worker. `ready` never settles when
 // the registration failed, so the wait has a bound.
@@ -106,10 +115,31 @@ async function readState(publicKey: string): Promise<SubscriptionState> {
 }
 
 // The foot of the sidebar. It renders only with a row in it, so a service
-// with push off shows no empty bordered strip.
-function Foot({ children }: { children: React.ReactNode }) {
+// with push off shows no empty bordered strip. With no device to take a
+// push, a warning stands above the row: every alert is lost then, and
+// nothing else shows it (host test, 2026-12-04).
+function Foot({
+  children,
+  noDevice,
+}: {
+  children: React.ReactNode
+  noDevice: boolean
+}) {
   return (
     <div data-slot="sidebar-foot" className="shrink-0 border-t p-2">
+      {noDevice && (
+        <p
+          role="status"
+          data-slot="notifications-no-device"
+          className="mb-1 flex gap-2 rounded-md bg-attn-soft px-2 py-1.5 text-xs leading-4.5 text-attn"
+        >
+          <TriangleAlertIcon className="mt-px size-4 shrink-0" />
+          <span>
+            No device has notifications on, so alerts reach nobody. Turn them on
+            in the app on your phone.
+          </span>
+        </p>
+      )}
       {children}
     </div>
   )
@@ -134,6 +164,14 @@ export function NotificationsButton({ className }: { className?: string }) {
     enabled: supported && key.data?.publicKey != null,
     staleTime: Infinity,
     retry: false,
+  })
+  const devices = useQuery({
+    queryKey: devicesKey,
+    queryFn: ({ signal }) =>
+      api.get<PushDevicesResponse>("/api/push/devices", signal),
+    enabled: key.data?.publicKey != null,
+    // A push service can drop a device at any send.
+    refetchInterval: 60_000,
   })
   const [denied, setDenied] = React.useState(
     () => supported && Notification.permission === "denied"
@@ -162,8 +200,10 @@ export function NotificationsButton({ className }: { className?: string }) {
       })
       await postSubscription(made)
     },
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: ["push", "subscription"] }),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["push", "subscription"] })
+      await refresh(client, devicesKey)
+    },
   })
 
   const turnOff = useMutation({
@@ -176,18 +216,24 @@ export function NotificationsButton({ className }: { className?: string }) {
       })
       await current.unsubscribe()
     },
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: ["push", "subscription"] }),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["push", "subscription"] })
+      await refresh(client, devicesKey)
+    },
   })
 
   // Push is off at the service, or the answer is not here yet: no row, so
   // nothing shifts when it comes.
   const publicKey = key.data?.publicKey
   if (publicKey === undefined || publicKey === null) return null
+  // The count comes with the first read too, so the warning does not push
+  // the row down after it shows. A failed count shows no warning.
+  if (devices.isPending) return null
+  const noDevice = devices.data?.count === 0
 
   if (!supported) {
     return (
-      <Foot>
+      <Foot noDevice={noDevice}>
         <p
           data-slot="notifications-note"
           className={cn(rowClass, "text-xs text-muted-foreground", className)}
@@ -204,7 +250,7 @@ export function NotificationsButton({ className }: { className?: string }) {
 
   if (denied) {
     return (
-      <Foot>
+      <Foot noDevice={noDevice}>
         <p
           data-slot="notifications-note"
           className={cn(rowClass, "text-xs text-muted-foreground", className)}
@@ -227,7 +273,7 @@ export function NotificationsButton({ className }: { className?: string }) {
   if (subscription.isPending) return null
   if (subscription.data?.kind === "unavailable") {
     return (
-      <Foot>
+      <Foot noDevice={noDevice}>
         <p
           data-slot="notifications-note"
           className={cn(rowClass, "text-xs text-muted-foreground", className)}
@@ -242,7 +288,7 @@ export function NotificationsButton({ className }: { className?: string }) {
   }
   const failed = turnOn.isError || turnOff.isError || subscription.isError
   return (
-    <Foot>
+    <Foot noDevice={noDevice}>
       <div className={cn("flex flex-col gap-0.5", className)}>
         <Toggle
           data-slot="notifications-button"
