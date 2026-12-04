@@ -45,7 +45,7 @@ import {
   policyHooks,
   prepareRunDirs,
 } from "./options"
-import { isSessionId } from "./sandboxed"
+import { CLAUDE_PATH, isSessionId } from "./sandboxed"
 import type { ToolFailure } from "./wrap-tools"
 import { policyDecision } from "./policy"
 import {
@@ -486,7 +486,10 @@ function launch(
           ? null
           : childFailureDetail(thrown, options, {
               cliVersion: bundledCliVersion(),
-              executable: deps.executable,
+              executable:
+                container === undefined
+                  ? deps.executable
+                  : `${CLAUDE_PATH} in the sandbox`,
             }),
     })
   )

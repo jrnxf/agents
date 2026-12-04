@@ -133,7 +133,11 @@ import type { FailureKind } from "./lifecycle"
 import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
 import type { ModelProxy } from "../sandbox/model-proxy-contract"
-import { sandboxRecoveryPrompt, type RunContainer } from "../runtime/sandboxed"
+import {
+  sandboxRecoveryPrompt,
+  sandboxSessionLostMessage,
+  type RunContainer,
+} from "../runtime/sandboxed"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
@@ -1503,6 +1507,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         opening.delete(runId)
       }
       if (sandbox !== undefined) sandboxed.add(runId)
+      // The session files of a `claude` in the sandbox were in the volume.
+      // A new volume has none, so that session cannot go on.
+      if (container !== undefined && fresh && resume !== null) {
+        await fail(run, sandboxSessionLostMessage, null, { kind: "start" })
+        return
+      }
       // The timer starts before the settle and the reruns of a resume, so a
       // command that the recovery waits for cannot pass the limit.
       timeLimit = setTimeout(
