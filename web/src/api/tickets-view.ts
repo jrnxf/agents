@@ -256,7 +256,9 @@ function statusesOf(
     }
   }
   const out: Record<number, Status> = {}
-  const done = (n: number) => out[n]?.kind === "done"
+  // A blocker of the list is done when its pull request merged. It reads the
+  // claim, not `out`, so a blocker later in the list counts too.
+  const done = (n: number) => m.ticket(n).claim?.state === "done"
   for (const n of m.numbers) {
     const t = m.ticket(n)
     const claim = t.claim
