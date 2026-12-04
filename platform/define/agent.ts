@@ -60,7 +60,7 @@ export type Workspace = Readonly<{
 }>
 
 // The image that `agents sandbox build` makes.
-export const defaultImage = "agents-sandbox:1"
+export const defaultImage = "agents-sandbox:2"
 
 type Bound = { default: number; max: number }
 

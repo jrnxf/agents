@@ -17,6 +17,8 @@
 # A wrapper leads its own session, so every process of its command is in that
 # session, also one with a process group of its own, as under `timeout`. A
 # process that calls `setsid` leaves it, and only `kill-all` reaches that one.
+# `kill-all` also ends every other `podman exec` of the run, as the attached
+# `claude`.
 #
 # The wrapper uses only shell builtins after it starts the command. At the
 # process limit no fork works, and the shell exits at the first one that fails.
@@ -91,10 +93,14 @@ of_command() {
   [ "$sid" = "$1" ] && [ "$p" != "$1" ]
 }
 
-# A process that a command left behind: not of the container itself (session
-# 1), and not in a session that Podman started from outside, as this one.
+# A process to end at a kill of the run: any but those of the container
+# itself (session 1) and those of this kill (session $mine). That takes the
+# process that the service attached (`claude`, M4 6.3) and every process it
+# started. A `podman exec` leads a new session, so its process and its
+# children are found by their session, and no record in the volume, which a
+# process of the run can write, decides what dies.
 stray() {
-  [ "$sid" != 1 ] && [ "$p" != "$$" ] && ! { look "$sid" && [ "$ppid" = 0 ]; }
+  [ "$sid" != 1 ] && [ "$sid" != "$mine" ]
 }
 
 # Kills the command of the record in $1 and waits for its wrapper to write the
@@ -207,6 +213,8 @@ case $action in
     ;;
   kill-all)
     in_sandbox
+    look $$
+    mine=$sid
     left=0
     for dir in "$1"/*; do
       stop "$dir" || left=1
