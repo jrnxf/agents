@@ -76,6 +76,7 @@ function setup(existing: { tree: string; parents: string[] }) {
     })
   )
   github.route("", () => Response.json({ default_branch: "main" }))
+  github.route("pulls", () => Response.json([]))
   github.route(
     "pulls",
     () =>
@@ -187,9 +188,17 @@ describe("a refusal of GitHub in pr.open", () => {
     const { github, repo } = setup({ tree: work.headTree, parents: [base] })
     const reason =
       "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"
+    const echoedToken = "fake-installation-token-1"
     github.route(
       "git/trees",
-      () => Response.json({ message: reason }, { status: 403 }),
+      () =>
+        Response.json(
+          {
+            message: reason,
+            errors: [{ message: `Denied credential ${echoedToken}` }],
+          },
+          { status: 403 }
+        ),
       "POST"
     )
     const error = await repo
@@ -197,5 +206,52 @@ describe("a refusal of GitHub in pr.open", () => {
       .catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(ToolError)
     expect((error as Error).message).toContain(reason)
+    expect((error as Error).message).not.toContain(echoedToken)
   })
+})
+
+test("reports why GitHub refused to create a branch when no branch exists", async () => {
+  const { github, repo } = setup({ tree: work.headTree, parents: [base] })
+  github.route(
+    "git/refs",
+    () =>
+      Response.json(
+        { message: "Repository rules rejected the branch" },
+        { status: 422 }
+      ),
+    "POST"
+  )
+  github.route(
+    "git/ref/heads/agent/coder/issue-12-1",
+    () => new Response(null, { status: 404 })
+  )
+
+  await expect(
+    repo.openPullRequest(work, { title: "Add the answer", body: "" })
+  ).rejects.toThrow("Repository rules rejected the branch")
+})
+
+test("returns the run's earlier pull request when it has already closed", async () => {
+  const { github, repo } = setup({ tree: work.headTree, parents: [base] })
+  github.route("pulls", ({ query }) =>
+    Response.json(
+      query.get("state") === "all"
+        ? [
+            {
+              state: "closed",
+              html_url: "https://github.com/example/repo/pull/4",
+            },
+          ]
+        : []
+    )
+  )
+
+  expect(
+    await repo.openPullRequest(work, { title: "Add the answer", body: "" })
+  ).toEqual({ url: "https://github.com/example/repo/pull/4" })
+  expect(
+    github.requests.some(
+      ({ method, path }) => method === "POST" && path.endsWith("/pulls")
+    )
+  ).toBe(false)
 })

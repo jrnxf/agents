@@ -28,6 +28,7 @@ export const prLimits = {
 } as const
 
 const NAME = "pr.open"
+const COMMIT_FIELD = "Workspace commit"
 
 const input = z.object({
   title: z
@@ -201,6 +202,7 @@ export function createPrOpenTool() {
           { label: "Repository", value: repository.name },
           { label: "Branch", value: repository.branch },
           { label: "Title", value: text.title },
+          { label: COMMIT_FIELD, value: work.head },
           { label: "Files changed", value: String(work.files.length) },
           { label: "Lines", value: lineCount(work.files) },
         ],
@@ -211,15 +213,24 @@ export function createPrOpenTool() {
     // none, the call runs again: it finds its own branch if it made one.
     reconcile: async (context) => repositoryOf(context).findPullRequest(),
     handler: async (text, context) => {
+      const approval = context.approvedCall
+      if (approval === undefined) {
+        const { repository, work } = await prepare(text, context)
+        return repository.openPullRequest(work, text, context.signal)
+      }
       const repository = repositoryOf(context)
-      // The work that the card showed, when the card was made.
-      const kept = await repository.kept(context.toolCall.id, context.signal)
-      let work: Received
-      if (kept === null) {
-        work = (await prepare(text, context)).work
-      } else {
-        refuseClosingKeywords(text)
-        work = kept
+      refuseClosingKeywords(text)
+      const commit = approval.fields.find(
+        ({ label }) => label === COMMIT_FIELD
+      )?.value
+      const work =
+        commit === undefined
+          ? null
+          : await repository.kept(approval.toolUseId, context.signal)
+      if (work === null || work.head !== commit) {
+        throw new ToolError(
+          "The service could not find the workspace commit shown on the approval card. Call pr.open again so the owner can review the current commit."
+        )
       }
       return repository.openPullRequest(work, text, context.signal)
     },

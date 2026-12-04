@@ -277,6 +277,7 @@ export type ToolCallerInput = {
    * an agent with a workspace. A handler gets it as `context.sandbox`.
    */
   sandbox?: ToolSandbox
+  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
 }
 
 export type ToolCallInput = {
@@ -356,11 +357,13 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     call: ToolCallInput,
     attemptNumber: number
   ): Promise<ToolResult> {
+    const approvedCall = input.approvedCalls?.get(call.toolUseId)
     const context: ToolContext = {
       run: { id: run.id, number: run.number },
       agent: { id: agent.id },
       toolCall: { id: call.toolUseId },
       store,
+      ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
     }
     const end = await runHandler(call.tool, call.parsed, context)

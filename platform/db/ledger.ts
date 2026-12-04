@@ -3,7 +3,7 @@
 
 import type { PoolClient } from "pg"
 
-import type { ToolEffect } from "../define"
+import type { ApprovalField, ToolEffect } from "../define"
 import type { JsonObject, StoredEvent } from "../runtime/events"
 import { openApprovalsIn, type NewApproval } from "./approvals"
 import type { Db } from "./pool"
@@ -294,15 +294,17 @@ export async function claimRerun(
   db: Db,
   runId: string,
   toolUseId: string
-): Promise<ToolCallRecord | null> {
+): Promise<{ call: ToolCallRecord; fields: ApprovalField[] } | null> {
   return inTransaction(db, async (client) => {
-    const taken = await client.query(
+    const taken = await client.query<{ fields: ApprovalField[] }>(
       `UPDATE approvals SET uses = 1
        WHERE run_id = $1 AND tool_use_id = $2 AND kind = 'rerun'
-         AND state = 'approved' AND uses = 0`,
+         AND state = 'approved' AND uses = 0
+       RETURNING fields`,
       [runId, toolUseId]
     )
-    if (taken.rowCount !== 1) return null
+    const answer = taken.rows[0]
+    if (taken.rowCount !== 1 || answer === undefined) return null
     const { rows } = await client.query<ToolCallRow>(
       `UPDATE tool_calls SET attempt = attempt + 1, state = 'started',
          started_at = now(), ended_at = NULL
@@ -314,7 +316,7 @@ export async function claimRerun(
     if (call === null) {
       throw new Error(`The call ${toolUseId} is not waiting for a rerun.`)
     }
-    return call
+    return { call, fields: answer.fields }
   })
 }
 

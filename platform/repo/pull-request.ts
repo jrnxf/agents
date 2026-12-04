@@ -10,7 +10,7 @@ import {
   type Received,
   type ToolRepository,
 } from "../define"
-import type { GitHubClient } from "../github/app"
+import { githubErrorBody, type GitHubClient } from "../github/app"
 import type { Mirrors } from "./mirror"
 
 export type RunRepositoryOptions = {
@@ -28,13 +28,12 @@ export type RunRepositoryOptions = {
 // still be a file mode.
 const DELETED_MODE = "100644"
 
-// The error of a refusal of GitHub. It holds no credential: the client sends
-// the token in a header, and GitHub does not repeat it. A 4xx is a ToolError
+// An API refusal can repeat a credential. A 4xx is a ToolError
 // with the message of GitHub, so the model sees why GitHub said no, for
 // example a change to a workflow file with no Workflows permission. A 5xx
 // stays a plain error: the model cannot act on it.
 async function refusal(response: Response, what: string): Promise<Error> {
-  const body: unknown = await response.json().catch(() => null)
+  const body = await githubErrorBody(response)
   const { message, errors } = (body ?? {}) as {
     message?: unknown
     errors?: unknown
@@ -172,36 +171,45 @@ export function createRunRepository(
   // Creates the branch. A branch that exists stays as it is: only a branch on
   // a commit of the same tree with the base as its one parent, from an earlier
   // try of this call, counts as made.
-  async function createBranch(commit: string, work: Received): Promise<void> {
+  async function createBranch(commit: string, work: Received) {
     const response = await github.create(name, "git/refs", {
       ref: `refs/heads/${branch}`,
       sha: commit,
     })
-    if (response.status === 201) return
-    if (response.status !== 422) {
-      throw await refusal(response, `the creation of the branch ${branch}`)
-    }
-    await response.body?.cancel()
-    if (await sameWork(work)) return
+    if (response.status === 201) return "created"
+    const error = await refusal(
+      response,
+      `the creation of the branch ${branch}`
+    )
+    if (response.status !== 422) throw error
+    const existing = await existingBranchMatches(work)
+    if (existing === null) throw error
+    if (existing) return "existing"
     throw new ToolError(
       `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`
     )
   }
 
-  // True when the head of the branch is one commit with the tree of the work
-  // on the base commit.
-  async function sameWork(work: Received): Promise<boolean> {
+  // Null when no branch exists. Otherwise checks its tree and parent.
+  async function existingBranchMatches(
+    work: Received
+  ): Promise<boolean | null> {
     const found = await github.request(name, `git/ref/heads/${branch}`)
-    const ref = found.ok
-      ? ((await found.json()) as { object?: { sha?: unknown } })
-      : null
-    const sha = ref?.object?.sha
-    if (typeof sha !== "string") return false
-    const read = await github.request(name, `git/commits/${sha}`)
-    if (!read.ok) {
-      await read.body?.cancel()
-      return false
+    if (found.status === 404) {
+      await found.body?.cancel()
+      return null
     }
+    if (!found.ok)
+      throw await refusal(found, `the read of the branch ${branch}`)
+    const ref = (await found.json()) as { object?: { sha?: unknown } }
+    const sha = ref.object?.sha
+    if (typeof sha !== "string") {
+      throw new Error(
+        `The answer of GitHub to the read of ${branch} has no commit id.`
+      )
+    }
+    const read = await github.request(name, `git/commits/${sha}`)
+    if (!read.ok) throw await refusal(read, "the read of the branch commit")
     const head = (await read.json()) as {
       tree?: { sha?: unknown }
       parents?: { sha?: unknown }[]
@@ -231,7 +239,14 @@ export function createRunRepository(
         "The commits of the workspace change no file, so there is nothing to open a pull request for."
       )
     }
-    await createBranch(await commitOf(work, text.title), work)
+    const branchState = await createBranch(
+      await commitOf(work, text.title),
+      work
+    )
+    if (branchState === "existing") {
+      const earlier = await findPullRequest()
+      if (earlier !== null) return earlier
+    }
     // Step 5. No run number and no link to the run: the repository can be
     // public, and the run URL is a private address (ticket loop spec 5.7).
     const response = await github.create(name, "pulls", {
