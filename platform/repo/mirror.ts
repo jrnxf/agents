@@ -27,6 +27,10 @@ const NO_ORIGIN = "/nonexistent/origin"
 const CLONE_DIR = "/work/.clone"
 const BUNDLE = "/work/.clone.bundle"
 
+// Made when a clone is in place. The agent owns /work/repo and can remove or
+// replace its .git, so only this file tells that a clone was made.
+const CLONED = "/work/.repo-cloned"
+
 // No data supports these two limits. The second is the most that one command
 // in a sandbox may take (M4 6.9).
 const GIT_TIMEOUT_MS = 10 * 60_000
@@ -187,16 +191,24 @@ async function runGit(
   }
 }
 
-/** True when the sandbox holds a repository. */
+/**
+ * True when the sandbox holds a clone, as the clone keeps it: one that the
+ * clone made, whatever the agent did to it since.
+ */
 export async function hasClone(sandbox: ToolSandbox): Promise<boolean> {
-  try {
-    // The agent owns the file, so the service takes only a little of it.
-    const head = await sandbox.readFile(`${REPO}/.git/HEAD`, HEAD_BYTES)
-    return head !== undefined
-  } catch (error) {
-    if (error instanceof SandboxError && error.code === "too_large") return true
-    throw error
+  // The agent can write the files, so the service takes only a little of them.
+  // A clone of an older service has no marker, but has its .git/HEAD.
+  for (const path of [CLONED, `${REPO}/.git/HEAD`]) {
+    try {
+      if ((await sandbox.readFile(path, HEAD_BYTES)) !== undefined) return true
+    } catch (error) {
+      if (error instanceof SandboxError && error.code === "too_large") {
+        return true
+      }
+      throw error
+    }
   }
+  return false
 }
 
 async function cloneBundle(
@@ -213,7 +225,7 @@ async function cloneBundle(
       "set -e",
       `trap 'rm -rf ${CLONE_DIR} ${BUNDLE}' EXIT`,
       // It can hold the work of the agent.
-      `if [ -e ${REPO} ]; then echo ${KEPT}; exit 0; fi`,
+      `if [ -e ${REPO} ]; then : > ${CLONED}; echo ${KEPT}; exit 0; fi`,
       `rm -rf ${CLONE_DIR}`,
       `git init --quiet ${CLONE_DIR}`,
       `cd ${CLONE_DIR}`,
@@ -223,6 +235,7 @@ async function cloneBundle(
       // The last step is one rename, so a repository that is there is a
       // complete clone.
       `mv ${CLONE_DIR} ${REPO}`,
+      `: > ${CLONED}`,
     ].join("\n"),
     { timeoutSeconds: CLONE_TIMEOUT_SEC }
   )

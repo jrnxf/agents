@@ -150,7 +150,7 @@ describe("the clone of a run", () => {
     expect(await Bun.file(join(late.repo, "notes.txt")).text()).toBe("two")
     expect(git(late.repo, "status", "--porcelain")).toBe("")
     // The bundle went away after the clone.
-    expect(await readdir(late.dir)).toEqual(["repo"])
+    expect((await readdir(late.dir)).sort()).toEqual([".repo-cloned", "repo"])
 
     const origin = git(late.repo, "remote", "get-url", "origin")
     expect(existsSync(origin)).toBe(false)
@@ -199,13 +199,17 @@ describe("the clone of a run", () => {
     const checkout = await localMirrors().prepare(run("1"))
     expect(await checkout.clone(host.sandbox)).toBe(true)
     expect(await hasClone(host.sandbox)).toBe(true)
-    expect(await readdir(host.dir)).toEqual(["repo"])
+    expect((await readdir(host.dir)).sort()).toEqual([".repo-cloned", "repo"])
 
     await Bun.write(join(host.repo, "notes.txt"), "agent work")
     expect(await checkout.clone(host.sandbox)).toBe(false)
     expect(await Bun.file(join(host.repo, "notes.txt")).text()).toBe(
       "agent work"
     )
+    // The agent owns the repository, and its .git too. A resume must not
+    // take a repository with no .git for a clone that was cut off.
+    await rm(join(host.repo, ".git"), { recursive: true })
+    expect(await hasClone(host.sandbox)).toBe(true)
   })
 
   // Bug: two runs of one agent start at one time, and one of them fails on a
