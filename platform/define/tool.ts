@@ -25,6 +25,70 @@ export type ToolSandbox = {
   status: (callId: string) => Promise<CommandStatus>
   readFile: (path: string, maxBytes?: number) => Promise<Uint8Array | undefined>
   writeFile: (path: string, bytes: Uint8Array) => Promise<void>
+  /** The repository of the run. Absent in a test with a sandbox alone. */
+  repository?: ToolRepository
+}
+
+/** A file that a branch changed, from the diff of the service in the mirror. */
+export type ChangedFile = {
+  path: string
+  /** A rename is a delete and an add (`--no-renames`). */
+  status: "added" | "modified" | "deleted" | "type_changed"
+  /** The mode after the change (`100644`, `100755` or `120000`). Null for a delete. */
+  mode: string | null
+  /** The blob after the change. Null for a delete. */
+  blob: string | null
+  /** The lines added and removed. Null for a binary file. */
+  added: number | null
+  removed: number | null
+}
+
+/** The work of a run as the mirror of the service holds it (M4 6.7 step 3). */
+export type Received = {
+  base: string
+  head: string
+  /** The trees of the base and of the head commit. */
+  baseTree: string
+  headTree: string
+  files: ChangedFile[]
+}
+
+/** The text of a pull request, from the model. */
+export type PullRequestText = { title: string; body: string }
+
+/**
+ * The repository of a run with a workspace, as the service sees it (M4 6.7).
+ * The service fixes the repository, the branch and the ticket, so a tool can
+ * choose none of them. Nothing here runs a git command in the workspace.
+ */
+export type ToolRepository = {
+  /** `owner/name` on GitHub. */
+  name: string
+  /** The branch that `pr.open` creates. */
+  branch: string
+  /** The ticket of a ticket run, from the claim. */
+  ticket: { issue: number; attempt: number } | null
+  /** The base commit of the clone. */
+  baseCommit: string
+  /** Steps 2 and 3: takes a bundle of the work into the mirror. */
+  receive(
+    callId: string,
+    bundle: Uint8Array,
+    signal?: AbortSignal
+  ): Promise<Received>
+  /** The work that an earlier receive of the call kept, or null. */
+  kept(callId: string, signal?: AbortSignal): Promise<Received | null>
+  /**
+   * Steps 4 and 5: creates the branch with one commit of the work, and opens
+   * the pull request. It never moves a branch that exists.
+   */
+  openPullRequest(
+    work: Received,
+    text: PullRequestText,
+    signal?: AbortSignal
+  ): Promise<{ url: string }>
+  /** The pull request from the branch, or null when there is none. */
+  findPullRequest(signal?: AbortSignal): Promise<{ url: string } | null>
 }
 
 /**

@@ -10,11 +10,16 @@
 // a deploy, does not wait for them.
 
 import { randomUUID } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, resolve } from "node:path"
 
-import type { ToolSandbox } from "../define"
+import {
+  ToolError,
+  type ChangedFile,
+  type Received,
+  type ToolSandbox,
+} from "../define"
 import { SandboxError } from "../sandbox/types"
 import { follow, REPO } from "../tools/sandbox"
 
@@ -68,12 +73,40 @@ export type Checkout = {
   clone(sandbox: ToolSandbox, signal?: AbortSignal): Promise<boolean>
 }
 
+/** The run and the call of one receive. */
+export type ReceiveKey = {
+  repository: string
+  runId: string
+  callId: string
+  /** The base commit of the run. */
+  base: string
+}
+
 export type Mirrors = {
   /**
    * Puts the base commit of a run into the mirror of its repository. With no base
    * commit yet, that is the head of the default branch, which it fetches.
    */
   prepare(run: CloneRun, signal?: AbortSignal): Promise<Checkout>
+  /**
+   * Fetches a bundle of the work of a run into the mirror, with a check of each
+   * object, under a ref that only the service uses (M4 6.7 steps 2 and 3).
+   * Throws a ToolError when the head does not descend from the base, or when
+   * the work changes a submodule.
+   */
+  receive(
+    key: ReceiveKey,
+    bundle: Uint8Array,
+    signal?: AbortSignal
+  ): Promise<Received>
+  /** The work that an earlier receive of the call kept, or null. */
+  kept(key: ReceiveKey, signal?: AbortSignal): Promise<Received | null>
+  /** The bytes of a blob in the mirror of a repository. */
+  blob(
+    repository: string,
+    sha: string,
+    signal?: AbortSignal
+  ): Promise<Uint8Array>
 }
 
 export type MirrorOptions = {
@@ -414,11 +447,209 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
   }
 
+  const inMirrorOf =
+    (repository: string, signal: AbortSignal | undefined) => (args: string[]) =>
+      runGit([`--git-dir=${mirrorPath(dir, repository)}`, ...args], {
+        timeoutMs,
+        signal,
+      })
+
+  // The ref of the work of one call. A later call of the run gets its own.
+  const callRef = ({ runId, callId }: ReceiveKey) =>
+    `refs/calls/${runId}/${callId}`
+
+  async function receive(
+    key: ReceiveKey,
+    bundle: Uint8Array,
+    signal: AbortSignal | undefined
+  ): Promise<Received> {
+    signal?.throwIfAborted()
+    const git = inMirrorOf(key.repository, signal)
+    // git reads a bundle from a file only. The name is new for each call.
+    const file = resolve(tmpdir(), `agents-bundle-${randomUUID()}.bundle`)
+    await writeFile(file, bundle, { mode: 0o600 })
+    try {
+      await git([
+        "-c",
+        "transfer.fsckObjects=true",
+        "-c",
+        "fetch.fsckObjects=true",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-auto-maintenance",
+        file,
+        `+HEAD:${callRef(key)}`,
+      ])
+    } catch (error) {
+      throw new ToolError(
+        `The service could not take the commits of the workspace: ${(error as Error).message}`
+      )
+    } finally {
+      await rm(file, { force: true })
+    }
+    return read(key, signal)
+  }
+
+  // Step 3: what the service itself sees in the mirror. Nothing here runs in
+  // the workspace.
+  async function read(
+    key: ReceiveKey,
+    signal: AbortSignal | undefined
+  ): Promise<Received> {
+    const git = inMirrorOf(key.repository, signal)
+    const text = async (args: string[]) =>
+      new TextDecoder().decode(await git(args))
+    const { base } = key
+    const head = (
+      await text(["rev-parse", "--verify", `${callRef(key)}^{commit}`])
+    ).trim()
+    const descends = await git([
+      "merge-base",
+      "--is-ancestor",
+      base,
+      head,
+    ]).then(
+      () => true,
+      () => false
+    )
+    if (!descends) {
+      throw new ToolError(
+        `The commit ${head} of the workspace does not descend from the base commit ${base} of the clone. Make the branch from the clone of the run, and try again.`
+      )
+    }
+    const [baseTree, headTree] = (
+      await text(["rev-parse", `${base}^{tree}`, `${head}^{tree}`])
+    )
+      .trim()
+      .split("\n")
+    const files = parseRaw(
+      await text([
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--no-abbrev",
+        base,
+        head,
+      ])
+    )
+    const lines = parseNumstat(
+      await text(["diff", "--numstat", "-z", "--no-renames", base, head])
+    )
+    for (const file of files) {
+      const counted = lines.get(file.path)
+      file.added = counted?.added ?? null
+      file.removed = counted?.removed ?? null
+    }
+    return {
+      base,
+      head,
+      baseTree: baseTree ?? "",
+      headTree: headTree ?? "",
+      files,
+    }
+  }
+
+  async function kept(
+    key: ReceiveKey,
+    signal: AbortSignal | undefined
+  ): Promise<Received | null> {
+    const there = await inMirrorOf(
+      key.repository,
+      signal
+    )(["rev-parse", "--verify", "--quiet", `${callRef(key)}^{commit}`]).then(
+      () => true,
+      () => false
+    )
+    return there ? read(key, signal) : null
+  }
+
   return {
     prepare: (run, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, run.repository), () => prepare(run, signal)),
         signal
       ),
+    receive: (key, bundle, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, key.repository), () =>
+          receive(key, bundle, signal)
+        ),
+        signal
+      ),
+    kept: (key, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, key.repository), () => kept(key, signal)),
+        signal
+      ),
+    blob: (repository, sha, signal) => {
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        return Promise.reject(new Error(`"${sha}" is not a blob id.`))
+      }
+      return inMirrorOf(repository, signal)(["cat-file", "blob", sha])
+    },
   }
+}
+
+const statuses: Record<string, ChangedFile["status"]> = {
+  A: "added",
+  M: "modified",
+  D: "deleted",
+  T: "type_changed",
+}
+
+const SUBMODULE = "160000"
+const NO_BLOB = /^0+$/
+
+// The `--raw -z` diff: `:<old mode> <new mode> <old> <new> <status>\0<path>\0`.
+function parseRaw(output: string): ChangedFile[] {
+  const parts = output.split("\0")
+  const files: ChangedFile[] = []
+  for (let index = 0; index + 1 < parts.length; index += 2) {
+    const meta = parts[index]!
+    const path = parts[index + 1]!
+    if (meta === "") continue
+    const [oldMode, newMode, , blob, letter] = meta.slice(1).split(" ")
+    if (oldMode === SUBMODULE || newMode === SUBMODULE) {
+      throw new ToolError(
+        `The work changes the submodule ${path}. pr.open cannot open a pull request that changes a submodule. Undo that change, and try again.`
+      )
+    }
+    const status = statuses[letter ?? ""]
+    if (status === undefined) {
+      throw new Error(
+        `The diff of the mirror has the unknown status "${letter}".`
+      )
+    }
+    const deleted = status === "deleted"
+    files.push({
+      path,
+      status,
+      mode: deleted ? null : (newMode ?? null),
+      blob: deleted || NO_BLOB.test(blob ?? "") ? null : (blob ?? null),
+      added: null,
+      removed: null,
+    })
+  }
+  return files
+}
+
+// The `--numstat -z` diff: `<added>\t<removed>\t<path>\0`. A binary file
+// has `-` for both.
+function parseNumstat(
+  output: string
+): Map<string, { added: number | null; removed: number | null }> {
+  const lines = new Map<
+    string,
+    { added: number | null; removed: number | null }
+  >()
+  for (const entry of output.split("\0")) {
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(entry)
+    if (!match) continue
+    const count = (value: string) => (value === "-" ? null : Number(value))
+    lines.set(match[3]!, { added: count(match[1]!), removed: count(match[2]!) })
+  }
+  return lines
 }
