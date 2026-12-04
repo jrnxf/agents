@@ -100,6 +100,9 @@ export function liveOutput(emit: (text: string) => void): LiveOutput {
       const { from, bytes } = logBytes(status)
       const end = lineEnd(bytes)
       if (done < from) {
+        // A view with nothing yet waits for a line break, or for the end,
+        // so the start of a long line is not lost.
+        if (done === 0 && end === 0) return
         sendPast(status.output, true)
         done = from + (end || bytes.length)
       } else if (from + end > done) {
