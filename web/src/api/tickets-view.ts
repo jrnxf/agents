@@ -234,29 +234,21 @@ function statusesOf(
 ): Record<number, Status> {
   const asked = new Map<number, ApiTicketCard>()
   // Each held ticket, and the name of the blocker it waits on an answer about.
+  // The service names the tickets that wait on the card, so the console holds
+  // the same ones that a cancel would drop.
   const held = new Map<number, string>()
   for (const card of cards) {
     if (sameRepository(card.blocker.repository, list.repository)) {
       asked.set(card.blocker.number, card)
     }
-    for (const n of m.numbers) {
-      const named = m
-        .ticket(n)
-        .blockers.some(
-          (b) =>
-            sameRepository(b.repository, card.blocker.repository) &&
-            b.number === card.blocker.number
+    for (const d of card.dependents) {
+      if (!held.has(d)) {
+        held.set(
+          d,
+          sameRepository(card.blocker.repository, list.repository)
+            ? `#${card.blocker.number}`
+            : `${card.blocker.repository}#${card.blocker.number}`
         )
-      if (!named) continue
-      for (const d of [n, ...m.dependentsOf(n)]) {
-        if (!held.has(d)) {
-          held.set(
-            d,
-            sameRepository(card.blocker.repository, list.repository)
-              ? `#${card.blocker.number}`
-              : `${card.blocker.repository}#${card.blocker.number}`
-          )
-        }
       }
     }
   }
@@ -440,18 +432,15 @@ function questionOf(
   )
   const live = (n: number) => m.ticket(n).cancelledAt === null
   const unclaimed = (n: number) => live(n) && m.ticket(n).claim === null
-  const all = m.numbers.filter(
-    (n) =>
-      direct.includes(n) || direct.some((d) => m.dependentsOf(d).includes(n))
+  // The tickets that wait on the blocker: each one with no claim, directly or
+  // through others with no claim or a released one (spec 5.4). The service
+  // names them, so the wait line, the held rows and the button agree with
+  // what a cancel drops.
+  const waiting = m.numbers.filter(
+    (n) => card.dependents.includes(n) && live(n)
   )
-  const waiting = all.filter(live)
   const later = waiting.filter((n) => !direct.includes(n))
-  // A cancel drops each ticket with no claim that waits on the blocker,
-  // directly or through others with no claim (spec 5.4). The service names
-  // them, so the button counts what the cancel drops.
-  const dropped = m.numbers.filter(
-    (n) => card.dependents.includes(n) && unclaimed(n)
-  )
+  const dropped = waiting.filter(unclaimed)
   const droppedDirect = dropped.filter((n) => direct.includes(n))
   const droppedLater = dropped.filter((n) => !direct.includes(n))
   const releaseLabel = `Mark ${name(card.blocker)} done`
