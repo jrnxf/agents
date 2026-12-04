@@ -16,6 +16,7 @@ import type {
   JsonObject,
   StoredEvent,
 } from "../runtime/events"
+import { publishTicketChange } from "../tickets/changes"
 import type { Db } from "./pool"
 import { settleTicketClaimIn, type TicketClaim } from "./tickets"
 import {
@@ -385,7 +386,7 @@ export async function endRun(
   events: StoredEvent[]
   ticket: TicketClaim | null
 }> {
-  return inTransaction(db, async (client) => {
+  const ended = await inTransaction(db, async (client) => {
     if (expectedFrom !== undefined) {
       const current = await lockRunIn(client, runId)
       if (current.state !== expectedFrom) {
@@ -399,6 +400,9 @@ export async function endRun(
     const ticket = await settleTicketClaimIn(client, run, resultUrl)
     return { run, events, ticket }
   })
+  // After the commit, so the console reads the moved claim.
+  if (ended.ticket !== null) publishTicketChange("claim")
+  return ended
 }
 
 /**
