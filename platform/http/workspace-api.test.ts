@@ -205,7 +205,13 @@ test("a run gives the link of its last result, and only an https one", async () 
     "https://example.com/old",
     "https://github.com/example/harbor/pull/18",
   ])
-  const bad = await passedRun(["javascript:alert(1)"])
+  // The backfill of migration 0031 copied the links as the model wrote them,
+  // so a row can hold one that the store would refuse.
+  const bad = await passedRun([])
+  await db.query("UPDATE runs SET result_url = $2 WHERE id = $1", [
+    bad,
+    "javascript:alert(1)",
+  ])
   const detail = await get<RunDetailResponse>(`/api/runs/${good}`)
   expect(detail.run.resultUrl).toBe("https://github.com/example/harbor/pull/18")
   const list = await get<RunListResponse>("/api/agents/coder/runs")
