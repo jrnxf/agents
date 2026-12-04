@@ -1172,7 +1172,10 @@ function Row({
       second={joinLine([
         s.word,
         s.detail,
-        node.also.length > 0 && <AlsoText node={node} />,
+        // "Starts after #44 and #45 merge" already names each open blocker.
+        s.kind !== "waiting" && node.also.length > 0 && (
+          <AlsoText node={node} />
+        ),
       ])}
       meta={
         <>
