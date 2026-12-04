@@ -132,15 +132,16 @@ export function createRunRepository(
         `The tree on GitHub (${tree}) is not the tree of the work (${work.headTree}).`
       )
     }
-    // A fixed author and committer with a fixed date: a second call with the
-    // same work makes the same commit, so it finds its own branch.
+    // No author and no committer: GitHub writes the bot user of the App for
+    // both, and signs the commit. The workspace names no one, so an agent
+    // cannot put the name of the owner on the commit. GitHub also writes the
+    // date, so a retry makes another commit: `createBranch` takes a branch on
+    // the same tree and parent as its own.
     return created(
       await github.create(name, "git/commits", {
         message: title,
         tree,
         parents: [work.base],
-        author: work.author,
-        committer: work.author,
       }),
       "the commit",
       stringField("sha")
@@ -148,8 +149,9 @@ export function createRunRepository(
   }
 
   // Creates the branch. A branch that exists stays as it is: only a branch on
-  // the same commit, from an earlier try of this call, counts as made.
-  async function createBranch(commit: string): Promise<void> {
+  // a commit of the same tree with the base as its one parent, from an earlier
+  // try of this call, counts as made.
+  async function createBranch(commit: string, work: Received): Promise<void> {
     const response = await github.create(name, "git/refs", {
       ref: `refs/heads/${branch}`,
       sha: commit,
@@ -159,13 +161,34 @@ export function createRunRepository(
       throw await refusal(response, `the creation of the branch ${branch}`)
     }
     await response.body?.cancel()
-    const found = await github.request(name, `git/ref/heads/${branch}`)
-    const body = found.ok
-      ? ((await found.json()) as { object?: { sha?: unknown } })
-      : null
-    if (body?.object?.sha === commit) return
+    if (await sameWork(work)) return
     throw new ToolError(
       `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`
+    )
+  }
+
+  // True when the head of the branch is one commit with the tree of the work
+  // on the base commit.
+  async function sameWork(work: Received): Promise<boolean> {
+    const found = await github.request(name, `git/ref/heads/${branch}`)
+    const ref = found.ok
+      ? ((await found.json()) as { object?: { sha?: unknown } })
+      : null
+    const sha = ref?.object?.sha
+    if (typeof sha !== "string") return false
+    const read = await github.request(name, `git/commits/${sha}`)
+    if (!read.ok) {
+      await read.body?.cancel()
+      return false
+    }
+    const head = (await read.json()) as {
+      tree?: { sha?: unknown }
+      parents?: { sha?: unknown }[]
+    }
+    return (
+      head.tree?.sha === work.headTree &&
+      head.parents?.length === 1 &&
+      head.parents[0]?.sha === work.base
     )
   }
 
@@ -187,7 +210,7 @@ export function createRunRepository(
         "The commits of the workspace change no file, so there is nothing to open a pull request for."
       )
     }
-    await createBranch(await commitOf(work, text.title))
+    await createBranch(await commitOf(work, text.title), work)
     // Step 5. No run number and no link to the run: the repository can be
     // public, and the run URL is a private address (ticket loop spec 5.7).
     const response = await github.create(name, "pulls", {

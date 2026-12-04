@@ -53,8 +53,6 @@ export type Received = {
   files: ChangedFile[]
   /** The message of each commit from the base to the head, newest first. */
   messages: string[]
-  /** The author of the head commit, with its date in ISO 8601. */
-  author: { name: string; email: string; date: string }
 }
 
 /** The text of a pull request, from the model. */
