@@ -36,7 +36,7 @@ Every decision in this spec names its evidence: a check, a doc, or a line of cod
 
 ### 2.1 Checks
 
-Each check is a one-time script, kept outside this repository. The results are single runs on 2026-11-30, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, PostgreSQL 17.
+Each check is a one-time script, kept outside this repository. The results are single runs on 2026-11-30 and 2026-12-04, not a reliability measurement. Machine: macOS on arm64, Bun 1.4.3, PostgreSQL 17.
 
 | Check | Question | Needs the owner | State |
 |---|---|---|---|
@@ -46,7 +46,8 @@ Each check is a one-time script, kept outside this repository. The results are s
 | The public path check | What does the public path answer from the internet, and how long does a delivery take to become a run? | Yes: the public path and the webhook secret | Written, not run. Syntax check only |
 | The GitHub credential check | What can the GitHub credential read, and what is closed to it? | Yes: the credential | Done on 2026-11-30, by the owner, with an installation token of the App |
 | The Cloudflare log check | Can a read-only Cloudflare token read the log of a Workers Builds build? | Yes: a token, the account id, one build id | Done on 2026-11-30, by the owner, with a user token at "Workers Builds Configuration" Read |
-| The delivery check | What does GitHub record for the real deliveries, and which events arrive? | Yes: the webhook must exist | Part 2 done on 2026-11-30, by the owner, with an app token of the App. Parts 1 and 3 wait for the relay setup |
+| The delivery check | What does GitHub record for the real deliveries, and which events arrive? | Yes: the webhook must exist | Part 2 done on 2026-11-30, by the owner, with an app token of the App. Parts 1 and 3 done in the host test of 2026-12-04 |
+| The host test | Does the event watcher work end to end on the real host, through the relay? | Yes: the host, the relay and breaks of a real check | Done on 2026-12-04 |
 | The triage quality check | Does a small model tell a new break from a flake on fixture events, and what does one run cost? | Yes: the cost is above a few cents | Not written. It needs the tools of the check tools task and the log and diff tools task |
 
 Results:
@@ -73,14 +74,14 @@ Results:
   - One of the 5 is a probe: one new file on a scratch branch of une.haus. Its check "Workers Builds: unehaus" started at 20:32:23 UTC and passed, and its delivery is in the record. The branch was deleted after the run.
   - No `requested` or `rerequested` action arrived. Each commit of une.haus also has a suite of Vercel that stays queued with no check run. Vercel sent no event.
   - The events came from 4 repositories, because the owner installed the App on all repositories (5.4).
-  - Not measured yet: the status of a delivery once the relay is live (part 1, the delivery page risk). The host test of 2026-12-04 measured a redelivery (part 3) and a re-run of a failed check (the re-run risk).
+  - The host test of 2026-12-04 measured the rest: the status of a delivery once the relay is live (part 1, the delivery page risk), a redelivery (part 3), and a re-run of a failed check (the re-run risk). See the next group.
 - The host test (2026-12-04, on the real host, through the relay, with the event watcher agent). It measured the re-run and the redelivery that the delivery check left open.
   - Three breaks of a CI check. Each run started 9 to 15 s after the failure of the check. Each sent 1 push, and the push named the commit and the text of the failure.
-  - A re-run of a failed job: GitHub sends a new `check_suite` delivery with action `completed` and a new delivery id. So the event comes again, and the claim of 5.6 does not stop it. The run reads the store, finds the same signature with no green run after it, and folds as "repeat" (7.2). No push goes out.
-  - A redelivery of a delivery id that the service already had: the log showed `outcome repeat`, and no run started (5.2).
-  - With the service stopped, 3 failures came. They waited in the queue. After the start, 3 runs started. All 3 were "repeat", with no push.
-  - The relay notices of 5.2 were not confirmed on the phone. The push channel had 0 subscriptions, so every push of the test went to no device, and nothing in the log or the console showed it. The service now logs a send to no device and a removed subscription, and the sidebar warns when no device has notifications on.
-  - The pull of the puller got HTTP 401 for hours before the test. 103 deliveries that GitHub marked OK hid the failure, and 136 queued events were lost at a change of the webhook secret. The Relay card now shows the pull as working, or as failing with the HTTP status of the last failed pull.
+  - A re-run of a failed job: GitHub sends a new `check_suite` delivery with action `completed` and a new delivery id. So the event comes again, and the claim of 5.6 does not stop it. The run reads the store, finds the same signature with no green run after it, and the run ends with the repeat fold (7.2). No push goes out.
+  - A redelivery of a delivery id that the service already had: the log showed the `repeat` outcome (5.2), and no run started.
+  - With the service stopped, 3 failures came. They waited in the queue. After the start, 3 runs started. All 3 ended with the repeat fold, with no push.
+  - The relay notices of 5.2 were not confirmed on the phone. The push channel had 0 subscriptions, so every push of the test went to no device, and nothing in the log or the console showed it. The fix is a separate change: the service logs a send to no device and a removed subscription, and the sidebar warns when no device has notifications on.
+  - The pull of the puller got HTTP 401 for hours before the test. 103 deliveries that GitHub marked OK hid the failure, and 136 queued events were lost at a change of the webhook secret. This measures part 1 of the delivery check: the delivery page of GitHub says OK while the host gets nothing. The fix is a separate change: the Relay card shows the pull as working, or as failing with the HTTP status of the last failed pull.
 - The delivery rows check (no query, no cost). At 200 000 rows the table of delivery ids takes 209 bytes for each row with its index, so about 200 MiB at a million rows. One claim took 0.16 ms on an empty table and 0.08 ms at 200 000 rows. A webhook body of 18 KB as the input of a run takes 18 028 bytes in the `runs` table: 86 times the delivery row of the same event.
 
 ### 2.2 Docs
@@ -548,7 +549,7 @@ Runs of the feed fold by label (V1 section 7), so a row of repeats is one line.
 | The host, for longer | The queue deletes the old messages (queue size and retention). GitHub shows them as delivered | Nothing. GitHub redelivers only a delivery of the past 3 days (3 day redelivery). So with a keep time of 3 days or more, no redelivery can bring back a message that the queue deleted for its age. A long keep time is the protection. For an older event, the owner looks at the failed checks on GitHub. "Redeliver events" in `docs/host.md` gives the cases and the steps |
 | The database, while the service runs | The puller does not acknowledge, and backs off (5.2) | The runs start when the database is back |
 | The relay | GitHub records a failed delivery. It does not send again (no automatic redelivery) | A red delivery on the page of the App. The owner can redeliver for 3 days |
-| The pull token ended | The puller backs off. After 15 minutes the owner gets one notification (5.2) | The notification |
+| The pull token ended | The puller backs off. After 15 minutes the owner gets one notification (5.2) | The notification. Not confirmed in the host test of 2026-12-04: the push channel had 0 subscriptions |
 | The GitHub token cannot be made | The read tools return an error to the model. The run ends with what it has | A diagnosis that says what it could not read |
 
 This milestone has no drop by age: an old event still starts a run, and the run checks the present state first. The old event assumption.
@@ -702,7 +703,7 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 | Name | Risk | Plan |
 |---|---|---|
 | The silent puller risk | The puller can stop without a sound: a token that ended, a queue that was removed, a change of the queue API | The notification after 15 minutes (5.2). The Relay card (the Relay card decision). An integration test of each refusal |
-| The delivery page risk | GitHub shows 202 for every signed event, so its delivery page cannot show that the host missed one | The log line of each outcome (5.2). The delivery check compares the deliveries with the runs once. The keep time of the queue is the real limit (the long stop risk) |
+| The delivery page risk | GitHub shows 202 for every signed event, so its delivery page cannot show that the host missed one | The log line of each outcome (5.2). The delivery check compares the deliveries with the runs once. The keep time of the queue is the real limit (the long stop risk). The host test of 2026-12-04 saw the risk happen: pulls failed with 401 for hours while GitHub marked 103 deliveries OK, and the log lines did not reach the owner. The Relay card shows the pull state, so the console shows a failing pull |
 | The other apps events risk | Nobody knows if a GitHub App gets the `check_suite` events of another app. If it does not, the Cloudflare checks send no event | Closed by the delivery check on 2026-11-30: the App got 5 `completed` suites of Cloudflare. No fallback is needed |
 | The long stop risk | A stop of the host longer than the keep time of the queue loses events. On the paid plan of the paid plan decision that is 4 days by default and 14 at most (queue size and retention) | The relay setup sets a long keep time, which is the protection. With a keep time of 3 days or more, no redelivery brings back a message that the queue deleted for its age (3 day redelivery). `docs/host.md` gets the redelivery steps for the other cases |
 | The unsigned flood risk | A flood of unsigned requests costs Worker requests. The account is on the paid plan (the paid plan decision), so the daily limit of the free plan does not stop real deliveries (free plan request limit). No data says how often such a URL gets a flood, and no price of a Worker request is in this spec | The owner can set one rate limiting rule for the host name at Cloudflare, outside this repository. An allow list of GitHub addresses is not used: GitHub does not recommend it (IP allow list), and the coding agent milestone may add other senders |
@@ -717,8 +718,8 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 | The small model risk | No data says how well a small model tells a flake from a new break | the triage quality check: fixture failures with a known answer, on the model of the model assumption. If the result is poor, the model moves up one size, and the budget with it |
 | The message order risk | The queue gives no order (at least once delivery). A failure and a later event of the same check can be read in the wrong order | Each run reads the present state first (7.2, step 1). No rule depends on the order |
 | The removed log risk | GitHub can remove a log before the run reads it (the GitHub objects check saw no log in 2 of 2) | The tool says so, and the diagnosis works from the diff and the check (criterion 64) |
-| The secret copies risk | The webhook secret has two copies, on the host and at Cloudflare. A change of one without the other stops every run | The relay then puts messages in the queue that the service rejects. The service counts rejected messages, and 10 in a row send the notification of 5.2 |
-| The re-run risk | `check_suite` may not fire for every re-run of a failed job. No source was found | Closed by the host test of 2026-12-04: a re-run of a failed job sent a new `check_suite` delivery with action `completed` and a new delivery id. The run folded as "repeat" and sent no push. One re-run was measured, so this is one data point, not a guarantee for every re-run |
+| The secret copies risk | The webhook secret has two copies, on the host and at Cloudflare. A change of one without the other stops every run | The relay then puts messages in the queue that the service rejects. The service counts rejected messages, and 10 in a row send the notification of 5.2. The host test of 2026-12-04 lost 136 queued events at a change of the webhook secret, and no notice reached the owner, because the push channel had 0 subscriptions |
+| The re-run risk | `check_suite` may not fire for every re-run of a failed job. No source was found | Partly measured by the host test of 2026-12-04: a re-run of a failed job sent a new `check_suite` delivery with action `completed` and a new delivery id. The run ended with the repeat fold and sent no push. One re-run was measured, so this is one data point, not a guarantee for every re-run. A missed re-run means a missed "fixed" or a missed repeat, not a missed first failure |
 
 ## 16. Out of scope
 
