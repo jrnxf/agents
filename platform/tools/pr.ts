@@ -47,10 +47,19 @@ const input = z.object({
 // it (closing keywords) in a pull request text. The commit messages of the
 // workspace never reach GitHub: the service makes one commit with the title as
 // its message.
+//
+// GitHub reads the rendered text, so the reference can be `#12`, `GH-12`,
+// `owner/repo#12`, an issue URL, or any link to an issue: `[text](url)`,
+// `[text][name]`, `[name]`, `<url>` or `<a href>`. A test on GitHub
+// (2026-12-04) showed each of them. The check cannot follow a link, so it
+// refuses a keyword before any `[` or `<`. A space, a tab or a colon can stand
+// between the two.
 const closingKeyword = new RegExp(
-  String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*` +
-    String.raw`(?:(?:[\w.-]+\/[\w.-]+)?#\d+` +
-    String.raw`|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`,
+  String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*` +
+    String.raw`(?:[[<]` +
+    String.raw`|(?:[\w.-]+\/[\w.-]+)?#\d+` +
+    String.raw`|GH-\d+` +
+    String.raw`|(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`,
   "i"
 )
 
@@ -73,7 +82,7 @@ function refuseClosingKeywords(text: { title: string; body: string }): void {
     const found = findClosingKeyword(value)
     if (found !== null) {
       throw new ToolError(
-        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12"), then call ${NAME} again.`
+        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12", and put no link right after the keyword), then call ${NAME} again.`
       )
     }
   }
@@ -225,7 +234,7 @@ function fileList(files: readonly ChangedFile[]): string {
 export function createPrOpenTool() {
   return defineTool({
     name: NAME,
-    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
+    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
     effect: "write",
     needsSandbox: true,
     alwaysAsk: true,
