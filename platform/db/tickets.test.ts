@@ -286,9 +286,11 @@ test("a list written on another connection reaches the change listener", async (
   }
 })
 
-// The bug: a cancel walked through a ticket with a claim, which the cancel
-// keeps and which can still merge, so it dropped the tickets after it.
-test("a cancel of a blocker stops its walk at a ticket with a claim", async () => {
+// The bugs: a cancel walked through a ticket with a claim, which the cancel
+// keeps and which can still merge, so it dropped the tickets after it. And a
+// walk that stopped at a released claim, which never merges, left the tickets
+// after it blocked for good.
+test("a cancel of a blocker stops its walk at a claim that can still merge", async () => {
   const repository = "example/walk"
   const pinned = (number: number, repo = repository) => ({
     nodeId: `I_${repo}_${number}`,
@@ -302,7 +304,7 @@ test("a cancel of a blocker stops its walk at a ticket with a claim", async () =
     body: "Do the thing.",
     blockedBy,
   })
-  // #2 and #3 wait on the blocker. #4 waits on #3, and #5 on #2.
+  // #2, #3 and #6 wait on the blocker. #4 waits on #3, #5 on #2, #7 on #6.
   const blocker = pinned(9, "example/other")
   const list = await insertTicketList(db, {
     repository,
@@ -312,6 +314,8 @@ test("a cancel of a blocker stops its walk at a ticket with a claim", async () =
       ticket(3, [blocker]),
       ticket(4, [pinned(3)]),
       ticket(5, [pinned(2)]),
+      ticket(6, [blocker]),
+      ticket(7, [pinned(6)]),
     ],
   })
   const approved = await answerTicketList(db, {
@@ -322,12 +326,26 @@ test("a cancel of a blocker stops its walk at a ticket with a claim", async () =
   if (!approved.answered) throw new Error(`Not approved: ${approved.reason}`)
   const claimed = await claimTicket(db, claimOf(list.id, "coder-walk", 3))
   if (!claimed.claimed) throw new Error(`Not claimed: ${claimed.reason}`)
+  // #3 has a pull request open. The owner released #6.
+  await db.query(
+    `UPDATE ticket_claims
+     SET state = 'pr_open', pr_url = 'https://github.com/example/walk/pull/1'
+     WHERE repository = $1 AND issue_number = 3`,
+    [repository]
+  )
+  const second = await claimTicket(db, claimOf(list.id, "coder-walk", 6))
+  if (!second.claimed) throw new Error(`Not claimed: ${second.reason}`)
+  await db.query(
+    `UPDATE ticket_claims SET state = 'released'
+     WHERE repository = $1 AND issue_number = 6`,
+    [repository]
+  )
 
   const [card] = await syncBlockerCards(db, list.id, [
     { ...blocker, closed: "not_planned" },
   ])
   if (card === undefined) throw new Error("no card")
-  expect(card.dependents).toEqual([2, 5])
+  expect(card.dependents).toEqual([2, 5, 7])
 
   const answer = await answerTicketCard(db, {
     cardId: card.id,
@@ -343,5 +361,7 @@ test("a cancel of a blocker stops its walk at a ticket with a claim", async () =
     [3, false],
     [4, false],
     [5, true],
+    [6, false],
+    [7, true],
   ])
 })

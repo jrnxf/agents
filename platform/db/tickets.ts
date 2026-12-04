@@ -140,7 +140,7 @@ type ItemRow = {
   cancelled_at: Date | null
   stopped_at: Date | null
   stop_reason: string | null
-  claimed: boolean
+  claim_state: TicketClaimState | null
 }
 
 type ClaimRow = {
@@ -197,16 +197,17 @@ function toClaim(row: ClaimRow): TicketClaim {
   }
 }
 
-// `claimed`: the ticket has a claim in the repository of its list. The
-// subquery names the table, so a query must not give it an alias.
+// `claim_state`: the state of the claim of the ticket in the repository of
+// its list, or null. The subquery names the table, so a query must not give
+// it an alias.
 const itemColumns = `issue_number, position, node_id, revision, title, body,
   blocked_by, cancelled_at, stopped_at, stop_reason,
-  EXISTS (
-    SELECT 1 FROM ticket_claims c
+  (
+    SELECT c.state FROM ticket_claims c
     JOIN ticket_lists l ON l.id = ticket_list_items.list_id
     WHERE c.repository = l.repository
       AND c.issue_number = ticket_list_items.issue_number
-  ) AS claimed`
+  ) AS claim_state`
 
 /**
  * Stores a `pending` list with its pinned tickets, in one transaction. A
@@ -1000,8 +1001,9 @@ type CardRow = {
  * The tickets of a list that a cancel of a blocker drops, in list order: each
  * ticket with no claim that waits on the blocker, directly or through other
  * tickets of the list. A ticket that waits on a dropped ticket could never
- * run. The walk stops at a ticket with a claim: the cancel keeps it, and it
- * can still merge, so the tickets after it can still run.
+ * run. The cancel keeps a ticket with a claim. The walk stops at one that
+ * can still merge, as the tickets after it can still run. A `released` claim
+ * never merges, so the walk goes on through it.
  */
 function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
   const waiting = new Set<string>([nodeId])
@@ -1009,9 +1011,11 @@ function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
   for (let grew = true; grew;) {
     grew = false
     for (const item of items) {
-      if (found.has(item.issue_number) || item.claimed) continue
+      if (found.has(item.issue_number) || waiting.has(item.node_id)) continue
+      const state = item.claim_state
+      if (state !== null && state !== "released") continue
       if (item.blocked_by.some((b) => waiting.has(b.nodeId))) {
-        found.add(item.issue_number)
+        if (state === null) found.add(item.issue_number)
         waiting.add(item.node_id)
         grew = true
       }
