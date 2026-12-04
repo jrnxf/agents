@@ -975,9 +975,9 @@ export type TicketCard = {
   answeredAt: Date | null
   createdAt: Date
   /**
-   * The tickets of the list that a cancel drops: each one with no claim that
-   * waits on the blocker, directly or through others with no claim, in list
-   * order.
+   * The tickets of the list that a cancel drops, in list order: each open
+   * one (no claim, not cancelled, not stopped) that waits on the blocker,
+   * directly or through others that cannot merge.
    */
   dependents: number[]
 }
@@ -999,8 +999,9 @@ type CardRow = {
 
 /**
  * The tickets of a list that a cancel of a blocker drops, in list order: each
- * ticket with no claim that waits on the blocker, directly or through other
- * tickets of the list. A ticket that waits on a dropped ticket could never
+ * open ticket (no claim, not cancelled, not stopped) that waits on the
+ * blocker, directly or through other tickets of the list. The push, the
+ * cancel and the button of the console count this one set. A ticket that waits on a dropped ticket could never
  * run. The cancel keeps a ticket with a claim. The walk stops at one that
  * can still merge, as the tickets after it can still run. A `released` claim
  * never merges, so the walk goes on through it.
@@ -1015,7 +1016,13 @@ function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
       const state = item.claim_state
       if (state !== null && state !== "released") continue
       if (item.blocked_by.some((b) => waiting.has(b.nodeId))) {
-        if (state === null) found.add(item.issue_number)
+        // A cancelled or stopped ticket never runs again, so the walk goes on
+        // through it, and the cancel leaves it as it is.
+        const open =
+          state === null &&
+          item.cancelled_at === null &&
+          item.stopped_at === null
+        if (open) found.add(item.issue_number)
         waiting.add(item.node_id)
         grew = true
       }
@@ -1228,7 +1235,7 @@ export async function answerTicketCard(
       await client.query(
         `UPDATE ticket_list_items i SET cancelled_at = now()
          WHERE i.list_id = $1 AND i.issue_number = ANY($2::int[])
-           AND i.cancelled_at IS NULL
+           AND i.cancelled_at IS NULL AND i.stopped_at IS NULL
            AND NOT EXISTS (
              SELECT 1 FROM ticket_claims c
              WHERE c.repository = $3 AND c.issue_number = i.issue_number
