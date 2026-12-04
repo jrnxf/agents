@@ -89,6 +89,17 @@ const MAX_REFUSAL_RECORDS = 100
 
 // The error text of the model API in a record.
 const MAX_ERROR_CHARS = 2000
+/**
+ * The bytes of text in one token, for an estimate when a reply has no
+ * usage. The Anthropic docs give about 3.5 characters of English text for
+ * each token, so 3 errs high.
+ */
+const BYTES_PER_TOKEN = 3
+
+/** An estimate of the tokens in a number of bytes of text. It errs high. */
+function estimateTokens(bytes: number): number {
+  return Math.ceil(bytes / BYTES_PER_TOKEN)
+}
 
 // Headers that the proxy never forwards: the credential headers of the
 // sandbox, and the headers of one connection.
@@ -214,6 +225,8 @@ type Live = {
   models: readonly string[]
   maxUsd: number
   spentUsd: number
+  /** The worst cost of the requests that are open, held against the cap. */
+  heldUsd: number
   inFlight: number
   refusalRecords: number
   refusalKinds: Set<ModelRefusal>
@@ -269,16 +282,24 @@ function takeUsage(tokens: ReplyTokens, usage: unknown): void {
 class UsageMeter {
   readonly tokens = zeroTokens()
   found = false
+  /** True when the stream gave message_start, with the usage of the input. */
+  started = false
+  /** True when the reply gave its final usage. */
+  ended = false
+  /**
+   * The bytes of output that passed: the text of the deltas of a stream, or
+   * the whole of a plain reply.
+   */
+  outputBytes = 0
   private readonly decoder = new TextDecoder()
   private text = ""
-  private plainBytes = 0
 
   constructor(private readonly streamed: boolean) {}
 
   push(chunk: Uint8Array): void {
     if (!this.streamed) {
-      this.plainBytes += chunk.byteLength
-      if (this.plainBytes <= MAX_PLAIN_REPLY_BYTES) {
+      this.outputBytes += chunk.byteLength
+      if (this.outputBytes <= MAX_PLAIN_REPLY_BYTES) {
         this.text += this.decoder.decode(chunk, { stream: true })
       }
       return
@@ -297,14 +318,18 @@ class UsageMeter {
       this.line(this.text)
       return
     }
+    // A reply over the limit was not kept whole, and has no usage.
+    if (this.outputBytes > MAX_PLAIN_REPLY_BYTES) return
     try {
       const body = JSON.parse(this.text) as { usage?: unknown }
       if (body.usage !== undefined) {
         takeUsage(this.tokens, body.usage)
         this.found = true
+        this.started = true
+        this.ended = true
       }
     } catch {
-      // A cut reply has no usage. The record says so.
+      // A cut reply has no usage. The proxy estimates its cost.
     }
   }
 
@@ -315,6 +340,7 @@ class UsageMeter {
       type?: unknown
       message?: { usage?: unknown }
       usage?: unknown
+      delta?: Record<string, unknown>
     }
     try {
       event = JSON.parse(line.slice(5))
@@ -324,9 +350,18 @@ class UsageMeter {
     if (event.type === "message_start") {
       takeUsage(this.tokens, event.message?.usage)
       this.found = true
+      this.started = true
     } else if (event.type === "message_delta") {
       takeUsage(this.tokens, event.usage)
       this.found = true
+      this.ended = true
+    } else if (event.type === "content_block_delta") {
+      // The text, the tool input or the thinking that the model wrote.
+      for (const [key, value] of Object.entries(event.delta ?? {})) {
+        if (key !== "type" && typeof value === "string") {
+          this.outputBytes += value.length
+        }
+      }
     }
   }
 }
@@ -464,11 +499,13 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
     const body = await request.arrayBuffer()
     let model: string | null = null
+    let maxTokens = 0
     try {
       const parsed = JSON.parse(new TextDecoder().decode(body)) as unknown
       if (typeof parsed === "object" && parsed !== null) {
-        const value = (parsed as { model?: unknown }).model
-        if (typeof value === "string") model = value
+        const fields = parsed as { model?: unknown; max_tokens?: unknown }
+        if (typeof fields.model === "string") model = fields.model
+        maxTokens = count(fields.max_tokens)
       }
     } catch {
       // No model: refused below.
@@ -499,6 +536,30 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           model,
         },
         `The run reached its model spend limit of ${run.maxUsd} USD.`,
+        started
+      )
+    }
+    // The worst cost of this request: the whole body read as input, and
+    // all of max_tokens as output. The open requests hold their worst cost
+    // against the cap, so parallel requests cannot pass it together. A
+    // request that would pass it waits (429) for the others to end, and the
+    // cap refusal (402) comes only when the spend that ended reaches it.
+    const worstUsd = messages
+      ? replyCostUsd(model as string, {
+          ...zeroTokens(),
+          inputTokens: estimateTokens(body.byteLength),
+          outputTokens: maxTokens,
+        })
+      : 0
+    if (
+      messages &&
+      run.inFlight > 0 &&
+      run.spentUsd + run.heldUsd >= run.maxUsd
+    ) {
+      return refuse(
+        run,
+        { reason: "busy", status: 429, type: "rate_limit_error", path, model },
+        "The open model requests of the run may reach its spend limit. Try again when one ends.",
         started
       )
     }
@@ -536,11 +597,13 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     if (betas.length > 0) headers.set("anthropic-beta", betas.join(","))
 
     run.inFlight += 1
+    run.heldUsd += worstUsd
     let open = true
     const release = () => {
       if (open) {
         open = false
         run.inFlight -= 1
+        run.heldUsd = Math.max(0, run.heldUsd - worstUsd)
       }
     }
 
@@ -607,11 +670,30 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       release()
       meter.finish()
       const tokens = messages ? meter.tokens : zeroTokens()
+      // A reply that was cut, or that gave no final usage, still cost what
+      // the model wrote. The model API bills those tokens, so the proxy
+      // estimates them from the bytes, and errs high.
+      const estimated = messages && !meter.ended
+      if (estimated) {
+        if (!meter.started) {
+          tokens.inputTokens = Math.max(
+            tokens.inputTokens,
+            estimateTokens(body.byteLength)
+          )
+        }
+        tokens.outputTokens = Math.max(
+          tokens.outputTokens,
+          estimateTokens(meter.outputBytes)
+        )
+        if (error === null) {
+          log(`A reply of the model API to the run ${run.runId} had no usage.`)
+        }
+      }
       const costUsd = messages ? replyCostUsd(model as string, tokens) : 0
       run.spentUsd += costUsd
-      if (messages && !meter.found && error === null) {
-        log(`A reply of the model API to the run ${run.runId} had no usage.`)
-      }
+      const note = estimated
+        ? "The cost is an estimate, because the reply gave no final usage."
+        : null
       record(run, {
         path,
         model,
@@ -622,7 +704,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         cacheWriteTokens: tokens.cacheWrite5mTokens + tokens.cacheWrite1hTokens,
         costUsd,
         durationMs: performance.now() - started,
-        error,
+        error:
+          error === null ? note : note === null ? error : `${error} ${note}`,
       })
     }
 
@@ -660,95 +743,22 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     await settled(runId)
   }
 
+  // The open calls of one run, in order, so two calls cannot both start a
+  // server on the same socket.
+  const opening = new Map<string, Promise<unknown>>()
+
   return {
-    async open(runId, input) {
-      const dir = folder(runId)
-      const socketDir = join(dir, SOCKET_DIR)
-      const socket = join(socketDir, MODEL_SOCKET)
-      if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) {
-        throw new Error(
-          `The socket path of the model proxy of the run ${runId} is longer than ${MAX_SOCKET_PATH_BYTES} bytes. Use a shorter DATA_DIR.`
-        )
+    open(runId, input) {
+      const before = opening.get(runId) ?? Promise.resolve()
+      const next = before
+        .catch(() => undefined)
+        .then(() => openNow(runId, input))
+      opening.set(runId, next)
+      const forget = () => {
+        if (opening.get(runId) === next) opening.delete(runId)
       }
-      const value =
-        input.pool === "plan" ? credentials.planToken : credentials.apiKey
-      if (value === undefined || value === "") {
-        throw new MissingCredentialError(
-          input.pool,
-          input.pool === "plan"
-            ? "CLAUDE_CODE_OAUTH_TOKEN"
-            : "ANTHROPIC_API_KEY"
-        )
-      }
-      if (!(Number.isFinite(input.maxUsd) && input.maxUsd > 0)) {
-        throw new Error(
-          `The spend cap of the run ${runId} must be a number above 0, not ${input.maxUsd}.`
-        )
-      }
-      const models = [...new Set(input.models.map(resolveModel))]
-      if (models.length === 0) {
-        throw new Error(`The run ${runId} names no model for its proxy.`)
-      }
-      for (const model of models) {
-        if (priceOf(model) === null) {
-          throw new Error(
-            `The model ${model} has no price in platform/budget/prices.ts, so the model proxy cannot allow it.`
-          )
-        }
-      }
-
-      await close(runId)
-      const { usd } = await readModelSpend(db, runId)
-
-      // The folder of the run is the account's alone. The relay of the
-      // sandbox runs as another user, so it must pass the socket folder.
-      await mkdir(dir, { recursive: true, mode: 0o700 })
-      await mkdir(socketDir, { recursive: true, mode: 0o755 })
-      await chmod(socketDir, 0o755)
-      await rm(socket, { force: true })
-
-      const run: Live = {
-        runId,
-        credential:
-          input.pool === "plan"
-            ? { header: "authorization", value }
-            : { header: "x-api-key", value },
-        models,
-        maxUsd: input.maxUsd,
-        spentUsd: usd,
-        inFlight: 0,
-        refusalRecords: 0,
-        refusalKinds: new Set(),
-        socket,
-        server: undefined as unknown as Live["server"],
-      }
-      // The model can think for minutes between two events of a stream,
-      // and the idle timeout of Bun (10s by default) cuts the reply. The
-      // types of Bun leave idleTimeout out of a Unix socket server, but Bun
-      // 1.4.4 obeys it there. server.timeout() in fetch does not cover the
-      // body of the reply.
-      const noIdleTimeout = { idleTimeout: 0 } as object
-      run.server = Bun.serve({
-        unix: socket,
-        maxRequestBodySize: MAX_BODY_BYTES,
-        ...noIdleTimeout,
-        fetch: (request) => handle(run, request),
-        error: (error) => {
-          log(
-            `The model proxy of the run ${runId} failed on a request: ${redact(run, describe(error))}`
-          )
-          return apiError(500, "api_error", "The model proxy failed.")
-        },
-      })
-      await chmod(socket, 0o666)
-      live.set(runId, run)
-      return {
-        socketDir,
-        env: {
-          ANTHROPIC_BASE_URL: `http://127.0.0.1:${MODEL_RELAY_PORT}`,
-          ANTHROPIC_API_KEY: MODEL_PLACEHOLDER,
-        },
-      }
+      next.then(forget, forget)
+      return next
     },
 
     async spend(runId) {
@@ -757,5 +767,97 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     },
 
     close,
+  }
+
+  async function openNow(
+    runId: string,
+    input: ModelProxyRun
+  ): Promise<OpenModelProxy> {
+    const dir = folder(runId)
+    const socketDir = join(dir, SOCKET_DIR)
+    const socket = join(socketDir, MODEL_SOCKET)
+    if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) {
+      throw new Error(
+        `The socket path of the model proxy of the run ${runId} is longer than ${MAX_SOCKET_PATH_BYTES} bytes. Use a shorter DATA_DIR.`
+      )
+    }
+    const value =
+      input.pool === "plan" ? credentials.planToken : credentials.apiKey
+    if (value === undefined || value === "") {
+      throw new MissingCredentialError(
+        input.pool,
+        input.pool === "plan" ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY"
+      )
+    }
+    if (!(Number.isFinite(input.maxUsd) && input.maxUsd > 0)) {
+      throw new Error(
+        `The spend cap of the run ${runId} must be a number above 0, not ${input.maxUsd}.`
+      )
+    }
+    const models = [...new Set(input.models.map(resolveModel))]
+    if (models.length === 0) {
+      throw new Error(`The run ${runId} names no model for its proxy.`)
+    }
+    for (const model of models) {
+      if (priceOf(model) === null) {
+        throw new Error(
+          `The model ${model} has no price in platform/budget/prices.ts, so the model proxy cannot allow it.`
+        )
+      }
+    }
+
+    await close(runId)
+    const { usd } = await readModelSpend(db, runId)
+
+    // The folder of the run is the account's alone. The relay of the
+    // sandbox runs as another user, so it must pass the socket folder.
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    await mkdir(socketDir, { recursive: true, mode: 0o755 })
+    await chmod(socketDir, 0o755)
+    await rm(socket, { force: true })
+
+    const run: Live = {
+      runId,
+      credential:
+        input.pool === "plan"
+          ? { header: "authorization", value }
+          : { header: "x-api-key", value },
+      models,
+      maxUsd: input.maxUsd,
+      spentUsd: usd,
+      heldUsd: 0,
+      inFlight: 0,
+      refusalRecords: 0,
+      refusalKinds: new Set(),
+      socket,
+      server: undefined as unknown as Live["server"],
+    }
+    // The model can think for minutes between two events of a stream,
+    // and the idle timeout of Bun (10s by default) cuts the reply. The
+    // types of Bun leave idleTimeout out of a Unix socket server, but Bun
+    // 1.4.4 obeys it there. server.timeout() in fetch does not cover the
+    // body of the reply.
+    const noIdleTimeout = { idleTimeout: 0 } as object
+    run.server = Bun.serve({
+      unix: socket,
+      maxRequestBodySize: MAX_BODY_BYTES,
+      ...noIdleTimeout,
+      fetch: (request) => handle(run, request),
+      error: (error) => {
+        log(
+          `The model proxy of the run ${runId} failed on a request: ${redact(run, describe(error))}`
+        )
+        return apiError(500, "api_error", "The model proxy failed.")
+      },
+    })
+    await chmod(socket, 0o666)
+    live.set(runId, run)
+    return {
+      socketDir,
+      env: {
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${MODEL_RELAY_PORT}`,
+        ANTHROPIC_API_KEY: MODEL_PLACEHOLDER,
+      },
+    }
   }
 }

@@ -306,12 +306,84 @@ describe("the rules", () => {
     expect(seen).toHaveLength(1)
   })
 
+  // Bug: a reply that is not streamed costs 0, because only the events of
+  // a stream are read.
   test("a reply that is not streamed is priced from its usage", async () => {
     const { send, proxy, runId } = await openProxy()
     answer = () => Response.json({ content: [], usage })
     const reply = await send(message("claude-sonnet-5-5", false))
     await reply.json()
     expect((await proxy.spend(runId)).usd).toBeCloseTo(usageCost, 6)
+  })
+
+  // Bug: a sandbox reads each reply up to its text and closes it before
+  // message_delta, so the proxy counts only the input and the model API
+  // bills every token.
+  test("a reply that the sandbox cuts is priced from the text that passed", async () => {
+    const { send, proxy, runId } = await openProxy()
+    const text = "x".repeat(30_000)
+    answer = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            const event = (e: object) =>
+              controller.enqueue(
+                new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)
+              )
+            event({
+              type: "message_start",
+              message: { usage: { input_tokens: 10, output_tokens: 1 } },
+            })
+            event({
+              type: "content_block_delta",
+              delta: { type: "text_delta", text },
+            })
+            // The stream stays open: the sandbox cuts it.
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } }
+      )
+    const reply = await send(message())
+    const reader = reply.body!.getReader()
+    let read = ""
+    while (!read.includes(text)) {
+      const { value } = await reader.read()
+      read += new TextDecoder().decode(value)
+    }
+    await reader.cancel()
+    await proxy.close(runId)
+    const spend = await proxy.spend(runId)
+    expect(spend.usd).toBeCloseTo(
+      replyCostUsd("claude-sonnet-5-5", {
+        inputTokens: 10,
+        outputTokens: 10_000,
+        cacheReadTokens: 0,
+        cacheWrite5mTokens: 0,
+        cacheWrite1hTokens: 0,
+      }),
+      6
+    )
+  })
+
+  // Bug: parallel requests all pass the cap check before the first reply
+  // ends, so the run spends the cap several times over.
+  test("an open request holds its worst cost against the cap", async () => {
+    // The worst cost of one request: 64000 output tokens of sonnet.
+    const { send } = await openProxy({ maxUsd: 0.5 })
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    answer = async () => {
+      await held
+      return streamed()
+    }
+    const big = { ...message(), max_tokens: 64_000 }
+    const first = send(big)
+    while (seen.length === 0) await Bun.sleep(5)
+    const second = await send(big)
+    expect(second.status).toBe(429)
+    release()
+    await (await first).text()
+    expect(seen).toHaveLength(1)
   })
 
   // Bug: a sandbox opens many requests at once, and all of them pass the
