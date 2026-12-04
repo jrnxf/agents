@@ -187,9 +187,17 @@ describe("a refusal of GitHub in pr.open", () => {
     const { github, repo } = setup({ tree: work.headTree, parents: [base] })
     const reason =
       "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"
+    const echoedToken = "fake-installation-token-1"
     github.route(
       "git/trees",
-      () => Response.json({ message: reason }, { status: 403 }),
+      () =>
+        Response.json(
+          {
+            message: reason,
+            errors: [{ message: `Denied credential ${echoedToken}` }],
+          },
+          { status: 403 }
+        ),
       "POST"
     )
     const error = await repo
@@ -197,6 +205,7 @@ describe("a refusal of GitHub in pr.open", () => {
       .catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(ToolError)
     expect((error as Error).message).toContain(reason)
+    expect((error as Error).message).not.toContain(echoedToken)
   })
 })
 
