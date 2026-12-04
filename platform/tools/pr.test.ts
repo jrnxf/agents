@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 
-import { findClosingKeyword } from "./pr"
+import type { Received } from "../define"
+import { memoryStore } from "./kv"
+import { createPrOpenTool, findClosingKeyword } from "./pr"
 
 describe("the closing keyword check of pr.open", () => {
   // Bug: the model writes "fixes #12" for an unrelated issue, and the merge of
@@ -32,4 +34,73 @@ describe("the closing keyword check of pr.open", () => {
     ])
     expect(clean.map(findClosingKeyword)).toEqual(clean.map(() => null))
   })
+})
+
+test("a repeat with a new tool id publishes the imported commit shown on the approved card", async () => {
+  const base = "1".repeat(40)
+  const approved: Received = {
+    base,
+    head: "2".repeat(40),
+    baseTree: "3".repeat(40),
+    headTree: "4".repeat(40),
+    files: [
+      {
+        path: "approved.txt",
+        status: "added",
+        mode: "100644",
+        blob: "5".repeat(40),
+        added: 1,
+        removed: 0,
+      },
+    ],
+  }
+  const changed = { ...approved, head: "6".repeat(40) }
+  let published: Received | undefined
+  let current = approved
+  const kept = new Map<string, Received>()
+  const context = {
+    run: { id: "run" },
+    agent: { id: "coder" },
+    toolCall: { id: "original" },
+    store: memoryStore(),
+    sandbox: {
+      commandSec: 60,
+      exec: async () => {},
+      status: async () => ({
+        state: "ended" as const,
+        timedOut: false,
+        exitCode: 0,
+        output: "",
+        durationMs: 1,
+      }),
+      readFile: async () => new Uint8Array(),
+      writeFile: async () => {},
+      repository: {
+        name: "example/repo",
+        branch: "agent/coder/1",
+        baseCommit: base,
+        ticket: null,
+        receive: async (id: string) => {
+          kept.set(id, current)
+          return current
+        },
+        kept: async (id: string) => kept.get(id) ?? null,
+        openPullRequest: async (work: Received) => {
+          published = work
+          return { url: "https://github.com/example/repo/pull/1" }
+        },
+        findPullRequest: async () => null,
+      },
+    },
+  }
+  const tool = createPrOpenTool()
+  const text = { title: "Add a file", body: "" }
+  const card = await tool.approval!(text, context)
+  current = changed
+  await tool.handler(text, {
+    ...context,
+    toolCall: { id: "repeat" },
+    approvedCall: { toolUseId: "original", fields: card.fields },
+  })
+  expect(published?.head).toBe(approved.head)
 })
