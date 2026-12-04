@@ -76,6 +76,7 @@ function setup(existing: { tree: string; parents: string[] }) {
     })
   )
   github.route("", () => Response.json({ default_branch: "main" }))
+  github.route("pulls", () => Response.json([]))
   github.route(
     "pulls",
     () =>
@@ -228,4 +229,29 @@ test("reports why GitHub refused to create a branch when no branch exists", asyn
   await expect(
     repo.openPullRequest(work, { title: "Add the answer", body: "" })
   ).rejects.toThrow("Repository rules rejected the branch")
+})
+
+test("returns the run's earlier pull request when it has already closed", async () => {
+  const { github, repo } = setup({ tree: work.headTree, parents: [base] })
+  github.route("pulls", ({ query }) =>
+    Response.json(
+      query.get("state") === "all"
+        ? [
+            {
+              state: "closed",
+              html_url: "https://github.com/example/repo/pull/4",
+            },
+          ]
+        : []
+    )
+  )
+
+  expect(
+    await repo.openPullRequest(work, { title: "Add the answer", body: "" })
+  ).toEqual({ url: "https://github.com/example/repo/pull/4" })
+  expect(
+    github.requests.some(
+      ({ method, path }) => method === "POST" && path.endsWith("/pulls")
+    )
+  ).toBe(false)
 })
