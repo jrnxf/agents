@@ -17,6 +17,7 @@ import {
   type TicketCard,
   type TicketClaim,
   type TicketList,
+  type TicketKey,
   type TicketRun,
 } from "../../db/tickets"
 import type { Db } from "../../db/pool"
@@ -110,14 +111,18 @@ export function ticketSummary(body: string): string {
   return `${(space > summaryLength / 2 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`
 }
 
-/** The runs of each ticket, keyed by `repository#issue`. */
+// A ticket key for the runs. GitHub names a repository without case.
+const runKey = (repository: string, issueNumber: number) =>
+  `${repository.toLowerCase()}#${issueNumber}`
+
+/** The runs of each ticket, keyed by `runKey`. */
 async function runsByTicket(
   db: Db,
-  repositories: readonly string[]
+  tickets: readonly TicketKey[]
 ): Promise<Map<string, TicketRun[]>> {
   const byKey = new Map<string, TicketRun[]>()
-  for (const run of await listTicketRuns(db, [...new Set(repositories)])) {
-    const key = `${run.repository}#${run.issueNumber}`
+  for (const run of await listTicketRuns(db, tickets)) {
+    const key = runKey(run.repository, run.issueNumber)
     byKey.set(key, [...(byKey.get(key) ?? []), run])
   }
   return byKey
@@ -186,7 +191,15 @@ async function withClaims(
   const repositories = [...new Set(lists.map((list) => list.repository))]
   const [claims, runs, released] = await Promise.all([
     listTicketClaims(db, repositories),
-    runsByTicket(db, repositories),
+    runsByTicket(
+      db,
+      lists.flatMap((list) =>
+        list.items.map((item) => ({
+          repository: list.repository,
+          issueNumber: item.issueNumber,
+        }))
+      )
+    ),
     releasedBlockers(
       db,
       lists.map((list) => list.id)
@@ -199,7 +212,7 @@ async function withClaims(
     toApiTicketList(
       list,
       (number) => byKey.get(`${list.repository}#${number}`),
-      (number) => runs.get(`${list.repository}#${number}`),
+      (number) => runs.get(runKey(list.repository, number)),
       released.get(list.id)
     )
   )
@@ -212,11 +225,11 @@ async function claimAnswer(
 ): Promise<Response> {
   if (outcome.applied) {
     const { repository, issueNumber } = outcome.claim
-    const runs = await runsByTicket(db, [repository])
+    const runs = await runsByTicket(db, [{ repository, issueNumber }])
     const body: TicketClaimResponse = {
       claim: toApiTicketClaim(
         outcome.claim,
-        runs.get(`${repository}#${issueNumber}`)
+        runs.get(runKey(repository, issueNumber))
       ),
     }
     return json(body)

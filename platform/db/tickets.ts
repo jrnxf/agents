@@ -1270,16 +1270,19 @@ export type TicketRun = {
   endedAt: Date | null
 }
 
+/** A ticket, by its repository and its issue number. */
+export type TicketKey = { repository: string; issueNumber: number }
+
 /**
- * The runs of the tickets of these repositories, the oldest first. Each
- * attempt of a claim makes one run, so the runs of a ticket are its attempts
- * in order.
+ * The runs of these tickets, the oldest first, with the repository in lower
+ * case. Each attempt of a claim makes one run, so the runs of a ticket are its
+ * attempts in order. The index runs_ticket_idx serves the match.
  */
 export async function listTicketRuns(
   db: Db,
-  repositories: readonly string[]
+  tickets: readonly TicketKey[]
 ): Promise<TicketRun[]> {
-  if (repositories.length === 0) return []
+  if (tickets.length === 0) return []
   const rows = await db.query<{
     repository: string
     issue: number
@@ -1295,9 +1298,13 @@ export async function listTicketRuns(
             id, agent_id, number, state, started_at, ended_at
      FROM runs
      WHERE trigger_kind = 'ticket'
-       AND lower(trigger_detail->>'repository') = ANY($1::text[])
+       AND (lower(trigger_detail->>'repository'), trigger_detail->>'issue')
+         IN (SELECT * FROM unnest($1::text[], $2::text[]))
      ORDER BY created_at, id`,
-    [repositories.map((repository) => repository.toLowerCase())]
+    [
+      tickets.map((ticket) => ticket.repository.toLowerCase()),
+      tickets.map((ticket) => String(ticket.issueNumber)),
+    ]
   )
   return rows.map((row) => ({
     repository: row.repository,
