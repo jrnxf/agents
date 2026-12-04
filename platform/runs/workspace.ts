@@ -1,7 +1,8 @@
 // The workspace of a run in the executor (M4 6.6). The executor calls these
 // at each moment of the table:
 //
-//   the run starts      open: the proxy, then the volume and the container
+//   the run starts      open: the proxy, the volume, the container, and the
+//                       clone of the repository
 //   the run waits       pause: the container stops, the volume stays
 //   the run goes on     open: the proxy and the container start again
 //   the run succeeds    end: the container and the volume go
@@ -18,8 +19,9 @@
 // copy as pending until it ends, so an open after a crash during the copy
 // makes it again.
 //
-// The sweeper (platform/sandbox/sweeper.ts) removes what is left. The clone
-// of the repository (T13) is a later task.
+// A copy holds the clone of the failed run, so it gets no new clone.
+//
+// The sweeper (platform/sandbox/sweeper.ts) removes what is left.
 
 import type { Agent, ToolSandbox } from "../define"
 import type { Db } from "../db/pool"
@@ -29,7 +31,9 @@ import {
   keepWorkspace,
   markWorkspaceCopied,
   markWorkspaceRemoved,
+  setBaseCommit,
 } from "../db/workspaces"
+import { hasClone, type Mirrors } from "../repo/mirror"
 import {
   SandboxError,
   sandboxName,
@@ -65,8 +69,9 @@ export type OpenWorkspace = {
   /** The sandbox for the tools. */
   sandbox: ToolSandbox
   /**
-   * True when this open made a new volume: at the first stream, or at a
-   * later one whose volume was gone.
+   * True when this open made a new volume or a new clone: at the first
+   * stream, or at a later one whose volume was gone or whose clone was cut
+   * off.
    */
   fresh: boolean
 }
@@ -74,8 +79,10 @@ export type OpenWorkspace = {
 export type Workspaces = {
   /**
    * Makes the workspace of a run at its first stream, and starts it again at
-   * each later one. Returns undefined for an agent with no workspace. Throws
-   * when the workspace cannot start: the run then fails with kind `start`.
+   * each later one. A sandbox with no repository gets a clone of the base
+   * commit. Returns undefined for an agent with no workspace. Throws when the
+   * workspace cannot start: the run then fails with kind `start`. An abort of
+   * the signal ends the fetch and the clone, and open then throws.
    */
   open(
     run: { id: string; number: number },
@@ -86,6 +93,8 @@ export type Workspaces = {
        * its volume. The failed run and its workspace do not change.
        */
       copyFrom?: string
+      /** Stops the fetch and the clone of the repository. */
+      signal?: AbortSignal
     }
   ): Promise<OpenWorkspace | undefined>
   /** Stops the container and the proxy of a run that waits. Never throws. */
@@ -105,6 +114,8 @@ export type WorkspaceDeps = {
   sandbox?: Sandbox
   /** With none, an agent whose egress list is not empty fails at its start. */
   egress?: Egress
+  /** With none, an agent with a workspace fails at its start. */
+  mirrors?: Mirrors
   now: () => Date
   log: (message: string) => void
   /** `config.sandbox.keepDays`: the days that a kept volume stays. */
@@ -117,7 +128,7 @@ function describeError(error: unknown): string {
 }
 
 export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
-  const { db, sandbox, egress, now, log, keepDays } = deps
+  const { db, sandbox, egress, mirrors, now, log, keepDays } = deps
 
   // A failure of a cleanup must not change how the run ended. The sweeper
   // finds what is left.
@@ -138,6 +149,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           "The service has no sandbox, so an agent with a workspace cannot run."
         )
       }
+      if (mirrors === undefined) {
+        throw new Error(
+          "The service has no repository mirror, so an agent with a workspace cannot run."
+        )
+      }
       if (egress === undefined && workspace.egress.length > 0) {
         throw new Error(
           "The service has no egress proxy, so an agent with an egress list cannot run."
@@ -148,11 +164,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // no network.
       const way = await egress?.start(run.id, workspace.egress)
       const known = await getWorkspace(db, run.id)
-      const { copyFrom } = options
-      if (known === null) {
+      const { copyFrom, signal } = options
+      let row = known
+      if (row === null) {
         const source =
           copyFrom === undefined ? null : await getWorkspace(db, copyFrom)
-        await insertWorkspace(db, {
+        row = await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
           branch: workspaceBranch(agent.id, run.number),
@@ -177,7 +194,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // row and the container, or a container that is gone. Its volume can
       // be gone too. A copy is not fresh: it holds the work of the failed run.
       let fresh = known === null && copyFrom === undefined
-      if (copying || known === null || !(await startAgain(sandbox, run.id))) {
+      const started =
+        !copying && known !== null && (await startAgain(sandbox, run.id))
+      if (!started) {
         fresh ||= !(await hasVolume(sandbox, run.id))
         const { memoryMb, cpus, pids, diskGb } = workspace.limits
         await sandbox.create(run.id, {
@@ -186,10 +205,33 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ...(way === undefined ? {} : { egress: way }),
         })
       }
-      return {
-        sandbox: bindSandbox(sandbox, run.id, workspace.limits.commandSec),
-        fresh,
+      const bound = bindSandbox(sandbox, run.id, workspace.limits.commandSec)
+      // No repository: the first stream, a new volume, or a clone that a stop
+      // or a crash cut off.
+      if (!(await hasClone(bound))) {
+        // A container that was there can still run the clone of a service
+        // that stopped.
+        if (started) await sandbox.kill(run.id)
+        const checkout = await mirrors.prepare(
+          {
+            agentId: agent.id,
+            repository: workspace.repository,
+            runId: run.id,
+            branch: row.branch,
+            baseCommit: row.baseCommit,
+          },
+          signal
+        )
+        // Before the clone, so the row of a run with a repository always
+        // names its base commit.
+        if (row.baseCommit === null) {
+          await setBaseCommit(db, run.id, checkout.baseCommit)
+        }
+        // Also in a container that was there: a stop cut its clone off, so
+        // the workspace is new.
+        if (await checkout.clone(bound, signal)) fresh = true
       }
+      return { sandbox: bound, fresh }
     },
 
     async pause(runId, agent) {

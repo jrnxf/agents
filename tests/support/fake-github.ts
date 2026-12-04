@@ -27,6 +27,10 @@ export type FakeRouteRequest = {
   /** The values of the `:name` segments, decoded. */
   params: Record<string, string>
   query: URLSearchParams
+  /** The JSON body of a POST, or null. */
+  body: unknown
+  /** The permissions of the token of the call, as the token request named them. */
+  permissions: Record<string, string>
 }
 
 export type FakeRoute = (request: FakeRouteRequest) => Response
@@ -37,11 +41,11 @@ export type FakeGitHub = {
   /** Every request that reached one of the two ports, in order. */
   requests: RecordedRequest[]
   /**
-   * Adds a GET route. The path is below `/repos/{owner}/{repo}/`, and `:name`
-   * matches one segment. It answers only a token of that repository. A route
-   * that was added later wins.
+   * Adds a route, GET by default. The path is below `/repos/{owner}/{repo}/`,
+   * and `:name` matches one segment. It answers only a token of that
+   * repository. A route that was added later wins.
    */
-  route: (path: string, handle: FakeRoute) => void
+  route: (path: string, handle: FakeRoute, method?: string) => void
   /** A URL on the other host that gives this answer. It needs no token. */
   download: (handle: () => Response) => string
   /** Ends each token that the fake gave. GitHub then answers 401 to it. */
@@ -74,10 +78,14 @@ export function startFakeGitHub(
 ): FakeGitHub {
   const installed = [...(options.installed ?? [])]
   const requests: RecordedRequest[] = []
-  const routes: { path: string; handle: FakeRoute }[] = []
+  const routes: { path: string; handle: FakeRoute; method: string }[] = []
   const downloads: (() => Response)[] = []
-  // Each token that works, with the repositories that it reaches.
-  const tokens = new Map<string, string[]>()
+  // Each token that works, with the repositories that it reaches and its
+  // permissions.
+  const tokens = new Map<
+    string,
+    { repos: string[]; permissions: Record<string, string> }
+  >()
   let made = 0
 
   async function record(server: RecordedRequest["server"], request: Request) {
@@ -107,20 +115,23 @@ export function startFakeGitHub(
         const first = installed[Number(create[1]) - 1]
         if (first === undefined) return notFound()
         const owner = first.split("/")[0]!
-        const { repositories } = JSON.parse(body) as { repositories: string[] }
+        const { repositories, permissions = {} } = JSON.parse(body) as {
+          repositories: string[]
+          permissions?: Record<string, string>
+        }
         const token = `fake-installation-token-${++made}`
-        tokens.set(
-          token,
-          repositories.map((name) => `${owner}/${name}`)
-        )
+        tokens.set(token, {
+          repos: repositories.map((name) => `${owner}/${name}`),
+          permissions,
+        })
         return Response.json({ token }, { status: 201 })
       }
 
       const [, root, owner, name, ...rest] = url.pathname.split("/")
-      if (root !== "repos" || request.method !== "GET") return notFound()
+      if (root !== "repos") return notFound()
       const repo = `${owner}/${name}`
       const path = rest.join("/")
-      if (path === "installation") {
+      if (path === "installation" && request.method === "GET") {
         const id = installed.indexOf(repo) + 1
         return id === 0 ? notFound() : Response.json({ id })
       }
@@ -133,11 +144,18 @@ export function startFakeGitHub(
         return Response.json({ message: "Bad credentials" }, { status: 401 })
       }
       // GitHub answers 404, not 403, to a token that cannot see a repository.
-      if (!reached.includes(repo)) return notFound()
+      if (!reached.repos.includes(repo)) return notFound()
       for (const route of routes.toReversed()) {
+        if (route.method !== request.method) continue
         const params = match(route.path, path)
         if (params) {
-          return route.handle({ repo, params, query: url.searchParams })
+          return route.handle({
+            repo,
+            params,
+            query: url.searchParams,
+            body: body === "" ? null : (JSON.parse(body) as unknown),
+            permissions: reached.permissions,
+          })
         }
       }
       return notFound()
@@ -157,8 +175,8 @@ export function startFakeGitHub(
   return {
     url: `http://127.0.0.1:${api.port}`,
     requests,
-    route: (path, handle) => {
-      routes.push({ path, handle })
+    route: (path, handle, method = "GET") => {
+      routes.push({ path, handle, method })
     },
     download: (handle) => {
       const index = downloads.push(handle) - 1

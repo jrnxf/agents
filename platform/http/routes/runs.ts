@@ -250,15 +250,13 @@ export function runRoutes(deps: {
     } catch (error) {
       // The registry check above makes this a race at most.
       if (error instanceof RunRejectedError) {
+        const later =
+          error.reason === "closed" || error.reason === "unavailable"
         throw new HttpError(
-          error.reason === "unknown_agent"
-            ? 404
-            : error.reason === "closed"
-              ? 503
-              : 409,
+          error.reason === "unknown_agent" ? 404 : later ? 503 : 409,
           error.reason === "unknown_agent"
             ? "not_found"
-            : error.reason === "closed"
+            : later
               ? "unavailable"
               : "conflict",
           error.message

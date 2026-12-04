@@ -196,8 +196,13 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         fork,
       })
     } catch (error) {
-      // The run is there, but its agent is gone or is a placeholder now.
-      if (error instanceof RunRejectedError && error.reason !== "closed") {
+      // The run is there, but its agent is gone or is a placeholder now. A
+      // stop or a check that could not decide is a 503 at the route.
+      if (
+        error instanceof RunRejectedError &&
+        error.reason !== "closed" &&
+        error.reason !== "unavailable"
+      ) {
         throw new RetryError("conflict", error.message)
       }
       throw error

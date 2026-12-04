@@ -12,13 +12,14 @@ The host runs your project, not this repository. Your project is a folder with a
 | Supervisor | systemd. It starts the service after a boot and restarts it after a crash |
 | Bun | 1.4.3 or later. The tests run on 1.4.3 |
 | Postgres | PostgreSQL 17, with a database and a role for the service. V1 needs no extension |
+| Git | `git` on the `PATH` of the service. The service keeps one mirror for each agent with a workspace in the data folder. The tests run on 2.54 |
 | Memory | 16 GiB. Plan for 1 GiB for each live agent process, plus the service and Postgres |
 | Processors | 1 for each live agent process. The default limit is 4 live runs |
 | Disk | Room for your project, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.3 GB). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
 | Network in | The private network only. The browser and the phone reach the service there. No public path. A relay takes the GitHub events, and the service pulls them. The console has no login, see [Access to the console](#access-to-the-console) |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
-| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. For GitHub events: HTTPS to the Cloudflare API, to the GitHub API and to the address that GitHub gives for a job log. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
+| Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. HTTPS to each host on the egress list of an agent. HTTPS to `github.com`, if an agent has a workspace. For GitHub events: HTTPS to the Cloudflare API, to the GitHub API and to the address that GitHub gives for a job log. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
 | Backup | A copy of the database, the env file and the data folder on another machine. See [Backups](#backups) |
 | User account | One account with no login shell and no sudo. It owns the project, the data folder and the process |
@@ -359,7 +360,7 @@ The `event-watcher` agent starts a run when a check suite fails. GitHub cannot r
 Four sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
 
 - `CLOUDFLARE_RELAY_QUEUE_ID` and `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the service pulls no queue.
-- `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error.
+- `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error, and an agent with a workspace cannot run.
 - `GITHUB_OWNER_LOGIN`, plus the GitHub App keys. With none, the ticket dispatcher does not run, and no ticket is claimed.
 - `CLOUDFLARE_BUILDS_READ_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the build log tool gives the model an error.
 
@@ -438,7 +439,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 1. In GitHub, select your profile picture > Settings > Developer settings > GitHub Apps > New GitHub App.
 2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
 3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/event-watcher`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
-4. Under Repository permissions, give "Read-only" to Actions, Checks, Contents and Metadata. Give no write permission.
+4. Under Repository permissions, give "Read-only" to Actions, Checks, Issues and Metadata. Give "Read and write" to Contents and Pull requests. Give no other permission, and no Workflows permission: GitHub then refuses a commit of an agent that changes a workflow file.
 5. Under "Subscribe to events", select "Check suite".
 6. Select "Only on this account". Then select "Create GitHub App".
 7. Copy the App ID. It is `GITHUB_APP_ID`.
@@ -455,7 +456,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 11. Add `WEBHOOK_SECRET_EVENT_WATCHER` and the two App keys to the env of the service, and deploy again.
 
-The permission "Contents: Read-only" also lets the holder of a token comment on a commit. The service reads GitHub with `GET` requests only. Its only other requests make an access token.
+One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write, and it only creates: a blob, a tree, a commit, a new branch and a pull request. It never moves a branch that exists. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
 
 ### Check the path
 

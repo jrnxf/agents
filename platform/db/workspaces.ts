@@ -84,6 +84,18 @@ export async function getWorkspace(
   return row === undefined ? null : toWorkspace(row)
 }
 
+/** Stores the commit that the service clones for a run. */
+export async function setBaseCommit(
+  db: Db,
+  runId: string,
+  baseCommit: string
+): Promise<void> {
+  await db.query("UPDATE workspaces SET base_commit = $2 WHERE run_id = $1", [
+    runId,
+    baseCommit,
+  ])
+}
+
 /**
  * Keeps the volume of a run that failed or was cancelled. A removed volume
  * cannot come back, so its row does not change.

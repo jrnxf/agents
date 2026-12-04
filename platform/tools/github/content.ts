@@ -277,7 +277,8 @@ export function createJobLogTool(options: GitHubContentToolOptions = {}) {
     handler: async ({ repo, jobId, find }) => {
       const response = await getClient().request(
         repo,
-        `actions/jobs/${encodeURIComponent(jobId)}/logs`
+        `actions/jobs/${encodeURIComponent(jobId)}/logs`,
+        { permission: "actions" }
       )
       if (!response.ok) {
         await response.body?.cancel()
