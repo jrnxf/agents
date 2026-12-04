@@ -224,7 +224,8 @@ function statusesOf(
   nowMs: number
 ): Record<number, Status> {
   const asked = new Map<number, ApiTicketCard>()
-  const held = new Map<number, number>()
+  // Each held ticket, and the name of the blocker it waits on an answer about.
+  const held = new Map<number, string>()
   for (const card of cards) {
     if (card.blocker.repository === list.repository) {
       asked.set(card.blocker.number, card)
@@ -239,7 +240,14 @@ function statusesOf(
         )
       if (!named) continue
       for (const d of [n, ...m.dependentsOf(n)]) {
-        if (!held.has(d)) held.set(d, card.blocker.number)
+        if (!held.has(d)) {
+          held.set(
+            d,
+            card.blocker.repository === list.repository
+              ? `#${card.blocker.number}`
+              : `${card.blocker.repository}#${card.blocker.number}`
+          )
+        }
       }
     }
   }
@@ -345,7 +353,7 @@ function statusesOf(
       status = {
         kind: "held",
         word: "Held",
-        detail: `Waits on your answer about #${held.get(n)}`,
+        detail: `Waits on your answer about ${held.get(n)}`,
       }
     } else {
       const inList = t.blockers.filter(
