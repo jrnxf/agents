@@ -38,6 +38,11 @@ export type ApiTrigger =
       kind: "manual"
       input: { label: string; required: boolean } | null
     }
+  | {
+      kind: "tickets"
+      // Each one as "owner/name".
+      repositories: string[]
+    }
 
 export type ApiTool = {
   // The `server.tool` form, never the SDK form.
@@ -116,7 +121,7 @@ export type ApiRun = {
   number: number
   state: ApiRunState
   trigger: {
-    kind: "schedule" | "webhook" | "manual" | "retry"
+    kind: "schedule" | "webhook" | "manual" | "retry" | "ticket"
     detail: ApiJson | null
   }
   retryOf: string | null
@@ -611,7 +616,7 @@ export type ApiMissedSlot =
 
 export type ApiUnscheduled = {
   agentId: string
-  triggers: Array<"manual" | "webhook">
+  triggers: Array<"manual" | "webhook" | "tickets">
 }
 
 export type ScheduleResponse = {
@@ -644,3 +649,51 @@ export type PushSubscribeResponse = { subscribed: true }
 
 // DELETE /api/push/subscriptions. `removed` is false for an unknown endpoint.
 export type PushUnsubscribeResponse = { removed: boolean }
+
+// The ticket loop (ticket loop spec 8). A list holds no body text: the card
+// shows the title and the blockers of each ticket.
+export type ApiTicketListState = "pending" | "approved" | "denied" | "closed"
+
+export type ApiTicketBlocker = { repository: string; number: number }
+
+export type ApiTicket = {
+  number: number
+  title: string
+  blockers: ApiTicketBlocker[]
+  cancelledAt: string | null
+}
+
+export type ApiTicketList = {
+  id: string
+  repository: string
+  specIssue: number
+  state: ApiTicketListState
+  // An answer names this version. A stale one gets 409.
+  version: number
+  note: string | null
+  answeredAt: string | null
+  createdAt: string
+  closedAt: string | null
+  tickets: ApiTicket[]
+}
+
+// GET /api/ticket-lists?state=pending: the newest lists first.
+export type TicketListsResponse = { lists: ApiTicketList[] }
+
+// POST /api/ticket-lists. A refused list gets 400, with one sentence per
+// issue in the message.
+export type ProposeTicketListRequest = {
+  repository: string
+  specIssue: number
+  issues: number[]
+}
+export type ProposeTicketListResponse = { list: ApiTicketList }
+
+// POST /api/ticket-lists/:id/answer. 409 when the version changed or the
+// list was answered.
+export type AnswerTicketListRequest = {
+  answer: "approve" | "deny"
+  version: number
+  note?: string
+}
+export type AnswerTicketListResponse = { list: ApiTicketList }

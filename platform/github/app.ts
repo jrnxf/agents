@@ -227,3 +227,155 @@ export function createGitHubClient(
     },
   }
 }
+
+/** The read permissions of a token, such as `{ issues: "read" }`. */
+export type ReadPermissions = Readonly<Record<string, "read">>
+
+/** One error of a GraphQL answer. `path` names the field that has no data. */
+export type GraphQLError = {
+  type?: string
+  path?: readonly (string | number)[]
+  message: string
+}
+
+export type GitHubGraphQL = {
+  /**
+   * Sends one GraphQL query with an installation token that names `repo`
+   * only and has only `permissions`, all of them reads (ticket loop spec 3.2,
+   * the narrow token). A mutation throws before a request leaves.
+   *
+   * It returns the data and the errors of a 200. A field that GitHub could
+   * not resolve is null in the data and has an error. It throws on any other
+   * status, with no body in the error.
+   */
+  query: (
+    repo: string,
+    permissions: ReadPermissions,
+    query: string,
+    variables: Record<string, unknown>
+  ) => Promise<{ data: unknown; errors: GraphQLError[] }>
+}
+
+/**
+ * The GraphQL reads of the App. It keeps its own tokens, apart from those of
+ * `createGitHubClient`, as each of its tokens names its permissions.
+ */
+export function createGitHubGraphQL(
+  app: GitHubApp,
+  options: GitHubClientOptions = {}
+): GitHubGraphQL {
+  const apiUrl = new URL(
+    options.apiUrl ?? "https://api.github.com"
+  ).href.replace(/\/$/, "")
+  const now = options.now ?? (() => new Date())
+  const tokens = new Map<string, { token: string; until: number }>()
+
+  async function narrowToken(
+    repo: string,
+    permissions: ReadPermissions,
+    signal: AbortSignal
+  ) {
+    const key = `${repo.toLowerCase()} ${JSON.stringify(
+      Object.entries(permissions).sort(([a], [b]) => a.localeCompare(b))
+    )}`
+    const time = now()
+    const kept = tokens.get(key)
+    if (kept && time.getTime() < kept.until) {
+      return { key, token: kept.token, reused: true }
+    }
+    const authorization = headers(appToken(app, time))
+    const found = await fetch(`${apiUrl}/repos/${repo}/installation`, {
+      headers: authorization,
+      redirect: "manual",
+      signal,
+    })
+    if (found.status === 404) {
+      await found.body?.cancel()
+      throw new Error(`The GitHub App has no installation on ${repo}.`)
+    }
+    const id = await field(found, "id")
+    if (!found.ok || typeof id !== "number") {
+      throw new Error(
+        `GitHub answered ${found.status} to the installation lookup of ${repo}.`
+      )
+    }
+    const created = await fetch(
+      `${apiUrl}/app/installations/${id}/access_tokens`,
+      {
+        method: "POST",
+        headers: authorization,
+        body: JSON.stringify({
+          repositories: [repo.split("/")[1]],
+          permissions,
+        }),
+        redirect: "manual",
+        signal,
+      }
+    )
+    const token = await field(created, "token")
+    if (!created.ok || typeof token !== "string") {
+      throw new Error(
+        `GitHub answered ${created.status} to the token request for ${repo}.`
+      )
+    }
+    tokens.set(key, { token, until: time.getTime() + tokenKeepMs })
+    return { key, token, reused: false }
+  }
+
+  return {
+    async query(repo, permissions, query, variables) {
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+        throw new Error(`"${repo}" is not a repository name (owner/name).`)
+      }
+      const names = Object.keys(permissions)
+      if (
+        names.length === 0 ||
+        Object.values(permissions).some((level) => level !== "read")
+      ) {
+        throw new Error("A GraphQL read needs read permissions only.")
+      }
+      // An operation starts the document or follows the closing brace of the
+      // one before it. A comment could hide the keyword, so comments go
+      // first. A field named "mutation" is refused too, which is safe.
+      const operations = query.replace(/#[^\n]*/g, "")
+      if (/(?:^|\})\s*(?:mutation|subscription)\b/.test(operations)) {
+        throw new Error("The GraphQL client sends queries only.")
+      }
+      const signal = AbortSignal.timeout(timeLimitMs)
+      const post = (token: string) =>
+        fetch(`${apiUrl}/graphql`, {
+          method: "POST",
+          headers: headers(token),
+          body: JSON.stringify({ query, variables }),
+          redirect: "manual",
+          signal,
+        })
+      const first = await narrowToken(repo, permissions, signal)
+      let response = await post(first.token)
+      if (response.status === 401 && first.reused) {
+        await response.body?.cancel()
+        if (tokens.get(first.key)?.token === first.token) {
+          tokens.delete(first.key)
+        }
+        response = await post(
+          (await narrowToken(repo, permissions, signal)).token
+        )
+      }
+      if (response.status !== 200) {
+        await response.body?.cancel()
+        throw new Error(
+          `GitHub answered ${response.status} to the GraphQL read of ${repo}.`
+        )
+      }
+      const body: unknown = await response.json().catch(() => null)
+      if (typeof body !== "object" || body === null) {
+        throw new Error(`GitHub sent no JSON to the GraphQL read of ${repo}.`)
+      }
+      const { data = null, errors = [] } = body as {
+        data?: unknown
+        errors?: GraphQLError[]
+      }
+      return { data, errors: Array.isArray(errors) ? errors : [] }
+    },
+  }
+}

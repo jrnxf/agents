@@ -3,6 +3,7 @@ import { basename, join, resolve } from "node:path"
 
 import type { Env } from "./config"
 import type { Agent, AgentEntry, Placeholder } from "./define"
+import { ticketRepositories } from "./define/triggers"
 
 export type Registry = {
   // Real agents first (by id), then placeholders by `order`, so the build
@@ -56,6 +57,41 @@ function isAgentEntry(value: unknown): value is AgentEntry {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+// A ticket of a repository runs on one agent, so two agents must not name one
+// repository in their tickets triggers (ticket loop spec 5.5).
+function assertOneTicketAgent(agents: readonly Agent[]): void {
+  const owners = new Map<string, string>()
+  for (const agent of agents) {
+    for (const repository of ticketRepositories(agent.triggers)) {
+      const key = repository.toLowerCase()
+      const other = owners.get(key)
+      if (other !== undefined && other !== agent.id) {
+        throw new Error(
+          `The tickets triggers of both ${other} and ${agent.id} name ${repository}. A repository can have one ticket agent.`
+        )
+      }
+      owners.set(key, agent.id)
+    }
+  }
+}
+
+/**
+ * The agent whose tickets trigger names the repository, and the name as the
+ * trigger writes it. GitHub names are not case-sensitive.
+ */
+export function ticketAgentOf(
+  registry: Pick<Registry, "agents">,
+  repository: string
+): { agent: Agent; repository: string } | undefined {
+  const key = repository.toLowerCase()
+  for (const agent of registry.agents()) {
+    for (const named of ticketRepositories(agent.triggers)) {
+      if (named.toLowerCase() === key) return { agent, repository: named }
+    }
+  }
+  return undefined
 }
 
 // With no `env`, as for `agents check`, no agent is broken.
@@ -139,6 +175,7 @@ export async function loadRegistry(
   const placeholders = all
     .filter((entry): entry is Placeholder => entry.kind === "placeholder")
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+  assertOneTicketAgent(agents)
   const list: readonly AgentEntry[] = [...agents, ...placeholders]
   const byId = new Map(list.map((entry) => [entry.id, entry]))
   const missing = new Map(

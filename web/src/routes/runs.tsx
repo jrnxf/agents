@@ -26,6 +26,7 @@ const triggers = [
   { value: "webhook", label: "Webhook" },
   { value: "manual", label: "Manual" },
   { value: "retry", label: "Retry" },
+  { value: "ticket", label: "Ticket" },
 ] as const
 
 /** A menu in the row of the counts, with the look of a count. */
