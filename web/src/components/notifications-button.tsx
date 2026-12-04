@@ -168,9 +168,14 @@ export function NotificationsButton({ className }: { className?: string }) {
     queryKey: devicesKey,
     queryFn: ({ signal }) =>
       api.get<PushDevicesResponse>("/api/push/devices", signal),
-    enabled: key.data?.publicKey != null,
+    // readState posts the subscription that this browser holds again, so
+    // the count waits for it. Else a first count of 0 shows the warning for
+    // a device that the post adds a moment later.
+    enabled:
+      key.data?.publicKey != null && (!supported || !subscription.isPending),
     // A push service can drop a device at any send.
     refetchInterval: 60_000,
+    retry: false,
   })
   const [denied, setDenied] = React.useState(
     () => supported && Notification.permission === "denied"
@@ -226,7 +231,8 @@ export function NotificationsButton({ className }: { className?: string }) {
   const publicKey = key.data?.publicKey
   if (publicKey === undefined || publicKey === null) return null
   // The count comes with the first read too, so the warning does not push
-  // the row down after it shows. A failed count shows no warning.
+  // the row down after it shows. A failed count shows no warning. The
+  // subscription read comes first (see the devices query).
   if (devices.isPending) return null
   const noDevice = devices.data?.count === 0
 
