@@ -548,11 +548,6 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     )
       .split("\0")
       .filter((message) => message !== "")
-    const [name = "", email = "", date = ""] = (
-      await text(["log", "-1", "--format=%an%x00%ae%x00%aI", head])
-    )
-      .trim()
-      .split("\0")
     return {
       base,
       head,
@@ -560,7 +555,6 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       headTree: headTree ?? "",
       files,
       messages,
-      author: { name, email, date },
     }
   }
 

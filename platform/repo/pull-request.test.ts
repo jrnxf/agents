@@ -33,11 +33,6 @@ const work: Received = {
     },
   ],
   messages: ["Add the answer"],
-  author: {
-    name: "Coder",
-    email: "coder@example.com",
-    date: "2026-12-01T10:00:00Z",
-  },
 }
 
 let github: FakeGitHub | undefined
@@ -45,8 +40,9 @@ afterEach(async () => {
   await github?.stop()
 })
 
-// A GitHub where the branch exists already, on `existing`.
-function setup(existing: string) {
+// A GitHub where the branch exists already, on a commit with this tree and
+// these parents.
+function setup(existing: { tree: string; parents: string[] }) {
   github = startFakeGitHub({ installed: [repository] })
   github.route(
     "git/blobs",
@@ -69,8 +65,16 @@ function setup(existing: string) {
       Response.json({ message: "Reference already exists" }, { status: 422 }),
     "POST"
   )
+  const head = "a".repeat(40)
   github.route("git/ref/heads/agent/coder/issue-12-1", () =>
-    Response.json({ object: { sha: existing } })
+    Response.json({ object: { sha: head } })
+  )
+  github.route(`git/commits/${head}`, () =>
+    Response.json({
+      sha: head,
+      tree: { sha: existing.tree },
+      parents: existing.parents.map((sha) => ({ sha })),
+    })
   )
   github.route("", () => Response.json({ default_branch: "main" }))
   github.route(
@@ -109,7 +113,10 @@ describe("the branch of pr.open", () => {
   // Bug: pr.open moves a branch that exists, and the work of someone else on
   // it is gone.
   test("leaves a branch on another commit as it is, and opens no pull request", async () => {
-    const { github, repo } = setup("0".repeat(40))
+    const { github, repo } = setup({
+      tree: "0".repeat(40),
+      parents: [base],
+    })
     await expect(
       repo.openPullRequest(work, { title: "Add the answer", body: "" })
     ).rejects.toBeInstanceOf(ToolError)
@@ -128,13 +135,15 @@ describe("the branch of pr.open", () => {
       "POST git/commits",
       "POST git/refs",
       "GET git/ref/heads/agent/coder/issue-12-1",
+      `GET git/commits/${"a".repeat(40)}`,
     ])
   })
 
   // Bug: a retry after a crash between the branch and the pull request fails
-  // on its own branch, so the work never gets its pull request.
-  test("takes a branch on the same commit as its own, and opens the pull request", async () => {
-    const { github, repo } = setup(commit)
+  // on its own branch, so the work never gets its pull request. GitHub dates
+  // each commit, so the retry makes a commit with another id.
+  test("takes a branch with the same tree and parent as its own, and opens the pull request", async () => {
+    const { github, repo } = setup({ tree: work.headTree, parents: [base] })
     expect(
       await repo.openPullRequest(work, {
         title: "Add the answer",
@@ -149,6 +158,24 @@ describe("the branch of pr.open", () => {
       body: "Closes #12\n\nAdds it.",
       head: branch,
       base: "main",
+    })
+  })
+})
+
+describe("the commit of pr.open", () => {
+  // Bug: an agent under prompt injection sets the name and the email of the
+  // owner in its commit, and the pull request shows the owner as its author.
+  test("names no author and no committer, so GitHub writes the App", async () => {
+    const { github, repo } = setup({ tree: work.headTree, parents: [base] })
+    await repo.openPullRequest(work, { title: "Add the answer", body: "" })
+    const made = github.requests.find(
+      (request) =>
+        request.method === "POST" && request.path.endsWith("/git/commits")
+    )
+    expect(JSON.parse(made?.body ?? "{}")).toEqual({
+      message: "Add the answer",
+      tree: work.headTree,
+      parents: [base],
     })
   })
 })
