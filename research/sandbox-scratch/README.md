@@ -32,7 +32,7 @@ Env of a run: `SCRATCH_TASK` picks the bench task of the memory check. `CAP_STAT
 | resume | Pass, with a cleanup. After a SIGKILL of the host side of `podman exec` during a Bash call, `claude`, its shell and the command were all still alive in the container. After a kill of those processes, the session resumed from its file in the volume. The model looked at the workspace first, ran the command again, and finished the task |
 | cap | Pass. With one allowed model, a run made 3 model requests with no refusal: `claude` asked for no other model. The 4th request was refused, and the run ended in 5 s with the message of the proxy in its result. A model that is not on the list is refused at the first request |
 | bare | Confirmed. `claude --bare` with only `CLAUDE_CODE_OAUTH_TOKEN` prints "Not logged in" and sends no request. Without `--bare`, a placeholder works in either variable. `ANTHROPIC_API_KEY` works with and without `--bare` |
-| memory | Pass. 10 runs of 6 bench tasks had no memory kill. One JavaScript task came close to the limit. See the table below |
+| memory | Pass. 11 runs of 7 bench tasks had no memory kill. One JavaScript task came close to the limit. See the table below |
 
 ### The credential variable
 
@@ -59,7 +59,7 @@ In each case the result message has `subtype: "success"` with `is_error: true`.
 
 ### Memory
 
-Each run is one bench task, solved by the model in 1 to 2 minutes and 4 to 15 turns. The peak is `memory.peak` of the cgroup, which counts the file cache. The process memory is the largest `anon` value of `memory.stat` in samples 2 s apart, so the true value can be higher. "-" means the run had no sampler. The limit is 2.00 GiB.
+Each run is one bench task. The model solved 10 of the runs in 1 to 2 minutes and 4 to 15 turns. The sympy run did not end: the model ran a long test suite, and the test stopped the run at its limit of 30 minutes. The peak is `memory.peak` of the cgroup, which counts the file cache. The process memory is the largest `anon` value of `memory.stat` in samples 2 s apart, so the true value can be higher. "-" means the run had no sampler. The limit is 2.00 GiB.
 
 | Task | Language | Peak with file cache | Process memory | Processes and threads | Memory kills |
 |---|---|---|---|---|---|
@@ -67,6 +67,7 @@ Each run is one bench task, solved by the model in 1 to 2 minutes and 4 to 15 tu
 | vue-rename-extend | JavaScript (vitest) | 1.28 GiB, 1.24 GiB | 1.13 GiB | 58 | 0 |
 | pydata__xarray-6992 | Python | 0.55 GiB, 0.55 GiB | 0.49 GiB | 45 | 0 |
 | sphinx-doc__sphinx-9461 | Python | 0.53 GiB | - | 24 | 0 |
+| sympy__sympy-16597 (30 minutes) | Python | 0.39 GiB | - | 29 | 0 |
 | pytest-dev__pytest-10356 | Python | 0.24 GiB, 0.20 GiB | - | 23 | 0 |
 | django__django-13344 | Python | 0.22 GiB | - | 32 | 0 |
 
@@ -83,7 +84,7 @@ A session of `claude` with no command used 0.14 to 0.26 GiB (the peak of the mar
 
 ## What the test does not cover
 
-- A long session. No run took more than 2 minutes or 15 turns, so the growth of the `claude` process over an hour has no measure.
+- A long session with many turns. One run took 30 minutes and peaked at 0.39 GiB, and most of that time was one test suite. No other run took more than 2 minutes or 15 turns, so the growth of the `claude` process over many turns has no measure.
 - The process limit of 512. The runs had a limit of 2048, and the largest count was 128.
 - The permission mode `default` with a hook, and the wait of an `ask` tool. The runs used `bypassPermissions`.
 - The `claude_code` system prompt preset with added lines. The runs set no system prompt.
