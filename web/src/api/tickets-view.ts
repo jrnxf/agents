@@ -92,6 +92,8 @@ export type ListModel = {
   statuses: Record<number, Status> | null
   rows: TreeNode[]
   questions: Question[]
+  /** The tickets that count, as the badge counts them: not cancelled or left out. */
+  counted: number
   badge: { tone: "attn" | "plain"; text: string }
 }
 
@@ -550,6 +552,7 @@ export function listModel(
     statuses,
     rows: treeRows(numbers, blockersIn, statuses),
     questions,
+    counted: counted.length,
     badge:
       list.state === "pending"
         ? { tone: "attn", text: "Waits for your approval" }
