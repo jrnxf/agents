@@ -12,12 +12,17 @@ import {
   listTicketCards,
   listTicketClaims,
   listTicketLists,
+  listTicketRuns,
+  releasedBlockers,
   type TicketCard,
   type TicketClaim,
   type TicketList,
+  type TicketKey,
+  type TicketRun,
 } from "../../db/tickets"
 import type { Db } from "../../db/pool"
 import type { Notification, NotificationChannel } from "../../notify/channel"
+import { ticketBranch } from "../../tickets/claim-moves"
 import type { TicketReader } from "../../tickets/github"
 import { cardAnswerNotice, listAnswerNotice } from "../../tickets/notices"
 import { ticketAgentOf, type Registry } from "../../registry"
@@ -51,11 +56,17 @@ const proposeBody = z.strictObject({
   issues: z.array(issueNumber),
 })
 
-const answerBody = z.strictObject({
-  answer: z.enum(["approve", "deny"]),
-  version: z.number().int().min(1),
-  note: z.string().max(2000).optional(),
-})
+const answerBody = z
+  .strictObject({
+    answer: z.enum(["approve", "deny"]),
+    version: z.number().int().min(1),
+    note: z.string().max(2000).optional(),
+    issues: z.array(issueNumber).max(500).optional(),
+  })
+  .refine((body) => body.answer === "approve" || !body.issues, {
+    message: "only an approval names its tickets",
+    path: ["issues"],
+  })
 
 const claimBody = z.strictObject({
   repository: z.string().min(1).max(200),
@@ -72,7 +83,61 @@ const cardAnswerBody = z.strictObject({
 const listStates = ["pending", "approved", "denied", "closed"] as const
 const cardStates = ["pending", "answered", "closed"] as const
 
-export function toApiTicketClaim(claim: TicketClaim): ApiTicketClaim {
+// The longest summary of a ticket, in characters.
+const summaryLength = 280
+
+/**
+ * The first paragraph of a pinned body, for the open row of the card: the
+ * first block of text that is not a heading, a comment or a rule. A long one
+ * ends at a word with an ellipsis.
+ */
+export function ticketSummary(body: string): string {
+  const paragraph =
+    body
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .split(/\n\s*\n/)
+      .map((block) =>
+        block
+          .split("\n")
+          .filter((line) => !/^\s*(#{1,6}\s|[-*_]{3,}\s*$)/.test(line))
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim()
+      )
+      .find((block) => block !== "") ?? ""
+  if (paragraph.length <= summaryLength) return paragraph
+  const cut = paragraph.slice(0, summaryLength - 1)
+  const space = cut.lastIndexOf(" ")
+  return `${(space > summaryLength / 2 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`
+}
+
+// A ticket key for the runs. GitHub names a repository without case.
+const runKey = (repository: string, issueNumber: number) =>
+  `${repository.toLowerCase()}#${issueNumber}`
+
+/** The runs of each ticket, keyed by `runKey`. */
+async function runsByTicket(
+  db: Db,
+  tickets: readonly TicketKey[]
+): Promise<Map<string, TicketRun[]>> {
+  const byKey = new Map<string, TicketRun[]>()
+  for (const run of await listTicketRuns(db, tickets)) {
+    const key = runKey(run.repository, run.issueNumber)
+    byKey.set(key, [...(byKey.get(key) ?? []), run])
+  }
+  return byKey
+}
+
+/**
+ * A claim with its attempts. Each attempt made one run, so the last
+ * `attempt` runs of the ticket are its attempts.
+ */
+export function toApiTicketClaim(
+  claim: TicketClaim,
+  runs: readonly TicketRun[] = []
+): ApiTicketClaim {
+  const attempts = runs.slice(-claim.attempt)
+  const first = claim.attempt - attempts.length + 1
   return {
     repository: claim.repository,
     issue: claim.issueNumber,
@@ -82,6 +147,18 @@ export function toApiTicketClaim(claim: TicketClaim): ApiTicketClaim {
     reason: claim.reason,
     prUrl: claim.prUrl,
     updatedAt: claim.updatedAt.toISOString(),
+    attempts: attempts.map((run, index) => ({
+      attempt: first + index,
+      branch: ticketBranch(run.agentId, claim.issueNumber, first + index),
+      run: {
+        id: run.id,
+        agentId: run.agentId,
+        number: run.number,
+        state: run.state,
+        startedAt: run.startedAt?.toISOString() ?? null,
+        endedAt: run.endedAt?.toISOString() ?? null,
+      },
+    })),
   }
 }
 
@@ -111,21 +188,50 @@ async function withClaims(
   db: Db,
   lists: readonly TicketList[]
 ): Promise<ApiTicketList[]> {
-  const claims = await listTicketClaims(db, [
-    ...new Set(lists.map((list) => list.repository)),
+  const repositories = [...new Set(lists.map((list) => list.repository))]
+  const [claims, runs, released] = await Promise.all([
+    listTicketClaims(db, repositories),
+    runsByTicket(
+      db,
+      lists.flatMap((list) =>
+        list.items.map((item) => ({
+          repository: list.repository,
+          issueNumber: item.issueNumber,
+        }))
+      )
+    ),
+    releasedBlockers(
+      db,
+      lists.map((list) => list.id)
+    ),
   ])
   const byKey = new Map(
     claims.map((claim) => [`${claim.repository}#${claim.issueNumber}`, claim])
   )
   return lists.map((list) =>
-    toApiTicketList(list, (number) => byKey.get(`${list.repository}#${number}`))
+    toApiTicketList(
+      list,
+      (number) => byKey.get(`${list.repository}#${number}`),
+      (number) => runs.get(runKey(list.repository, number)),
+      released.get(list.id)
+    )
   )
 }
 
 // The answer of a retry or a release, or its HttpError.
-function claimAnswer(outcome: ClaimAnswerOutcome<object>): Response {
+async function claimAnswer(
+  db: Db,
+  outcome: ClaimAnswerOutcome<object>
+): Promise<Response> {
   if (outcome.applied) {
-    const body: TicketClaimResponse = { claim: toApiTicketClaim(outcome.claim) }
+    const { repository, issueNumber } = outcome.claim
+    const runs = await runsByTicket(db, [{ repository, issueNumber }])
+    const body: TicketClaimResponse = {
+      claim: toApiTicketClaim(
+        outcome.claim,
+        runs.get(runKey(repository, issueNumber))
+      ),
+    }
     return json(body)
   }
   throw new HttpError(
@@ -137,7 +243,9 @@ function claimAnswer(outcome: ClaimAnswerOutcome<object>): Response {
 
 export function toApiTicketList(
   list: TicketList,
-  claimOf: (issueNumber: number) => TicketClaim | undefined = () => undefined
+  claimOf: (issueNumber: number) => TicketClaim | undefined = () => undefined,
+  runsOf: (issueNumber: number) => TicketRun[] | undefined = () => undefined,
+  released: ReadonlySet<string> = new Set()
 ): ApiTicketList {
   return {
     id: list.id,
@@ -152,16 +260,18 @@ export function toApiTicketList(
     tickets: list.items.map((item) => ({
       number: item.issueNumber,
       title: item.title,
+      summary: ticketSummary(item.body),
       blockers: item.blockedBy.map((blocker) => ({
         repository: blocker.repository,
         number: blocker.number,
+        released: released.has(blocker.nodeId),
       })),
       cancelledAt: item.cancelledAt?.toISOString() ?? null,
       stoppedAt: item.stoppedAt?.toISOString() ?? null,
       stopReason: item.stopReason,
       claim: (() => {
         const claim = claimOf(item.issueNumber)
-        return claim ? toApiTicketClaim(claim) : null
+        return claim ? toApiTicketClaim(claim, runsOf(item.issueNumber)) : null
       })(),
     })),
   }
@@ -285,6 +395,8 @@ export function ticketRoutes(deps: {
           return json(body)
         }
         switch (result.reason) {
+          case "invalid":
+            throw new HttpError(400, "bad_request", result.message)
           case "not_found":
             throw new HttpError(
               404,
@@ -320,7 +432,8 @@ export function ticketRoutes(deps: {
           )
         }
         try {
-          return claimAnswer(
+          return await claimAnswer(
+            deps.db,
             await retryTicket(
               { ...deps, reader },
               {
@@ -344,6 +457,7 @@ export function ticketRoutes(deps: {
       handler: async ({ request }) => {
         const key = parseBody(claimBody, await readBody(request))
         return claimAnswer(
+          deps.db,
           await releaseTicket(deps.db, {
             repository: key.repository,
             issueNumber: key.issue,

@@ -385,7 +385,7 @@ export async function endRun(
   events: StoredEvent[]
   ticket: TicketClaim | null
 }> {
-  return inTransaction(db, async (client) => {
+  const ended = await inTransaction(db, async (client) => {
     if (expectedFrom !== undefined) {
       const current = await lockRunIn(client, runId)
       if (current.state !== expectedFrom) {
@@ -399,6 +399,7 @@ export async function endRun(
     const ticket = await settleTicketClaimIn(client, run, resultUrl)
     return { run, events, ticket }
   })
+  return ended
 }
 
 /**

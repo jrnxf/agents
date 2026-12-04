@@ -462,6 +462,9 @@ export type ApiRunEnd = {
 // - `run`: a run changed its state. A run that ended has the state of its
 //   end, and the client drops it from the live list.
 // - `step`: a running run started a step.
+// - `tickets`: a write changed a ticket list, a claim or a blocker card
+//   (ticket loop spec 5.1). It holds no ticket text: the client reads the
+//   ticket routes again.
 export type ApiLiveRun = {
   id: string
   agentId: string
@@ -478,7 +481,12 @@ export type ApiLiveRun = {
 export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }
 export type ApiLiveRunChange = { type: "run"; run: ApiLiveRun }
 export type ApiLiveStep = { type: "step"; runId: string; step: number }
-export type ApiLiveFrame = ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep
+export type ApiLiveTickets = {
+  type: "tickets"
+  change: "list" | "claim" | "card"
+}
+export type ApiLiveFrame =
+  ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep | ApiLiveTickets
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.
@@ -661,6 +669,21 @@ export type ApiTicketBlocker = { repository: string; number: number }
 export type ApiTicketClaimState =
   "running" | "pr_open" | "needs_human" | "done" | "released"
 
+// One attempt of a claimed ticket: its branch and its run.
+export type ApiTicketAttempt = {
+  attempt: number
+  // `agent/<agent id>/issue-<n>-<attempt>` (spec 5.3).
+  branch: string
+  run: {
+    id: string
+    agentId: string
+    number: number
+    state: ApiRunState
+    startedAt: string | null
+    endedAt: string | null
+  }
+}
+
 // The claim of a ticket (spec 5.3). A retry or a release names `attempt`.
 export type ApiTicketClaim = {
   repository: string
@@ -673,12 +696,18 @@ export type ApiTicketClaim = {
   reason: string | null
   prUrl: string | null
   updatedAt: string
+  // Each attempt, the first one first. The last one is the current attempt.
+  attempts: ApiTicketAttempt[]
 }
 
 export type ApiTicket = {
   number: number
   title: string
-  blockers: ApiTicketBlocker[]
+  // The first paragraph of the pinned body, cut to 280 characters.
+  summary: string
+  // `released`: the owner marked the blocker done for this list, on a
+  // blocker card (spec 5.4).
+  blockers: (ApiTicketBlocker & { released: boolean })[]
   cancelledAt: string | null
   // Set when the ticket changed since approval. It never runs from this list.
   stoppedAt: string | null
@@ -715,11 +744,17 @@ export type ProposeTicketListRequest = {
 export type ProposeTicketListResponse = { list: ApiTicketList }
 
 // POST /api/ticket-lists/:id/answer. 409 when the version changed or the
-// list was answered.
+// list was answered. 400 when the kept tickets do not fit the list.
 export type AnswerTicketListRequest = {
   answer: "approve" | "deny"
   version: number
   note?: string
+  /**
+   * Approve only: the tickets to keep. The others leave the list as
+   * cancelled. 400 when a kept ticket waits on a ticket of the list that is
+   * left out. Absent: every ticket.
+   */
+  issues?: number[]
 }
 export type AnswerTicketListResponse = { list: ApiTicketList }
 
@@ -750,7 +785,8 @@ export type ApiTicketCard = {
   note: string | null
   answeredAt: string | null
   createdAt: string
-  // The tickets of the list that wait on the blocker.
+  // The tickets of the list that wait on the blocker, directly or through
+  // others, in list order.
   dependents: number[]
 }
 
@@ -758,7 +794,8 @@ export type ApiTicketCard = {
 export type TicketCardsResponse = { cards: ApiTicketCard[] }
 
 // POST /api/ticket-cards/:id/answer. Release marks the blocker done for its
-// list. Cancel drops the dependents that have no claim. 409 when the version
+// list. Cancel drops each ticket that waits on the blocker, directly or
+// through others, and has no claim. 409 when the version
 // changed or the card was answered.
 export type AnswerTicketCardRequest = {
   answer: "release" | "cancel"

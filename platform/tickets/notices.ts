@@ -22,7 +22,8 @@ export function needsHumanNotice(
 
 /**
  * The push of a new blocker card (spec 5.4). `count` is the dependents that
- * an answer can still move: not cancelled, not stopped, and with no claim.
+ * an answer can still move, directly or through other tickets: not
+ * cancelled, not stopped, and with no claim.
  */
 export function blockerCardNotice(
   card: TicketCard,
@@ -47,7 +48,8 @@ export function blockerCardNotice(
  * also of one that came with the ticket API token.
  */
 export function listAnswerNotice(list: TicketList): Notification {
-  const count = list.items.length
+  // An approval of some tickets cancels the others in the same write.
+  const count = list.items.filter((item) => item.cancelledAt === null).length
   const tickets = count === 1 ? "1 ticket" : `${count} tickets`
   const verb = list.state === "approved" ? "Approved" : "Denied"
   return {

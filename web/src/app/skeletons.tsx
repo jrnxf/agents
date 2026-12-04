@@ -5,7 +5,9 @@
 import { cn } from "cn"
 
 import { nowLabel } from "@/api/home-view"
-import { useAgents } from "@/api/queries"
+import { keys } from "@/api/keys"
+import { queryClient, useAgents } from "@/api/queries"
+import { showTickets, type TicketsData } from "@/api/tickets-view"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { RunsFeedSkeleton } from "@/components/runs-feed"
 import { Marker, MarkerContent } from "@/components/ui/marker"
@@ -33,6 +35,46 @@ function TwoLines({ top, bottom }: { top: string; bottom: string }) {
   )
 }
 
+/** The home screen keeps a place for the Tickets card only when the last read showed it, so the card is not a box that comes and goes. */
+function ticketsShown(): boolean {
+  const data = queryClient.getQueryData<TicketsData>(keys.tickets)
+  return data ? showTickets(data) : false
+}
+
+/** The Tickets card: its header, three ticket rows with a second line, and the answer bar. */
+export function TicketsSkeleton({ className }: { className?: string }) {
+  return (
+    <section aria-busy className={className}>
+      <SectionLabel>Tickets</SectionLabel>
+      <div className="mt-2 overflow-hidden rounded-xl border">
+        <div className="flex items-center gap-3 border-b bg-subtle px-4 py-2.5">
+          <div className="flex h-6 min-w-0 flex-1 items-center gap-2">
+            <Skeleton className="h-3.5 w-36" />
+            <Skeleton className="h-3.5 w-16" />
+          </div>
+          <Skeleton className="h-6 w-28 rounded-full" />
+        </div>
+        <div className="divide-y">
+          {["w-3/5", "w-2/5", "w-1/2"].map((width, row) => (
+            <div
+              key={row}
+              className="flex min-h-10 items-center gap-2.5 px-4 py-2"
+            >
+              {row > 0 && <span className="w-[30px] flex-none" />}
+              <Skeleton className="size-2 flex-none rounded-full" />
+              <span className="grid min-w-0 flex-1 gap-1.5 py-0.5">
+                <Skeleton className={cn("h-3.5", width)} />
+                <Skeleton className="h-3 w-32" />
+              </span>
+              <Skeleton className="h-3 w-14" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
@@ -44,6 +86,8 @@ export function HomeSkeleton() {
             <Skeleton className="h-3.5 w-64" />
           </div>
         </div>
+
+        {ticketsShown() && <TicketsSkeleton className="mt-7" />}
 
         <SectionLabel className="mt-7">Agents</SectionLabel>
         <div className="mt-2 overflow-hidden rounded-xl border">

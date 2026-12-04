@@ -6,6 +6,7 @@
 import type { PoolClient } from "pg"
 
 import { claimMoveOnRunEnd, type ClaimMove } from "../tickets/claim-moves"
+import { notifyTicketChangeIn } from "./ticket-changes"
 import { ticketRevision } from "../tickets/revision"
 import type { Db } from "./pool"
 import { createRunIn, inTransaction, type NewRun, type RunRecord } from "./runs"
@@ -139,6 +140,7 @@ type ItemRow = {
   cancelled_at: Date | null
   stopped_at: Date | null
   stop_reason: string | null
+  claim_state: TicketClaimState | null
 }
 
 type ClaimRow = {
@@ -195,8 +197,17 @@ function toClaim(row: ClaimRow): TicketClaim {
   }
 }
 
+// `claim_state`: the state of the claim of the ticket in the repository of
+// its list, or null. The subquery names the table, so a query must not give
+// it an alias.
 const itemColumns = `issue_number, position, node_id, revision, title, body,
-  blocked_by, cancelled_at, stopped_at, stop_reason`
+  blocked_by, cancelled_at, stopped_at, stop_reason,
+  (
+    SELECT c.state FROM ticket_claims c
+    JOIN ticket_lists l ON l.id = ticket_list_items.list_id
+    WHERE c.repository = l.repository
+      AND c.issue_number = ticket_list_items.issue_number
+  ) AS claim_state`
 
 /**
  * Stores a `pending` list with its pinned tickets, in one transaction. A
@@ -210,7 +221,7 @@ export async function insertTicketList(
   if (list.items.length === 0) {
     throw new Error("A ticket list needs at least one ticket.")
   }
-  return inTransaction(db, async (client) => {
+  const stored = await inTransaction<TicketList>(db, async (client) => {
     // The lock keeps the close of the older list and an answer to it apart.
     await takeLoopLock(client)
     await client.query(
@@ -249,8 +260,10 @@ export async function insertTicketList(
       if (!itemRow) throw new Error("The insert of a ticket returned no row.")
       items.push(itemRow)
     }
+    await notifyTicketChangeIn(client, "list")
     return toList(row, items)
   })
+  return stored
 }
 
 /** A list with its tickets in list order, or null. */
@@ -322,6 +335,11 @@ export type TicketListAnswer = {
   /** The version of the list that the owner saw. */
   version: number
   note?: string
+  /**
+   * The tickets that an approval keeps. The others leave the list as
+   * cancelled, at the time of the answer. Absent: every ticket.
+   */
+  issues?: number[]
 }
 
 /**
@@ -334,6 +352,12 @@ export type AnswerResult =
   | { answered: true; list: TicketList }
   | {
       answered: false
+      /** The kept tickets do not fit the list. `message` says why. */
+      reason: "invalid"
+      message: string
+    }
+  | {
+      answered: false
       reason: AnswerRefusal
       /** The state and version now, when the list exists. */
       state?: TicketListState
@@ -341,16 +365,50 @@ export type AnswerResult =
     }
 
 /**
+ * Why an approval of only some tickets cannot apply, or null. Each kept
+ * ticket must be in the list, at least one must stay, and a kept ticket keeps
+ * each of its blockers in the list: a left-out blocker would never get done,
+ * so the ticket would wait for good.
+ */
+function keptProblem(
+  repository: string,
+  items: ItemRow[],
+  kept: number[]
+): string | null {
+  const numbers = new Set(items.map((item) => item.issue_number))
+  const unknown = kept.filter((n) => !numbers.has(n))
+  if (unknown.length > 0) {
+    return `The list has no ticket ${unknown.map((n) => `#${n}`).join(", ")}.`
+  }
+  if (kept.length === 0) return "Keep at least one ticket, or deny the list."
+  const keep = new Set(kept)
+  for (const item of items) {
+    if (!keep.has(item.issue_number)) continue
+    const missing = item.blocked_by.filter(
+      (b) =>
+        b.repository.toLowerCase() === repository.toLowerCase() &&
+        numbers.has(b.number) &&
+        !keep.has(b.number)
+    )
+    if (missing.length > 0) {
+      return `#${item.issue_number} waits on ${missing.map((b) => `#${b.number}`).join(", ")}, so keep ${missing.length === 1 ? "it" : "them"} too or leave #${item.issue_number} out.`
+    }
+  }
+  return null
+}
+
+/**
  * Approves or denies a pending list (spec 5.1). The answer must name the
  * version of the list. An approval closes the approved list of the same
  * repository first: a repository has one open list. The claims of the closed
- * list stay, so a ticket it claimed gets no second run.
+ * list stay, so a ticket it claimed gets no second run. An approval that
+ * names its tickets cancels the others in the same transaction.
  */
 export async function answerTicketList(
   db: Db,
   answer: TicketListAnswer
 ): Promise<AnswerResult> {
-  return inTransaction(db, async (client) => {
+  const result = await inTransaction<AnswerResult>(db, async (client) => {
     // The lock orders the answer after a claim of the list that it closes,
     // and two approvals of one repository one after the other.
     await takeLoopLock(client)
@@ -376,6 +434,21 @@ export async function answerTicketList(
         version: row.version,
       }
     }
+    const { rows: pinned } = await client.query<ItemRow>(
+      `SELECT ${itemColumns} FROM ticket_list_items
+       WHERE list_id = $1 ORDER BY position`,
+      [row.id]
+    )
+    const leftOut = answer.issues
+      ? pinned
+          .map((item) => item.issue_number)
+          .filter((n) => !answer.issues?.includes(n))
+      : []
+    if (answer.issues) {
+      const problem = keptProblem(row.repository, pinned, answer.issues)
+      if (problem)
+        return { answered: false, reason: "invalid", message: problem }
+    }
     if (answer.answer === "approve") {
       await client.query(
         `UPDATE ticket_lists
@@ -383,6 +456,15 @@ export async function answerTicketList(
          WHERE repository = $1 AND state = 'approved'`,
         [row.repository]
       )
+      // now() is the start time of the transaction, so a left-out ticket has
+      // its cancel time equal to the answer time of the list.
+      if (leftOut.length > 0) {
+        await client.query(
+          `UPDATE ticket_list_items SET cancelled_at = now()
+           WHERE list_id = $1 AND issue_number = ANY($2::int[])`,
+          [row.id, leftOut]
+        )
+      }
     }
     const { rows: updated } = await client.query<ListRow>(
       `UPDATE ticket_lists
@@ -403,8 +485,10 @@ export async function answerTicketList(
        WHERE list_id = $1 ORDER BY position`,
       [row.id]
     )
+    await notifyTicketChangeIn(client, "list")
     return { answered: true, list: toList(answered, items) }
   })
+  return result
 }
 
 /**
@@ -440,7 +524,7 @@ export async function claimTicket(
   db: Db,
   claim: NewTicketClaim
 ): Promise<ClaimResult> {
-  return inTransaction(db, async (client) => {
+  const result = await inTransaction<ClaimResult>(db, async (client) => {
     await takeLoopLock(client)
     // FOR SHARE holds off a change of the list or the ticket, such as a
     // close or a cancel, until this transaction ends.
@@ -499,8 +583,10 @@ export async function claimTicket(
     )
     const row = rows[0]
     if (!row) throw new Error("The insert of the claim returned no row.")
+    await notifyTicketChangeIn(client, "claim")
     return { claimed: true, claim: toClaim(row), run }
   })
+  return result
 }
 
 /** The claims of the tickets of these repositories. */
@@ -563,7 +649,7 @@ export async function stopTicket(
   db: Db,
   stop: { listId: string; issueNumber: number; reason: string }
 ): Promise<boolean> {
-  return inTransaction(db, async (client) => {
+  const stopped = await inTransaction<boolean>(db, async (client) => {
     // Under the lock, a claim of the ticket either committed before this
     // check or sees the stop.
     await takeLoopLock(client)
@@ -580,8 +666,11 @@ export async function stopTicket(
          )`,
       [stop.listId, stop.issueNumber, stop.reason]
     )
-    return (rowCount ?? 0) > 0
+    if ((rowCount ?? 0) === 0) return false
+    await notifyTicketChangeIn(client, "list")
+    return true
   })
+  return stopped
 }
 
 /**
@@ -593,7 +682,7 @@ export async function closeEndedTicketList(
   db: Db,
   listId: string
 ): Promise<boolean> {
-  return inTransaction(db, async (client) => {
+  const closed = await inTransaction<boolean>(db, async (client) => {
     await takeLoopLock(client)
     const { rowCount } = await client.query(
       `UPDATE ticket_lists l
@@ -609,8 +698,11 @@ export async function closeEndedTicketList(
          )`,
       [listId]
     )
-    return (rowCount ?? 0) > 0
+    if ((rowCount ?? 0) === 0) return false
+    await notifyTicketChangeIn(client, "list")
+    return true
   })
+  return closed
 }
 
 /**
@@ -671,6 +763,7 @@ async function writeMove(
   )
   const row = rows[0]
   if (!row) throw new Error("The move of the claim returned no row.")
+  await notifyTicketChangeIn(client, "claim")
   return toClaim(row)
 }
 
@@ -706,7 +799,7 @@ export async function movePullRequestClaim(
   claim: Pick<TicketClaim, "repository" | "issueNumber" | "runId">,
   move: Exclude<ClaimMove, { state: "pr_open" }>
 ): Promise<TicketClaim | null> {
-  return inTransaction(db, async (client) => {
+  const moved = await inTransaction<TicketClaim | null>(db, async (client) => {
     const { rows } = await client.query<ClaimRow>(
       `SELECT * FROM ticket_claims
        WHERE repository = $1 AND issue_number = $2 AND run_id = $3
@@ -718,6 +811,7 @@ export async function movePullRequestClaim(
     if (!row) return null
     return writeMove(client, row, move)
   })
+  return moved
 }
 
 /**
@@ -772,7 +866,7 @@ export async function retryTicketClaim(
     run: Omit<NewRun, "trigger" | "retryOf" | "fork">
   }
 ): Promise<RetryClaimResult> {
-  return inTransaction(db, async (client) => {
+  const result = await inTransaction<RetryClaimResult>(db, async (client) => {
     await takeLoopLock(client)
     const locked = await lockAnswerableClaim(client, retry)
     if (!locked.ok) {
@@ -817,8 +911,10 @@ export async function retryTicketClaim(
     )
     const row = rows[0]
     if (!row) throw new Error("The retry of the claim returned no row.")
+    await notifyTicketChangeIn(client, "claim")
     return { retried: true, claim: toClaim(row), run }
   })
+  return result
 }
 
 /**
@@ -834,7 +930,10 @@ export async function releaseTicketClaim(
   | { released: true; claim: TicketClaim }
   | { released: false; reason: "not_found" | "moved"; claim?: TicketClaim }
 > {
-  return inTransaction(db, async (client) => {
+  const result = await inTransaction<
+    | { released: true; claim: TicketClaim }
+    | { released: false; reason: "not_found" | "moved"; claim?: TicketClaim }
+  >(db, async (client) => {
     await takeLoopLock(client)
     const locked = await lockAnswerableClaim(client, key)
     if (!locked.ok) {
@@ -849,8 +948,10 @@ export async function releaseTicketClaim(
     )
     const row = rows[0]
     if (!row) throw new Error("The release of the claim returned no row.")
+    await notifyTicketChangeIn(client, "claim")
     return { released: true, claim: toClaim(row) }
   })
+  return result
 }
 
 /** How a blocker closed with no merged pull request (spec 5.4). */
@@ -873,7 +974,11 @@ export type TicketCard = {
   answerNote: string | null
   answeredAt: Date | null
   createdAt: Date
-  /** The tickets of the list that wait on the blocker, in list order. */
+  /**
+   * The tickets of the list that a cancel drops, in list order: each open
+   * one (no claim, not cancelled, not stopped) that waits on the blocker,
+   * directly or through others that cannot merge.
+   */
   dependents: number[]
 }
 
@@ -892,10 +997,38 @@ type CardRow = {
   created_at: Date
 }
 
+/**
+ * The tickets of a list that a cancel of a blocker drops, in list order: each
+ * open ticket (no claim, not cancelled, not stopped) that waits on the
+ * blocker, directly or through other tickets of the list. The push, the
+ * cancel and the button of the console count this one set. A ticket that waits on a dropped ticket could never
+ * run. The cancel keeps a ticket with a claim. The walk stops at one that
+ * can still merge, as the tickets after it can still run. A `released` claim
+ * never merges, so the walk goes on through it.
+ */
 function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
-  return items
-    .filter((item) => item.blocked_by.some((b) => b.nodeId === nodeId))
-    .map((item) => item.issue_number)
+  const waiting = new Set<string>([nodeId])
+  const found = new Set<number>()
+  for (let grew = true; grew;) {
+    grew = false
+    for (const item of items) {
+      if (found.has(item.issue_number) || waiting.has(item.node_id)) continue
+      const state = item.claim_state
+      if (state !== null && state !== "released") continue
+      if (item.blocked_by.some((b) => waiting.has(b.nodeId))) {
+        // A cancelled or stopped ticket never runs again, so the walk goes on
+        // through it, and the cancel leaves it as it is.
+        const open =
+          state === null &&
+          item.cancelled_at === null &&
+          item.stopped_at === null
+        if (open) found.add(item.issue_number)
+        waiting.add(item.node_id)
+        grew = true
+      }
+    }
+  }
+  return items.map((item) => item.issue_number).filter((n) => found.has(n))
 }
 
 function toCard(
@@ -945,7 +1078,8 @@ export async function syncBlockerCards(
   blockers: readonly SeenBlocker[]
 ): Promise<TicketCard[]> {
   if (blockers.length === 0) return []
-  return inTransaction(db, async (client) => {
+  let ended = 0
+  const cards = await inTransaction<TicketCard[]>(db, async (client) => {
     // The lock keeps a sync and an answer of one card apart.
     await takeLoopLock(client)
     const { rows: lists } = await client.query<{ repository: string }>(
@@ -957,12 +1091,13 @@ export async function syncBlockerCards(
     const asked: CardRow[] = []
     for (const blocker of blockers) {
       if (blocker.closed === null) {
-        await client.query(
+        const { rowCount } = await client.query(
           `UPDATE ticket_cards SET state = 'closed', answer = NULL,
              answer_note = NULL, answered_at = NULL, version = version + 1
            WHERE list_id = $1 AND blocker_node_id = $2 AND state <> 'closed'`,
           [listId, blocker.nodeId]
         )
+        ended += rowCount ?? 0
         continue
       }
       const { rows } = await client.query<CardRow>(
@@ -985,6 +1120,9 @@ export async function syncBlockerCards(
       )
       if (rows[0]) asked.push(rows[0])
     }
+    if (asked.length + ended > 0) {
+      await notifyTicketChangeIn(client, "card")
+    }
     if (asked.length === 0) return []
     const { rows: items } = await client.query<ItemRow>(
       `SELECT ${itemColumns} FROM ticket_list_items
@@ -993,6 +1131,7 @@ export async function syncBlockerCards(
     )
     return asked.map((row) => toCard(row, list.repository, items))
   })
+  return cards
 }
 
 /**
@@ -1049,7 +1188,7 @@ export async function answerTicketCard(
   db: Db,
   answer: TicketCardAnswer
 ): Promise<CardAnswerResult> {
-  return inTransaction(db, async (client) => {
+  const result = await inTransaction<CardAnswerResult>(db, async (client) => {
     await takeLoopLock(client)
     const { rows } = await client.query<
       CardRow & { repository: string; list_state: TicketListState }
@@ -1096,7 +1235,7 @@ export async function answerTicketCard(
       await client.query(
         `UPDATE ticket_list_items i SET cancelled_at = now()
          WHERE i.list_id = $1 AND i.issue_number = ANY($2::int[])
-           AND i.cancelled_at IS NULL
+           AND i.cancelled_at IS NULL AND i.stopped_at IS NULL
            AND NOT EXISTS (
              SELECT 1 FROM ticket_claims c
              WHERE c.repository = $3 AND c.issue_number = i.issue_number
@@ -1104,8 +1243,10 @@ export async function answerTicketCard(
         [row.list_id, dependentsOf(items, row.blocker_node_id), row.repository]
       )
     }
+    await notifyTicketChangeIn(client, "card")
     return { answered: true, card: toCard(card, row.repository, items) }
   })
+  return result
 }
 
 /**
@@ -1126,4 +1267,64 @@ export async function ticketRunAgents(
     [repository, String(issueNumber)]
   )
   return rows.map((row) => row.agent_id)
+}
+
+/** One run of a ticket, for the attempts that the console shows. */
+export type TicketRun = {
+  repository: string
+  issueNumber: number
+  id: string
+  agentId: string
+  number: number
+  state: RunRecord["state"]
+  startedAt: Date | null
+  endedAt: Date | null
+}
+
+/** A ticket, by its repository and its issue number. */
+export type TicketKey = { repository: string; issueNumber: number }
+
+/**
+ * The runs of these tickets, the oldest first, with the repository in lower
+ * case. Each attempt of a claim makes one run, so the runs of a ticket are its
+ * attempts in order. The index runs_ticket_idx serves the match.
+ */
+export async function listTicketRuns(
+  db: Db,
+  tickets: readonly TicketKey[]
+): Promise<TicketRun[]> {
+  if (tickets.length === 0) return []
+  const rows = await db.query<{
+    repository: string
+    issue: number
+    id: string
+    agent_id: string
+    number: number
+    state: RunRecord["state"]
+    started_at: Date | null
+    ended_at: Date | null
+  }>(
+    `SELECT lower(trigger_detail->>'repository') AS repository,
+            (trigger_detail->>'issue')::int AS issue,
+            id, agent_id, number, state, started_at, ended_at
+     FROM runs
+     WHERE trigger_kind = 'ticket'
+       AND (lower(trigger_detail->>'repository'), trigger_detail->>'issue')
+         IN (SELECT * FROM unnest($1::text[], $2::text[]))
+     ORDER BY created_at, id`,
+    [
+      tickets.map((ticket) => ticket.repository.toLowerCase()),
+      tickets.map((ticket) => String(ticket.issueNumber)),
+    ]
+  )
+  return rows.map((row) => ({
+    repository: row.repository,
+    issueNumber: row.issue,
+    id: row.id,
+    agentId: row.agent_id,
+    number: row.number,
+    state: row.state,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+  }))
 }

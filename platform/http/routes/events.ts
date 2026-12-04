@@ -8,6 +8,10 @@ import {
 import type { Executor, ExecutorNotice } from "../../runs/executor"
 import type { LiveBuffer, OpenBlock } from "../../runs/live-buffer"
 import type { PlatformEvent } from "../../runtime/events"
+import {
+  subscribeTicketChanges,
+  type TicketChangeKind,
+} from "../../tickets/changes"
 import type {
   ApiLiveFrame,
   ApiLiveRun,
@@ -192,6 +196,15 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
       else buffered.push(notice)
     })
   )
+  // The snapshot is the first frame, so a ticket change waits for it. One
+  // frame per kind is enough: the client reads all the tickets again.
+  const ticketsBuffered = new Set<TicketChangeKind>()
+  stream.onClose(
+    subscribeTicketChanges((change) => {
+      if (following) send({ type: "tickets", change })
+      else ticketsBuffered.add(change)
+    })
+  )
 
   return (async () => {
     const runs = await listLiveRuns(db)
@@ -201,6 +214,8 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
     })
     following = true
     for (const notice of buffered.splice(0)) handle(notice)
+    for (const change of ticketsBuffered) send({ type: "tickets", change })
+    ticketsBuffered.clear()
   })()
 }
 
