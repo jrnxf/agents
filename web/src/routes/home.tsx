@@ -22,7 +22,7 @@ import { runStatusOf, type Run } from "@/api/view"
 import { useLive } from "@/app/live-runs"
 import { TicketsSkeleton } from "@/app/skeletons"
 import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
-import { TicketsSection } from "@/components/tickets-card"
+import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
 import {
   RunStrip,
   StatusIcon,
@@ -360,9 +360,11 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
         <NowList agents={agents} />
 
-        <Suspense fallback={<TicketsSkeleton className="mt-7" />}>
-          <TicketsSection className="mt-7" />
-        </Suspense>
+        <TicketsBoundary className="mt-7">
+          <Suspense fallback={<TicketsSkeleton className="mt-7" />}>
+            <TicketsSection className="mt-7" />
+          </Suspense>
+        </TicketsBoundary>
 
         <SectionLabel className="mt-7" count={agents.length}>
           Agents

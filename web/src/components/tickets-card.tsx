@@ -3,7 +3,8 @@
 // pending list, the review of a ticket that needs the owner, and the blocker
 // question at the top of its list.
 import * as React from "react"
-import { Link } from "@tanstack/react-router"
+import { useQueryClient } from "@tanstack/react-query"
+import { CatchBoundary, Link } from "@tanstack/react-router"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import {
   ArrowUpRightIcon,
@@ -16,6 +17,7 @@ import type { ApiTicket } from "@platform/http/api-types"
 import { cn } from "cn"
 
 import {
+  ticketsQuery,
   useAnswerTicketCard,
   useAnswerTicketList,
   useSuspenseTickets,
@@ -39,7 +41,7 @@ import {
   type StatusLink,
   type TreeNode,
 } from "@/api/tickets-view"
-import { Mono, SectionLabel } from "@/components/page"
+import { Mono, ScreenError, SectionLabel } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -1323,5 +1325,48 @@ export function TicketsSection({ className }: { className?: string }) {
         ))}
       </div>
     </section>
+  )
+}
+
+/**
+ * Keeps a failed read of the tickets inside the Tickets section, so the rest
+ * of the home screen still shows. Try again reads the tickets once more.
+ */
+export function TicketsBoundary({
+  className,
+  children,
+}: {
+  className?: string
+  children: React.ReactNode
+}) {
+  const client = useQueryClient()
+  return (
+    <CatchBoundary
+      getResetKey={() => "tickets"}
+      errorComponent={({ error, reset }) => (
+        <section data-section="tickets" className={className}>
+          <SectionLabel>Tickets</SectionLabel>
+          <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border pr-3.5">
+            <ScreenError
+              error={error}
+              what="the tickets"
+              missing="No tickets were found."
+            />
+            <Button
+              variant="outline"
+              className="shrink-0"
+              onClick={() => {
+                void client.resetQueries({ queryKey: ticketsQuery.queryKey })
+                reset()
+              }}
+            >
+              Try again
+            </Button>
+          </div>
+        </section>
+      )}
+    >
+      {children}
+    </CatchBoundary>
   )
 }
