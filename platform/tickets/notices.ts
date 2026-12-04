@@ -22,7 +22,8 @@ export function needsHumanNotice(
 
 /**
  * The push of a new blocker card (spec 5.4). `count` is the dependents that
- * an answer can still move: not cancelled, not stopped, and with no claim.
+ * an answer can still move, directly or through other tickets: not
+ * cancelled, not stopped, and with no claim.
  */
 export function blockerCardNotice(
   card: TicketCard,

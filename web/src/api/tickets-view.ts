@@ -422,7 +422,11 @@ function questionOf(
   )
   const waiting = all.filter(live)
   const later = waiting.filter((n) => !direct.includes(n))
-  const dropped = direct.filter(unclaimed)
+  // A cancel drops each ticket that waits on the blocker, directly or through
+  // others, and has no claim (spec 5.4).
+  const dropped = all.filter(unclaimed)
+  const droppedDirect = dropped.filter((n) => direct.includes(n))
+  const droppedLater = dropped.filter((n) => !direct.includes(n))
   const releaseLabel = `Mark ${name(card.blocker)} done`
   const cancelLabel = `Cancel ${plural(dropped.length, "ticket")}`
   const directLive = direct.filter(live)
@@ -439,9 +443,15 @@ function questionOf(
     }),
   ].join(" ")
   const cancelHelp =
-    dropped.length > 0
-      ? `${listNames(dropped)} ${dropped.length === 1 ? "leaves" : "leave"} the list.`
-      : "No ticket leaves the list."
+    dropped.length === 0
+      ? "No ticket leaves the list."
+      : droppedDirect.length === 0
+        ? `${listNames(droppedLater)} ${droppedLater.length === 1 ? "leaves" : "leave"} the list.`
+        : `${listNames(droppedDirect)} ${droppedDirect.length === 1 ? "leaves" : "leave"} the list${
+            droppedLater.length > 0
+              ? `, and ${listNames(droppedLater)} with ${droppedDirect.length === 1 ? "it" : "them"}, because ${droppedDirect.length === 1 ? "it blocks" : "they block"} ${droppedLater.length === 1 ? "it" : "them"}`
+              : ""
+          }.`
   return {
     card,
     blocker,
