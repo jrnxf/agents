@@ -116,6 +116,7 @@ describe("liveOutput", () => {
     const live = liveOutput((chunk) => chunks.push(chunk))
     live.update({ output: "start\n" })
     live.update(endOf("start\nskip\nhalf-cut\nb\nc\n", 15))
+    live.update(endOf("start\nskip\nhalf-cut\nb\nc\nd\nla", 26))
     live.end(endOf("start\nskip\nhalf-cut\nb\nc\nd\nlast", 26))
     expect(chunks).toEqual([
       "start\n",
