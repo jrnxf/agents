@@ -32,6 +32,11 @@ export type ReadyContext = {
   ownerLogin: string
   /** The blockers that the owner released on a blocker card of this list. */
   released: ReadonlySet<string>
+  /**
+   * A retry of the owner skips the label check, as the owner's click is the
+   * newer signal (spec 5.3 retry step 1).
+   */
+  skipLabel?: boolean
 }
 
 function blockerName(blocker: BlockerRead, repository: string): string {
@@ -93,6 +98,28 @@ export function ticketStatus(
         "The issue has sub-issues, and an issue with sub-issues never runs.",
     }
   }
+  const label = context.skipLabel ? null : labelStatus(issue, context)
+  if (label !== null) return label
+  const open = issue.blockedBy.filter(
+    (blocker) => !blockerDone(blocker, context.released)
+  )
+  if (open.length > 0) {
+    const names = open.map((blocker) =>
+      blockerName(blocker, context.repository)
+    )
+    return {
+      kind: "waiting",
+      reason: `It waits on ${names.join(", ")}.`,
+    }
+  }
+  return { kind: "ready" }
+}
+
+// The ready label is on the issue, and its last add is from the owner.
+function labelStatus(
+  issue: IssueRead,
+  context: ReadyContext
+): TicketStatus | null {
   // GitHub label names do not depend on case.
   if (!issue.labels.some((label) => label.toLowerCase() === readyLabel)) {
     return {
@@ -112,17 +139,5 @@ export function ticketStatus(
       reason: `The ${readyLabel} label is not from ${context.ownerLogin}.`,
     }
   }
-  const open = issue.blockedBy.filter(
-    (blocker) => !blockerDone(blocker, context.released)
-  )
-  if (open.length > 0) {
-    const names = open.map((blocker) =>
-      blockerName(blocker, context.repository)
-    )
-    return {
-      kind: "waiting",
-      reason: `It waits on ${names.join(", ")}.`,
-    }
-  }
-  return { kind: "ready" }
+  return null
 }
