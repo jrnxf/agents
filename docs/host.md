@@ -149,7 +149,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
    sudo loginctl enable-linger agents
    ```
 
-4. Check that the `cpu`, `memory` and `pids` controllers are delegated to the account. The limits of a sandbox need them. If one is missing, add a `Delegate=` drop-in for `user@.service`.
+4. Check that the `cpu`, `memory` and `pids` controllers are delegated to the account. The limits of a sandbox need them. The intake of a bundle from `pr.open` needs them too: on Linux, each git command that reads a bundle runs with `systemd-run --user --scope`, with 1 GiB of memory and 1 processor, and fails when the scope cannot start. If one is missing, add a `Delegate=` drop-in for `user@.service`.
 
    ```
    uid=$(id -u agents)

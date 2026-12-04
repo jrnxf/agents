@@ -15,12 +15,13 @@ import {
   type ToolRepository,
 } from "../define"
 import { githubAppVariables } from "../config"
+import { bundleLimits } from "../repo/intake"
 import { SandboxError } from "../sandbox/types"
 import { follow, logFolder, REPO, sandboxOf } from "./sandbox"
 
 export const prLimits = {
-  /** The largest bundle of the work. No data supports the value (M4 6.7). */
-  maxBundleBytes: 50 * 1024 * 1024,
+  /** The largest bundle of the work. The read from the sandbox stops there. */
+  maxBundleBytes: bundleLimits.maxBytes,
   /** The time limit of the bundle command in the sandbox. */
   bundleSec: 120,
   /** The most files that the approval card lists. */
@@ -28,7 +29,6 @@ export const prLimits = {
 } as const
 
 const NAME = "pr.open"
-const COMMIT_FIELD = "Workspace commit"
 
 const input = z.object({
   title: z
@@ -131,7 +131,7 @@ async function bundleOf(
   } catch (error) {
     if (error instanceof SandboxError && error.code === "too_large") {
       throw new ToolError(
-        `The commits are larger than ${prLimits.maxBundleBytes / 1024 / 1024} MB as a bundle. Make the change smaller.`
+        `The commits are larger than ${prLimits.maxBundleBytes / 1024 / 1024} MiB as a bundle. Make the change smaller.`
       )
     }
     throw error
@@ -140,6 +140,45 @@ async function bundleOf(
     throw new Error(`The bundle ${file} is not in the sandbox.`)
   }
   return bytes
+}
+
+// What the handler refuses. Nothing was written to GitHub then.
+function refuseCall(reason: string): never {
+  throw new ToolError(
+    `${reason} Nothing was written to GitHub. Call ${NAME} again so the owner can review the current commit.`
+  )
+}
+
+/**
+ * The commit that the owner approved for this call, with the text of its
+ * card. The sandbox can call the tool with no hook before it (M4 6.7, design
+ * B), so the handler checks the approval itself and trusts no other input.
+ */
+function approvedWork(
+  text: { title: string; body: string },
+  context: ToolContext
+): { commit: string } {
+  const approval = context.approvedCall
+  if (approval === undefined) {
+    // Also with the `auto` policy: no rule of the agent can skip the owner.
+    refuseCall(
+      `${NAME} has no approval of the owner for this call, and it runs only with one, whatever the policy of the agent says.`
+    )
+  }
+  if (approval.commit === null) {
+    refuseCall("The approval of this call names no imported commit.")
+  }
+  const card = input.safeParse(approval.input)
+  if (
+    !card.success ||
+    card.data.title !== text.title ||
+    card.data.body !== text.body
+  ) {
+    refuseCall(
+      "The title or the body of this call differs from the approved card."
+    )
+  }
+  return { commit: approval.commit }
 }
 
 // The keyword check, then steps 1 to 3.
@@ -202,36 +241,26 @@ export function createPrOpenTool() {
           { label: "Repository", value: repository.name },
           { label: "Branch", value: repository.branch },
           { label: "Title", value: text.title },
-          { label: COMMIT_FIELD, value: work.head },
+          { label: "Commit", value: work.head.slice(0, 12) },
           { label: "Files changed", value: String(work.files.length) },
           { label: "Lines", value: lineCount(work.files) },
         ],
         body: `${fileList(work.files)}\n\n${text.body}`,
+        // The approval row keeps it, and the handler publishes only it.
+        commit: work.head,
       }
     },
     // A pull request from the branch means that the call took effect. With
     // none, the call runs again: it finds its own branch if it made one.
     reconcile: async (context) => repositoryOf(context).findPullRequest(),
+    // Step 4 and 5 read only the approved commit in the mirror. The
+    // workspace is never read again, so a commit after the card changes
+    // nothing (M4 6.7).
     handler: async (text, context) => {
-      const approval = context.approvedCall
-      if (approval === undefined) {
-        const { repository, work } = await prepare(text, context)
-        return repository.openPullRequest(work, text, context.signal)
-      }
+      const { commit } = approvedWork(text, context)
       const repository = repositoryOf(context)
       refuseClosingKeywords(text)
-      const commit = approval.fields.find(
-        ({ label }) => label === COMMIT_FIELD
-      )?.value
-      const work =
-        commit === undefined
-          ? null
-          : await repository.kept(approval.toolUseId, context.signal)
-      if (work === null || work.head !== commit) {
-        throw new ToolError(
-          "The service could not find the workspace commit shown on the approval card. Call pr.open again so the owner can review the current commit."
-        )
-      }
+      const work = await repository.imported(commit, context.signal)
       return repository.openPullRequest(work, text, context.signal)
     },
   })

@@ -30,6 +30,7 @@ import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, moveRun } from "../db/runs"
 import type { Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
+import { unapprovedText } from "../runtime/ledger"
 import { createFakeSandbox, type Egress } from "../sandbox"
 import { approvalDecider } from "./approvals"
 import { createExecutor } from "./executor"
@@ -323,5 +324,45 @@ describe("an approval view", () => {
     expect(call?.error).toContain(noCommit)
     expect(await listApprovals(db, run.id)).toEqual([])
     expect(handled).toEqual([])
+  })
+})
+
+describe("the check of the service before an ask call", () => {
+  // Bug (design B): claude runs in the sandbox, so a process there can send
+  // an ask call with no hook before it, and the handler runs with no answer
+  // of the owner.
+  test("refuses a call that skipped the hook, and runs no handler", async () => {
+    const runner = createFakeRunner({
+      recordings: () => ({ start: "defer-allow.start" }),
+      runTools: true,
+    })
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      egress,
+      mirrors: fakeMirrors().mirrors,
+      sandbox: createFakeSandbox({
+        script: () => ({ exitCode: 0, output: "" }),
+      }),
+      // A hook that allows every call, as a forged one would.
+      runner: {
+        start: (input) =>
+          runner.start({ ...input, decide: () => ({ decision: "allow" }) }),
+        resume: (input) => runner.resume(input),
+      },
+    })
+    const run = await executor.submit({ agentId: card.id, trigger })
+    await executor.idle()
+
+    const call = await getToolCall(db, run.id, "toolu_fixture_01")
+    expect(call).toMatchObject({
+      toolName: "demo.save_note",
+      state: "done",
+      isError: true,
+      output: unapprovedText("demo.save_note", null),
+    })
+    expect(await listApprovals(db, run.id)).toEqual([])
   })
 })

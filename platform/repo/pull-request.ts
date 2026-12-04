@@ -15,7 +15,7 @@ import type { Mirrors } from "./mirror"
 
 export type RunRepositoryOptions = {
   github: Pick<GitHubClient, "create" | "request">
-  mirrors: Pick<Mirrors, "receive" | "kept" | "blob">
+  mirrors: Pick<Mirrors, "receive" | "imported" | "blob">
   /** `owner/name` on GitHub. */
   name: string
   runId: string
@@ -109,9 +109,16 @@ export function createRunRepository(
 
   // Step 4: one blob for each changed file, one tree on the base tree, and one
   // commit whose parent is the base commit.
-  async function commitOf(work: Received, title: string): Promise<string> {
+  // Blobs, trees and commits are objects that no ref names, so a stop between
+  // them leaves nothing on GitHub that anyone sees (M4 6.7).
+  async function commitOf(
+    work: Received,
+    title: string,
+    signal: AbortSignal | undefined
+  ): Promise<string> {
     const entries = []
     for (const file of work.files) {
+      signal?.throwIfAborted()
       if (file.blob === null || file.mode === null) {
         entries.push({
           path: file.path,
@@ -137,6 +144,7 @@ export function createRunRepository(
       }
       entries.push({ path: file.path, mode: file.mode, type: "blob", sha })
     }
+    signal?.throwIfAborted()
     const tree = await created(
       await github.create(name, "git/trees", {
         base_tree: work.baseTree,
@@ -157,6 +165,7 @@ export function createRunRepository(
     // cannot put the name of the owner on the commit. GitHub also writes the
     // date, so a retry makes another commit: `createBranch` takes a branch on
     // the same tree and parent as its own.
+    signal?.throwIfAborted()
     return created(
       await github.create(name, "git/commits", {
         message: title,
@@ -233,16 +242,22 @@ export function createRunRepository(
     return value
   }
 
-  async function openPullRequest(work: Received, text: PullRequestText) {
+  async function openPullRequest(
+    work: Received,
+    text: PullRequestText,
+    signal: AbortSignal | undefined
+  ) {
     if (work.files.length === 0) {
       throw new ToolError(
         "The commits of the workspace change no file, so there is nothing to open a pull request for."
       )
     }
-    const branchState = await createBranch(
-      await commitOf(work, text.title),
-      work
-    )
+    const commit = await commitOf(work, text.title, signal)
+    // The last check of the stop. From the branch on, the writes run to
+    // their end, so a stop never leaves a branch with no pull request. Each
+    // request has its own time limit in the GitHub client.
+    signal?.throwIfAborted()
+    const branchState = await createBranch(commit, work)
     if (branchState === "existing") {
       const earlier = await findPullRequest()
       if (earlier !== null) return earlier
@@ -279,8 +294,14 @@ export function createRunRepository(
     baseCommit,
     receive: (callId, bundle, signal) =>
       mirrors.receive(key(callId), bundle, signal),
-    kept: (callId, signal) => mirrors.kept(key(callId), signal),
-    openPullRequest: (work, text) => openPullRequest(work, text),
+    imported: (commit, signal) =>
+      mirrors.imported(
+        { repository: name, runId, base: baseCommit },
+        commit,
+        signal
+      ),
+    openPullRequest: (work, text, signal) =>
+      openPullRequest(work, text, signal),
     findPullRequest: () => findPullRequest(),
   }
 }

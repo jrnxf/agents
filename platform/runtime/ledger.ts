@@ -13,6 +13,7 @@ import {
   ToolError,
   type Agent,
   type AnyTool,
+  type ApprovedCall,
   type ToolContext,
   type ToolSandbox,
   type ToolStore,
@@ -277,7 +278,42 @@ export type ToolCallerInput = {
    * an agent with a workspace. A handler gets it as `context.sandbox`.
    */
   sandbox?: ToolSandbox
-  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
+  /**
+   * The answers of the owner, as the service keeps them (M4 6.4). With it,
+   * each call of an `ask` tool runs only with an approved answer, also when
+   * no hook asked about the call first. The executor always passes it. A
+   * test of a tool alone can leave it out.
+   */
+  approvals?: CallApprovals
+}
+
+/**
+ * The answer of the service for one call: `auto` for a tool that needs no
+ * approval, the approved card, a denial, or null when the run has no answer
+ * left for the call.
+ */
+export type CallAnswer =
+  | { state: "auto" }
+  | { state: "approved"; approved: ApprovedCall }
+  | { state: "denied"; note: string | null }
+  | null
+
+export type CallApprovals = (call: {
+  toolName: string
+  toolUseId: string
+  /** The input without `reason`. */
+  input: JsonObject
+}) => Promise<CallAnswer>
+
+/** The text of an `ask` call that has no approved answer. */
+export function unapprovedText(toolName: string, answer: CallAnswer): string {
+  if (answer?.state === "denied") {
+    const text = `The owner denied this call of ${toolName}, so it did not run.`
+    return answer.note === null
+      ? text
+      : `${text} Note from the owner: ${answer.note}`
+  }
+  return `${toolName} needs the approval of the owner, and the service has no approved answer for this call, so it did not run and nothing was written.`
 }
 
 export type ToolCallInput = {
@@ -357,7 +393,39 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     call: ToolCallInput,
     attemptNumber: number
   ): Promise<ToolResult> {
-    const approvedCall = input.approvedCalls?.get(call.toolUseId)
+    let approvedCall: ApprovedCall | undefined
+    // The check of the service, after the start record (M4 6.4 step 4).
+    // The hook can be skipped by a process in the sandbox, so its allow
+    // counts for nothing here.
+    if (input.approvals !== undefined) {
+      let answer: CallAnswer
+      try {
+        answer = await input.approvals({
+          toolName: call.tool.name,
+          toolUseId: call.toolUseId,
+          input: call.input,
+        })
+      } catch (error) {
+        const end: ToolCallEnd = {
+          state: "failed",
+          source: "handler",
+          output: failedText,
+          isError: true,
+          error: `The approval of ${call.tool.name} could not be read: ${shortMessage(error)}`,
+        }
+        return finishWith(call, attemptNumber, end)
+      }
+      if (answer?.state === "approved") approvedCall = answer.approved
+      else if (answer?.state !== "auto") {
+        return finishWith(call, attemptNumber, {
+          state: "done",
+          source: "handler",
+          output: unapprovedText(call.tool.name, answer),
+          isError: true,
+          error: null,
+        })
+      }
+    }
     const context: ToolContext = {
       run: { id: run.id, number: run.number },
       agent: { id: agent.id },
@@ -366,7 +434,18 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
     }
-    const end = await runHandler(call.tool, call.parsed, context)
+    return finishWith(
+      call,
+      attemptNumber,
+      await runHandler(call.tool, call.parsed, context)
+    )
+  }
+
+  async function finishWith(
+    call: ToolCallInput,
+    attemptNumber: number,
+    end: ToolCallEnd
+  ): Promise<ToolResult> {
     let finished: ToolCallRecord | null
     try {
       finished = await ledger.finish(run.id, call.toolUseId, attemptNumber, end)

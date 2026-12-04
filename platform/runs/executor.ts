@@ -58,7 +58,7 @@ import {
   fromSdkName,
   type Agent,
   type ApprovalView,
-  type ToolContext,
+  type ApprovedCall,
   type ToolSandbox,
 } from "../define"
 import {
@@ -92,6 +92,7 @@ import {
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
+import { openedPullRequest } from "../db/ledger"
 import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
 import type { GitHubClient } from "../github/app"
@@ -121,6 +122,7 @@ import { createAdmission } from "./admission"
 import {
   answeredPrompt,
   approvalDecider,
+  callApprovals,
   newApprovals,
   savedMapperState,
 } from "./approvals"
@@ -951,14 +953,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           text: outcome.result.text,
           schema: agent.result,
         })
-        const ended = await endRun(
-          db,
-          run.id,
-          "succeeded",
-          {},
-          undefined,
-          result.url ?? null
-        )
+        // A run with a workspace links only the pull request that the
+        // service opened. The model writes its result in the sandbox, so its
+        // URL is not trusted (M4 6.7).
+        const url =
+          agent.workspace === undefined
+            ? (result.url ?? null)
+            : await openedPullRequest(db, run.id)
+        const ended = await endRun(db, run.id, "succeeded", {}, undefined, url)
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
         await workspaces.end(run.id, "succeeded")
@@ -1574,10 +1576,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       const views = new Map<string, ApprovalView>()
-      const approvedCalls = new Map<
-        string,
-        NonNullable<ToolContext["approvedCall"]>
-      >()
+      const approvedCalls = new Map<string, ApprovedCall>()
       const decide = approvalDecider(
         db,
         entry,
@@ -1601,7 +1600,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run: { id: run.id, number: run.number },
           context: { now: clock(), input: run.input, runNumber: run.number },
           decide: budget?.decide ?? decide,
-          approvedCalls,
+          approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
           store: createAgentStore(db, entry.id),
           ...(sandbox === undefined ? {} : { sandbox }),
