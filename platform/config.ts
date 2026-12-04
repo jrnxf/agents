@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, createPrivateKey } from "node:crypto"
 
 import { z } from "zod"
 
@@ -66,6 +66,24 @@ const amount = z
   .transform(Number)
   .pipe(z.number().positive())
 
+// An env file holds one line for each value, and a PEM file has many lines. So
+// the value is the base64 of the whole file. The key signs RS256, so it must be
+// an RSA key. The error of the parser stays here, away from every log.
+const rsaPrivateKey = z.string().transform((value, ctx) => {
+  try {
+    const key = createPrivateKey(Buffer.from(value, "base64"))
+    if (key.asymmetricKeyType === "rsa") return key
+  } catch {
+    // The issue below covers a value that does not parse.
+  }
+  ctx.issues.push({
+    code: "custom",
+    message: "must be the base64 of a PEM file with an RSA private key",
+    input: value,
+  })
+  return z.NEVER
+})
+
 const schema = z.object({
   DATABASE_URL: z.url(),
   DATA_DIR: text.default("./data"),
@@ -115,6 +133,35 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: text.optional(),
   VAPID_PRIVATE_KEY: text.optional(),
   VAPID_SUBJECT: text.optional(),
+  CLOUDFLARE_ACCOUNT_ID: text.optional(),
+  CLOUDFLARE_RELAY_QUEUE_ID: text.optional(),
+  CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: text.optional(),
+  RELAY_POLL_SECONDS: integer
+    .pipe(z.number().int().min(1).max(3600))
+    .default(10),
+  GITHUB_APP_ID: integer.pipe(z.number().int().positive()).optional(),
+  GITHUB_APP_PRIVATE_KEY: rsaPrivateKey.optional(),
+  // The owner's GitHub login. Only its add of the ready label lets the
+  // dispatcher claim a ticket (ticket loop spec 5.2).
+  GITHUB_OWNER_LOGIN: z
+    .string()
+    .regex(
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/,
+      "must be a GitHub login"
+    )
+    .optional(),
+  CLOUDFLARE_BUILDS_READ_TOKEN: text.optional(),
+  // The bearer token of the external status app (ticket loop spec 8). It
+  // reads and answers ticket lists and cards, and no other route takes it.
+  // With none, no route takes a bearer token. The characters are those of a
+  // bearer token (RFC 6750), and 32 hex characters hold 128 bits.
+  TICKETS_API_TOKEN: z
+    .string()
+    .regex(
+      /^(?=.{32})[A-Za-z0-9._~+/-]+=*$/,
+      "must be at least 32 characters that a bearer token can hold"
+    )
+    .optional(),
 })
 
 const mailVariables = [
@@ -131,6 +178,38 @@ const pushVariables = [
   "VAPID_PRIVATE_KEY",
   "VAPID_SUBJECT",
 ] as const
+
+// The relay and the build log share one Cloudflare account id.
+const relayVariables = [
+  "CLOUDFLARE_RELAY_QUEUE_ID",
+  "CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN",
+] as const
+
+export const githubAppVariables = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY",
+] as const
+
+export const cloudflareBuildsVariables = [
+  "CLOUDFLARE_BUILDS_READ_TOKEN",
+  "CLOUDFLARE_ACCOUNT_ID",
+] as const
+
+// A group is on when any key of `set` is present. Then each key of `set` and
+// `needs` must be present. A shared key goes in `needs` only, so a group that
+// is off does not ask for it.
+const variableGroups: {
+  set: readonly string[]
+  needs: readonly string[]
+}[] = [
+  { set: mailVariables, needs: [] },
+  { set: pushVariables, needs: [] },
+  { set: relayVariables, needs: ["CLOUDFLARE_ACCOUNT_ID"] },
+  { set: githubAppVariables, needs: [] },
+  // The dispatcher reads GitHub with the App.
+  { set: ["GITHUB_OWNER_LOGIN"], needs: githubAppVariables },
+  { set: ["CLOUDFLARE_BUILDS_READ_TOKEN"], needs: ["CLOUDFLARE_ACCOUNT_ID"] },
+]
 
 // One secret per agent id: WEBHOOK_SECRET_DAILY_DIGEST belongs to the agent
 // `daily-digest`. Agent ids are kebab-case, so `_` maps back to `-`.
@@ -172,15 +251,17 @@ export function loadConfig(source: Env) {
     }
   }
 
-  for (const group of [mailVariables, pushVariables]) {
-    const missing = group.filter((name) => env[name] === undefined)
-    if (missing.length > 0 && missing.length < group.length) {
-      for (const variable of missing) {
-        problems.push({
-          variable,
-          problem: `required because the rest of its group is set (${group.join(", ")})`,
-        })
-      }
+  const reported = new Set<string>()
+  for (const { set, needs } of variableGroups) {
+    if (!set.some((name) => env[name] !== undefined)) continue
+    const group = [...set, ...needs]
+    for (const variable of group) {
+      if (env[variable] !== undefined || reported.has(variable)) continue
+      reported.add(variable)
+      problems.push({
+        variable,
+        problem: `required because the rest of its group is set (${group.join(", ")})`,
+      })
     }
   }
 
@@ -231,6 +312,36 @@ export function loadConfig(source: Env) {
         }
       : undefined
 
+  const relay =
+    values.CLOUDFLARE_ACCOUNT_ID !== undefined &&
+    values.CLOUDFLARE_RELAY_QUEUE_ID !== undefined &&
+    values.CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN !== undefined
+      ? {
+          accountId: values.CLOUDFLARE_ACCOUNT_ID,
+          queueId: values.CLOUDFLARE_RELAY_QUEUE_ID,
+          queueToken: values.CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN,
+          pollSeconds: values.RELAY_POLL_SECONDS,
+        }
+      : undefined
+
+  const githubApp =
+    values.GITHUB_APP_ID !== undefined &&
+    values.GITHUB_APP_PRIVATE_KEY !== undefined
+      ? {
+          appId: values.GITHUB_APP_ID,
+          privateKey: values.GITHUB_APP_PRIVATE_KEY,
+        }
+      : undefined
+
+  const cloudflareBuilds =
+    values.CLOUDFLARE_BUILDS_READ_TOKEN !== undefined &&
+    values.CLOUDFLARE_ACCOUNT_ID !== undefined
+      ? {
+          token: values.CLOUDFLARE_BUILDS_READ_TOKEN,
+          accountId: values.CLOUDFLARE_ACCOUNT_ID,
+        }
+      : undefined
+
   return {
     databaseUrl: values.DATABASE_URL,
     dataDir: values.DATA_DIR,
@@ -252,6 +363,11 @@ export function loadConfig(source: Env) {
     apiKey: values.ANTHROPIC_API_KEY,
     mail,
     push,
+    relay,
+    githubApp,
+    githubOwnerLogin: values.GITHUB_OWNER_LOGIN,
+    cloudflareBuilds,
+    ticketsApiToken: values.TICKETS_API_TOKEN,
     webhookSecrets,
   }
 }

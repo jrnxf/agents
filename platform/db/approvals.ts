@@ -17,6 +17,7 @@ import type {
   StoredEvent,
 } from "../runtime/events"
 import type { Db } from "./pool"
+import { settleTicketClaimIn, type TicketClaim } from "./tickets"
 import {
   appendServiceEventsIn,
   inTransaction,
@@ -365,7 +366,10 @@ async function endApprovalsIn(
 
 /**
  * Moves a run to its end and marks its open approvals, in one transaction.
- * The events of the marks are in the log before the run ends.
+ * The events of the marks are in the log before the run ends. The claim of a
+ * ticket run moves in the same transaction (ticket loop spec 5.3), so a run
+ * never ends with its claim left at `running`. `ticket` is the moved claim,
+ * or null.
  */
 export async function endRun(
   db: Db,
@@ -373,9 +377,15 @@ export async function endRun(
   to: Extract<RunState, "succeeded" | "failed" | "cancelled">,
   detail: MoveDetail = {},
   /** Throws InvalidRunMoveError when the run is not in this state. */
-  expectedFrom?: RunState
-): Promise<{ run: RunRecord; events: StoredEvent[] }> {
-  return inTransaction(db, async (client) => {
+  expectedFrom?: RunState,
+  /** The `url` of the result of a run that succeeded, or null. */
+  resultUrl: string | null = null
+): Promise<{
+  run: RunRecord
+  events: StoredEvent[]
+  ticket: TicketClaim | null
+}> {
+  const ended = await inTransaction(db, async (client) => {
     if (expectedFrom !== undefined) {
       const current = await lockRunIn(client, runId)
       if (current.state !== expectedFrom) {
@@ -386,8 +396,10 @@ export async function endRun(
     }
     const run = await moveRunIn(client, runId, to, detail)
     const events = await endApprovalsIn(client, runId)
-    return { run, events }
+    const ticket = await settleTicketClaimIn(client, run, resultUrl)
+    return { run, events, ticket }
   })
+  return ended
 }
 
 /**

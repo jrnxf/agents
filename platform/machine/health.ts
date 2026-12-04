@@ -21,6 +21,7 @@ import type { Db } from "../db/pool"
 import { readDisk } from "../disk"
 import type {
   ApiMachineSample,
+  ApiRelay,
   ApiSandboxes,
   MachineResponse,
 } from "../http/api-types"
@@ -84,6 +85,11 @@ export type MachineDeps = {
   version: string | null
   /** The sandboxes of the runs. With none, the answer has no sandbox part. */
   sandboxes?: SandboxDeps
+  /**
+   * The state of the puller of the relay (M2 spec 5.2). With none, the relay
+   * is off. The puller keeps the queue token out of the state.
+   */
+  relay?: () => ApiRelay
   readings?: HostReadings
   now?: () => Date
 }
@@ -207,6 +213,9 @@ export async function readMachine(deps: MachineDeps): Promise<MachineResponse> {
       seconds: uptimeSeconds,
     },
     version: deps.version,
+    // The state is in the memory of the puller, so it also comes when the
+    // database is down.
+    relay: deps.relay?.() ?? { status: "off" },
     samples,
   }
 }

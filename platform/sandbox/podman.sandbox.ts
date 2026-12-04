@@ -12,7 +12,7 @@
 // run of an agent"; "a cancelled or timed out command still runs"; "a
 // container, a volume or a proxy that no run owns stays for ever" (45).
 //
-// It needs rootless Podman, the image of `bun run sandbox:build` and the
+// It needs rootless Podman, the image of `agents sandbox build` and the
 // Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
 // probes need HTTPS to the npm registry. The probe of the sweeper starts a
 // Postgres, as the unit tests do.
@@ -33,6 +33,7 @@ import { join } from "node:path"
 
 import {
   POSTGRES_START_TIMEOUT_MS,
+  hasPostgresPrograms,
   startPostgres,
 } from "../../platform/testing/postgres"
 import {
@@ -62,7 +63,7 @@ import { createPodmanSandbox } from "./podman"
 import { sweep } from "./sweeper"
 import { EGRESS_SOCKET, SandboxError, type SandboxSpec } from "./types"
 
-// The name that `bun run sandbox:build` gives the image.
+// The name that `agents sandbox build` gives the image.
 const image = "agents-sandbox:1"
 
 const spec: SandboxSpec = {
@@ -79,7 +80,7 @@ beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
   if (found.exitCode !== 0) {
     throw new Error(
-      `The image ${image} is not on this machine. Build it with: bun run sandbox:build`
+      `The image ${image} is not on this machine. Build it with: agents sandbox build`
     )
   }
   const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
@@ -106,7 +107,7 @@ test(
     try {
       expect(error).toBeInstanceOf(SandboxError)
       expect(error).toMatchObject({ code: "no_image" })
-      expect((error as SandboxError).message).toContain("bun run sandbox:build")
+      expect((error as SandboxError).message).toContain("agents sandbox build")
       expect(
         (await sandbox.list()).filter((entry) => entry.runId === runId)
       ).toEqual([])
@@ -726,8 +727,16 @@ test(
 
 // The bug: "the sweeper of one service removes the sandboxes of another
 // service on the same Podman account", as neither has a row for the runs of
-// the other (45).
-test(
+// the other (45). It needs a database of its own, so it needs the Postgres
+// programs. A host whose database is on another machine has none, and skips
+// it.
+const postgresPrograms = hasPostgresPrograms()
+if (!postgresPrograms) {
+  console.warn(
+    "The sweeper test is skipped: initdb is not on PATH. Set PG_BIN to a Postgres 17 install to run it."
+  )
+}
+test.skipIf(!postgresPrograms)(
   "the sweeper removes the container, the volume and the proxy of a run with no row, and leaves those of another service (45)",
   async () => {
     const postgres = await startPostgres()

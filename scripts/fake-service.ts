@@ -19,25 +19,27 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { loadConfig } from "@/platform/config"
-import { listApprovals } from "@/platform/db/approvals"
-import { createDb, type Db } from "@/platform/db/pool"
-import { migrate } from "@/platform/db/migrate"
-import { startServer } from "@/platform/http/server"
-import { loadRegistry, type Registry } from "@/platform/registry"
-import { createExecutor } from "@/platform/runs/executor"
+import { loadConfig } from "../platform/config"
+import { listApprovals } from "../platform/db/approvals"
+import { createDb, type Db } from "../platform/db/pool"
+import { listenTicketChanges } from "../platform/db/ticket-changes"
+import { migrate } from "../platform/db/migrate"
+import { startServer } from "../platform/http/server"
+import { loadRegistry, type Registry } from "../platform/registry"
+import { createExecutor } from "../platform/runs/executor"
 import {
   createFakeRunner,
   defaultFixtureDir,
   type FakeRunnerDeps,
-} from "@/platform/runtime/fake-runner"
+} from "../platform/runtime/fake-runner"
 import {
   RunNotLiveError,
   type RunHandle,
   type Runner,
-} from "@/platform/runtime/runner"
-import type { Sandbox } from "@/platform/sandbox"
-import { startTriggers, type Triggers } from "@/platform/triggers/queue"
+} from "../platform/runtime/runner"
+import type { Sandbox } from "../platform/sandbox"
+import { publishTicketChange } from "../platform/tickets/changes"
+import { startTriggers, type Triggers } from "../platform/triggers/queue"
 
 import { startPostgres } from "../platform/testing/postgres"
 import { workspaceFiles } from "../tests/fixtures/workspace-repo"
@@ -110,7 +112,7 @@ async function writeTwoApproved(dir: string): Promise<void> {
 // The init is the one of notes-plan, so the tools of failing-tool match.
 export const noResultInput = "no-result"
 export const noResultText =
-  "The feeds key is empty, so there is nothing to read. Add feed URLs with `bun run store set failing-tool feeds '[...]'`, then start the run again."
+  "The feeds key is empty, so there is nothing to read. Add feed URLs with `agents store set failing-tool feeds '[...]'`, then start the run again."
 const noResult = "no-result"
 
 async function writeNoResult(dir: string): Promise<void> {
@@ -334,6 +336,7 @@ async function startApp(
   let server: ReturnType<typeof startServer> | undefined
   let executor: ReturnType<typeof createExecutor> | undefined
   let triggers: Triggers | undefined
+  let ticketChanges: ReturnType<typeof listenTicketChanges> | undefined
   try {
     const config = loadConfig({
       DATABASE_URL: databaseUrl,
@@ -377,14 +380,16 @@ async function startApp(
       registry,
       executor,
     })
+    ticketChanges = listenTicketChanges(config.databaseUrl, publishTicketChange)
   } catch (error) {
+    await ticketChanges?.stop()
     await triggers?.stop()
     await server?.stop()
     await executor?.close()
     await db?.close()
     throw error
   }
-  const running = { server, db, executor, triggers }
+  const running = { server, db, executor, triggers, ticketChanges }
   return {
     url: running.server.url,
     async stop() {
@@ -394,6 +399,7 @@ async function startApp(
       // once the executor is closed. The pool closes after the server.
       await running.executor.close()
       await running.server.stop()
+      await running.ticketChanges.stop()
       await running.db.close()
     },
   }

@@ -10,6 +10,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun } from "../db/runs"
 import { listMachineSamples } from "../db/machine"
+import type { ApiRelay } from "../http/api-types"
 import {
   readMachine,
   startMachineSampler,
@@ -43,7 +44,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await Promise.all(open.map((db) => db.close().catch(() => undefined)))
-  await postgres.stop()
+  await postgres?.stop()
 })
 
 async function fresh(): Promise<Db> {
@@ -122,6 +123,43 @@ describe("readMachine", () => {
       maxConnections: null,
     })
     expect(body.samples).toEqual([])
+  })
+
+  test("the state of the puller comes with the readings, also when the database is down", async () => {
+    // Bug: the Relay card says "Off" while the puller runs. Or the card loses
+    // the last error of the puller while the database is down, which is the
+    // time when the puller has an error to show.
+    const db = await fresh()
+    const state: ApiRelay = {
+      status: "on",
+      lastGoodPullAt: "2026-06-10T11:59:48.000Z",
+      lastHour: {
+        started: 2,
+        repeat: 1,
+        ignored: 11,
+        rejected: 1,
+        busy: 0,
+        error: 1,
+      },
+      lastError: {
+        at: "2026-06-10T11:57:00.000Z",
+        text: "The message m1 could not be handled: down",
+      },
+      refusedSince: null,
+    }
+    const broken: Db = {
+      ...db,
+      query: () => Promise.reject(new Error("down")),
+    }
+    const body = await readMachine(
+      deps(db, "2026-06-10T12:00:00.000Z", { db: broken, relay: () => state })
+    )
+    expect(body.postgres.up).toBe(false)
+    expect(body.relay).toEqual(state)
+
+    // A service with no relay settings has no puller.
+    const plain = await readMachine(deps(db, "2026-06-10T12:00:00.000Z"))
+    expect(plain.relay).toEqual({ status: "off" })
   })
 })
 

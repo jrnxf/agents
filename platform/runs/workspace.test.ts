@@ -382,7 +382,7 @@ describe("the workspace of a run", () => {
       create: async () => {
         throw new SandboxError(
           "no_image",
-          "The sandbox image agents-sandbox:1 is not on this machine. Build it with: bun run sandbox:build"
+          "The sandbox image agents-sandbox:1 is not on this machine. Build it with: agents sandbox build"
         )
       },
     }
@@ -395,7 +395,7 @@ describe("the workspace of a run", () => {
       failureKind: "start",
       failedStep: null,
     })
-    expect(run.failureMessage).toContain("bun run sandbox:build")
+    expect(run.failureMessage).toContain("agents sandbox build")
   })
 
   // Bug: an agent with no workspace starts a sandbox or a proxy.
@@ -451,6 +451,25 @@ describe("the repository of a run", () => {
     expect((await getWorkspace(db, run.id))?.baseCommit).toBe(
       "1".padStart(40, "0")
     )
+  })
+
+  // Bug: a ticket run opens its pull request from a branch that the ticket
+  // loop does not look for, so its claim never moves to done.
+  test("of a ticket run gets the branch of its issue and attempt", async () => {
+    const { executor, prepared } = setup()
+    const run = await executor.submit({
+      agentId: "ws-asker",
+      trigger,
+      ticket: { issue: 12, attempt: 2 },
+    })
+    await executor.idle()
+    expect((await getRun(db, run.id))?.ticket).toEqual({
+      issue: 12,
+      attempt: 2,
+    })
+    expect(prepared.map((clone) => clone.branch)).toEqual([
+      "agent/ws-asker/issue-12-2",
+    ])
   })
 
   // Bug: after a lost volume the run goes on with no repository, or on a newer

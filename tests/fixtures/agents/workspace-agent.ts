@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import { defineAgent } from "@/platform/define"
+import { defineAgent } from "@jrnxf/agents/define"
 
 import { workspaceDefinition } from "../workspace-repo"
 

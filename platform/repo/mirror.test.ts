@@ -150,7 +150,7 @@ describe("the clone of a run", () => {
     expect(await Bun.file(join(late.repo, "notes.txt")).text()).toBe("two")
     expect(git(late.repo, "status", "--porcelain")).toBe("")
     // The bundle went away after the clone.
-    expect(await readdir(late.dir)).toEqual(["repo"])
+    expect((await readdir(late.dir)).sort()).toEqual([".repo-cloned", "repo"])
 
     const origin = git(late.repo, "remote", "get-url", "origin")
     expect(existsSync(origin)).toBe(false)
@@ -187,6 +187,39 @@ describe("the clone of a run", () => {
     expect(git(fresh.repo, "rev-parse", "HEAD")).toBe(first)
   })
 
+  // Bug: after a force-push and a lost mirror, the run fails with a raw git
+  // error, though GitHub still has its base commit.
+  test("fetches a base commit that left the default branch by its id, and says when it is gone", async () => {
+    const remote = github()
+    const first = await remote.commit("one")
+    await cloneRun(localMirrors(), "1")
+    git(
+      remote.bare,
+      "update-ref",
+      "refs/heads/trunk",
+      await remote.commit("two")
+    )
+    git(join(root, "author"), "reset", "--quiet", "--hard", "HEAD~1")
+    git(join(root, "author"), "commit", "--quiet", "--amend", "-m", "other")
+    git(
+      join(root, "author"),
+      "push",
+      "--quiet",
+      "--force",
+      remote.bare,
+      "trunk"
+    )
+    await rm(join(root, "mirrors"), { recursive: true })
+    await rm(join(root, "sandboxes"), { recursive: true })
+
+    const again = await cloneRun(localMirrors(), "1", first)
+    expect(git(again.repo, "rev-parse", "HEAD")).toBe(first)
+
+    const gone = "0123456789abcdef0123456789abcdef01234567"
+    const message = await failureOf(localMirrors().prepare(run("2", gone)))
+    expect(message).toContain(`The base commit ${gone} of the run is not on`)
+  })
+
   // Bugs: "the rest of a clone that was cut off blocks the next clone", and
   // "a clone overwrites the files that the agent changed".
   test("replaces a cut-off clone, and keeps a repository that is there", async () => {
@@ -199,13 +232,17 @@ describe("the clone of a run", () => {
     const checkout = await localMirrors().prepare(run("1"))
     expect(await checkout.clone(host.sandbox)).toBe(true)
     expect(await hasClone(host.sandbox)).toBe(true)
-    expect(await readdir(host.dir)).toEqual(["repo"])
+    expect((await readdir(host.dir)).sort()).toEqual([".repo-cloned", "repo"])
 
     await Bun.write(join(host.repo, "notes.txt"), "agent work")
     expect(await checkout.clone(host.sandbox)).toBe(false)
     expect(await Bun.file(join(host.repo, "notes.txt")).text()).toBe(
       "agent work"
     )
+    // The agent owns the repository, and its .git too. A resume must not
+    // take a repository with no .git for a clone that was cut off.
+    await rm(join(host.repo, ".git"), { recursive: true })
+    expect(await hasClone(host.sandbox)).toBe(true)
   })
 
   // Bug: two runs of one agent start at one time, and one of them fails on a
@@ -265,7 +302,11 @@ describe("the token of the mirror", () => {
   const mirrorsOf = (port: number | undefined, timeoutMs?: number) =>
     createMirrors({
       dir: join(root, "mirrors"),
-      token: (agentId) => (agentId === "coder" ? token : undefined),
+      // A token for the repository of the run only.
+      token: (name) =>
+        name === repository
+          ? Promise.resolve(token)
+          : Promise.reject(new Error(`No token for ${name}.`)),
       remoteUrl: (name) => `http://127.0.0.1:${port}/${name}.git`,
       timeoutMs,
     })
@@ -285,6 +326,33 @@ describe("the token of the mirror", () => {
       expect(files).toContain("[core]")
       expect(files).not.toContain(token)
       expect(files).not.toContain(header.slice("Basic ".length))
+    } finally {
+      await server.stop(true)
+    }
+  })
+
+  // Bug: GitHub ended the kept token (a revoke), and every run on the
+  // repository fails until the token would have expired.
+  test("asks for a new token once when the server refuses the token", async () => {
+    const commit = await github().commit("one")
+    const server = privateServer()
+    const handed = ["revoked-token", token]
+    const forgotten: string[] = []
+    try {
+      const mirrors = createMirrors({
+        dir: join(root, "mirrors"),
+        token: async () => handed.shift() ?? "none-left",
+        refused: (_name, old) => forgotten.push(old),
+        remoteUrl: (name) => `http://127.0.0.1:${server.port}/${name}.git`,
+      })
+      expect((await cloneRun(mirrors, "1")).baseCommit).toBe(commit)
+      expect(forgotten).toEqual(["revoked-token"])
+
+      // A second refusal fails the run, with no loop.
+      handed.push("bad-1", "bad-2", "bad-3")
+      await rm(join(root, "mirrors"), { recursive: true })
+      await failureOf(mirrors.prepare(run("2")))
+      expect(forgotten).toEqual(["revoked-token", "bad-1"])
     } finally {
       await server.stop(true)
     }

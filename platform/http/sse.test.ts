@@ -91,6 +91,7 @@ function createHub() {
   }
   const executor: Executor = {
     submit: unused,
+    submitWith: unused,
     recover: unused,
     subscribe: unused,
     interrupt: unused,
@@ -278,9 +279,9 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await server.stop()
-  await db.close()
-  await postgres.stop()
+  await server?.stop()
+  await db?.close()
+  await postgres?.stop()
 })
 
 async function newRun(

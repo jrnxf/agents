@@ -221,12 +221,18 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         agentId: failed.agentId,
         trigger: { kind: "retry", detail: detail satisfies Json },
         input: failed.input,
+        groupKey: failed.groupKey ?? undefined,
         retryOf: failed.id,
         fork,
       })
     } catch (error) {
-      // The run is there, but its agent is gone or is a placeholder now.
-      if (error instanceof RunRejectedError && error.reason !== "closed") {
+      // The run is there, but its agent is gone or is a placeholder now. A
+      // stop or a check that could not decide is a 503 at the route.
+      if (
+        error instanceof RunRejectedError &&
+        error.reason !== "closed" &&
+        error.reason !== "unavailable"
+      ) {
         throw new RetryError("conflict", error.message)
       }
       throw error
@@ -246,6 +252,15 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         throw new RetryError(
           "conflict",
           `Only a failed run can be retried. This run is ${failed.state}.`
+        )
+      }
+      // A ticket run has one claim, and the claim names one run (ticket
+      // loop spec 5.3). A retry here would make a second run outside the
+      // claim, so the ticket's own retry is the one way.
+      if (failed.trigger.kind === "ticket") {
+        throw new RetryError(
+          "conflict",
+          "This run is a ticket run. Retry it from its ticket, which checks the ticket and its pull requests first."
         )
       }
       if (from === "start") {

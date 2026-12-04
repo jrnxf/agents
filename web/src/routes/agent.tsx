@@ -290,6 +290,36 @@ function NotSetUp({ entry }: { entry: ApiPlaceholder }) {
 }
 
 /* ------------------------------------------------------------------
+   A broken agent: a tool of it requires an env variable that is not set.
+   Its tabs stay, as its past runs and its store are still of use.
+------------------------------------------------------------------ */
+
+function BrokenNotice({ missingEnv }: { missingEnv: string[] }) {
+  return (
+    <div
+      data-slot="agent-broken"
+      className="mx-6 mt-3 shrink-0 rounded-xl border border-destructive/40 px-3.5 py-2.5 text-[0.8125rem] leading-5"
+    >
+      <p className="font-medium text-destructive">
+        This agent is broken and cannot start a run
+      </p>
+      <p className="text-muted-foreground">
+        Not set:{" "}
+        {missingEnv.map((name, i) => (
+          <React.Fragment key={name}>
+            {i > 0 && ", "}
+            <span className="font-mono wrap-anywhere text-foreground">
+              {name}
+            </span>
+          </React.Fragment>
+        ))}
+        . Set each one in the env of the service, then start the service again.
+      </p>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------
    The screen and its skeleton.
 ------------------------------------------------------------------ */
 
@@ -343,6 +373,7 @@ export function AgentScreen({
   }
   return (
     <AgentFrame agentId={agentId} entry={entry}>
+      {entry.missingEnv && <BrokenNotice missingEnv={entry.missingEnv} />}
       <AgentTabs tab={tab} onTab={onTab}>
         {tab === "settings" ? (
           <SettingsTab entry={entry} />
@@ -387,6 +418,7 @@ export function AgentSkeleton({
   }
   return (
     <AgentFrame agentId={agentId} entry={entry} busy>
+      {entry?.missingEnv && <BrokenNotice missingEnv={entry.missingEnv} />}
       <AgentTabs tab={tab}>
         <TabSkeleton tab={tab} />
       </AgentTabs>

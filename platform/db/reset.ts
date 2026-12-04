@@ -1,23 +1,25 @@
 // The command that clears the database, for the owner during development.
 //
-//   bun run db:reset          shows what a reset deletes, and changes nothing
-//   bun run db:reset --yes    deletes the run history
-//   bun run db:reset --all --yes
-//                             deletes every table and applies the migrations again
+//   agents reset              shows what a reset deletes, and changes nothing
+//   agents reset --yes        deletes the run history
+//   agents reset --all --yes  deletes every table and applies the migrations again
+//
+// platform/cli.ts runs it. In this repository, `bun run db:reset` does too.
 //
 // The run history is each run with its steps, events, approvals, tool calls and
 // transcripts, the run numbers of each agent, the missed slots and the machine
 // samples. A history reset keeps the agent store, the phone subscriptions and
 // the schedule controls. It also keeps the claimed schedule slots and the
 // webhook delivery ids, without their run links, so a reset never starts a
-// slot or a delivery again.
+// slot or a delivery again. The ticket lists and their claims go: a claim
+// cannot be without its run, and with no approved list the loop starts no
+// ticket until the owner approves a new list.
 
-import { loadConfig } from "../config"
 import { migrate } from "./migrate"
-import { createDb, type Db } from "./pool"
+import type { Db } from "./pool"
 
 export const resetUsage = `Usage:
-  bun run db:reset [--all] [--yes]`
+  agents reset [--all] [--yes]`
 
 /** The tables that a history reset empties, in the order of the report. */
 export const historyTables = [
@@ -30,6 +32,8 @@ export const historyTables = [
   "agent_run_counters",
   "missed_slots",
   "machine_samples",
+  "ticket_lists",
+  "ticket_claims",
 ] as const
 
 /** The states of a run that a process can still change. */
@@ -77,6 +81,10 @@ async function resetHistory(db: Db): Promise<void> {
     await client.query(
       "UPDATE webhook_deliveries SET run_id = NULL WHERE run_id IS NOT NULL"
     )
+    // A claim always has its run (ON DELETE RESTRICT). The tickets and the
+    // blocker cards of a list go with the list (ON DELETE CASCADE).
+    await client.query("DELETE FROM ticket_claims")
+    await client.query("DELETE FROM ticket_lists")
     // TRUNCATE refuses a table that another table references, even with no
     // linked rows, so the runs go by DELETE. The steps, events, approvals and
     // tool calls of a run go with it (ON DELETE CASCADE).
@@ -160,18 +168,5 @@ export async function runReset(
   return {
     output: `Deleted the run history:\n${report(counts)}\nThe next run of each agent is #1.`,
     code: 0,
-  }
-}
-
-if (import.meta.main) {
-  const { databaseUrl } = loadConfig(process.env)
-  const db = createDb(databaseUrl)
-  try {
-    const result = await runReset(process.argv.slice(2), { db, databaseUrl })
-    const write = result.code === 0 ? console.log : console.error
-    write(result.output)
-    process.exitCode = result.code
-  } finally {
-    await db.close()
   }
 }

@@ -41,12 +41,10 @@ export function uptimeWords(seconds: number): string {
   return `${Math.floor(seconds)}s`
 }
 
-/** How old the data is: "4 s ago", "2 min ago". */
+/** How old the data is: "4s ago", "2m ago". */
 export function agoWords(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
-  return seconds < 60
-    ? `${seconds} s ago`
-    : `${Math.floor(seconds / 60)} min ago`
+  return seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ago`
 }
 
 /** The free share of the disk. Under 10 percent free the disk is low. */

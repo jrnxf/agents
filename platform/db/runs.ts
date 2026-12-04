@@ -30,7 +30,7 @@ import type {
 } from "../runtime/events"
 import type { Db } from "./pool"
 
-export type TriggerKind = "schedule" | "webhook" | "manual" | "retry"
+export type TriggerKind = "schedule" | "webhook" | "manual" | "retry" | "ticket"
 export type RunTrigger = { kind: TriggerKind; detail?: Json }
 export type RunPool = "plan" | "api"
 
@@ -40,11 +40,22 @@ export type NewRun = {
   input?: Json
   title: string
   pool: RunPool
+  /** Runs of one agent with the same key do not run at one time (M2 5.3). */
+  groupKey?: string
   /** The failed run that a retry follows (spec 5.8). */
   retryOf?: string
   /** A retry from the failed step: what the new run starts with. */
   fork?: RunFork
+  /** The ticket of a ticket run. Only the claim code of the service sets it. */
+  ticket?: RunTicket
 }
+
+/**
+ * The ticket of a ticket run (ticket loop spec 5.3): the issue and the attempt
+ * of its claim. `pr.open` names its branch after them (M4 6.7). It is never a
+ * tool input, so the model cannot choose it.
+ */
+export type RunTicket = { issue: number; attempt: number }
 
 /**
  * The start of a run that forks the session of a failed run (spec 5.8). The
@@ -74,6 +85,8 @@ export type RunRecord = {
   input: Json | null
   title: string
   pool: RunPool
+  groupKey: string | null
+  ticket: RunTicket | null
   resultSentence: string | null
   foldLabel: string | null
   failedStep: number | null
@@ -142,6 +155,9 @@ type RunRow = {
   input: Json | null
   title: string
   pool: RunPool
+  group_key: string | null
+  ticket_issue: number | null
+  ticket_attempt: number | null
   result_sentence: string | null
   fold_label: string | null
   failed_step: number | null
@@ -175,6 +191,11 @@ function toRun(row: RunRow): RunRecord {
     input: row.input,
     title: row.title,
     pool: row.pool,
+    groupKey: row.group_key,
+    ticket:
+      row.ticket_issue === null || row.ticket_attempt === null
+        ? null
+        : { issue: row.ticket_issue, attempt: row.ticket_attempt },
     resultSentence: row.result_sentence,
     foldLabel: row.fold_label,
     failedStep: row.failed_step,
@@ -273,48 +294,91 @@ function queryOf(client: PoolClient): Query {
  * in the same transaction, so no reader sees a fork without its steps.
  */
 export async function createRun(db: Db, run: NewRun): Promise<RunRecord> {
-  return inTransaction(db, async (client) => {
-    // The upsert takes a row lock until the commit, so two creates for one
-    // agent run one after the other. A rollback gives the number back.
-    const counter = await client.query<{ last_number: number }>(
-      `INSERT INTO agent_run_counters (agent_id, last_number)
-       VALUES ($1, 1)
-       ON CONFLICT (agent_id)
-       DO UPDATE SET last_number = agent_run_counters.last_number + 1
-       RETURNING last_number`,
-      [run.agentId]
-    )
-    const number = counter.rows[0]?.last_number
-    const { rows } = await client.query<RunRow>(
-      `INSERT INTO runs
-         (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
-          title, pool, session_id, mapper_state)
-       VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json)
-       RETURNING *`,
-      [
-        run.agentId,
-        number,
-        run.trigger.kind,
-        jsonText(run.trigger.detail),
-        run.retryOf ?? null,
-        jsonText(run.input),
-        run.title,
-        run.pool,
-        run.fork?.sessionId ?? null,
-        jsonText(run.fork?.mapperState),
-      ]
-    )
-    const row = rows[0]
-    if (!row) throw new Error("The insert of the run returned no row.")
-    if (run.fork !== undefined) {
-      const query = queryOf(client)
-      await appendEventsWith(query, row.id, run.fork.events)
-      for (const step of run.fork.steps) {
-        await upsertStepWith(query, row.id, step)
-      }
+  return inTransaction(db, (client) => createRunIn(client, run))
+}
+
+/**
+ * `createRun` in the open transaction of the caller. The run commits or rolls
+ * back with the other writes of that transaction, as the claim of a ticket
+ * needs (ticket loop spec 5.3). The caller must call it after `BEGIN`.
+ */
+export async function createRunIn(
+  client: PoolClient,
+  run: NewRun
+): Promise<RunRecord> {
+  // The upsert takes a row lock until the commit, so two creates for one
+  // agent run one after the other. A rollback gives the number back.
+  const counter = await client.query<{ last_number: number }>(
+    `INSERT INTO agent_run_counters (agent_id, last_number)
+     VALUES ($1, 1)
+     ON CONFLICT (agent_id)
+     DO UPDATE SET last_number = agent_run_counters.last_number + 1
+     RETURNING last_number`,
+    [run.agentId]
+  )
+  const number = counter.rows[0]?.last_number
+  const { rows } = await client.query<RunRow>(
+    `INSERT INTO runs
+       (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
+        title, pool, session_id, mapper_state, group_key, ticket_issue,
+        ticket_attempt)
+     VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json, $11,
+             $12, $13)
+     RETURNING *`,
+    [
+      run.agentId,
+      number,
+      run.trigger.kind,
+      jsonText(run.trigger.detail),
+      run.retryOf ?? null,
+      jsonText(run.input),
+      run.title,
+      run.pool,
+      run.fork?.sessionId ?? null,
+      jsonText(run.fork?.mapperState),
+      run.groupKey ?? null,
+      run.ticket?.issue ?? null,
+      run.ticket?.attempt ?? null,
+    ]
+  )
+  const row = rows[0]
+  if (!row) throw new Error("The insert of the run returned no row.")
+  if (run.fork !== undefined) {
+    const query = queryOf(client)
+    await appendEventsWith(query, row.id, run.fork.events)
+    for (const step of run.fork.steps) {
+      await upsertStepWith(query, row.id, step)
     }
-    return toRun(row)
-  })
+  }
+  return toRun(row)
+}
+
+/**
+ * True when another run of the same agent with the same group key has started
+ * and not ended. False for a run with no key.
+ */
+export async function isGroupKeyTaken(db: Db, runId: string): Promise<boolean> {
+  const rows = await db.query(
+    `SELECT 1 FROM runs mine JOIN runs other
+       ON other.agent_id = mine.agent_id AND other.group_key = mine.group_key
+     WHERE mine.id = $1 AND other.id <> mine.id
+       AND other.state IN ('running', 'waiting')
+     LIMIT 1`,
+    [runId]
+  )
+  return rows.length > 0
+}
+
+/**
+ * True for the error of a move that would start a second run of one group key:
+ * another worker started one after the check of isGroupKeyTaken.
+ */
+export function isGroupKeyConflict(error: unknown): boolean {
+  const { code, constraint } = (error ?? {}) as {
+    code?: string
+    constraint?: string
+  }
+  return code === "23505" && constraint === "runs_group_key_idx"
 }
 
 /** The retries of a run, oldest first: the other end of `retryOf`. */

@@ -33,13 +33,15 @@ function staleKeys({ runId, agentId }: RunChange): QueryKey[] {
     keys.usage,
     // The machine answer counts the live runs and the queued runs.
     keys.machine,
+    // A ticket row shows the state of its run.
+    keys.tickets,
   ]
 }
 
 /**
  * Marks stale all that a changed run can show in: the run, the runs of its
  * agent, the feeds of all agents, the schedule, the store of its agent, the
- * usage and the machine.
+ * usage, the machine and the tickets.
  * The set is the same for every kind of change, so no caller has its own
  * list. That is cheap: a stale mark loads again only the queries on screen.
  */

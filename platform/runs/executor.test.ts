@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { join } from "node:path"
 import { z } from "zod"
 
 import {
@@ -15,10 +16,13 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
+import { githubAppVariables } from "../config"
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import type { Registry } from "../registry"
+import type { Notification } from "../notify/channel"
+import { startNotifier } from "../notify/notifier"
+import { loadRegistry, type Registry } from "../registry"
 import { isStored, type PlatformEvent } from "../runtime/events"
 import { createFakeRunner } from "../runtime/fake-runner"
 import type {
@@ -45,8 +49,8 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await db.close()
-  await postgres.stop()
+  await db?.close()
+  await postgres?.stop()
 })
 
 // The four tools of the recordings that start with demo (scripts/record-sdk.ts).
@@ -89,13 +93,28 @@ const structuredAgent = defineAgent({
     foldLabel: z.string().optional(),
   }),
 })
+const notifyingAgent = defineAgent({
+  ...base,
+  id: "notifying",
+  tools: [],
+  result: z.object({
+    sentence: z.string().min(1),
+    notify: z.boolean().optional(),
+  }),
+})
 const placeholder = definePlaceholder({
   id: "later",
   description: "A placeholder.",
   order: 1,
 })
 
-const agents: Agent[] = [echo, demoAgent, plainAgent, structuredAgent]
+const agents: Agent[] = [
+  echo,
+  demoAgent,
+  plainAgent,
+  structuredAgent,
+  notifyingAgent,
+]
 const registry: Registry = {
   list: () => [...agents, placeholder],
   agents: () => agents,
@@ -266,6 +285,55 @@ describe("a finished run", () => {
     expect(run.resultSentence).toContain("sea weather")
   })
 
+  // The bug: a run asks to tell the owner, the executor drops the request
+  // between the result and the notifier, and no push reaches the phone.
+  test("sends the notification that its result asks for", async () => {
+    const runner = stubRunner(() => ({
+      events: (async function* () {})(),
+      outcome: Promise.resolve({
+        ...emptyOutcome(),
+        status: "finished",
+        result: {
+          type: "result",
+          status: "success",
+          subtype: "success",
+          stopReason: "end_turn",
+          terminalReason: null,
+          totalCostUsd: 0,
+          costIsEstimate: true,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            thinkingTokens: 0,
+          },
+          text: null,
+          structuredOutput: { sentence: "A check failed", notify: true },
+          errors: [],
+        },
+      }),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const executor = makeExecutor(runner)
+    const sent: Notification[] = []
+    startNotifier({
+      source: executor,
+      channel: {
+        name: "fake",
+        send: async (notification) => {
+          sent.push(notification)
+        },
+      },
+    })
+    const { run } = await finished(executor, "notifying")
+    expect(sent).toEqual([
+      { title: "Demo run", body: "A check failed", url: `/runs/${run.id}` },
+    ])
+  })
+
   test("sends deltas to listeners and keeps them out of the log", async () => {
     const executor = makeExecutor(fakeRunner())
     const heard: PlatformEvent[] = []
@@ -383,7 +451,7 @@ describe("a run that does not succeed", () => {
 
   test("a run with no valid result shows the last text of the model, and keeps the SDK error as the detail", async () => {
     const said =
-      "The feeds key is empty. Add feed URLs with `bun run store set daily-digest feeds '[...]'`."
+      "The feeds key is empty. Add feed URLs with `agents store set daily-digest feeds '[...]'`."
     const sdk =
       "The run ended with error_max_structured_output_retries: too many tries"
     const runner = stubRunner(() => ({
@@ -651,6 +719,53 @@ describe("submit", () => {
     await executor.idle()
   })
 
+  // Bug: a GitHub 5xx, rate limit or timeout at the App installation lookup
+  // throws a plain error, so the hook route answers 500 and the owner reads
+  // nothing that says to try again.
+  test("rejects as unavailable when the App lookup cannot decide, and stores no run", async () => {
+    const coder = defineAgent({
+      ...base,
+      id: "coder",
+      tools: [],
+      workspace: { repository: "example/repo" },
+    })
+    const lookup = { fails: true }
+    const executor = createExecutor({
+      db,
+      runner: fakeRunner(),
+      registry: {
+        ...registry,
+        get: (id) => (id === coder.id ? coder : undefined),
+      },
+      liveRunLimit: 4,
+      log: () => undefined,
+      github: {
+        installed: async () => {
+          if (lookup.fails) throw new Error("GitHub answered 502.")
+          return false
+        },
+        // No run starts, so no tool reaches GitHub.
+        create: () => Promise.reject(new Error("Not used.")),
+        request: () => Promise.reject(new Error("Not used.")),
+      },
+    })
+    const submit = () =>
+      executor.submit({ agentId: coder.id, trigger: manualTrigger })
+
+    await expect(submit()).rejects.toMatchObject({
+      name: "RunRejectedError",
+      reason: "unavailable",
+    })
+    lookup.fails = false
+    await expect(submit()).rejects.toMatchObject({ reason: "not_installed" })
+    expect(
+      await db.query(
+        "SELECT count(*)::int AS n FROM runs WHERE agent_id = $1",
+        [coder.id]
+      )
+    ).toEqual([{ n: 0 }])
+  })
+
   test("returns the queued record with the number of the agent", async () => {
     const executor = makeExecutor(fakeRunner())
     const first = await executor.submit({
@@ -718,5 +833,62 @@ describe("recover", () => {
     await executor.recover()
     await executor.idle()
     expect(watch.starts.filter((id) => id === run.id)).toHaveLength(1)
+  })
+})
+
+describe("an agent whose tool needs a credential that is not set", () => {
+  test("is broken when the service loads it, and starts no run", async () => {
+    // One variable is set. Each other variable of the two shipped tools is not.
+    const loaded = await loadRegistry(
+      join(import.meta.dir, "../../tests/fixtures/broken-agents"),
+      { CLOUDFLARE_ACCOUNT_ID: "example" }
+    )
+    expect(loaded.missingEnv?.("ci-reader")).toEqual([
+      ...githubAppVariables,
+      "CLOUDFLARE_BUILDS_READ_TOKEN",
+    ])
+
+    const executor = createExecutor({
+      db,
+      runner: fakeRunner(),
+      registry: loaded,
+      liveRunLimit: 1,
+      log: () => undefined,
+    })
+    await expect(
+      executor.submit({ agentId: "ci-reader", trigger: manualTrigger })
+    ).rejects.toMatchObject({ reason: "missing_env" })
+    const rows = await db.query(
+      "SELECT id FROM runs WHERE agent_id = 'ci-reader'"
+    )
+    expect(rows).toEqual([])
+  })
+
+  test("fails a run left from an earlier start, with no model call", async () => {
+    const run = await createRun(db, {
+      agentId: "plain",
+      trigger: manualTrigger,
+      title: "Left over",
+      pool: "plan",
+    })
+    const watch = spy(fakeRunner())
+    const executor = createExecutor({
+      db,
+      runner: watch.runner,
+      registry: {
+        ...registry,
+        missingEnv: (id) => (id === "plain" ? ["EXAMPLE_TOKEN"] : []),
+      },
+      liveRunLimit: 1,
+      log: () => undefined,
+    })
+    await executor.recover()
+    await executor.idle()
+
+    const failed = await getRun(db, run.id)
+    expect(failed?.state).toBe("failed")
+    expect(failed?.failureKind).toBe("start")
+    expect(failed?.failureMessage).toContain("EXAMPLE_TOKEN")
+    expect(watch.starts).not.toContain(run.id)
   })
 })

@@ -1,3 +1,4 @@
+import { Suspense } from "react"
 import { Link } from "@tanstack/react-router"
 import type { ApiAgentEntry, ApiLiveRun } from "@platform/http/api-types"
 import { cn } from "cn"
@@ -13,12 +14,15 @@ import {
 } from "@/api/home-view"
 import {
   useSuspenseAgents,
+  useSuspenseAgentsFolder,
   useSuspenseRecentRuns,
   useSuspenseSchedule,
 } from "@/api/queries"
 import { runStatusOf, type Run } from "@/api/view"
 import { useLive } from "@/app/live-runs"
+import { TicketsSkeleton } from "@/app/skeletons"
 import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
+import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
 import {
   RunStrip,
   StatusIcon,
@@ -152,9 +156,19 @@ function AgentRow({ row }: { row: HomeAgentRow }) {
                 {row.next}
               </StatusText>
             ) : (
-              <span className="block truncate">{row.next}</span>
+              <span
+                className={cn(
+                  "block truncate",
+                  row.broken && "text-destructive"
+                )}
+              >
+                {row.next}
+              </span>
             )}
-            <span className="block truncate text-xs text-muted-foreground num">
+            <span
+              className="block truncate text-xs text-muted-foreground num"
+              title={row.broken ? row.nextSub : undefined}
+            >
               {row.nextSub}
             </span>
           </span>
@@ -233,6 +247,35 @@ function RecentLine({ run }: { run: Run }) {
   )
 }
 
+/** The guide to an agent file, in the repository of the app. */
+export const agentsGuideUrl =
+  "https://github.com/jrnxf/agents/blob/main/docs/agents.md"
+
+/** Home with no agent loaded: one sentence on where an agent file goes. */
+function NoAgents({ folder }: { folder: string | null }) {
+  return (
+    <>
+      <SectionLabel count={0}>Agents</SectionLabel>
+      <p
+        data-section="no-agents"
+        className="mt-2 rounded-xl border px-3.5 py-5 text-[0.8125rem] leading-5 text-muted-foreground"
+      >
+        No agents are loaded. Add an agent file to{" "}
+        <Mono>{folder ?? "agents/"}</Mono> and start the service again, as{" "}
+        <a
+          href={agentsGuideUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="text-foreground underline underline-offset-3 outline-none focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          docs/agents.md
+        </a>{" "}
+        shows.
+      </p>
+    </>
+  )
+}
+
 /** The clock of the header. It keeps its own tick, so the lists do not redraw. */
 function Clock() {
   return <>{nowLabel(new Date(useNow()))}</>
@@ -271,6 +314,24 @@ function NowList({ agents }: { agents: ApiAgentEntry[] }) {
 
 export function HomeScreen() {
   const { data: agents } = useSuspenseAgents()
+  if (agents.length === 0) return <EmptyHome />
+  return <AgentsHome agents={agents} />
+}
+
+/** Home with no agents. With none, no run can be live or come next. */
+function EmptyHome() {
+  const { data: folder } = useSuspenseAgentsFolder()
+  return (
+    <div data-screen="home" className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Home" sub={<Clock />} />
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
+        <NoAgents folder={folder} />
+      </div>
+    </div>
+  )
+}
+
+function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
   const { data: schedule } = useSuspenseSchedule()
   const live = useLive()
   const now = useMinute()
@@ -298,6 +359,12 @@ export function HomeScreen() {
       <PageHeader title="Home" sub={<Clock />} />
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
         <NowList agents={agents} />
+
+        <TicketsBoundary className="mt-7">
+          <Suspense fallback={<TicketsSkeleton className="mt-7" />}>
+            <TicketsSection className="mt-7" />
+          </Suspense>
+        </TicketsBoundary>
 
         <SectionLabel className="mt-7" count={agents.length}>
           Agents

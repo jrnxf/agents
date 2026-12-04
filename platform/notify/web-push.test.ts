@@ -117,9 +117,9 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await push.stop(true)
-  await db.close()
-  await postgres.stop()
+  await push?.stop(true)
+  await db?.close()
+  await postgres?.stop()
   rmSync(tempDir, { recursive: true, force: true })
 })
 
