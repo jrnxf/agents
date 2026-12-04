@@ -138,6 +138,7 @@ const defaultResultSchema: z.ZodType<AgentResult> = z.object({
   sentence: z.string().trim().min(1),
   foldLabel: z.string().trim().min(1).optional(),
   notify: z.boolean().optional(),
+  url: z.string().optional(),
 })
 
 export type DerivedResult = {
@@ -145,6 +146,11 @@ export type DerivedResult = {
   foldLabel: string | null
   /** The result asks for a notification (M2 spec 5.5). Not stored. */
   notify: boolean
+  /**
+   * The link of the result, such as a pull request (M4 7). Not stored. The
+   * ticket loop reads it at the end of a ticket run (ticket loop spec 5.3).
+   */
+  url?: string
   /** Where the sentence came from. The UI can mark a run with no structured output. */
   source: "structured" | "text" | "failure" | "none"
 }
@@ -194,6 +200,7 @@ export function deriveResult(input: {
         foldLabel: parsed.data.foldLabel?.trim() || null,
         notify: parsed.data.notify === true,
         source: "structured",
+        ...(parsed.data.url === undefined ? {} : { url: parsed.data.url }),
       }
     }
   }

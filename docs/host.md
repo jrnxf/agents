@@ -353,12 +353,15 @@ The `event-watcher` agent starts a run when a check suite fails. GitHub cannot r
 | `RELAY_POLL_SECONDS` | Optional. The wait after a pull that gave fewer than 10 messages, from 1 to 3600 seconds. The default is 10 |
 | `GITHUB_APP_ID` | The App ID of the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
+| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its `ready-for-agent` label. It needs the GitHub App keys |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
+| `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
 
-Three sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
+Four sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
 
 - `CLOUDFLARE_RELAY_QUEUE_ID` and `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the service pulls no queue.
 - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error, and an agent with a workspace cannot run.
+- `GITHUB_OWNER_LOGIN`, plus the GitHub App keys. With none, the ticket dispatcher does not run, and no ticket is claimed.
 - `CLOUDFLARE_BUILDS_READ_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the build log tool gives the model an error.
 
 To make the value of `GITHUB_APP_PRIVATE_KEY`, run this command. It prints the secret, so copy the output only to the deploy vault or to the env file.
@@ -368,6 +371,21 @@ base64 < path/to/key.pem | tr -d '\n'
 ```
 
 Each value goes into the env of the service, as [What the host must provide](#what-the-host-must-provide) says.
+
+### Ticket API token
+
+An external status app on another host can read ticket lists and blocker cards, and answer them. It sends `Authorization: Bearer <TICKETS_API_TOKEN>` to these four routes, with the host name of `PUBLIC_ORIGIN`:
+
+- `GET /api/ticket-lists`
+- `GET /api/ticket-cards`
+- `POST /api/ticket-lists/:id/answer`
+- `POST /api/ticket-cards/:id/answer`
+
+Every other route refuses the token. With no token set, these four routes answer a request with a bearer token with 404. The console does not use the token.
+
+The token is not a network limit. The service has no login, so a host that can reach it can also call it without the token. To limit the external host to these four routes, put a proxy between that host and the service.
+
+An approval or a release makes the dispatcher start runs, so keep the token secret. Each answer sends a push. Make the token with `openssl rand -hex 32`. It must have at least 32 characters. A change of the token is a change in the service and in the external app.
 
 ### Relay setup
 

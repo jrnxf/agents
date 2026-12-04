@@ -179,6 +179,7 @@ const triggerKinds: readonly TriggerKind[] = [
   "webhook",
   "manual",
   "retry",
+  "ticket",
 ]
 
 // The cursor is `<ms>_<run id>`: the time and the id of the last run of the
@@ -304,7 +305,7 @@ export function runRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            'The query "trigger" must be schedule, webhook, manual or retry.'
+            'The query "trigger" must be schedule, webhook, manual, retry or ticket.'
           )
         }
         const page = await listAllRuns(deps.db, {

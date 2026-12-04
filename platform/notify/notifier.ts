@@ -4,7 +4,9 @@
 // asks for one. The text holds the agent, the question and the name of the
 // call. It holds no tool output, no tool input and no failure message, as
 // those can carry output. The one exception (M2 spec 5.5): a passed run that
-// asks sends its title and its result sentence.
+// asks sends its title and its result sentence. A ticket run whose claim
+// moves to `needs_human` sends the push of the ticket in place of the push of
+// the run, so the owner gets one push (ticket loop criterion 82).
 //
 // A channel failure goes to the log. It never reaches the run: the executor
 // guards its listeners, and the send here is never awaited by the run.
@@ -12,6 +14,7 @@
 import type { BudgetNotice } from "../budget/enforce"
 import type { ExecutorNotice } from "../runs/executor"
 import { isTerminalState } from "../runs/lifecycle"
+import { needsHumanNotice } from "../tickets/notices"
 import type { NotificationChannel } from "./channel"
 
 export type Notifier = { stop(): void }
@@ -143,8 +146,13 @@ export function startNotifier(options: {
         return
       }
       case "state": {
-        const { run } = notice
-        if (run.state === "failed" && claimEnd(run.id)) {
+        const { run, ticket } = notice
+        if (ticket?.state === "needs_human") {
+          if (claimEnd(run.id)) {
+            const ask = needsHumanNotice(ticket, runUrl(run.id))
+            deliver(ask.title, ask.body, runUrl(run.id))
+          }
+        } else if (run.state === "failed" && claimEnd(run.id)) {
           deliver(
             `Run failed: ${run.agentId}`,
             `Run ${run.number} of ${run.agentId} failed${
@@ -153,7 +161,12 @@ export function startNotifier(options: {
             runUrl(run.id)
           )
         }
-        if (run.state === "succeeded" && notice.notify && claimEnd(run.id)) {
+        if (
+          run.state === "succeeded" &&
+          notice.notify &&
+          ticket?.state !== "needs_human" &&
+          claimEnd(run.id)
+        ) {
           deliver(run.title, run.resultSentence ?? "", runUrl(run.id))
         }
         if (isTerminalState(run.state)) {

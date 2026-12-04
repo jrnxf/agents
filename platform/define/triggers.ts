@@ -98,7 +98,22 @@ export type ManualTrigger = Readonly<{
   input?: ManualInput
 }>
 
-export type Trigger = ScheduleTrigger | WebhookTrigger | ManualTrigger
+/**
+ * The repositories whose approved ticket lists start runs of the agent
+ * (ticket loop spec 5.5). The service refuses a list for any other repository.
+ */
+export type TicketsOptions = {
+  /** Each one as "owner/name". */
+  repositories: readonly string[]
+}
+
+export type TicketsTrigger = Readonly<{
+  kind: "tickets"
+  repositories: readonly string[]
+}>
+
+export type Trigger =
+  ScheduleTrigger | WebhookTrigger | ManualTrigger | TicketsTrigger
 
 const durationUnits: Record<string, number> = {
   m: 60_000,
@@ -172,6 +187,9 @@ function isTimeZone(timeZone: string): boolean {
   }
 }
 
+// The form of a repository, as the workspace of an agent checks it.
+const repositoryPattern = /^[\w.-]+\/[\w.-]+$/
+
 function invalid(builder: string, field: string, reason: string): Error {
   return new Error(`Invalid ${builder} trigger, field ${field}: ${reason}`)
 }
@@ -222,4 +240,38 @@ export function manual(options: { input?: ManualInput } = {}): ManualTrigger {
     throw invalid("manual", "input.label", "it must not be empty")
   }
   return Object.freeze({ kind: "manual", input: options.input })
+}
+
+export function tickets(options: TicketsOptions): TicketsTrigger {
+  const { repositories } = options
+  if (!Array.isArray(repositories) || repositories.length === 0) {
+    throw invalid("tickets", "repositories", "it needs at least one repository")
+  }
+  const seen = new Set<string>()
+  for (const repository of repositories) {
+    if (typeof repository !== "string" || !repositoryPattern.test(repository)) {
+      throw invalid(
+        "tickets",
+        "repositories",
+        `${JSON.stringify(repository)} is not "owner/name"`
+      )
+    }
+    // GitHub names are not case-sensitive.
+    const key = repository.toLowerCase()
+    if (seen.has(key)) {
+      throw invalid("tickets", "repositories", `${repository} is named twice`)
+    }
+    seen.add(key)
+  }
+  return Object.freeze({
+    kind: "tickets",
+    repositories: Object.freeze([...repositories]),
+  })
+}
+
+/** The repositories of the tickets triggers of an agent, as written. */
+export function ticketRepositories(triggers: readonly Trigger[]): string[] {
+  return triggers.flatMap((trigger) =>
+    trigger.kind === "tickets" ? [...trigger.repositories] : []
+  )
 }

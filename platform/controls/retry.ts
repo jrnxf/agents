@@ -219,6 +219,15 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           `Only a failed run can be retried. This run is ${failed.state}.`
         )
       }
+      // A ticket run has one claim, and the claim names one run (ticket
+      // loop spec 5.3). A retry here would make a second run outside the
+      // claim, so the ticket's own retry is the one way.
+      if (failed.trigger.kind === "ticket") {
+        throw new RetryError(
+          "conflict",
+          "This run is a ticket run. Retry it from its ticket, which checks the ticket and its pull requests first."
+        )
+      }
       if (from === "start") {
         return submit(failed, {
           from,
