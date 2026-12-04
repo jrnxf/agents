@@ -49,7 +49,7 @@ Each check is a one-time script, kept outside this repository. The results are s
 | C6 | What are the limits of a defined tool: a result of 126 000 characters, a call of 150 seconds, a cancel during a call? | No | Done |
 | C7 | Can commits leave the sandbox with no code of the workspace running outside it? | No | Done |
 | C8 | Can the host run the sandbox of this spec: rootless Podman, limits, no network, a command that outlives its starter? | Yes: the host | Done on the host, 2026-11-30 |
-| C9 | What can the GitHub credential do, and what is closed to it? | Yes: a token and a scratch repository | Written, not run. Syntax check only |
+| C9 | What can the GitHub credential do, and what is closed to it? | Yes: the GitHub App and a scratch repository | The script must change for the App (6.7). Not run |
 | C10 | Does a small model finish coding tasks with the tool set of 6.3, and how many commands does a run make? | Yes: the cost is above a few cents | Not written. It needs the tools of T07 and T08 |
 
 Results:
@@ -128,8 +128,9 @@ Read on 2026-11-30. The SDK types are those of the pinned package, `node_modules
 | F24 | "Installation tokens expire one hour from the time you create them." A request can limit the token to named repositories and to a subset of permissions | https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app |
 | F25 | A ruleset can restrict updates and creations of branches by name pattern | https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets |
 | F26 | A pull request that a personal token or an App token opens starts workflow runs. One that `GITHUB_TOKEN` opens does not | https://docs.github.com/en/actions/using-workflows/triggering-a-workflow |
+| F27 | "Create a reference" (`POST /repos/{owner}/{repo}/git/refs`) makes a new reference. A move of a reference is a separate endpoint, "Update a reference" (`PATCH`). The page lists 201, 409 and 422 and does not say which one a reference that exists gets. Blobs, trees and commits have create endpoints of their own, so a branch can be made with no `git push` | https://docs.github.com/en/rest/git/refs#create-a-reference, https://docs.github.com/en/rest/git/trees |
 
-Not found in any source: if a rootless container lives on when systemd stops the service that started it. If gVisor works with rootless Podman. Figures for gVisor on `npm install` or a build. Which plans allow a branch-name ruleset on a private repository. C8 and C9 answer the first and the last.
+Not found in any source: if a rootless container lives on when systemd stops the service that started it. If gVisor works with rootless Podman. Figures for gVisor on `npm install` or a build. Which plans allow a branch-name ruleset on a private repository. C8 answered the first. The App design of 6.7 needs no ruleset, so the last no longer matters.
 
 ### 3.3 Code
 
@@ -165,8 +166,8 @@ V1 needs no isolation, because an agent can only call the tools of its definitio
 | A1 | The secrets of the service: the database URL, both Claude credentials, the webhook secrets, the mail and push credentials | The env of the service process, and the env file on the host |
 | A2 | The database: run history, sessions, stores, approvals | Postgres on the host |
 | A3 | The host and the private network behind it | The machine |
-| A4 | The GitHub credential that can push and open a pull request | The env of the service |
-| A5 | The default branch of the repository, and every other repository of the owner | GitHub |
+| A4 | The private key of the one GitHub App of the platform. Every agent uses it: the coding agent and the event watcher. It can make a token for any repository where the App is installed | The env of the service |
+| A5 | The default branch and the other branches of each repository of the owner | GitHub |
 | A6 | The plan limits and the API credits | Anthropic |
 | A7 | The memory, the processors and the disk of the host, which the other agents share | The machine |
 
@@ -190,8 +191,8 @@ Each one must hold when the model obeys X1 and when X2 runs.
 |---|---|---|
 | G1 | No process in the sandbox reads A1 or A2 | Nothing of the host is mounted but the workspace volume. The container has no network. The `claude` child and the service stay outside (6.1) |
 | G2 | No process in the sandbox reaches A3 | `--network none`. The only way out is the egress proxy, which refuses private, loopback and link-local addresses (6.8) |
-| G3 | A4 never enters the sandbox | The service clones and pushes from its own bare repository. Commits cross as a bundle file (6.7, C7) |
-| G4 | A run can change one thing on GitHub: one branch under `agent/` of the one repository of its definition, and one pull request from it | The token names that repository and has no Workflows permission. A ruleset closes the default branch. `pr.open` is the only tool that uses the token, and the service makes the branch name (6.7) |
+| G3 | A4, and each token made from it, never enter the sandbox | The service clones and pushes from its own bare repository. Commits cross as a bundle file (6.7, C7) |
+| G4 | A run can change one thing on GitHub: it can create one new branch under `agent/` in the one repository of the run, and open one pull request from it. It cannot update or delete a branch that exists | The token of each call names that one repository, lives one hour and has no Workflows and no Administration permission. The service makes the branch with "Create a reference" and never calls "Update a reference" (F27). The service has no code that updates or deletes a reference, and a test holds that. `pr.open` is the only tool that uses a write token, and the service makes the branch name (6.7) |
 | G5 | The model cannot skip the policy, an approval or the ledger | The `claude` process that asks the hook is outside the sandbox (K9). Design B would put it inside (section 5) |
 | G6 | A run cannot take more than its share of A7 | cgroup limits on memory, processors and processes, a disk limit, a time limit for each command and for the run (6.9) |
 | G7 | Nothing in the sandbox outlives its run by more than the keep time | The sweeper (6.6) |
@@ -203,6 +204,7 @@ The spec does not hide these. Each has a risk id in section 14.
 - A model that obeys X1 can write bad code into the pull request. The owner sees the real diff before the push, and reviews the pull request before a merge (S16).
 - The pull request starts the workflows of the repository, and they run code of the pull request (F26). In this repository that job has no secret and a read-only token (K16). In another repository it can have secrets (S12).
 - A process in the sandbox can send the source of the repository to a host on the egress allowlist. The sandbox holds no other secret (S11).
+- G4 holds for the code of the service, not for a thief of A4. A person with the private key can make a write token for every repository of the App and push to any branch that has no ruleset. On a private repository with no paid plan, that includes the default branch (S20).
 - A run can use its whole budget and achieve nothing. The budget rules of V1 5.10 limit the cost (A6).
 
 ## 5. Designs
@@ -257,7 +259,7 @@ The runner boundary of V1 5.2 stays as it is. M4 adds no second runner. The new 
 |        |           \       |       /                    |                |
 |        v            v      v      v                     v                |
 |  Sandbox interface (podman | fake)              Repository mirror (bare) |
-|        |                                           |  holds the token    |
+|        |                                           |  makes the tokens   |
 |        | exec, copy                                |  fetch, push, pull  |
 |  Egress proxy (allowlist, address guard)           |  request API        |
 +--------|----------^--------------------------------|---------------------+
@@ -320,7 +322,7 @@ All are defined tools (`defineTool`), in `platform/tools/`. The agent file picks
 | `fs.search` | read | `auto` | Searches file contents or file names with ripgrep in the container |
 | `fs.write` | write | `auto` | Writes a whole file. Result: the diff |
 | `fs.edit` | write | `auto` | Replaces one exact string in a file. It fails when the string is absent or not unique. Result: the diff |
-| `pr.open` | write | `ask` | Pushes the commits of the run to its branch and opens one pull request (6.7). Input: `title`, `body` |
+| `pr.open` | write | `ask` | Pushes the commits of the run to its branch and opens one pull request (6.7). Input: `title`, `body`. It refuses a closing keyword. A ticket run gets its issue from the run, not from the input |
 
 Rules:
 
@@ -420,13 +422,22 @@ The sweeper also stops the start of a new run with a workspace when the free dis
 
 ### 6.7 Credentials for clone, push and pull request
 
-The token is in the env of the service (`GITHUB_TOKEN_<AGENT_ID>`, in the pattern of the webhook secrets). It never enters the container and never enters the child env (K3 stays as it is).
+The credential is one GitHub App for all agents of the platform (D4, picked on 2026-12-02). The coding agent and the event watcher (M2) use the same App. There is no second App. Its id and private key are in the env of the service, with one set of names for all agents: `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The key never enters the container and never enters the child env (K3 stays as it is). The App can write, so each token asks only for what its caller needs. The event watcher asks only for read tokens.
 
-The service keeps one bare repository for each agent with a workspace, the mirror, under the data folder. The service made it, so its config and hooks are its own. It is never checked out.
+The service makes a token for each call to GitHub, not one for the run, because a run can wait on an approval for longer than the life of a token (F24). Each token names only the repository of the run:
+
+- A fetch into the mirror gets a token with Contents: read.
+- `pr.open` gets a token with Contents: write and Pull requests: write.
+- A read of an issue or of the checks of a pull request gets a token with Issues: read or Checks: read. The event watcher and the ticket loop make these reads.
+- No token gets Workflows, Administration or any other permission.
+
+The repository of a run is typed by the owner at the start (D19). Before the run starts, the service asks GitHub if the App is installed on it. If not, the start fails with that reason, and no run row is made.
+
+The service keeps one bare repository for each repository that runs use, the mirror, under the data folder. Two runs on the same repository take a lock on its mirror for a fetch or a bundle step. The service made it, so its config and hooks are its own. It is never checked out.
 
 Clone:
 
-1. The service fetches the default branch from GitHub into the mirror, with the token in the env of the git process.
+1. The service fetches the default branch from GitHub into the mirror, with a read token in the env of the git process.
 2. It writes a bundle of the base commit and gives the bytes to the container.
 3. A command in the container clones from the bundle. The origin of that clone is a path that does not exist, so `git push` and `git fetch` in the sandbox fail. The system prompt says so.
 
@@ -435,22 +446,21 @@ Push and pull request, inside `pr.open`:
 1. In the container: `git bundle create` of `<base>..HEAD`. The handler reads the bytes. A size limit applies (a config value, default 50 MB, no data).
 2. In the mirror: fetch from the bundle with `transfer.fsckObjects`, into a ref that only the service uses.
 3. The service checks: the new head descends from the base commit that it cloned, and the list of changed files comes from its own `git diff` in the mirror.
-4. The service pushes that ref to `agent/<agent id>/<run number>`. The model does not choose the branch name.
-5. The service opens the pull request with the title and the body of the model. It adds a line with the run number and a link to the run.
+4. The service makes the branch `agent/<agent id>/<run number>` with the GitHub API. A ticket run (ticket loop spec) gets the branch `agent/<agent id>/issue-<n>-<attempt>`. The issue number and the attempt come from the run, as a service-side input that the claim code sets. They are never a tool input. The service never uses `git push` (F27). It creates a blob for each changed file, one tree on the base tree, and one commit whose parent is the base commit. Then it creates the reference. The pull request holds one commit. A change to a submodule fails the call with that reason. The model does not choose the branch name.
+5. The service opens the pull request with the title and the body of the model. The pull request holds no run number and no link to the run, for every run: the repository can be public, and the run URL is a private address. The run page links to the pull request. For a ticket run, the service writes `Closes #<n>` as the first line of the body. The model does not. Before step 4, the service refuses a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL in the title, the body, or a commit message of the run. A squash merge copies the commit messages, and a keyword would close an unrelated issue. The model gets the error, and can reword and try again.
 6. The result is the URL of the pull request.
 
 Evidence: C7 ran steps 1 to 4 against a hostile workspace, and showed that a git command of the service in the workspace would run a program of the workspace (F22 says the same).
 
-The approval card of `pr.open`: the question "Open this pull request?". The effect "Pushes 1 branch to `owner/repo` and opens 1 pull request. Nothing merges." The fields: repository, branch, title, files changed, lines added and removed. The body: the list of changed files from step 3, then the body of the model. The card needs the async approval view of 6.4. Steps 1 to 3 run when the card is made, and step 4 runs after the approval.
+The approval card of `pr.open`: the question "Open this pull request?". The effect "Creates 1 new branch in `owner/repo` and opens 1 pull request. Nothing merges." The fields: repository, branch, title, files changed, lines added and removed. The body: the list of changed files from step 3, then the body of the model. The card needs the async approval view of 6.4. Steps 1 to 3 run when the card is made, and step 4 runs after the approval.
 
-What the token must be (decision D4 in section 12 picks the kind):
+What the App must be:
 
-- It names only the repository of the agent (F23, F24).
-- Contents: read and write. Pull requests: read and write. Nothing else.
-- No Workflows permission. GitHub then refuses a push that changes a workflow file (F23). C9 tests it.
-- The repository has a ruleset that closes the default branch to this token (F25). C9 tests it, and records if a ruleset can also limit new branches to `agent/`.
+- Repository permissions: Contents read and write, Pull requests read and write, Issues read, Checks read, Metadata read. Nothing else. No Workflows permission, so GitHub refuses a commit that changes a workflow file (F23). C9 tests it.
+- Installed on the repositories that agents use. The ticket loop spec asks for the repositories of a trigger only. A coding agent run also needs the repository that the owner types at the start (D19). The owner installed the App on all repositories on 2026-12-02, which covers both.
+- No ruleset is needed. The service only creates references (F27), so a bug of the service cannot move a branch that exists. C9 records the error that GitHub gives for a create of a branch that exists. A ruleset on a public repository, such as the one of this repository (`docs/host.md`, Update), is one more guard where it is free.
 
-`docs/host.md` gets these steps. The owner makes the token and the ruleset. The service checks at start that each agent with a workspace has a token, as it checks the Claude credential.
+`docs/host.md` gets these steps. The owner makes the App and puts its key in the host vault. The service checks at start that the App settings are there when an agent has a workspace, as it checks the Claude credential.
 
 ### 6.8 Network egress
 
@@ -524,7 +534,6 @@ export default defineAgent({
   pool: "plan",
   triggers: [manual({ input: { label: "Task", required: true } })],
   workspace: {
-    repository: "owner/name",
     image: "agents-sandbox:1",
     egress: ["registry.npmjs.org"],
     limits: { memoryMb: 2048, cpus: 2, diskGb: 4, commandSec: 600 },
@@ -542,7 +551,7 @@ export default defineAgent({
 Rules:
 
 - `workspace` is new and optional. An agent without it gets no sandbox, and a tool that needs one fails at definition time.
-- One repository for each agent. A second repository is a second agent file. See assumption B1.
+- The repository is not in the definition. The owner types it at the start of each run, as `owner/name`, in a field that the platform adds to the start form of an agent with a workspace (D19). The run keeps it, and a retry uses the same one. M4 gives an agent with a workspace no schedule trigger, because a schedule has no form.
 - `limits.maxMinutes` is new (K11).
 - The result gets one optional field, `url`. The coding agent puts the pull request there. Result sentence: "Opened pull request #N: title". Fold label: "pull request opened". A run that ends with no change says so and opens none.
 - The image is built from a file in this repository, `sandbox/Containerfile`: Debian 13, git, ripgrep, Bun, Node, and a compiler tool chain. `bun run sandbox:build` builds it on the host. A run fails at its start, with the command to copy, when the image is absent (V1 5.8, kind `start`).
@@ -572,7 +581,7 @@ The exceptions to "no UI change". Each is generic:
 |---|---|---|---|
 | E1 | A terminal block and a diff block for a tool result | A new optional field of the tool definition, `output: "text" \| "terminal" \| "diff"`. The UI picks the block from that field, never from the tool name | Plain text in the generic block. A diff with no colour |
 | E2 | Live output of a running tool call | `ToolContext.emit` (6.4) and one new SSE event | A long command shows nothing until it ends |
-| E3 | A Workspace card in the Settings tab of an agent: repository, branch, egress list, installed tools, limits | The `workspace` field of the definition, through `GET /api/agents/:id`. The installed tools come from the image (see below) | The settings do not show in the UI |
+| E3 | A Workspace card in the Settings tab of an agent: image, egress list, installed tools, limits. The run page shows the repository of the run | The `workspace` field of the definition, through `GET /api/agents/:id`. The installed tools come from the image (see below) | The settings do not show in the UI |
 | E4 | The result link: the end card of a run and its feed entry show `url` as a link | The `url` field of the result | The URL is plain text in the sentence |
 | E5 | A Sandboxes card on the Machine screen: live sandboxes against the memory total, and the disk of the container storage | `GET /api/machine` | The owner reads it with `podman ps` on the host |
 
@@ -605,11 +614,11 @@ The notification of an approval holds the agent, the question and the title of t
 | `ToolContext` | `sandbox`, `emit` |
 | Executor | Make, stop, start and remove the workspace with the run states. Queue on the memory total. The run time limit. `Sandbox.kill` at a cancel |
 | Recovery | The line about the workspace in the first message. The wording of the reconcile note |
-| Database | One table for workspaces: run, state, volume, base commit, branch, keep-until. One migration |
-| Config | `SANDBOX_MEMORY_TOTAL_MB`, `SANDBOX_KEEP_DAYS`, `SANDBOX_MIN_FREE_DISK_GB`, `GITHUB_TOKEN_<AGENT_ID>` |
-| HTTP | `GET /api/agents/:id` returns `workspace`. `GET /api/machine` returns the sandbox numbers. One SSE event for live tool output. No new route |
+| Database | One table for workspaces: run, repository, state, volume, base commit, branch, keep-until. One migration |
+| Config | `SANDBOX_MEMORY_TOTAL_MB`, `SANDBOX_KEEP_DAYS`, `SANDBOX_MIN_FREE_DISK_GB`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` |
+| HTTP | `GET /api/agents/:id` returns `workspace`. The start of a run takes a `repository` for an agent with a workspace. `GET /api/machine` returns the sandbox numbers. One SSE event for live tool output. No new route |
 | Commands | `bun run sandbox:build`. `bun run test:sandbox` |
-| Host | Podman and its needs (F17, F18), the image, the token, the ruleset. `docs/host.md` lists them |
+| Host | Podman and its needs (F17, F18), the image, the GitHub App and its key. `docs/host.md` lists them |
 | Dependencies | No new npm package is decided. A stock proxy (6.8) would be a host package, not an npm package |
 
 Changes to `SPEC.md` when M4 is approved, not before:
@@ -663,10 +672,13 @@ Restart:
 
 Credentials and GitHub:
 
-40. The token is in no env and in no file of the sandbox, and in no event of the run.
+40. The App key and each token are in no env and in no file of the sandbox, and in no event of the run.
 41. A run ends with one branch under `agent/` and one pull request. A second `pr.open` for the same run opens no second pull request.
-42. The token cannot push to the default branch and cannot push a workflow file.
+42. The service only creates references: no code path updates or deletes one, and a test holds that. A write token names one repository and cannot commit a workflow file.
 43. No git command of the service runs in a workspace. A hostile git config in the workspace runs no program outside the sandbox.
+43a. A run on a repository where the App is not installed does not start, and says why.
+43b. A pull request holds no run number and no run link. A ticket run's pull request starts with `Closes #<n>`, on the branch `agent/<agent id>/issue-<n>-<attempt>`.
+43c. `pr.open` refuses a closing keyword before `#` or an issue URL in the title, the body or a commit message, and the model gets the reason.
 
 Lifecycle:
 
@@ -706,17 +718,18 @@ Each is open to the owner's correction.
 
 One pick for each. A review page showed them. The recommendation is first.
 
-On 2026-11-30 the owner took the recommendation for each of D1 to D7, and picked 2 for D8: build M4 next. The table keeps the options and the evidence. The UI picks of the mock review are in section 8.
+On 2026-11-30 the owner took the recommendation for each of D1 to D7, and picked 2 for D8: build M4 next. On 2026-12-02 the owner changed D4 to option 2, so that the coding agent can work on any repository and only through pull requests, and picked D19. The table keeps the options and the evidence. The UI picks of the mock review are in section 8.
 
 | # | Question | Options | Recommendation and its evidence |
 |---|---|---|---|
 | D1 | Which design? | A: tools in a container. B: `claude` in the container | A. Section 5: K9, C5. B is the first pattern of the vendor guide (F5), and no data compares model quality (S10) |
 | D2 | How strong is the border? | 1: a rootless container. 2: the same under gVisor. 3: a small VM for each run | 1, with the `Sandbox` interface so that 2 or 3 can replace it. 2: no source says it works rootless (F20), and the vendor gives up to 10-200x for file-heavy work (F11). 3: libkrun is not in Debian 13 (F16), and nobody knows if the host has KVM (C8 records it). No data gives the chance of a kernel escape from dependency code (S5) |
 | D3 | The policy of the tools | 1: `shell.run`, `fs.write`, `fs.edit` are `auto`, `pr.open` is `ask`. 2: all `auto`. 3: `shell.run` is `ask` too | 1. The first three end at the border of the sandbox (G1 to G3). `pr.open` leaves it: it starts workflows that run code of the pull request (F26, S12), and V1 makes `ask` the default for a write. No data gives the number of commands in a run, which is the cost of option 3 |
-| D4 | The GitHub credential | 1: a fine-grained personal token for the one repository. 2: a GitHub App, and the service makes a token for each run | 1 to start. It is one secret, and it can name one repository (F23). 2 gives a token that lives one hour (F24) and its own name on the pull request, and needs an App, a private key and a token call in the service. C9 runs with either. No data says that the life of the token matters when the token never enters the sandbox (G3) |
+| D4 | The GitHub credential | 1: a fine-grained personal token for the one repository. 2: a GitHub App, and the service makes a token for each call | Picked 2 on 2026-12-02. Option 1 names fixed repositories (F23), and the owner wants any repository. A ruleset to close the default branch needs a paid plan on a private repository, and the owner chose no paid plan. With 2, each token names one repository and lives one hour (F24), and the service only creates branches (F27) |
 | D5 | A command that still runs when the service comes back | 1: wait for it, to its time limit. 2: kill it and tell the model | 1. A deploy would else kill a test suite at each merge. It needs the container to live through a stop of the service, which C8 tests (S7). If C8 fails and the owner does not want the host fix, 2 is the fallback, and the table of 6.5 already covers it |
 | D6 | The file tools | 1: build `fs.read`, `fs.search`, `fs.write`, `fs.edit`. 2: `shell.run` only | 1. An edit tool fails loudly, and its diff is what the transcript shows. No data on model quality for either (S10, C10) |
 | D7 | The UI exceptions | 1: all of E1 to E5. 2: E1 and E2 only. 3: none in M4 | 1. With 3 the run works and shows plain text (K13). The mock review kept each of E1 to E5 (section 8) |
+| D19 | Where a run gets its repository | 1: typed at the start of each run. 2: a list in the agent file | Picked 1 on 2026-12-02. It matches any repository with no list to keep current. The service checks the name against the App before the run starts. No data on how often a typed name is wrong (S21) |
 | D8 | The order of the milestones | 1: keep M2, M3, M4. 2: build M4 next | No recommendation. M4 works with manual runs (section 2). The order is a decision of V1 section 3. The owner picked 2 |
 
 ## 13. Assumptions
@@ -725,17 +738,17 @@ Correct any of these. Each one is a guess of the author, not a decision.
 
 | # | Assumption |
 |---|---|
-| B1 | One coding agent works on one repository. A second repository is a second agent file |
+| B1 | One coding agent works on any repository where the App is installed. One run works on one repository |
 | B2 | The coding agent uses the plan pool with a mid-size model. No data picks the model. C10 is the first measurement |
 | B3 | Its budget is in dollars for each 7-day window, with `ask` at the budget |
-| B4 | The first repository is this one |
+| B4 | The first repository for the live tests is a scratch repository. The host checks of criterion 48 use this repository |
 | B5 | One run makes one pull request and ends. A later run does not go on with an open pull request |
 | B6 | The task is plain text from the manual start. No issue is read in M4 |
 | B7 | The pull request is opened ready for review, not as a draft |
 | B8 | The agent commits with a fixed name and address from the config, not with the name of the owner |
 | B9 | One image serves all agents with a workspace. An agent can name another one |
 | B10 | A failed run keeps its workspace for 7 days |
-| B11 | The owner makes the token and the ruleset by hand. The service does not manage GitHub settings |
+| B11 | The owner makes the GitHub App by hand. The service does not manage GitHub settings |
 
 ## 14. Risks and unverified points
 
@@ -749,7 +762,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | S6 | Rootless Podman under a service account with no login may need lingering, a runtime folder and sub-uid ranges (F17). No source gives the exact steps for a system service | C8 on the host, before any build on Podman. The steps go into `docs/host.md` |
 | S7 | Nobody knows if the container lives when systemd stops the service (no source, section 3.2). Criterion 39 and D5 depend on it | C8 prints the cgroup of the container and of its starter. If the container is inside the cgroup of the service, the host starts containers through the user manager, or D5 takes option 2 |
 | S8 | The limits on processors and disk need host features: the `cpu` controller for the account (F18), a file system with quotas (F21) | C8 records both. The fallbacks are in 6.9: no processor limit is not accepted, a measured disk limit is |
-| S9 | The scope of the token is not tested: the closed default branch, the refused workflow file, the limit on branch names | C9, by the owner, before T15. If a ruleset cannot close the default branch on the plan of the owner, branch protection is the fallback |
+| S9 | The scope of the App is not tested: the refused workflow file, the one-repository token, the refused create of a branch that exists | C9, by the owner with the App, before the `pr.open` task |
 | S10 | No data says how well the model works with defined file tools in place of the built-in ones | C10 after T08: a set of small tasks in a scratch repository, on the model of B2. If the result is poor, the names and the input shapes of the tools move toward the built-in ones first. Design B stays possible behind the same `Sandbox` interface, with the costs of section 5 |
 | S11 | Source of the repository can leave through a host on the egress list, and the proxy cannot see inside TLS (F3) | The list is short and in the agent file. A new host is an "ask first" item. The sandbox holds no other secret |
 | S12 | A pull request of the agent starts workflows that run its code (F26). A repository with secrets in those workflows exposes them before the owner reviews | `pr.open` is `ask`, and the card shows the real changed files. This repository has no secret in that job (K16). `docs/host.md` tells the owner to check the workflows of each repository before an agent gets it |
@@ -759,6 +772,8 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | S16 | The model obeys text in the repository and writes a hostile change | It can reach only the pull request. The owner approves the push and reviews the pull request. Nothing merges by itself |
 | S17 | The approval card could show the words of the model and not the real change | The fields and the file list come from the mirror of the service (6.7 step 3). A test denies a call whose model text and real diff differ, and checks what the card showed |
 | S18 | A measured disk limit can be passed for up to one minute before the run fails | The free-disk guard of 6.6 keeps room. C8 says if a real quota is possible |
+| S20 | A thief of the App key can write to every repository of the App, and to the default branch of a private repository with no ruleset. It can also read their issues and checks. The event watcher holds the same key, so a leak from either agent counts | The key lives only in the host vault and the env of the service. A homelab review of the host, asked for on 2026-12-02, checks where the key can leak. This repository cannot deploy from a stolen key: the host installs only a commit on `main`, and only an admin can update `main` (`docs/host.md`, Update). No data gives the chance of a theft |
+| S21 | The owner types a wrong repository | The service refuses one where the App is not installed. A wrong one where it is installed shows on the approval card of `pr.open`, before anything is written |
 | S19 | Podman in the service path is new: its speed and its errors under load are not known | C8 records the time of one exec. `test:sandbox` runs before each release |
 
 ## 15. Out of scope
@@ -767,14 +782,14 @@ Correct any of these. Each one is a guess of the author, not a decision.
 - A run that starts from a GitHub issue or a review comment. It needs M2.
 - A second run that goes on with an open pull request, reads its review, or reads its CI log.
 - Merge of a pull request by the agent. The owner merges.
-- More than one repository for one agent, and work across repositories.
+- Work across repositories in one run.
 - A second runner, and `claude` inside the sandbox.
 - A remote sandbox or a hosted sandbox service.
 - A browser in the sandbox, and services beside it (a database for the tests of the target repository). The first image runs what one container can run.
 - A cache of dependencies between runs. Each run installs from the registry.
 - A view of the full command log in the UI, and a file browser of the workspace.
 - A terminal for the owner into a workspace.
-- Management of GitHub tokens and rulesets by the service.
+- Management of GitHub settings by the service.
 - Secrets for the commands of the agent. No secret enters the sandbox in M4.
 
 ## 16. Task list
@@ -791,7 +806,7 @@ Gates, before any build:
 | C8 | Run the C8 script on the host. Fix what fails. Record the facts in this spec. Done on 2026-11-30 (3.1). The host role still needs Podman, `uidmap`, the sub-id range and linger | Owner, then Sonnet for the record | wait + 9 |
 | Host size | The owner picked room for 4 live sandboxes on 2026-11-30 (3.1, 6.9). The configuration repository of the host grows the disk pool and the container, and adds Podman, `uidmap`, the sub-id range and linger to the host role. Done on 2026-11-30: merged and deployed, and the container reads 9 processors, 12 GiB and a 48 GiB disk, on a pool of 800 GiB | Owner | wait |
 | C5 on Linux | Run the C5 script on the host, for the record. Dropped by the owner on 2026-11-30 (3.1) | Owner, then Sonnet | wait + 9 |
-| C9 | Make the token and the ruleset. Prove with that token: a push of a new `agent/` branch and a pull request work, a push to the default branch is refused, and a push that changes a workflow file is refused (S9) | Owner | wait |
+| C9 | Make the GitHub App. Prove with a token from it, on a scratch repository: a new `agent/` branch made with the API and a pull request work, a create of a branch that exists fails, and a commit that changes a workflow file is refused (S9) | Owner | wait |
 
 Module `sandbox`:
 
@@ -822,10 +837,10 @@ Module `repo`:
 
 | Task | What | Model | Minutes |
 |---|---|---|---|
-| T13 | The mirror: fetch with the token, the bundle into the workspace, the clone with no origin | Sonnet | 9 |
+| T13 | The mirror for each repository: fetch with a read token, the bundle into the workspace, the clone with no origin | Sonnet | 9 |
 | T14 | Async approval views with context | Sonnet | 9 |
-| T15 | `pr.open`: the bundle out, the checks, the push, the pull request, the card with the real file list, the `reconcile`. C7 as a test | Opus | 35 |
-| T16 | The token in the config, the start check, the GitHub steps in `docs/host.md`. With pick D4 option 2: the App token call, on Opus, 23 | Sonnet | 9 |
+| T15 | `pr.open`: the bundle out, the checks, the push, the pull request, the card with the real file list, the `reconcile`, the ticket input with its branch and `Closes` line, the refusal of closing keywords. C7 as a test | Opus | 35 |
+| T16 | The App settings in the config, the start check, the token call for one repository and one permission set, the installation check at the start of a run, the repository field of the start form, the GitHub steps in `docs/host.md` | Opus | 23 |
 | Review | `/code-review` on the module, findings fixed | Opus, Sonnet | 22 |
 
 Module `web` (only the exceptions that the owner picked in D7):
@@ -857,11 +872,11 @@ Totals, in agent wall-clock minutes:
 | Records of the gates | 18 |
 | `sandbox` | 159 |
 | `workspace` | 205 |
-| `repo` | 84 |
+| `repo` | 98 |
 | `web` | 132 |
 | `coding-agent` | 84 |
-| Total | 682, about 11.4 hours |
+| Total | 696, about 11.6 hours |
 
-By model: Opus 349 minutes in 11 tasks, Sonnet 154 in 13 tasks and 2 records, Fable 69 in 3 tasks, reviews 110 in 5. The tasks run one at a time, as in V1. The waits for the owner (the picks, the host, the token, the mocks, the cost of C10) and the three runs of criterion 48 on the host come on top.
+By model: Opus 372 minutes in 12 tasks, Sonnet 145 in 12 tasks and 2 records, Fable 69 in 3 tasks, reviews 110 in 5. The tasks run one at a time, as in V1. The waits for the owner (the picks, the host, the GitHub App, the mocks, the cost of C10) and the three runs of criterion 48 on the host come on top.
 
 No data gives the token use of these tasks. The rule of the runbook holds: read the usage of the plan before each child.
