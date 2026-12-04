@@ -54,15 +54,16 @@ export const highestInputPrice = Math.max(
 // A dated id, such as claude-haiku-4-5-20251001, has the price of its family.
 const dated = /^-\d{8}$/
 
-/** The price of a model id or of a dated id of it. Null when it has none. */
+/**
+ * The price of a model id or of a dated id of it. Null when it has none:
+ * another suffix, such as claude-sonnet-5-1, is not taken as a model of
+ * the table, so it gets no price that may be too low.
+ */
 export function priceOf(model: string): Price | null {
-  let best: [string, Price] | null = null
-  for (const entry of Object.entries(inputPrices)) {
-    const [id] = entry
-    if (model !== id && !model.startsWith(`${id}-`)) continue
-    if (best === null || id.length > best[0].length) best = entry
+  for (const [id, price] of Object.entries(inputPrices)) {
+    if (isModelOf(model, id)) return price
   }
-  return best?.[1] ?? null
+  return null
 }
 
 /** The model id of an alias, or the name itself when it is no alias. */

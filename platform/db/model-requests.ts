@@ -53,7 +53,7 @@ export async function insertModelRequest(
 export type ModelSpend = {
   /** The sum of the cost of the replies, in USD at API prices. */
   usd: number
-  /** The count of requests that went to the model API. */
+  /** The count of requests that the proxy did not refuse, failed ones too. */
   requests: number
   /** True when the proxy refused a request of the run for its spend cap. */
   capReached: boolean

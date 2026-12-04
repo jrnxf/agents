@@ -9,7 +9,9 @@
 --             (a server tool, an MCP server, a dearer tier), the spend
 --             cap of the run, or too many requests at one time
 --   status    the HTTP status that the sandbox got
---   error     the error text of the model API, with the credential removed
+--   error     the error text of the model API, with the credential removed,
+--             or a note on a reply with no final usage, whose cost is an
+--             estimate
 CREATE TABLE model_requests (
   id bigserial PRIMARY KEY,
   run_id uuid NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
