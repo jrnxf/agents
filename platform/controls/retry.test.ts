@@ -539,6 +539,21 @@ describe("what cannot be retried", () => {
     await quick.close()
   })
 
+  // Bug: a generic retry of a ticket run makes a run outside the claim of
+  // the ticket, on the branch of the failed attempt, which the service cannot
+  // move (M4 6.7, ticket loop spec 5.3).
+  test("a ticket run is a conflict from the step and from the start, and nothing is created", async () => {
+    const { executor, retrier } = setup()
+    const failed = await failedRun(executor)
+    await db.query("UPDATE runs SET trigger_kind = 'ticket' WHERE id = $1", [
+      failed.id,
+    ])
+    expect(await reasonOf(retrier.retry(failed.id, "step"))).toBe("conflict")
+    expect(await reasonOf(retrier.retry(failed.id, "start"))).toBe("conflict")
+    expect(await listRetries(db, failed.id)).toEqual([])
+    await executor.close()
+  })
+
   test("a retry from the step needs a failed step and a session", async () => {
     const { executor, retrier } = setup()
     const failed = await failedRun(executor)
