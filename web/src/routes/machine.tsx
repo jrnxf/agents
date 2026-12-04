@@ -83,6 +83,7 @@ export const relayCard = {
   value: "mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1",
   bar: "mt-2.5 flex h-2 gap-0.5 overflow-hidden rounded-sm",
   mark: "mr-1 inline-block size-2 rounded-[2px]",
+  flags: "flex flex-wrap items-center gap-1.5",
   legend:
     "mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs leading-5 text-muted-foreground num",
   // One line. A long text is cut at its end.
@@ -93,6 +94,28 @@ export const relayCard = {
 export const relayText = {
   unit: "last good pull",
   window: "in the last hour",
+  working: "Pull working",
+}
+
+/** The flag of the pull. A failing pull names the HTTP status it got. */
+export function pullFlag(pull: Extract<ApiRelay, { status: "on" }>["pull"]): {
+  text: string
+  failing: boolean
+} {
+  switch (pull.state) {
+    case "waiting":
+      return { text: "No pull yet", failing: false }
+    case "working":
+      return { text: relayText.working, failing: false }
+    case "failing":
+      return {
+        text:
+          pull.httpStatus === null
+            ? "Pull failing: no answer"
+            : `Pull failing: HTTP ${pull.httpStatus}`,
+        failing: true,
+      }
+  }
 }
 
 /** The sentences under the hero charts. The skeleton has their length. */
@@ -471,6 +494,9 @@ function RelayCard({
     .filter((outcome) => outcome.problem)
     .reduce((sum, outcome) => sum + outcome.count, 0)
   const drawn = counted.filter((outcome) => outcome.count > 0)
+  const pull = pullFlag(relay.pull)
+  // A refusal while the pull works is one of the acknowledge.
+  const ackRefused = relay.refusedSince !== null && !pull.failing
   const refused = relay.refusedSince !== null
   const error = relay.lastError
   // An old error is history. A new one, or a refusal that goes on, is amber.
@@ -485,13 +511,19 @@ function RelayCard({
     >
       <div className={machineCard.head}>
         <h4 className={machineCard.title}>Relay</h4>
-        {refused ? (
-          <Flag tone="attn">Refused</Flag>
-        ) : problems > 0 ? (
-          <Flag tone="attn">
-            {problems} {problems === 1 ? "problem" : "problems"}
+        <div className={relayCard.flags}>
+          {problems > 0 && (
+            <Flag tone="attn">
+              {problems} {problems === 1 ? "problem" : "problems"}
+            </Flag>
+          )}
+          {ackRefused && <Flag tone="attn">Acknowledge refused</Flag>}
+          <Flag tone={pull.failing ? "attn" : "off"}>
+            <span data-relay-pull className="num">
+              {pull.text}
+            </span>
           </Flag>
-        ) : null}
+        </div>
       </div>
       <div className={relayCard.value}>
         <span className="text-lg leading-6 font-medium whitespace-nowrap num">
