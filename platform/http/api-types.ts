@@ -85,7 +85,8 @@ type ApiAgentBase = {
 export type ApiWorkspace = {
   // "owner/name".
   repository: string
-  // The branch of a run, with `<run>` in place of the run number.
+  // The branch of a run, with `<run>` in place of the run number. An agent
+  // with a tickets trigger also names the branch of a ticket run.
   branch: string
   // The rule of the call that opens the pull request of a run. Null for an
   // agent that opens none.
