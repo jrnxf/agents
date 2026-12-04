@@ -90,18 +90,26 @@ export function TerminalEndNote({ end }: { end: TerminalEnd }) {
   }
 }
 
-/** True while the text of the element is wider than the element. */
-function useOverflows(ref: React.RefObject<HTMLElement | null>): boolean {
+/**
+ * True while the text of the element is wider than the element. A new text
+ * can overflow a box that keeps its size, as when the input of a live call
+ * comes after its step starts, so a change of `text` measures again too.
+ */
+function useOverflows(
+  ref: React.RefObject<HTMLElement | null>,
+  text: string
+): boolean {
   const [overflows, setOverflows] = React.useState(false)
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const element = ref.current
     if (element === null) return
     const measure = () =>
       setOverflows(element.scrollWidth > element.clientWidth)
+    measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [ref])
+  }, [ref, text])
   return overflows
 }
 
@@ -204,11 +212,11 @@ export function TerminalBlock({
   const [open, setOpen] = React.useState(false)
   const [wrap, setWrap] = React.useState(false)
   const title = React.useRef<HTMLDivElement>(null)
-  const overflows = useOverflows(title)
+  const [firstLine = ""] = command.split("\n")
+  const overflows = useOverflows(title, firstLine)
   const live = end.kind === "running"
   const content = React.useRef<HTMLPreElement>(null)
   const onScroll = useFollowEnd(content, head, live)
-  const [firstLine = ""] = command.split("\n")
   // An open command has no cut text, so it keeps its arrow.
   const folds = open || overflows || command.includes("\n")
   return (
