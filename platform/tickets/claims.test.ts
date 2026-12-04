@@ -37,6 +37,7 @@ import {
   type FakePullRequest,
 } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
+import { workspaceBranch } from "../runs/workspace"
 import { retryTicket } from "./retry"
 
 let postgres: TestPostgres
@@ -138,6 +139,12 @@ test("a ticket claim moves through its run end, its pull request, and the owner'
 
   const claimed = (await tick(github, pushes)).claimed
   if (claimed === null) throw new Error("ticket 2 was not claimed")
+  // Bug: "the loop never sees the pull request of a ticket run", as the run
+  // pushed the branch of its run number. The run carries its ticket, so
+  // pr.open names the branch that the loop looks for.
+  const first = await getRun(db, claimed.runId)
+  if (first === null) throw new Error("the claimed run is missing")
+  expect(workspaceBranch("coder", first)).toBe("agent/coder/issue-2-1")
 
   // The run ends with a pull request of the ticket's repository.
   const ended = await succeed(
@@ -204,6 +211,8 @@ test("a ticket claim moves through its run end, its pull request, and the owner'
     },
     attempt: 2,
   })
+  // A retry takes a new branch, so a branch of attempt 1 never blocks it.
+  expect(workspaceBranch("coder", retried.run)).toBe("agent/coder/issue-2-2")
   // A second answer with the same attempt starts no second run.
   expect(await retryTicket(deps, key)).toMatchObject({
     applied: false,
