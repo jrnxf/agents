@@ -51,8 +51,6 @@ export type Received = {
   baseTree: string
   headTree: string
   files: ChangedFile[]
-  /** The message of each commit from the base to the head, newest first. */
-  messages: string[]
 }
 
 /** The text of a pull request, from the model. */

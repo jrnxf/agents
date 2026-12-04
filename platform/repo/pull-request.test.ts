@@ -32,7 +32,6 @@ const work: Received = {
       removed: 0,
     },
   ],
-  messages: ["Add the answer"],
 }
 
 let github: FakeGitHub | undefined

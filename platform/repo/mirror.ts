@@ -543,18 +543,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       file.added = counted?.added ?? null
       file.removed = counted?.removed ?? null
     }
-    const messages = (
-      await text(["log", "-z", "--format=%B", `${base}..${head}`])
-    )
-      .split("\0")
-      .filter((message) => message !== "")
     return {
       base,
       head,
       baseTree: baseTree ?? "",
       headTree: headTree ?? "",
       files,
-      messages,
     }
   }
 
