@@ -303,6 +303,8 @@ export type CallApprovals = (call: {
   toolUseId: string
   /** The input without `reason`. */
   input: JsonObject
+  /** True for a read that runs again after a stop. Its answer is used. */
+  restart: boolean
 }) => Promise<CallAnswer>
 
 /** The text of an `ask` call that has no approved answer. */
@@ -391,7 +393,8 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
 
   async function attempt(
     call: ToolCallInput,
-    attemptNumber: number
+    attemptNumber: number,
+    restart = false
   ): Promise<ToolResult> {
     let approvedCall: ApprovedCall | undefined
     // The check of the service, after the start record (M4 6.4 step 4).
@@ -404,6 +407,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
           toolName: call.tool.name,
           toolUseId: call.toolUseId,
           input: call.input,
+          restart,
         })
       } catch (error) {
         const end: ToolCallEnd = {
@@ -498,7 +502,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
           `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
         )
       }
-      if (restarted !== null) return attempt(call, restarted.attempt)
+      if (restarted !== null) return attempt(call, restarted.attempt, true)
     }
     return failed(
       `The call ${call.toolUseId} of ${call.tool.name} has a start record and no result, so it does not run again.`

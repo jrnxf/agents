@@ -23,7 +23,7 @@ import {
 } from "@/platform/testing/postgres"
 
 import { createApprovals } from "../controls/approvals"
-import { listApprovals } from "../db/approvals"
+import { answerApproval, listApprovals, openApprovals } from "../db/approvals"
 import { beginToolCall, getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -32,7 +32,7 @@ import type { Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { unapprovedText } from "../runtime/ledger"
 import { createFakeSandbox, type Egress } from "../sandbox"
-import { approvalDecider } from "./approvals"
+import { approvalDecider, callApprovals, matchKey } from "./approvals"
 import { createExecutor } from "./executor"
 import { settleInterruptedCalls } from "./interrupted"
 
@@ -364,5 +364,47 @@ describe("the check of the service before an ask call", () => {
       output: unapprovedText("demo.save_note", null),
     })
     expect(await listApprovals(db, run.id)).toEqual([])
+  })
+  // Bug: an approved read that the service runs again after a stop is
+  // refused, as its first attempt used the answer of the owner.
+  test("gives a read that runs again the answer that its first attempt took", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const input = { name: "groceries" }
+    await openApprovals(db, run.id, [
+      {
+        toolName: "demo.save_note",
+        toolUseId: "toolu_read",
+        input,
+        matchKey: matchKey(input),
+        reason: null,
+        question: "Save the note?",
+        effect: "Saves a note.",
+        fields: [],
+        body: null,
+        calls: 1,
+      },
+    ])
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No approval.")
+    await answerApproval(db, approval.id, { state: "approved", note: null })
+    const approvals = callApprovals(db, card, run.id, new Map())
+    const call = { toolName: "demo.save_note", input, restart: false }
+
+    const first = await approvals({ ...call, toolUseId: "toolu_read" })
+    expect(first?.state).toBe("approved")
+    // The answer is used, so only the same call that runs again gets it.
+    expect(await approvals({ ...call, toolUseId: "toolu_read" })).toBeNull()
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_forged", restart: true })
+    ).toBeNull()
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_read", restart: true })
+    ).toEqual(first)
   })
 })
