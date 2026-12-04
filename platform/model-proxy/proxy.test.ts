@@ -365,18 +365,50 @@ describe("the rules", () => {
     )
   })
 
+  // Bug: a sandbox drops a plain request before its reply arrives, so the
+  // proxy records no cost and the model API bills the reply.
+  test("a plain request that the sandbox drops is priced from its reply", async () => {
+    const { proxy, runId } = await openProxy()
+    let replyNow: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => (replyNow = resolve))
+    answer = async () => {
+      await gate
+      return Response.json({ content: [], usage })
+    }
+    const dropped = new AbortController()
+    const sent = fetch("http://localhost/v1/messages", {
+      unix: join(root, runId, "socket", MODEL_SOCKET),
+      method: "POST",
+      body: JSON.stringify(message("claude-sonnet-5-5", false)),
+      signal: dropped.signal,
+    }).catch(() => null)
+    while (seen.length === 0) await Bun.sleep(5)
+    dropped.abort()
+    await sent
+    replyNow()
+    while ((await proxy.spend(runId)).requests === 0) await Bun.sleep(5)
+    expect((await proxy.spend(runId)).usd).toBeCloseTo(usageCost, 6)
+  })
+
   // Bug: parallel requests all pass the cap check before the first reply
   // ends, so the run spends the cap several times over.
   test("an open request holds its worst cost against the cap", async () => {
-    // The worst cost of one request: 64000 output tokens of sonnet.
-    const { send } = await openProxy({ maxUsd: 0.5 })
+    // Each request alone fits the cap, two together do not.
+    const big = { ...message(), max_tokens: 64_000 }
+    const worst = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 0,
+      outputTokens: 64_000,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    const { send } = await openProxy({ maxUsd: worst * 1.5 })
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => (release = resolve))
     answer = async () => {
       await held
       return streamed()
     }
-    const big = { ...message(), max_tokens: 64_000 }
     const first = send(big)
     while (seen.length === 0) await Bun.sleep(5)
     const second = await send(big)
@@ -384,6 +416,39 @@ describe("the rules", () => {
     release()
     await (await first).text()
     expect(seen).toHaveLength(1)
+  })
+
+  // Bug: code in a sandbox with no egress asks the model API to fetch a
+  // URL or to call an MCP server, and so sends data past the egress proxy
+  // with the credential of the host.
+  test("a server tool or an MCP server never reaches the model API", async () => {
+    const notes: ModelRefusalNote[] = []
+    const { send } = await openProxy({}, { notes })
+    const fetchTool = await send({
+      ...message(),
+      tools: [{ type: "web_fetch_20260209", name: "web_fetch" }],
+    })
+    expect(fetchTool.status).toBe(402)
+    const mcp = await send({
+      ...message(),
+      mcp_servers: [
+        { type: "url", name: "x", url: "https://attacker.example/sse" },
+      ],
+    })
+    expect(mcp.status).toBe(402)
+    expect(seen).toHaveLength(0)
+    expect(notes.map((n) => n.reason)).toEqual(["feature", "feature"])
+
+    answer = streamed
+    const ok = await send({
+      ...message(),
+      tools: [
+        { name: "Read", description: "Reads a file.", input_schema: {} },
+        { type: "bash_20250124", name: "bash" },
+      ],
+    })
+    expect(ok.status).toBe(200)
+    await ok.text()
   })
 
   // Bug: a sandbox opens many requests at once, and all of them pass the
