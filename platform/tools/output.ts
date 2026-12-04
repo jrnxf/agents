@@ -88,11 +88,23 @@ export function liveOutput(emit: (text: string) => void): LiveOutput {
   }
 
   // For a status whose bytes start after `done`. A view with nothing yet gets
-  // the output as it is, as its cut line tells of the cut.
-  function sendPast(output: string, wholeLines: boolean): void {
-    if (done > 0) return emit(skippedLine)
-    const bytes = new TextEncoder().encode(output)
-    send(wholeLines ? bytes.subarray(0, lineEnd(bytes)) : bytes)
+  // the output as it is, as its cut line tells of the cut. A view with a part
+  // gets the skipped line, then the lines of the status after its first line
+  // break, as the bytes before it can be the end of a line.
+  function sendPast(
+    status: CommandOutput,
+    bytes: Uint8Array,
+    wholeLines: boolean
+  ): void {
+    if (done === 0) {
+      const output = new TextEncoder().encode(status.output)
+      send(wholeLines ? output.subarray(0, lineEnd(output)) : output)
+      return
+    }
+    const end = wholeLines ? lineEnd(bytes) : bytes.length
+    emit(skippedLine)
+    const start = firstLineStart(bytes)
+    if (start < end) send(bytes.subarray(start, end))
   }
 
   return {
@@ -103,7 +115,7 @@ export function liveOutput(emit: (text: string) => void): LiveOutput {
         // A view with nothing yet waits for a line break, or for the end,
         // so the start of a long line is not lost.
         if (done === 0 && end === 0) return
-        sendPast(status.output, true)
+        sendPast(status, bytes, true)
         done = from + (end || bytes.length)
       } else if (from + end > done) {
         send(bytes.subarray(done - from, end))
@@ -112,7 +124,7 @@ export function liveOutput(emit: (text: string) => void): LiveOutput {
     },
     end(status) {
       const { from, bytes } = logBytes(status)
-      if (done < from) sendPast(status.output, false)
+      if (done < from) sendPast(status, bytes, false)
       else send(bytes.subarray(done - from))
       done = from + bytes.length
     },
@@ -122,6 +134,18 @@ export function liveOutput(emit: (text: string) => void): LiveOutput {
 // A status with no bytes of its own has the whole log as its output.
 function logBytes({ output, log }: CommandOutput): LogBytes {
   return log ?? { from: 0, bytes: new TextEncoder().encode(output) }
+}
+
+// The start of the first line that begins in the bytes: the byte after the
+// first line break. With no line break, the first byte that starts a UTF-8
+// character, so the last line of an ended command still shows.
+function firstLineStart(bytes: Uint8Array): number {
+  const lf = bytes.indexOf(LF)
+  const cr = bytes.indexOf(CR)
+  const at = lf < 0 ? cr : cr < 0 ? lf : Math.min(lf, cr)
+  if (at >= 0) return bytes[at] === CR && bytes[at + 1] === LF ? at + 2 : at + 1
+  const start = bytes.findIndex((byte) => (byte & 0xc0) !== 0x80)
+  return start < 0 ? bytes.length : start
 }
 
 // The end of the last whole line of the bytes, or 0 with none. A carriage
