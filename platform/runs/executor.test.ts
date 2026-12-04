@@ -719,6 +719,50 @@ describe("submit", () => {
     await executor.idle()
   })
 
+  // Bug: a GitHub 5xx, rate limit or timeout at the App installation lookup
+  // throws a plain error, so the hook route answers 500 and the owner reads
+  // nothing that says to try again.
+  test("rejects as unavailable when the App lookup cannot decide, and stores no run", async () => {
+    const coder = defineAgent({
+      ...base,
+      id: "coder",
+      tools: [],
+      workspace: { repository: "example/repo" },
+    })
+    const lookup = { fails: true }
+    const executor = createExecutor({
+      db,
+      runner: fakeRunner(),
+      registry: {
+        ...registry,
+        get: (id) => (id === coder.id ? coder : undefined),
+      },
+      liveRunLimit: 4,
+      log: () => undefined,
+      github: {
+        installed: async () => {
+          if (lookup.fails) throw new Error("GitHub answered 502.")
+          return false
+        },
+      },
+    })
+    const submit = () =>
+      executor.submit({ agentId: coder.id, trigger: manualTrigger })
+
+    await expect(submit()).rejects.toMatchObject({
+      name: "RunRejectedError",
+      reason: "unavailable",
+    })
+    lookup.fails = false
+    await expect(submit()).rejects.toMatchObject({ reason: "not_installed" })
+    expect(
+      await db.query(
+        "SELECT count(*)::int AS n FROM runs WHERE agent_id = $1",
+        [coder.id]
+      )
+    ).toEqual([{ n: 0 }])
+  })
+
   test("returns the queued record with the number of the agent", async () => {
     const executor = makeExecutor(fakeRunner())
     const first = await executor.submit({

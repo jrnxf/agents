@@ -140,7 +140,7 @@ export class RunRejectedError extends Error {
     agentId: string,
     /**
      * For "missing_env": the variables that are not set. For
-     * "not_installed": the repository.
+     * "not_installed" and "unavailable": the repository.
      */
     missing: readonly string[] = []
   ) {
@@ -153,15 +153,27 @@ export class RunRejectedError extends Error {
             ? missingEnvMessage(agentId, missing)
             : reason === "not_installed"
               ? `The agent "${agentId}" cannot run: the GitHub App is not installed on ${missing[0]}.`
-              : "The service is shutting down and takes no new runs."
+              : reason === "unavailable"
+                ? `The agent "${agentId}" cannot run now: GitHub did not say if the App is installed on ${missing[0]}. Try again later.`
+                : "The service is shutting down and takes no new runs."
     )
     this.name = "RunRejectedError"
     this.reason = reason
   }
 }
 
+/**
+ * `unavailable`: a check that the service needs before the run could not
+ * decide, such as the App installation lookup on a GitHub error. A later
+ * try can work.
+ */
 type RunRejection =
-  "unknown_agent" | "placeholder" | "missing_env" | "not_installed" | "closed"
+  | "unknown_agent"
+  | "placeholder"
+  | "missing_env"
+  | "not_installed"
+  | "unavailable"
+  | "closed"
 
 function missingEnvMessage(
   agentId: string,
@@ -1681,12 +1693,20 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // Before the run row: a run on a repository that the App cannot reach
     // would only fail at its clone (M4 6.7).
     const repository = entry.workspace?.repository
-    if (
-      repository !== undefined &&
-      deps.github !== undefined &&
-      !(await deps.github.installed(repository))
-    ) {
-      throw new RunRejectedError("not_installed", entry.id, [repository])
+    if (repository !== undefined && deps.github !== undefined) {
+      let installed: boolean
+      try {
+        installed = await deps.github.installed(repository)
+      } catch (error) {
+        // A 5xx, a rate limit or a timeout says nothing about the App.
+        log(
+          `The App installation lookup of ${repository} failed: ${describeError(error)}`
+        )
+        throw new RunRejectedError("unavailable", entry.id, [repository])
+      }
+      if (!installed) {
+        throw new RunRejectedError("not_installed", entry.id, [repository])
+      }
     }
     const title = safeTitle(entry, input.input ?? null)
     return serial(async () => {
