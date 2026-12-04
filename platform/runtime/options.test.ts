@@ -16,6 +16,8 @@ import type {
   Options,
   SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { z } from "zod"
 
 import {
@@ -23,17 +25,20 @@ import {
   defineTool,
   manual,
   type AgentDefinition,
+  type ToolContext,
 } from "@/platform/define"
 
 import { MissingCredentialError } from "./env"
 import { memoryLedger } from "./ledger"
 import {
   buildQueryOptions,
+  buildSandboxQueryOptions,
   policyHooks,
   prepareRunDirs,
   type QueryOptionsInput,
 } from "./options"
 import type { ToolCall } from "./runner"
+import { toolUseIdMetaKey } from "./wrap-tools"
 
 const feedRead = defineTool({
   name: "rss.fetch",
@@ -326,6 +331,73 @@ describe("buildQueryOptions", () => {
     }
     expect(gated).toEqual(["toolu_test_0001", "toolu_test_0001"])
     expect(seen).toEqual([])
+  })
+})
+
+describe("buildSandboxQueryOptions", () => {
+  // The bug: "an approved host tool call of a claude in the sandbox runs
+  // without its approval", so pr.open refuses the approved commit, or a
+  // handler that needs the approval takes the call as not approved.
+  test("an approved call of an ask host tool reaches its handler with the approval", async () => {
+    const seen: ToolContext[] = []
+    const prOpen = defineTool({
+      name: "pr.open",
+      description: "Open one pull request.",
+      effect: "write",
+      input: z.object({ title: z.string() }),
+      handler: async (_input, context) => {
+        seen.push(context)
+        return "opened"
+      },
+    })
+    const coder = defineAgent({
+      ...base,
+      id: "sandbox-coder",
+      tools: [prOpen],
+      result: undefined,
+      workspace: { repository: "example/repo" },
+    })
+    const approval = {
+      toolUseId: "toolu_approved",
+      fields: [{ label: "Commit", value: "0123456789abcdef" }],
+    }
+    const options = buildSandboxQueryOptions({
+      agent: coder,
+      run: { id: "run-0001" },
+      context: {
+        now: new Date("2026-11-28T07:00:00Z"),
+        input: null,
+        runNumber: 1,
+      },
+      abortController: new AbortController(),
+      ledger: memoryLedger(),
+      approvedCalls: new Map([[approval.toolUseId, approval]]),
+      onToolFailure: () => {},
+      container: {
+        attach: () => {
+          throw new Error("no attach in this test")
+        },
+        proxyEnv: {},
+        branch: "agents/sandbox-coder/1",
+      },
+    })
+    const server = options.mcpServers?.pr
+    if (server?.type !== "sdk") throw new Error("no in-process server pr")
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await server.instance.connect(serverSide)
+    const client = new Client({ name: "test", version: "1.0.0" })
+    await client.connect(clientSide)
+    try {
+      const result = await client.callTool({
+        name: "open",
+        arguments: { title: "Fix", reason: "The owner asked for it." },
+        _meta: { [toolUseIdMetaKey]: approval.toolUseId },
+      })
+      expect(result.isError).not.toBe(true)
+    } finally {
+      await client.close()
+    }
+    expect(seen.map((context) => context.approvedCall)).toEqual([approval])
   })
 })
 
