@@ -1,7 +1,9 @@
-// The changes of the ticket loop, in this process (ticket loop spec 5.1).
-// Each write of a list, a claim or a card tells the listeners once, after
-// its commit. The live stream of /api/events sends each change on, so the
-// console reads the tickets again. A change holds no ticket text.
+// The changes of the ticket loop, in the service (ticket loop spec 5.1).
+// Each write of a list, a claim or a card sends one Postgres note on its
+// commit, from any process (platform/db/ticket-changes.ts). The service hears
+// it and tells the listeners here once. The live stream of /api/events sends
+// each change on, so the console reads the tickets again. A change holds no
+// ticket text.
 
 /** What changed. */
 export type TicketChangeKind = "list" | "claim" | "card"

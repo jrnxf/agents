@@ -19,6 +19,7 @@ import { join } from "node:path"
 import { loadConfig } from "../platform/config"
 import { listApprovals } from "../platform/db/approvals"
 import { createDb, type Db } from "../platform/db/pool"
+import { listenTicketChanges } from "../platform/db/ticket-changes"
 import { migrate } from "../platform/db/migrate"
 import { startServer } from "../platform/http/server"
 import { loadRegistry } from "../platform/registry"
@@ -33,6 +34,7 @@ import {
   type RunHandle,
   type Runner,
 } from "../platform/runtime/runner"
+import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
 
 import { startPostgres } from "../platform/testing/postgres"
@@ -239,6 +241,7 @@ async function startApp(
   let server: ReturnType<typeof startServer> | undefined
   let executor: ReturnType<typeof createExecutor> | undefined
   let triggers: Triggers | undefined
+  let ticketChanges: ReturnType<typeof listenTicketChanges> | undefined
   try {
     const config = loadConfig({
       DATABASE_URL: databaseUrl,
@@ -277,14 +280,16 @@ async function startApp(
       registry,
       executor,
     })
+    ticketChanges = listenTicketChanges(config.databaseUrl, publishTicketChange)
   } catch (error) {
+    await ticketChanges?.stop()
     await triggers?.stop()
     await server?.stop()
     await executor?.close()
     await db?.close()
     throw error
   }
-  const running = { server, db, executor, triggers }
+  const running = { server, db, executor, triggers, ticketChanges }
   return {
     url: running.server.url,
     async stop() {
@@ -294,6 +299,7 @@ async function startApp(
       // once the executor is closed. The pool closes after the server.
       await running.executor.close()
       await running.server.stop()
+      await running.ticketChanges.stop()
       await running.db.close()
     },
   }

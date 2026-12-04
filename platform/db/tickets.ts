@@ -6,7 +6,7 @@
 import type { PoolClient } from "pg"
 
 import { claimMoveOnRunEnd, type ClaimMove } from "../tickets/claim-moves"
-import { publishTicketChange } from "../tickets/changes"
+import { notifyTicketChangeIn } from "./ticket-changes"
 import { ticketRevision } from "../tickets/revision"
 import type { Db } from "./pool"
 import { createRunIn, inTransaction, type NewRun, type RunRecord } from "./runs"
@@ -250,9 +250,9 @@ export async function insertTicketList(
       if (!itemRow) throw new Error("The insert of a ticket returned no row.")
       items.push(itemRow)
     }
+    await notifyTicketChangeIn(client, "list")
     return toList(row, items)
   })
-  publishTicketChange("list")
   return stored
 }
 
@@ -475,9 +475,9 @@ export async function answerTicketList(
        WHERE list_id = $1 ORDER BY position`,
       [row.id]
     )
+    await notifyTicketChangeIn(client, "list")
     return { answered: true, list: toList(answered, items) }
   })
-  if (result.answered) publishTicketChange("list")
   return result
 }
 
@@ -573,9 +573,9 @@ export async function claimTicket(
     )
     const row = rows[0]
     if (!row) throw new Error("The insert of the claim returned no row.")
+    await notifyTicketChangeIn(client, "claim")
     return { claimed: true, claim: toClaim(row), run }
   })
-  if (result.claimed) publishTicketChange("claim")
   return result
 }
 
@@ -656,9 +656,10 @@ export async function stopTicket(
          )`,
       [stop.listId, stop.issueNumber, stop.reason]
     )
-    return (rowCount ?? 0) > 0
+    if ((rowCount ?? 0) === 0) return false
+    await notifyTicketChangeIn(client, "list")
+    return true
   })
-  if (stopped) publishTicketChange("list")
   return stopped
 }
 
@@ -687,9 +688,10 @@ export async function closeEndedTicketList(
          )`,
       [listId]
     )
-    return (rowCount ?? 0) > 0
+    if ((rowCount ?? 0) === 0) return false
+    await notifyTicketChangeIn(client, "list")
+    return true
   })
-  if (closed) publishTicketChange("list")
   return closed
 }
 
@@ -751,6 +753,7 @@ async function writeMove(
   )
   const row = rows[0]
   if (!row) throw new Error("The move of the claim returned no row.")
+  await notifyTicketChangeIn(client, "claim")
   return toClaim(row)
 }
 
@@ -798,7 +801,6 @@ export async function movePullRequestClaim(
     if (!row) return null
     return writeMove(client, row, move)
   })
-  if (moved !== null) publishTicketChange("claim")
   return moved
 }
 
@@ -899,9 +901,9 @@ export async function retryTicketClaim(
     )
     const row = rows[0]
     if (!row) throw new Error("The retry of the claim returned no row.")
+    await notifyTicketChangeIn(client, "claim")
     return { retried: true, claim: toClaim(row), run }
   })
-  if (result.retried) publishTicketChange("claim")
   return result
 }
 
@@ -936,9 +938,9 @@ export async function releaseTicketClaim(
     )
     const row = rows[0]
     if (!row) throw new Error("The release of the claim returned no row.")
+    await notifyTicketChangeIn(client, "claim")
     return { released: true, claim: toClaim(row) }
   })
-  if (result.released) publishTicketChange("claim")
   return result
 }
 
@@ -1095,6 +1097,9 @@ export async function syncBlockerCards(
       )
       if (rows[0]) asked.push(rows[0])
     }
+    if (asked.length + ended > 0) {
+      await notifyTicketChangeIn(client, "card")
+    }
     if (asked.length === 0) return []
     const { rows: items } = await client.query<ItemRow>(
       `SELECT ${itemColumns} FROM ticket_list_items
@@ -1103,7 +1108,6 @@ export async function syncBlockerCards(
     )
     return asked.map((row) => toCard(row, list.repository, items))
   })
-  if (cards.length + ended > 0) publishTicketChange("card")
   return cards
 }
 
@@ -1216,9 +1220,9 @@ export async function answerTicketCard(
         [row.list_id, dependentsOf(items, row.blocker_node_id), row.repository]
       )
     }
+    await notifyTicketChangeIn(client, "card")
     return { answered: true, card: toCard(card, row.repository, items) }
   })
-  if (result.answered) publishTicketChange("card")
   return result
 }
 

@@ -7,6 +7,7 @@ import {
 } from "../../platform/testing/postgres"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
+import { listenTicketChanges } from "./ticket-changes"
 import {
   answerTicketList,
   claimTicket,
@@ -238,4 +239,46 @@ test("an approval refuses a left-out blocker and cancels only the left-out ticke
     [4, answeredAt],
     [5, null],
   ])
+})
+
+// The bug: `agents tickets propose` writes in its own process, so an event in
+// that process never reached the live stream of the service.
+test("a list written on another connection reaches the change listener", async () => {
+  const heard: string[] = []
+  const listener = listenTicketChanges(postgres.url, (kind) => heard.push(kind))
+  try {
+    // The listener connects in the background. A note sent before its LISTEN
+    // would be lost, so wait for the connection first.
+    for (let i = 0; i < 100; i++) {
+      const rows = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+         WHERE application_name = 'agents-ticket-changes'
+           AND query LIKE 'LISTEN%'`
+      )
+      if ((rows[0]?.n ?? 0) > 0) break
+      await Bun.sleep(20)
+    }
+    const other = createDb(postgres.url)
+    try {
+      await insertTicketList(other, {
+        repository: "example/notify",
+        specIssue: 1,
+        items: [
+          {
+            issueNumber: 2,
+            nodeId: "I_2",
+            title: "Ticket 2",
+            body: "Do the thing.",
+            blockedBy: [],
+          },
+        ],
+      })
+    } finally {
+      await other.close()
+    }
+    for (let i = 0; i < 100 && heard.length === 0; i++) await Bun.sleep(20)
+    expect(heard).toEqual(["list"])
+  } finally {
+    await listener.stop()
+  }
 })
