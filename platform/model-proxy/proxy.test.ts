@@ -1,0 +1,380 @@
+// The rules of the model proxy (M4 6.11) against a fake model API. The
+// sandbox side is a fetch over the Unix socket of the run.
+
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { replyCostUsd } from "../budget/prices"
+import { migrate } from "../db/migrate"
+import { insertModelRequest } from "../db/model-requests"
+import { createDb, type Db } from "../db/pool"
+import { addRunCost, createRun } from "../db/runs"
+import { sumCostByAgent } from "../db/usage"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "../testing/postgres"
+import {
+  createModelProxy,
+  MAX_IN_FLIGHT,
+  MODEL_SOCKET,
+  type ModelProxy,
+  type ModelProxyRun,
+  type ModelRefusalNote,
+} from "./proxy"
+
+const PLAN_TOKEN = "fake-plan-token-0123456789"
+const API_KEY = "fake-api-key-0123456789"
+
+let postgres: TestPostgres
+let db: Db
+let root: string
+let agentCounter = 0
+
+type Seen = { path: string; headers: Headers; body: unknown }
+let seen: Seen[] = []
+// The answer of the fake model API to the next request.
+let answer: (seen: Seen) => Response | Promise<Response> = () =>
+  Response.json({})
+let upstream: ReturnType<typeof Bun.serve>
+
+const usage = {
+  input_tokens: 1000,
+  output_tokens: 200,
+  cache_read_input_tokens: 5000,
+  cache_creation_input_tokens: 300,
+  cache_creation: {
+    ephemeral_5m_input_tokens: 100,
+    ephemeral_1h_input_tokens: 200,
+  },
+}
+const usageCost = replyCostUsd("claude-sonnet-5-5", {
+  inputTokens: 1000,
+  outputTokens: 200,
+  cacheReadTokens: 5000,
+  cacheWrite5mTokens: 100,
+  cacheWrite1hTokens: 200,
+})
+
+function streamed(): Response {
+  const events = [
+    {
+      type: "message_start",
+      message: { usage: { ...usage, output_tokens: 1 } },
+    },
+    { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } },
+    { type: "message_delta", usage: { output_tokens: usage.output_tokens } },
+    { type: "message_stop" },
+  ]
+  const text = events
+    .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+    .join("")
+  return new Response(text, {
+    headers: { "content-type": "text/event-stream" },
+  })
+}
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  root = mkdtempSync(join(tmpdir(), "model-proxy-"))
+  upstream = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const entry = {
+        path: new URL(request.url).pathname,
+        headers: request.headers,
+        body: await request.json().catch(() => null),
+      }
+      seen.push(entry)
+      return answer(entry)
+    },
+  })
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await upstream?.stop(true)
+  await db?.close()
+  await postgres?.stop()
+  if (root) rmSync(root, { recursive: true, force: true })
+})
+
+const proxies: { proxy: ModelProxy; runId: string }[] = []
+afterEach(async () => {
+  for (const { proxy, runId } of proxies.splice(0)) await proxy.close(runId)
+  seen = []
+  answer = () => Response.json({})
+})
+
+async function newRun(pool: "plan" | "api" = "plan") {
+  agentCounter += 1
+  return createRun(db, {
+    agentId: `agent-${agentCounter}`,
+    trigger: { kind: "manual" },
+    input: null,
+    title: "Fix the build",
+    pool,
+  })
+}
+
+async function openProxy(
+  run: Partial<ModelProxyRun> & { pool?: "plan" | "api" } = {},
+  extra: { logs?: string[]; notes?: ModelRefusalNote[] } = {}
+) {
+  const pool = run.pool ?? "plan"
+  const { id } = await newRun(pool)
+  const proxy = createModelProxy({
+    dir: root,
+    db,
+    credentials: { planToken: PLAN_TOKEN, apiKey: API_KEY },
+    upstream: upstream.url.origin,
+    log: (line) => extra.logs?.push(line),
+    onRefusal: (_, note) => extra.notes?.push(note),
+  })
+  const opened = await proxy.open(id, {
+    pool,
+    models: run.models ?? ["sonnet"],
+    maxUsd: run.maxUsd ?? 5,
+  })
+  proxies.push({ proxy, runId: id })
+  const socket = join(opened.socketDir, MODEL_SOCKET)
+  // A request as `claude` in the sandbox sends it, with the placeholder.
+  const send = (
+    body: unknown,
+    init: {
+      path?: string
+      method?: string
+      headers?: Record<string, string>
+    } = {}
+  ) =>
+    fetch(`http://localhost${init.path ?? "/v1/messages?beta=true"}`, {
+      unix: socket,
+      method: init.method ?? "POST",
+      headers: {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        ...(opened.env.ANTHROPIC_API_KEY && {
+          "x-api-key": opened.env.ANTHROPIC_API_KEY,
+        }),
+        ...init.headers,
+      },
+      ...(init.method === "GET" ? {} : { body: JSON.stringify(body) }),
+    })
+  return { proxy, runId: id, opened, send }
+}
+
+const message = (model = "claude-sonnet-5-5", stream = true) => ({
+  model,
+  max_tokens: 1024,
+  stream,
+  messages: [{ role: "user", content: "hi" }],
+})
+
+describe("the credential", () => {
+  // Bug: a request from the sandbox reaches the model API with a credential
+  // that the sandbox chose, or the plan token goes without its beta header.
+  test("the plan pool sends the plan token of the host, and no header of the sandbox", async () => {
+    const { send } = await openProxy({ pool: "plan" })
+    answer = streamed
+    const reply = await send(message(), {
+      headers: {
+        authorization: "Bearer sandbox-token",
+        "anthropic-beta": "claude-code-20250219",
+      },
+    })
+    expect(reply.status).toBe(200)
+    await reply.text()
+    const [request] = seen
+    expect(request?.headers.get("authorization")).toBe(`Bearer ${PLAN_TOKEN}`)
+    expect(request?.headers.get("x-api-key")).toBeNull()
+    expect(request?.headers.get("anthropic-beta")).toBe(
+      "claude-code-20250219,oauth-2025-04-20"
+    )
+    expect(request?.path).toBe("/v1/messages")
+  })
+
+  test("the api pool sends the API key of the host, and no header of the sandbox", async () => {
+    const { send } = await openProxy({ pool: "api" })
+    answer = streamed
+    const reply = await send(message(), {
+      headers: { authorization: "Bearer sandbox-token" },
+    })
+    await reply.text()
+    const [request] = seen
+    expect(request?.headers.get("x-api-key")).toBe(API_KEY)
+    expect(request?.headers.get("authorization")).toBeNull()
+  })
+
+  // Bug: the plan token leaks to the sandbox or into the log of the service
+  // through an error text of the model API.
+  test("an error text of the model API holds no credential when it reaches the sandbox or the log", async () => {
+    const logs: string[] = []
+    const { send, proxy, runId } = await openProxy({}, { logs })
+    answer = ({ headers }) =>
+      Response.json(
+        { error: { message: `bad token ${headers.get("authorization")}` } },
+        { status: 401 }
+      )
+    const reply = await send(message())
+    const text = await reply.text()
+    expect(reply.status).toBe(401)
+    expect(text).not.toContain(PLAN_TOKEN)
+    expect(text).toContain("<redacted>")
+    await proxy.close(runId)
+    expect(logs.join("\n")).not.toContain(PLAN_TOKEN)
+    const rows = await db.query<{ error: string }>(
+      "SELECT error FROM model_requests WHERE run_id = $1",
+      [runId]
+    )
+    expect(rows[0]?.error).toContain("<redacted>")
+    expect(JSON.stringify(rows)).not.toContain(PLAN_TOKEN)
+  })
+})
+
+describe("the rules", () => {
+  // Bug: a process in the sandbox uses a dearer model than the agent names,
+  // or another endpoint of the model API, with the credential of the host.
+  test("a model off the list and a path other than messages never reach the model API", async () => {
+    const notes: ModelRefusalNote[] = []
+    const { send } = await openProxy({ models: ["sonnet"] }, { notes })
+    const opus = await send(message("claude-opus-5-5"))
+    expect(opus.status).toBe(402)
+    const files = await send({}, { path: "/v1/files", method: "GET" })
+    expect(files.status).toBe(404)
+    const counted = await send(message("claude-sonnet-5-5"), {
+      path: "/v1/messages/count_tokens",
+    })
+    expect(counted.status).toBe(200)
+    expect(seen.map((s) => s.path)).toEqual(["/v1/messages/count_tokens"])
+    expect(notes.map((n) => [n.reason, n.status, n.model])).toEqual([
+      ["model", 402, "claude-opus-5-5"],
+      ["endpoint", 404, null],
+    ])
+  })
+
+  // Bug: a run spends past its cap, or a restart of the service gives it a
+  // new count.
+  test("a run at its cap gets 402, also after the socket opens again", async () => {
+    const { send, proxy, runId } = await openProxy({ maxUsd: usageCost / 2 })
+    answer = streamed
+    const first = await send(message())
+    expect(first.status).toBe(200)
+    await first.text()
+    const capped = await send(message())
+    expect(capped.status).toBe(402)
+    expect(await capped.text()).toContain("model spend limit")
+    expect(seen).toHaveLength(1)
+
+    const spend = await proxy.spend(runId)
+    expect(spend.usd).toBeCloseTo(usageCost, 6)
+    expect(spend.capReached).toBe(true)
+    expect(spend.requests).toBe(1)
+
+    // The service restarts: a new proxy reads the records of the run.
+    await proxy.close(runId)
+    const again = createModelProxy({
+      dir: root,
+      db,
+      credentials: { planToken: PLAN_TOKEN },
+      upstream: upstream.url.origin,
+      log: () => undefined,
+    })
+    const opened = await again.open(runId, {
+      pool: "plan",
+      models: ["sonnet"],
+      maxUsd: usageCost / 2,
+    })
+    proxies.push({ proxy: again, runId })
+    const later = await fetch("http://localhost/v1/messages", {
+      unix: join(opened.socketDir, MODEL_SOCKET),
+      method: "POST",
+      body: JSON.stringify(message()),
+    })
+    expect(later.status).toBe(402)
+    expect(seen).toHaveLength(1)
+  })
+
+  test("a reply that is not streamed is priced from its usage", async () => {
+    const { send, proxy, runId } = await openProxy()
+    answer = () => Response.json({ content: [], usage })
+    const reply = await send(message("claude-sonnet-5-5", false))
+    await reply.json()
+    expect((await proxy.spend(runId)).usd).toBeCloseTo(usageCost, 6)
+  })
+
+  // Bug: a sandbox opens many requests at once, and all of them pass the
+  // cap before the first reply ends.
+  test(`a request beyond ${MAX_IN_FLIGHT} at one time is refused`, async () => {
+    const { send } = await openProxy()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let arrived = 0
+    let allArrived: () => void = () => undefined
+    const all = new Promise<void>((resolve) => (allArrived = resolve))
+    answer = async () => {
+      if (++arrived === MAX_IN_FLIGHT) allArrived()
+      await held
+      return streamed()
+    }
+    const open = Array.from({ length: MAX_IN_FLIGHT }, () => send(message()))
+    await all
+    const extra = await send(message())
+    expect(extra.status).toBe(429)
+    release()
+    for (const reply of await Promise.all(open)) {
+      expect(reply.status).toBe(200)
+      await reply.text()
+    }
+    const after = await send(message())
+    expect(after.status).toBe(200)
+    await after.text()
+  })
+})
+
+describe("the budget", () => {
+  // Bug: the budget of an agent trusts a cost that code in the sandbox can
+  // forge in its stream.
+  test("a run with records of the proxy counts their cost, not the cost of its stream", async () => {
+    const proxied = await newRun()
+    const plain = await createRun(db, {
+      agentId: proxied.agentId,
+      trigger: { kind: "manual" },
+      input: null,
+      title: "A run with no sandbox",
+      pool: "plan",
+    })
+    await addRunCost(db, proxied.id, 0.01)
+    await addRunCost(db, plain.id, 0.5)
+    await insertModelRequest(db, {
+      runId: proxied.id,
+      path: "/v1/messages",
+      model: "claude-sonnet-5-5",
+      status: 200,
+      refusal: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 2,
+      durationMs: 1,
+      error: null,
+    })
+    const spent = await sumCostByAgent(db, {
+      pool: "plan",
+      since: new Date(0),
+    })
+    expect(spent.get(proxied.agentId)).toBeCloseTo(2.5, 6)
+  })
+})
