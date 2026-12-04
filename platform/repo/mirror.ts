@@ -589,12 +589,27 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     } finally {
       await rm(file, { force: true })
     }
-    const head = (
-      await text(git, ["rev-parse", "--verify", `${callRef(key)}^{commit}`])
-    ).trim()
-    const work = await read(key, head, signal)
-    await git(["update-ref", importRef(key.runId, head), head])
-    return work
+    try {
+      const head = (
+        await text(git, ["rev-parse", "--verify", `${callRef(key)}^{commit}`])
+      ).trim()
+      const work = await read(key, head, signal)
+      await git(["update-ref", importRef(key.runId, head), head])
+      return work
+    } catch (error) {
+      return readFailed(error)
+    }
+  }
+
+  // A git failure after the fetch, such as a kill for memory, reaches the
+  // model with its reason, so it can make the change smaller.
+  function readFailed(error: unknown): never {
+    if (error instanceof GitError) {
+      throw new ToolError(
+        `The service could not read the commits of the workspace: ${error.message}`
+      )
+    }
+    throw error
   }
 
   // Step 3: what the service itself sees in the mirror. Nothing here runs in
@@ -700,7 +715,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         `The service imported no commit ${commit} for this run, so it opened no pull request. Call pr.open again so the owner can review the current commit.`
       )
     }
-    return read(key, commit, signal)
+    return read(key, commit, signal).catch(readFailed)
   }
 
   async function blob(

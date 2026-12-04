@@ -248,7 +248,8 @@ export async function takeAnswer(
   call: { toolName: string; matchKey: string; toolUseId: string }
 ): Promise<ApprovalRecord | null> {
   const rows = await db.query<ApprovalRow>(
-    `UPDATE approvals SET uses = uses + 1
+    `UPDATE approvals SET uses = uses + 1,
+       taken_by = array_append(taken_by, $4)
      WHERE id = (
        SELECT id FROM approvals
        WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
@@ -270,7 +271,7 @@ export async function takeAnswer(
 
 /**
  * The answer that a call took already, for a read that runs again after a
- * stop. It gives no new use. Only the call of the card counts, so a forged
+ * stop. It gives no new use. Only a call that took a use counts, so a forged
  * call with another id gets nothing.
  */
 export async function takenAnswer(
@@ -281,8 +282,8 @@ export async function takenAnswer(
   const rows = await db.query<ApprovalRow>(
     `SELECT * FROM approvals
      WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
-       AND tool_use_id = $4 AND kind = 'call'
-       AND state IN ('approved', 'denied') AND uses > 0
+       AND $4 = ANY(taken_by) AND kind = 'call'
+       AND state IN ('approved', 'denied')
      ORDER BY wait DESC, position DESC
      LIMIT 1`,
     [runId, call.toolName, call.matchKey, call.toolUseId]

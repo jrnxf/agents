@@ -5,3 +5,8 @@
 -- no commit, so its handler refuses, and the model calls again for a new card.
 ALTER TABLE approvals ADD COLUMN commit_sha text
   CONSTRAINT approvals_commit_sha_full CHECK (commit_sha ~ '^[0-9a-f]{40}$');
+
+-- The ids of the calls that took a use of a call approval. A read that runs
+-- again after a stop finds the answer that its first attempt took, also when
+-- the card has the id of another call (a repeat call with a new id).
+ALTER TABLE approvals ADD COLUMN taken_by text[] NOT NULL DEFAULT '{}';
