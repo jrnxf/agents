@@ -46,7 +46,16 @@ export type NewRun = {
   retryOf?: string
   /** A retry from the failed step: what the new run starts with. */
   fork?: RunFork
+  /** The ticket of a ticket run. Only the claim code of the service sets it. */
+  ticket?: RunTicket
 }
+
+/**
+ * The ticket of a ticket run (ticket loop spec 5.3): the issue and the attempt
+ * of its claim. `pr.open` names its branch after them (M4 6.7). It is never a
+ * tool input, so the model cannot choose it.
+ */
+export type RunTicket = { issue: number; attempt: number }
 
 /**
  * The start of a run that forks the session of a failed run (spec 5.8). The
@@ -77,6 +86,7 @@ export type RunRecord = {
   title: string
   pool: RunPool
   groupKey: string | null
+  ticket: RunTicket | null
   resultSentence: string | null
   foldLabel: string | null
   failedStep: number | null
@@ -146,6 +156,8 @@ type RunRow = {
   title: string
   pool: RunPool
   group_key: string | null
+  ticket_issue: number | null
+  ticket_attempt: number | null
   result_sentence: string | null
   fold_label: string | null
   failed_step: number | null
@@ -180,6 +192,10 @@ function toRun(row: RunRow): RunRecord {
     title: row.title,
     pool: row.pool,
     groupKey: row.group_key,
+    ticket:
+      row.ticket_issue === null || row.ticket_attempt === null
+        ? null
+        : { issue: row.ticket_issue, attempt: row.ticket_attempt },
     resultSentence: row.result_sentence,
     foldLabel: row.fold_label,
     failedStep: row.failed_step,
@@ -304,8 +320,10 @@ export async function createRunIn(
   const { rows } = await client.query<RunRow>(
     `INSERT INTO runs
        (agent_id, number, trigger_kind, trigger_detail, retry_of, input,
-        title, pool, session_id, mapper_state, group_key)
-     VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json, $11)
+        title, pool, session_id, mapper_state, group_key, ticket_issue,
+        ticket_attempt)
+     VALUES ($1, $2, $3, $4::json, $5, $6::json, $7, $8, $9, $10::json, $11,
+             $12, $13)
      RETURNING *`,
     [
       run.agentId,
@@ -319,6 +337,8 @@ export async function createRunIn(
       run.fork?.sessionId ?? null,
       jsonText(run.fork?.mapperState),
       run.groupKey ?? null,
+      run.ticket?.issue ?? null,
+      run.ticket?.attempt ?? null,
     ]
   )
   const row = rows[0]

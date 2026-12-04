@@ -744,6 +744,9 @@ describe("submit", () => {
           if (lookup.fails) throw new Error("GitHub answered 502.")
           return false
         },
+        // No run starts, so no tool reaches GitHub.
+        create: () => Promise.reject(new Error("Not used.")),
+        request: () => Promise.reject(new Error("Not used.")),
       },
     })
     const submit = () =>

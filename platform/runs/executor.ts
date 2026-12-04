@@ -87,11 +87,13 @@ import {
   appendEvents,
   type NewRun,
   type RunFork,
+  type RunTicket,
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
 import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
+import type { GitHubClient } from "../github/app"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
@@ -213,6 +215,11 @@ export type SubmitInput = {
   retryOf?: string
   /** A retry from the failed step: the run forks the failed session. */
   fork?: RunFork
+  /**
+   * The ticket of a ticket run. Only the claim code of the service sets it,
+   * so no route and no model can choose it.
+   */
+  ticket?: RunTicket
 }
 
 /**
@@ -388,9 +395,10 @@ export type ExecutorDeps = {
   mirrors?: Mirrors
   /**
    * The GitHub App (M4 6.7). A run of an agent with a workspace starts only
-   * when the App is installed on its repository. With none, no run checks it.
+   * when the App is installed on its repository, and `pr.open` creates its
+   * branch and pull request with it. With none, no run checks it.
    */
-  github?: { installed(repository: string): Promise<boolean> }
+  github?: Pick<GitHubClient, "installed" | "create" | "request">
   /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
   sandboxLimits?: {
     memoryTotalMb?: number
@@ -510,6 +518,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     sandbox: deps.sandbox,
     egress: deps.egress,
     mirrors: deps.mirrors,
+    github: deps.github,
     now: clock,
     log,
     keepDays: limits.keepDays,
@@ -1760,6 +1769,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             trigger: input.trigger,
             retryOf: input.retryOf,
             fork: input.fork,
+            ticket: input.ticket,
           }),
         // The copied steps of a fork are in the log before the run starts.
         (created) => {

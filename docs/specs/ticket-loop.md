@@ -260,7 +260,7 @@ The agent can end with no pull request and a reason: "cannot do". Its run succee
 ### 5.7 The pull request text
 
 - The service writes the line `Closes #<n>` from the claim, as the first line of the body. The model does not.
-- `pr.open` refuses a model body or title with a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL. It also refuses a commit message on the branch with such a keyword, because GitHub closes an issue from a commit message that reaches the default branch, and a squash merge copies the messages. The model gets the error, and can reword its commits and try again. A wrong keyword would close an unrelated issue when the pull request merges (closing keywords).
+- `pr.open` refuses a model body or title with a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL. The model gets the error, and can reword and try again. A wrong keyword would close an unrelated issue when the pull request merges (closing keywords). The commit messages of the workspace never reach GitHub: the service makes one commit with the title as its message (coding agent spec 6.7), so the title check covers it.
 - The pull request holds no run number and no link to the run. The repository can be public, and the run URL is a private address. This removes step 5 of coding agent spec 6.7 (PR run link) for every run, not only ticket runs.
 - The run page links to the pull request through `result.url`.
 
@@ -376,7 +376,7 @@ Blockers:
 The run and the pull request:
 
 80. A ticket run's input is the pinned text. Its branch is `agent/<agent id>/issue-<n>-<attempt>`.
-81. The pull request body starts with `Closes #<n>` of its ticket. A model title, body or commit message with a closing keyword is refused before any write. The pull request holds no run link.
+81. The pull request body starts with `Closes #<n>` of its ticket. A model title or body with a closing keyword is refused before any write. The pull request holds no run link.
 82. A run that fails or ends with no URL puts its ticket at `needs_human`, and the owner gets one push.
 83. A retry of a ticket with an open pull request on GitHub does not start, and names the link. A retry after a pull request closed with no merge starts on a new branch, `issue-<n>-<attempt + 1>`. A retry of a ticket that changed since approval, or whose blocker is not done, does not start.
 84. A merged pull request moves its claim to `done`. One closed with no merge moves it to `needs_human`.
