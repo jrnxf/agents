@@ -15,6 +15,19 @@ describe("the closing keyword check of pr.open", () => {
       "fix owner/repo#4",
       "CLOSED https://github.com/owner/repo/issues/9",
       "resolves https://github.com/owner/repo/pull/10",
+      // Bug: "a pull request closes an issue that is not its own", through a
+      // form that the check let pass. A test on GitHub (2026-12-04) showed
+      // that each of these links the issue: GitHub reads the rendered text,
+      // so a keyword before any link to an issue counts.
+      "Fixes GH-12",
+      "fixes gh-12",
+      "Closes : #12",
+      "Fixes\t#12",
+      "Fixes [the bug](https://github.com/owner/repo/issues/9)",
+      "Fixes [the bug][one]",
+      "Fixes [two]",
+      "Fixes <https://github.com/owner/repo/issues/9>",
+      'Fixes <a href="https://github.com/owner/repo/issues/9">the bug</a>',
     ]
     const clean = [
       "for #12",
@@ -31,6 +44,15 @@ describe("the closing keyword check of pr.open", () => {
       "fix owner/repo#4",
       "CLOSED https://github.com/owner/repo/issues/9",
       "resolves https://github.com/owner/repo/pull/10",
+      "Fixes GH-12",
+      "fixes gh-12",
+      "Closes : #12",
+      "Fixes\t#12",
+      "Fixes [",
+      "Fixes [",
+      "Fixes [",
+      "Fixes <",
+      "Fixes <",
     ])
     expect(clean.map(findClosingKeyword)).toEqual(clean.map(() => null))
   })
