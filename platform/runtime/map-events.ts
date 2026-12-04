@@ -28,6 +28,7 @@ import type {
   StoredEventBody,
   TokenCounts,
 } from "./events"
+import { costWeight } from "../budget/prices"
 import { toJsonObject } from "./policy"
 
 export type MapperState = {
@@ -56,30 +57,7 @@ export type EventMapper = {
   seal(): void
 }
 
-export type WeightedTokens = {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheWrite5mTokens: number
-  cacheWrite1hTokens: number
-}
-
-/**
- * The relative price of a set of tokens, in units of one input token. The
- * ratios are those of the Anthropic list prices: output 5, cache read 0.1,
- * 5-minute cache write 1.25, 1-hour cache write 2. The tests check them
- * against the costUSD of every recording. The 5-minute rate is not in the
- * recordings, because the SDK wrote only 1-hour caches.
- */
-export function costWeight(tokens: WeightedTokens): number {
-  return (
-    tokens.inputTokens +
-    5 * tokens.outputTokens +
-    0.1 * tokens.cacheReadTokens +
-    1.25 * tokens.cacheWrite5mTokens +
-    2 * tokens.cacheWrite1hTokens
-  )
-}
+export { costWeight, type WeightedTokens } from "../budget/prices"
 
 type Step = {
   step: number
