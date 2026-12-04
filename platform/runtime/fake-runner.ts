@@ -293,6 +293,7 @@ function play(
     agent: { id: agent.id },
     store: input.store,
     sandbox: input.sandbox,
+    approvedCalls: input.approvedCalls,
   })
 
   // Runs one allowed call through the ledger, as wrap-tools does. Returns
