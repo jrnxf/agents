@@ -84,6 +84,7 @@ Results:
   - host tool: a tool of an in-process SDK server on the host works from `claude` in the container. The host imports the commit as a bundle and keeps its SHA, and a later commit in the sandbox does not move it. Result: open.
   - resume: the host side of the `claude` process is killed during a Bash call of 40 s. The check lists the processes that are left, then resumes the session. Result: open.
   - cap: the proxy allows one model and 3 model requests, and the run ends with a clear error. Result: open.
+  - bare: one report says that `claude --bare` ignores `CLAUDE_CODE_OAUTH_TOKEN`. No source was read for it. The runner does not start `claude` with `--bare`, and the scratch test starts it with and without the flag to confirm or refute the report. This check is new in the plan and is not in the scratch code yet. Result: open.
   - memory: the peak memory of one hard bench task, with `claude` in a container of 2 GiB, and the count of memory kills. Result: open.
 - One measurement outside the checks is in 6.9, under "Memory of a test suite".
 - The host, read on 2026-11-30 with no change made. It is not the machine that `docs/host.md` plans: Postgres has a machine of its own, and the service machine is smaller.
@@ -381,6 +382,7 @@ How `claude` starts:
 - `tools` is the list above, and `skills` is `"all"`.
 - `permissionMode: "default"`, with the hook of 6.4. V1 tested the wait of an `ask` tool only in this mode. The scratch test ran with `bypassPermissions`, which has no test of a wait.
 - The env is a fixed list: `PATH`, `HOME=/work/.home`, `LANG`, `CLAUDE_CONFIG_DIR=/work/.claude-config`, the address of the model proxy and the placeholder credential (6.11), the address of the egress relay, `NO_PROXY` for the loopback, the Bash limits (6.9), `DISABLE_AUTOUPDATER=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. Nothing of the env of the service passes.
+- The start never passes `--bare`: one report says that it makes `claude` ignore the plan token variable (3.1, the bare check).
 
 Rules:
 
@@ -468,6 +470,10 @@ What changes against design A:
 - A command no longer lives through a stop of the service. The stop for a deploy (K15) kills the `claude` child, and its commands end with it. A deploy during a test suite of 10 minutes costs that suite: the resumed session runs it again if it needs the result. D5 changes with this (section 12).
 - The detached exec with a record under `/work/logs/` stays, for the commands of the service itself: the clone and the bundle.
 
+Two ways would keep a command alive through a deploy. Neither is in this spec, and the owner picks (D5):
+
+- A wait at the stop. The stop for a deploy lets the current tool call end, for the time limit of a command at most (600 s), then stops `claude` between two calls. The command ends, and the deploy takes up to 10 minutes longer. About 57 agent minutes: one task of 35 and its review of 22.
+- A detached `claude`. A small holder process outside the service keeps the `podman exec` and its channel open, and the new service process attaches to it again. No source says that the SDK can take over a `claude` process that is in the middle of a session, so this starts with a check of 35 minutes. If the check passes, the build is about 2 hours more: two tasks of 35, a recovery task of 35 and a review of 22.
 Retry (V1 5.8):
 
 - Retry from the failed step: the new run gets a copy of the volume of the failed run (`copyVolume`). The copy holds the session files, so the new run resumes the session in its own copy. The failed run and its workspace do not change. If the keep time has passed and the volume is gone, the UI offers only the retry from the start.
@@ -517,7 +523,7 @@ Clone:
 
 Push and pull request, inside `pr.open`:
 
-1. In the container: `git bundle create` of `<base>..HEAD`. The handler reads the bytes. A size limit applies (a config value, default 50 MB, no data).
+1. In the container: `git bundle create` of `<base>..HEAD`. The handler reads the bytes. The limits of "The intake of a bundle" below apply.
 2. In the mirror: fetch from the bundle with `transfer.fsckObjects`, into a ref that only the service uses.
 3. The service checks: the new head descends from the base commit that it cloned, and the list of changed files comes from its own `git diff` in the mirror.
 4. The service makes the branch `agent/<agent id>/<run number>` with the GitHub API. A ticket run (ticket loop spec) gets the branch `agent/<agent id>/issue-<n>-<attempt>`. The issue number and the attempt come from the run, as a service-side input that the claim code sets. They are never a tool input. The service never uses `git push` (F27). It creates a blob for each changed file, one tree on the base tree, and one commit whose parent is the base commit. The commit names no author and no committer, so GitHub writes the bot user of the App for both and signs the commit. No name or email comes from the workspace, so an agent cannot put the name of the owner on a commit. A retry makes a commit with a new date, so it takes a branch whose head has the same tree and the same one parent as its own. Then it creates the reference. The pull request holds one commit. A change to a submodule fails the call with that reason. The model does not choose the branch name.
@@ -530,6 +536,26 @@ The approval card of `pr.open`: the question "Open this pull request?". The effe
 
 The approval binds to the commit that the host imported. The approval row keeps the full SHA of the imported head, with the title and the body of the card. After the approval, step 4 reads only that commit in the mirror. It never reads the workspace again, so a commit that the sandbox makes after the card changes nothing. The handler refuses to run when the approval of its call names no commit, when that commit is not in the mirror, or when the title or the body of the call differ from the card. The scratch test checks that the imported ref on the host does not move when the sandbox commits again (3.1).
 
+The intake of a bundle. The bundle comes from the sandbox, so git in the service parses hostile bytes (S4). The rules, which the `pr.open` task builds:
+
+| Rule | Value | Reason |
+|---|---|---|
+| Size of the bundle | 16 MiB. The read from the sandbox stops there, so no larger file reaches the disk of the host | Measured on 2026-12-04: the last 60 merged branches of this repository had a median of 87 KiB, 398 KiB at the 90th percentile and 0.92 MiB at most. The whole history of the default branch is a bundle of 2.7 MiB. So 16 MiB is 17 times the largest branch. No data for another repository. The limit was 50 MB with no data |
+| Objects in the bundle | 20 000. The service reads the count from the pack header of the bundle before git sees the file | The same 60 branches had a median of 31 objects and 1 379 at most. The whole default branch has 5 892 |
+| Memory and processors of git | Each git command of the intake and of step 3 runs in its own scope of the user manager, with 1 GiB of memory and 1 processor | A small pack can hold a blob that grows very large when git unpacks it. The checked import of the whole history took 0.16 s and 10 MiB, so 1 GiB is far above a normal intake. C8 showed that the account has the memory and cpu controllers. No data for the worst case |
+| Time | The time limit of a git command of the mirror, as today | It exists |
+| What git does | `fetch` with `transfer.fsckObjects`, of `HEAD` only, into the ref of the call, with no tag, no hook and no checkout, as today | C7 |
+
+A bundle over a limit fails the call with a message for the model, and the model can make the change smaller.
+
+A stop during the GitHub writes. Step 4 and step 5 make several writes: the blobs, the tree, the commit, the reference, then the pull request. The rules:
+
+- A stop for a deploy and a cancel act before the first write and after the last. Between them the handler finishes: the writes take no stop signal, and each request has its own time limit. Reason: a cut between the reference and the pull request leaves a branch with no pull request, and the service has no code that deletes a branch (G4).
+- A hard kill or a GitHub error can still cut the writes. Then the call has a start record and no result. The recovery of 6.5 runs the `reconcile`: a pull request of the branch means done. With none, the handler runs again, takes the branch that it made (the same tree and the same one parent), and opens the pull request. So a cut between the two writes ends with one branch and one pull request.
+- If the owner cancels the run after such a cut, the branch stays with no pull request. The service does not delete it, and the end card of the run names the branch. The owner approved that exact commit for this repository, so the branch holds nothing that was not approved. A workflow that runs on a push of any branch has already run for it.
+- A retry of a failed run is a new run with a new number, so it gets a new branch. The branch of the failed run stays.
+
+Retry and the attempt of a ticket run. The generic retry of a run refuses a ticket run, from the start and from the failed step, and names the retry of the ticket as the way. Design B keeps that. Reasons: the branch of a ticket run holds its attempt (`issue-<n>-<attempt>`), and the service cannot move a branch. A retry with the same attempt would meet the branch of the failed attempt with another tree, and fail. A retry that raised the attempt by itself would make a run outside the claim of the ticket (ticket loop spec 5.3). Only the claim code sets the attempt. A test holds the refusal.
 What the App must be:
 
 - Repository permissions: Contents read and write, Pull requests read and write, Issues read, Checks read, Metadata read. Nothing else. No Workflows permission, so GitHub refuses a commit that changes a workflow file (F23). C9 tests it.
@@ -572,7 +598,7 @@ Every value is a field of `workspace.limits` in the agent definition, with a pla
 | Time of the run | 60 minutes of `running` time | The executor. The run fails with a clear reason. Wait time does not count | No data. M3 names runs of 30 to 60 minutes |
 | Output of one call | 30 000 characters to the model | The built-in Bash tool (`BASH_MAX_OUTPUT_LENGTH`) | F14 |
 | Model spend of the run | 5 USD at API prices | The model proxy (6.11). The run fails with a clear reason at the cap | No data for 5. The tool bench cost about 0.07 USD for a run, and the costliest task had a median of 0.23 USD |
-| Size of a pushed bundle | 50 MB | `pr.open` (6.7) | No data |
+| Size of a pushed bundle | 16 MiB, and 20 000 objects | `pr.open` (6.7, "The intake of a bundle") | Measured: 17 times the largest of the last 60 merged branches of this repository |
 
 Memory of the host: the sum of the memory limits of all live sandboxes must stay under a config value, `SANDBOX_MEMORY_TOTAL_MB`. A run whose sandbox does not fit stays `queued` with that reason. A run whose sandbox needs more than the total fails at its start, with the memory of the agent and the total in its message. The default is 8192: 4 sandboxes of 2 GiB, as the owner picked. The container has 12 GiB. The rest holds 4 agent processes of up to 335 MiB (K14), the service at its peak of 400 MiB, and about 2.3 GiB for the system and the file cache. At that load the machine under the container would use about 21 GiB at its 7-day peak, under its alert at 24.9 GiB.
 With design B, the agent process of a run with a workspace is inside its sandbox. So the 4 agent processes of up to 335 MiB no longer count beside the sandboxes, and the machine has about 1.3 GiB more room than the sum above.
@@ -816,7 +842,7 @@ Rules:
 
 ## 11. Success criteria
 
-The numbers go on from V1 section 15, which ends at 28. Targets with a number are proposals with no measurement. Design B changed criteria 29, 32, 33, 36 to 38 and 40, removed 39, and added 50 to 56.
+The numbers go on from V1 section 15, which ends at 28. Targets with a number are proposals with no measurement. Design B changed criteria 29, 32, 33, 36 to 38 and 40, removed 39, and added 50 to 59.
 
 Sandbox:
 
@@ -872,6 +898,9 @@ Design B:
 54. The budget of the agent counts the spend that the model proxy measured.
 55. A run does not start when the version of `claude` in the image differs from the version of the SDK, and says how to build the image.
 56. `shell.run` and the `fs` tools are gone from the code, the tests and the docs.
+57. A bundle over the size limit or the object limit fails `pr.open` with a message for the model, and no file of it stays on the host.
+58. A kill of the service between the creation of the branch and the pull request ends, after the recovery, with one branch and one pull request.
+59. The generic retry refuses a ticket run and names the retry of the ticket.
 
 ## 12. Decisions
 
@@ -911,7 +940,7 @@ On 2026-12-04 the owner changed D1 to design B, and picked the sign-in of 6.11: 
 | D2 | How strong is the border? | 1: a rootless container. 2: the same under gVisor. 3: a small VM for each run | 1, with the `Sandbox` interface so that 2 or 3 can replace it. 2: no source says it works rootless (F20), and the vendor gives up to 10-200x for file-heavy work (F11). 3: libkrun is not in Debian 13 (F16), and nobody knows if the host has KVM (C8 records it). No data gives the chance of a kernel escape from dependency code (S5) |
 | D3 | The policy of the tools | 1: `shell.run`, `fs.write`, `fs.edit` are `auto`, `pr.open` is `ask`. 2: all `auto`. 3: `shell.run` is `ask` too | Picked 1. With design B it reads: the built-in tools run with no question, and `pr.open` is `ask`. The built-in tools end at the border of the sandbox (G1 to G3). `pr.open` leaves it: it starts workflows that run code of the pull request (F26, S12). Option 3 is no longer possible: a question before a built-in call would be asked by a process in the sandbox |
 | D4 | The GitHub credential | 1: a fine-grained personal token for the one repository. 2: a GitHub App, and the service makes a token for each call | Picked 2 on 2026-12-02. Option 1 names fixed repositories (F23), and the owner wants any repository. A ruleset to close the default branch needs a paid plan on a private repository, and the owner chose no paid plan. With 2, each token names one repository and lives one hour (F24), and the service only creates branches (F27) |
-| D5 | A command that still runs when the service comes back | 1: wait for it, to its time limit. 2: kill it and tell the model | Picked 1 on 2026-11-30. Design B forces 2: the command belongs to the `claude` process, and that process ends with its channel to the service (6.5). The cost is a test suite that a deploy cuts (S24) |
+| D5 | A command that still runs when the service comes back | 1: wait for it, to its time limit. 2: kill it and tell the model. 3, new: the stop for a deploy waits for the current call, 600 s at most. 4, new: a detached `claude` that the service attaches to again | Picked 1 on 2026-11-30. Design B cannot keep 1 as built: the command belongs to the `claude` process, and that process ends with its channel to the service (6.5). This draft takes 2, and criterion 39 goes. The cost is a test suite that a deploy cuts (S24). The owner can pick 3 or 4 in its place: 6.5 gives the time of each |
 | D6 | The file tools | 1: build `fs.read`, `fs.search`, `fs.write`, `fs.edit`. 2: `shell.run` only | Picked 1 on 2026-11-30, and built. Design B removes them: the built-in Read, Grep, Glob, Edit and Write take their place (16.1, the removal task) |
 | D7 | The UI exceptions | 1: all of E1 to E5. 2: E1 and E2 only. 3: none in M4 | 1. With 3 the run works and shows plain text (K13). The mock review kept each of E1 to E5 (section 8) |
 | D19 | Where a run gets its repository | 1: typed at the start of each run. 2: a list in the agent file | Picked 1 on 2026-12-02. It matches any repository with no list to keep current. The service checks the name against the App before the run starts. No data on how often a typed name is wrong (S21) |
@@ -942,7 +971,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | S1 | The SDK Bash sandbox is not the border of this spec, and C5 ran on macOS only. A later reader could think a Linux run would change the design | It would not. The built-in tools run inside the container, and the container is the border. The SDK sandbox stays off |
 | S2 | A large tool result reaches the model as nothing (C6). The limit of 50 000 characters is a doc value (F13) and can move with the SDK | The built-in Bash tool cuts its own output (F14). `pr.open` returns one URL. A new host tool must keep its result short |
 | S3 | The handler gets its abort signal through `extra`, which the SDK types do not promise (C6) | D15 does not depend on it |
-| S4 | A bundle from a hostile workspace is parsed by git in the service. A flaw in that parser is a way out | `transfer.fsckObjects`, a size limit, a bare mirror that is never checked out. Keep git on the host current. No data on the rate of such flaws |
+| S4 | A bundle from a hostile workspace is parsed by git in the service. A flaw in that parser is a way out, and a small pack can ask for much memory | `transfer.fsckObjects`, a size limit, an object limit, a memory and processor limit for the git process, a bare mirror that is never checked out (6.7). Keep git on the host current. No data on the rate of such flaws |
 | S5 | The container shares the kernel of the host (F9). Code of a dependency could use a kernel flaw | Decision D2. No capability, no new privileges, not root, the default seccomp profile. Keep the kernel current. The `Sandbox` interface lets a stronger border replace the first one |
 | S6 | Rootless Podman under a service account with no login may need lingering, a runtime folder and sub-uid ranges (F17). No source gives the exact steps for a system service | C8 on the host, before any build on Podman. The steps go into `docs/host.md` |
 | S7 | Nobody knows if the container lives when systemd stops the service (no source, section 3.2). Criterion 39 and D5 depend on it | C8 prints the cgroup of the container and of its starter. If the container is inside the cgroup of the service, the host starts containers through the user manager, or D5 takes option 2 |
@@ -1093,13 +1122,14 @@ Three tasks in parallel. Each has its own branch and pull request, and each ends
 |---|---|---|---|
 | The host model proxy | The proxy of 6.11 in the service: one socket for each run, the rules for the endpoint, the model and the credential, the token count of plain and streamed replies, the price table, the spend cap, the request records, the spend for the budget. Tests against a fake model API | Opus | 35 + 22 |
 | `claude` in Podman | The image with the `claude` binary, its label and the start check (6.12). `Sandbox.attach` in the Podman sandbox and the fake. The start of the child in the container with the options and the env of 6.3. The kill at a cancel. The session id in the workspace row, the resume and the recovery of 6.5. The process limit probe (S27). A defer of `pr.open` with the built-in tools on, as its first test | Opus | 35 + 35 + 22 |
-| `pr.open` bound to the imported commit | The commit SHA in the approval row and on the card. The approval check in the handler of an `ask` host tool. The push from the approved commit only. The result link from the record of the service. Tests: a call with no approval, a commit after the card, a card whose title differs from the call | Opus | 35 + 22 |
+| `pr.open` bound to the imported commit | It builds on the pull request that binds the approval to the commit SHA on the card. The approval check in the handler of an `ask` host tool. The push from the approved commit only. The result link from the record of the service. The intake limits of a bundle, the rule for a stop during the GitHub writes, and the test of the retry refusal for a ticket run (6.7). Tests: a call with no approval, a commit after the card, a card whose title differs from the call, a bundle over each limit, a cut between the reference and the pull request | Opus | 35 + 23 + 22 |
 
 The contract between the three tasks. Each task builds against it, with a fake of the other side, so no task waits for another:
 
 1. **Model proxy to `claude` in Podman.** The proxy exports `open(run, { pool, models, maxUsd })`, `spend(run)` and `close(run)`. `open` makes the socket `model.sock` in the socket folder of the run, beside `proxy.sock` of the egress proxy, and returns the env pairs that `claude` needs: the address of the relay and the placeholder credential. The runner task mounts the folder, starts a relay for `model.sock` on port 3129 of the loopback in the container, and passes the env pairs as it gets them. It reads no credential and adds none. The executor calls `open` before `attach` and `close` when the container stops.
 2. **`claude` in Podman to `pr.open`.** The runner task gives a host tool call to the wrapper of today, with the `ToolContext` of today: the run, the call id and the sandbox of the service. It reports a deferred call as today, and it decides no approval. The `pr.open` task owns everything after that: the card, the approval row with its commit, and the check in the handler. It reads no event of the stream, and it works the same when a call arrives with no hook before it.
-3. **Shared ground.** Each task adds its columns in its own migration: one for the request records of the proxy, one for the session id in the workspace row, one for the commit in the approval row. The coordinator gives each a number before the start, in that order, after the numbers of main and of the open branches. A migration whose name sorts before an applied one is rejected. No task changes `shell.run`, the `fs` tools or the web app. The fake sandbox gets `attach` from the runner task only.
+3. **Shared ground.** Each task adds its columns in its own migration: one for the request records of the proxy, one for the session id in the workspace row, one for the commit in the approval row, unless the pull request that the `pr.open` task builds on has added it. The coordinator gives each a number before the start, in that order, after the numbers of main and of the open branches. A migration whose name sorts before an applied one is rejected. No task changes `shell.run`, the `fs` tools or the web app. The fake sandbox gets `attach` from the runner task only.
+4. **The intake and the stop belong to `pr.open`.** The limits of a bundle live in `platform/repo/`, and only the `pr.open` task changes that folder and `platform/controls/retry.ts`. The runner task stops a run through the executor as today. It does not cut a host tool call that has started its writes: it waits for the call to end, and the `pr.open` task bounds that time with the time limit of each request.
 
 After the three merge:
 
@@ -1115,7 +1145,7 @@ The coding agent:
 | Test agent | The fixture agent and the integration test of a whole run on the new path, from a recorded stream, against a local bare repository | Sonnet | 18 |
 | Agent file | `agents/coding-agent.ts`, its prompt and its result, in the owner's private agents project | Sonnet | 9 |
 | Live tests | The checks of the scratch test as live tests, a task to a real pull request, a hard kill during a command, a run at its spend cap (section 10) | Opus | 35 |
-| Docs | `docs/host.md` (the image, the model proxy, the plan token), `docs/release.md` (the image build after an SDK bump), `docs/criteria.md` for criteria 29 to 56, `docs/agents.md`, the `SPEC.md` edits of section 9 | Sonnet | 18 |
+| Docs | `docs/host.md` (the image, the model proxy, the plan token), `docs/release.md` (the image build after an SDK bump), `docs/criteria.md` for criteria 29 to 59, `docs/agents.md`, the `SPEC.md` edits of section 9 | Sonnet | 18 |
 | Review | `/code-review` on the coding agent tasks, findings fixed | Opus, Sonnet | 22 |
 
 Totals, in agent wall-clock minutes:
@@ -1123,10 +1153,10 @@ Totals, in agent wall-clock minutes:
 | Part | Sum of the tasks | On the clock |
 |---|---|---|
 | Scratch test and its record | 55 | 55 |
-| The three parallel tasks | 206 | 92, the longest of the three |
+| The three parallel tasks | 229 | 92, the longest of the three |
 | Transcript | 80 | 80 |
 | Removal | 18 | 18 |
 | The coding agent | 102 | 102 |
-| Total | 461, about 7.7 hours | 347, about 5.8 hours |
+| Total | 484, about 8.1 hours | 347, about 5.8 hours |
 
 The waits for the owner come on top: the plan token for the scratch test, the pick of the two mocks, and the three runs of criterion 48 on the host. No data gives the token use of these tasks.
