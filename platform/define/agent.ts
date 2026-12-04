@@ -242,7 +242,9 @@ function resolvePolicy(
     if (Object.hasOwn(policy, tool.name)) {
       fail(id, "tools", `two tools have the name "${tool.name}"`)
     }
-    policy[tool.name] = tool.effect === "read" ? "auto" : "ask"
+    // A tool that needs the owner at each call asks, also for a read.
+    policy[tool.name] =
+      tool.effect === "read" && tool.alwaysAsk !== true ? "auto" : "ask"
   }
   for (const [name, rule] of Object.entries(definition.policy ?? {})) {
     if (!Object.hasOwn(policy, name)) {

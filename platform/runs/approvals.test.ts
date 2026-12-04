@@ -407,4 +407,49 @@ describe("the check of the service before an ask call", () => {
       await approvals({ ...call, toolUseId: "toolu_read", restart: true })
     ).toEqual(first)
   })
+  // Bug: a repeat call with a new id took the card of another call, so
+  // its restart after a stop found no answer of its own id.
+  test("gives a repeat call with a new id its answer when it runs again", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const input = { name: "groceries" }
+    await openApprovals(db, run.id, [
+      {
+        toolName: "demo.save_note",
+        toolUseId: "toolu_card",
+        input,
+        matchKey: matchKey(input),
+        reason: null,
+        question: "Save the note?",
+        effect: "Saves a note.",
+        fields: [],
+        body: null,
+        calls: 1,
+      },
+    ])
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No approval.")
+    await answerApproval(db, approval.id, { state: "approved", note: null })
+    const approvals = callApprovals(db, card, run.id, new Map())
+    const call = { toolName: "demo.save_note", input }
+
+    const first = await approvals({
+      ...call,
+      toolUseId: "toolu_repeat",
+      restart: false,
+    })
+    expect(first?.state).toBe("approved")
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_repeat", restart: true })
+    ).toEqual(first)
+    // The call of the card took no use, so it gets nothing.
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_card", restart: true })
+    ).toBeNull()
+  })
 })
