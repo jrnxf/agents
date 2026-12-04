@@ -135,8 +135,7 @@ function Foot({
         >
           <TriangleAlertIcon className="mt-px size-4 shrink-0" />
           <span>
-            No device has notifications on, so alerts reach nobody. Turn them on
-            in the app on your phone.
+            No device gets alerts. Turn on notifications on your phone.
           </span>
         </p>
       )}
