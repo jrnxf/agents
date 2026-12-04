@@ -19,7 +19,8 @@
 // it. `claude` reaches the model API only through it.
 //
 // `attach` starts `claude` with a `podman exec` whose standard input and
-// output stay open to the service (M4 6.3). The kill of a run ends it: see
+// output stay open to the service (M4 6.3). Its env has the marker
+// AGENTS_ATTACHED=1, and the kill of a run ends it by that marker: see
 // exec-wrapper.sh.
 //
 // Bytes move in and out through standard input and output of an exec, never
@@ -541,6 +542,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           "--interactive",
           `--workdir=${cwd}`,
           ...pairs,
+          // Last, so no pair replaces it: the kill of the run finds the
+          // attached process by it (exec-wrapper.sh).
+          "--env=AGENTS_ATTACHED=1",
           sandboxName(runId),
           ...command,
         ],

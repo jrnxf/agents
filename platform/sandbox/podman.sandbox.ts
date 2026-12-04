@@ -1165,9 +1165,10 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       expect(code).toBe(0)
       const [reply, env] = text.trim().split(" set /work/.home ")
       expect(reply).toBe("model proxy: /v1/messages")
-      // The image adds PATH and its cache folders, and Podman adds
-      // `container`. Nothing of the env of the service passes.
+      // The image adds PATH and its cache folders, Podman adds `container`,
+      // and the sandbox adds the marker of the kill. Nothing of the env of the service passes.
       expect(env?.split(",")).toEqual([
+        "AGENTS_ATTACHED",
         "BUN_INSTALL_CACHE_DIR",
         "HOME",
         "MARK",
@@ -1212,6 +1213,33 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       // The container stays, for the resume.
       const after = await runToEnd(sandbox, runId, "echo alive")
       expect(after).toMatchObject({ state: "ended", output: "alive\n" })
+    },
+    TIMEOUT_MS
+  )
+
+  // The bug: "a second kill of the run kills the first", as a cancel during
+  // a limit breach does. A kill that ends every session it did not start
+  // ends the helper of the other kill too, so that kill fails, or both stop
+  // each other and never return.
+  test(
+    "kills of the run at the same time all succeed and end the attached process",
+    async () => {
+      const child = sandbox.attach(
+        runId,
+        ["sh", "-c", "sleep 320 & echo up; exec sleep 321"],
+        { env: {}, cwd: "/work" }
+      )
+      expect(await firstLine(child)).toBe("up")
+      const end = attachedEnd(child)
+
+      await Promise.all([
+        sandbox.kill(runId),
+        sandbox.kill(runId),
+        sandbox.kill(runId),
+      ])
+
+      expect((await end).code).not.toBe(0)
+      expect(await sleeps(runId)).toEqual([])
     },
     TIMEOUT_MS
   )
