@@ -1311,7 +1311,7 @@ export function TicketsSection({ className }: { className?: string }) {
   const phone = useWidth() === "phone"
   if (!showTickets(data)) return null
   const models = ticketsModel(data, now)
-  const count = models.reduce((sum, m) => sum + m.numbers.length, 0)
+  const count = models.reduce((sum, m) => sum + m.counted, 0)
   return (
     <section data-section="tickets" className={className}>
       <SectionLabel count={count}>Tickets</SectionLabel>
