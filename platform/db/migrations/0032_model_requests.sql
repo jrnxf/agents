@@ -5,8 +5,9 @@
 -- sandbox reports, because code in the sandbox can forge the stream.
 --   refusal   null for a request that went to the model API; else why the
 --             proxy refused it: a path that is not allowed, a model that is
---             not on the list, the spend cap of the run, or too many
---             requests at one time
+--             not on the list, a feature that the proxy does not allow
+--             (a server tool, an MCP server, a dearer tier), the spend
+--             cap of the run, or too many requests at one time
 --   status    the HTTP status that the sandbox got
 --   error     the error text of the model API, with the credential removed
 CREATE TABLE model_requests (
@@ -16,7 +17,7 @@ CREATE TABLE model_requests (
   path text NOT NULL,
   model text,
   status integer NOT NULL,
-  refusal text CHECK (refusal IN ('endpoint', 'model', 'cap', 'busy')),
+  refusal text CHECK (refusal IN ('endpoint', 'model', 'feature', 'cap', 'busy')),
   input_tokens bigint NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
   output_tokens bigint NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
   cache_read_tokens bigint NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0),

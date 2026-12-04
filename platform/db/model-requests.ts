@@ -3,7 +3,7 @@
 
 import type { Db } from "./pool"
 
-export type ModelRefusal = "endpoint" | "model" | "cap" | "busy"
+export type ModelRefusal = "endpoint" | "model" | "feature" | "cap" | "busy"
 
 export type ModelRequestRecord = {
   runId: string
