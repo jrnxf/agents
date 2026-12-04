@@ -148,6 +148,8 @@ The spec issue is named on its own in step 1. `/to-spec` labels it `ready-for-ag
 
 Approve: the card shows the repository, the spec issue, and each ticket with its title and blockers. Approve or deny takes an optional note. An answer must name the version of the list that the owner saw. A list that changed since then gets 409, as the store routes do (V1 5.14).
 
+Approve some: the owner can untick tickets before Approve. Unticking a ticket also leaves out each ticket that waits on it, directly or through others, and the button says "Approve 5 of 7". The answer names the kept tickets in `issues`. The service refuses it with 400 when a kept ticket waits on a ticket of the list that is left out, because that ticket would wait for good. In the same transaction as the approval, each left-out ticket gets `cancelled_at`, at the time of the answer. The console shows it as "Left out".
+
 What a list fixes:
 
 - A ticket runs only if its revision and its `blockedBy` list equal the pinned ones. A ticket that changed drops out, and the console marks it "changed since approval". It runs again only after the owner approves a new list.
@@ -309,7 +311,7 @@ The agents host keeps the only record. An external status app on another host re
 |---|---|
 | `GET /api/ticket-lists?state=pending` | Lists with their version, repository, spec issue, and tickets (number, title, blockers) |
 | `GET /api/ticket-cards?state=pending` | Blocker cards: the blocker, its close reason, and the dependents |
-| `POST /api/ticket-lists/:id/answer` | `{ answer: "approve" \| "deny", version, note? }`. 409 when the version changed. 409 when the list was answered |
+| `POST /api/ticket-lists/:id/answer` | `{ answer: "approve" \| "deny", version, note?, issues? }`. `issues`, on an approval only, names the kept tickets (5.1). 400 when a kept ticket waits on a left-out ticket of the list. 409 when the version changed. 409 when the list was answered |
 | `POST /api/ticket-cards/:id/answer` | `{ answer: "release" \| "cancel", version, note? }`. The same 409 rules |
 
 Access:
@@ -353,7 +355,7 @@ The numbers go on from the event watcher spec, which ends at 68. Targets with a 
 
 The list:
 
-69. A proposed list is `pending` until the owner answers. No ticket of a pending or denied list runs.
+69. A proposed list is `pending` until the owner answers. No ticket of a pending or denied list runs. No ticket that the owner left out of an approval runs, and an approval that keeps a ticket but leaves out its blocker in the list gets 400.
 70. A change to the title, the body or the blockers of an approved ticket stops it before its claim. The console shows "changed since approval".
 71. A list that names an issue with sub-issues, the spec issue, or an open blocker outside the list is refused, with the reason.
 72. An answer with an old version gets 409, from the console and from the external app.

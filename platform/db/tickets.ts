@@ -322,6 +322,11 @@ export type TicketListAnswer = {
   /** The version of the list that the owner saw. */
   version: number
   note?: string
+  /**
+   * The tickets that an approval keeps. The others leave the list as
+   * cancelled, at the time of the answer. Absent: every ticket.
+   */
+  issues?: number[]
 }
 
 /**
@@ -334,6 +339,12 @@ export type AnswerResult =
   | { answered: true; list: TicketList }
   | {
       answered: false
+      /** The kept tickets do not fit the list. `message` says why. */
+      reason: "invalid"
+      message: string
+    }
+  | {
+      answered: false
       reason: AnswerRefusal
       /** The state and version now, when the list exists. */
       state?: TicketListState
@@ -341,10 +352,44 @@ export type AnswerResult =
     }
 
 /**
+ * Why an approval of only some tickets cannot apply, or null. Each kept
+ * ticket must be in the list, at least one must stay, and a kept ticket keeps
+ * each of its blockers in the list: a left-out blocker would never get done,
+ * so the ticket would wait for good.
+ */
+function keptProblem(
+  repository: string,
+  items: ItemRow[],
+  kept: number[]
+): string | null {
+  const numbers = new Set(items.map((item) => item.issue_number))
+  const unknown = kept.filter((n) => !numbers.has(n))
+  if (unknown.length > 0) {
+    return `The list has no ticket ${unknown.map((n) => `#${n}`).join(", ")}.`
+  }
+  if (kept.length === 0) return "Keep at least one ticket, or deny the list."
+  const keep = new Set(kept)
+  for (const item of items) {
+    if (!keep.has(item.issue_number)) continue
+    const missing = item.blocked_by.filter(
+      (b) =>
+        b.repository.toLowerCase() === repository.toLowerCase() &&
+        numbers.has(b.number) &&
+        !keep.has(b.number)
+    )
+    if (missing.length > 0) {
+      return `#${item.issue_number} waits on ${missing.map((b) => `#${b.number}`).join(", ")}, so keep ${missing.length === 1 ? "it" : "them"} too or leave #${item.issue_number} out.`
+    }
+  }
+  return null
+}
+
+/**
  * Approves or denies a pending list (spec 5.1). The answer must name the
  * version of the list. An approval closes the approved list of the same
  * repository first: a repository has one open list. The claims of the closed
- * list stay, so a ticket it claimed gets no second run.
+ * list stay, so a ticket it claimed gets no second run. An approval that
+ * names its tickets cancels the others in the same transaction.
  */
 export async function answerTicketList(
   db: Db,
@@ -376,6 +421,21 @@ export async function answerTicketList(
         version: row.version,
       }
     }
+    const { rows: pinned } = await client.query<ItemRow>(
+      `SELECT ${itemColumns} FROM ticket_list_items
+       WHERE list_id = $1 ORDER BY position`,
+      [row.id]
+    )
+    const leftOut = answer.issues
+      ? pinned
+          .map((item) => item.issue_number)
+          .filter((n) => !answer.issues?.includes(n))
+      : []
+    if (answer.issues) {
+      const problem = keptProblem(row.repository, pinned, answer.issues)
+      if (problem)
+        return { answered: false, reason: "invalid", message: problem }
+    }
     if (answer.answer === "approve") {
       await client.query(
         `UPDATE ticket_lists
@@ -383,6 +443,15 @@ export async function answerTicketList(
          WHERE repository = $1 AND state = 'approved'`,
         [row.repository]
       )
+      // now() is the start time of the transaction, so a left-out ticket has
+      // its cancel time equal to the answer time of the list.
+      if (leftOut.length > 0) {
+        await client.query(
+          `UPDATE ticket_list_items SET cancelled_at = now()
+           WHERE list_id = $1 AND issue_number = ANY($2::int[])`,
+          [row.id, leftOut]
+        )
+      }
     }
     const { rows: updated } = await client.query<ListRow>(
       `UPDATE ticket_lists

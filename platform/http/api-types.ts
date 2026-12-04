@@ -736,11 +736,17 @@ export type ProposeTicketListRequest = {
 export type ProposeTicketListResponse = { list: ApiTicketList }
 
 // POST /api/ticket-lists/:id/answer. 409 when the version changed or the
-// list was answered.
+// list was answered. 400 when the kept tickets do not fit the list.
 export type AnswerTicketListRequest = {
   answer: "approve" | "deny"
   version: number
   note?: string
+  /**
+   * Approve only: the tickets to keep. The others leave the list as
+   * cancelled. 400 when a kept ticket waits on a ticket of the list that is
+   * left out. Absent: every ticket.
+   */
+  issues?: number[]
 }
 export type AnswerTicketListResponse = { list: ApiTicketList }
 

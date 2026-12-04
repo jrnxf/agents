@@ -55,11 +55,17 @@ const proposeBody = z.strictObject({
   issues: z.array(issueNumber),
 })
 
-const answerBody = z.strictObject({
-  answer: z.enum(["approve", "deny"]),
-  version: z.number().int().min(1),
-  note: z.string().max(2000).optional(),
-})
+const answerBody = z
+  .strictObject({
+    answer: z.enum(["approve", "deny"]),
+    version: z.number().int().min(1),
+    note: z.string().max(2000).optional(),
+    issues: z.array(issueNumber).max(500).optional(),
+  })
+  .refine((body) => body.answer === "approve" || !body.issues, {
+    message: "only an approval names its tickets",
+    path: ["issues"],
+  })
 
 const claimBody = z.strictObject({
   repository: z.string().min(1).max(200),
@@ -376,6 +382,8 @@ export function ticketRoutes(deps: {
           return json(body)
         }
         switch (result.reason) {
+          case "invalid":
+            throw new HttpError(400, "bad_request", result.message)
           case "not_found":
             throw new HttpError(
               404,

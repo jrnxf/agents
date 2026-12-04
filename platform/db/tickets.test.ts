@@ -182,3 +182,60 @@ test("claims at the same time make one claim and one run", async () => {
     await claimTicket(db, claimOf(listId, agentId, winner.claim.issueNumber))
   ).toEqual({ claimed: false, reason: "claimed" })
 })
+
+// Bug: "an approved ticket waits for good". An approval that keeps a ticket
+// but leaves out its blocker in the list would leave that ticket blocked by a
+// ticket that never runs (spec 5.1).
+test("an approval refuses a left-out blocker and cancels only the left-out tickets", async () => {
+  const repository = "example/pick"
+  const pin = (issueNumber: number, blockers: number[]) => ({
+    issueNumber,
+    nodeId: `I_${issueNumber}`,
+    title: `Ticket ${issueNumber}`,
+    body: "Do the thing.",
+    blockedBy: blockers.map((number) => ({
+      nodeId: `I_${number}`,
+      repository,
+      number,
+    })),
+  })
+  // #3 waits on #2, and #4 waits on #3.
+  const list = await insertTicketList(db, {
+    repository,
+    specIssue: 1,
+    items: [pin(2, []), pin(3, [2]), pin(4, [3]), pin(5, [])],
+  })
+
+  const refused = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+    issues: [2, 4, 5],
+  })
+  expect(refused).toEqual({
+    answered: false,
+    reason: "invalid",
+    message: "#4 waits on #3, so keep it too or leave #4 out.",
+  })
+
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+    issues: [2, 5],
+  })
+  if (!approved.answered) throw new Error(`refused: ${approved.reason}`)
+  expect(approved.list.state).toBe("approved")
+  const answeredAt = approved.list.answeredAt?.getTime() ?? null
+  expect(
+    approved.list.items.map((item) => [
+      item.issueNumber,
+      item.cancelledAt?.getTime() ?? null,
+    ])
+  ).toEqual([
+    [2, null],
+    [3, answeredAt],
+    [4, answeredAt],
+    [5, null],
+  ])
+})

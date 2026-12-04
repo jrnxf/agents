@@ -539,3 +539,45 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
     ...approved.filter((m) => m.questions.length === 0),
   ]
 }
+
+/**
+ * The tickets that leave a pending list when the owner unticks `out`: each
+ * unticked ticket and each ticket that waits on it, directly or through
+ * others. The service refuses an approval that keeps a ticket whose blocker
+ * in the list is left out (spec 5.1).
+ */
+export function leftOutOf(model: ListModel, out: ReadonlySet<number>) {
+  const leftOut = new Set<number>()
+  for (const n of out) {
+    for (const m of [n, ...model.dependentsOf(n)]) leftOut.add(m)
+  }
+  return leftOut
+}
+
+/** The unticked ticket that takes `n` out of the list with it, or null. */
+export function causeOf(
+  model: ListModel,
+  out: ReadonlySet<number>,
+  n: number
+): number | null {
+  if (out.has(n)) return null
+  return [...out].find((m) => model.dependentsOf(m).includes(n)) ?? null
+}
+
+/** "Approve 7", or "Approve 5 of 7" when some tickets are left out. */
+export function approveLabel(kept: number, total: number): string {
+  return kept === total ? `Approve ${total}` : `Approve ${kept} of ${total}`
+}
+
+/** The line under a left-out ticket. */
+export function leftOutNote(
+  model: ListModel,
+  out: ReadonlySet<number>,
+  leftOut: ReadonlySet<number>,
+  n: number
+): string | null {
+  if (!leftOut.has(n)) return null
+  if (causeOf(model, out, n) === null) return "Left out by you"
+  const by = model.blockersIn(n).filter((b) => leftOut.has(b))
+  return `Left out: waits on ${listNames(by)}`
+}
