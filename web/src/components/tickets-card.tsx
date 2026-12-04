@@ -428,6 +428,26 @@ function joinLine(parts: React.ReactNode[]) {
 const hoverQuery = "(hover: hover) and (pointer: fine)"
 
 /**
+ * The blockers of a ticket that are not tickets of its list: an issue of
+ * another repository, or of the same one but outside the list.
+ */
+function outsideOf(model: ListModel, t: ApiTicket) {
+  return t.blockers.filter(
+    (b) =>
+      !(
+        b.repository === model.list.repository &&
+        model.numbers.includes(b.number)
+      )
+  )
+}
+
+/** "#7" in the list's own repository, "example/mailer#7" in another. */
+const blockerName = (model: ListModel, b: ApiTicket["blockers"][number]) =>
+  b.repository === model.list.repository
+    ? `#${b.number}`
+    : `${b.repository}#${b.number}`
+
+/**
  * The trigger and the popover of a ticket's links: what blocks it and what it
  * blocks. The rows never change. Click, tap, Enter or Space opens it. A
  * desktop mouse also opens it after a short hover.
@@ -435,6 +455,11 @@ const hoverQuery = "(hover: hover) and (pointer: fine)"
 function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
   const { model, phone } = useCard()
   const blockers = model.blockersIn(t.number)
+  const outside = outsideOf(model, t)
+  const names = [
+    ...blockers.map((b) => `#${b}`),
+    ...outside.map((b) => blockerName(model, b)),
+  ]
   const blocks = model.blocksOf(t.number)
   const [hover] = React.useState(() => window.matchMedia(hoverQuery).matches)
   const next = React.useRef<HTMLElement | null>(null)
@@ -450,9 +475,7 @@ function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
         delay={250}
         closeDelay={120}
         aria-label={`Links of #${t.number}: ${
-          blockers.length === 0
-            ? "No blockers"
-            : `Blocked by ${blockers.map((b) => `#${b}`).join(", ")}`
+          names.length === 0 ? "No blockers" : `Blocked by ${names.join(", ")}`
         }. ${blocks.length ? `Blocks ${blocks.length}.` : "Blocks no ticket."}`}
         className={cn(
           // The ::after widens the tap area to 32 px tall without moving any text.
@@ -483,9 +506,34 @@ function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
             <DepsList
               title="Blocked by"
               ns={blockers}
-              empty="No blockers. It can start first."
+              empty={outside.length ? null : "No blockers. It can start first."}
               next={next}
             />
+            {outside.length > 0 && (
+              <ul>
+                {outside.map((b) => (
+                  <li key={`${b.repository}#${b.number}`}>
+                    <a
+                      href={issueUrl(b.repository, b.number)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex w-full items-center gap-x-2 px-3 py-1.5 text-[0.8125rem] leading-5 outline-none hover:bg-muted focus-visible:bg-muted"
+                    >
+                      <span className="min-w-0 truncate font-mono text-xs text-muted-foreground num">
+                        {blockerName(model, b)}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {b.released ? "Released" : "Outside this list"}
+                      </span>
+                      <ArrowUpRightIcon
+                        aria-hidden
+                        className="ml-auto size-3 shrink-0 text-muted-foreground"
+                      />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="mx-3 my-1.5 h-px bg-border" />
             <DepsList
               title="Blocks"
@@ -510,7 +558,8 @@ function DepsList({
 }: {
   title: string
   ns: number[]
-  empty: string
+  /** Null: the list is empty and says nothing, as another list follows. */
+  empty: string | null
   next: React.RefObject<HTMLElement | null>
 }) {
   const card = useCard()
@@ -521,9 +570,11 @@ function DepsList({
         {title}
       </p>
       {ns.length === 0 ? (
-        <p className="px-3 pb-1 text-[0.8125rem] leading-5 text-muted-foreground">
-          {empty}
-        </p>
+        empty !== null && (
+          <p className="px-3 pb-1 text-[0.8125rem] leading-5 text-muted-foreground">
+            {empty}
+          </p>
+        )
       ) : (
         <ul>
           {ns.map((n) => {
@@ -584,13 +635,12 @@ function Later({ n }: { n: number }) {
 function DepsMeta({ t }: { t: ApiTicket }) {
   const { model } = useCard()
   const blocks = model.blocksOf(t.number)
-  const blockers = model.blockersIn(t.number)
-  if (blockers.length === 0 && blocks.length === 0) return null
+  const blockers =
+    model.blockersIn(t.number).length + outsideOf(model, t).length
+  if (blockers === 0 && blocks.length === 0) return null
   return (
     <Deps t={t}>
-      {blocks.length
-        ? `blocks ${blocks.length}`
-        : `waits on ${blockers.length}`}
+      {blocks.length ? `blocks ${blocks.length}` : `waits on ${blockers}`}
     </Deps>
   )
 }
