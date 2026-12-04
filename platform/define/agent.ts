@@ -251,6 +251,14 @@ function resolvePolicy(
     if (rule !== "auto" && rule !== "ask") {
       fail(id, `policy["${name}"]`, 'it must be "auto" or "ask"')
     }
+    const tool = definition.tools.find((each) => each.name === name)
+    if (rule === "auto" && tool?.alwaysAsk === true) {
+      fail(
+        id,
+        `policy["${name}"]`,
+        'the tool needs the owner at each call, so it must be "ask"'
+      )
+    }
     policy[name] = rule
   }
   return policy as Record<ToolName, PolicyRule>

@@ -228,6 +228,7 @@ export function createPrOpenTool() {
     description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
     effect: "write",
     needsSandbox: true,
+    alwaysAsk: true,
     requires: githubAppVariables,
     input,
     // Steps 1 to 3 run when the card is made, so the card shows the files
