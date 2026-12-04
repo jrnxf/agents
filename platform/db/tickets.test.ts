@@ -7,10 +7,15 @@ import {
 } from "../../platform/testing/postgres"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
+import { listenTicketChanges } from "./ticket-changes"
 import {
+  answerTicketCard,
   answerTicketList,
   claimTicket,
+  getTicketList,
   insertTicketList,
+  stopTicket,
+  syncBlockerCards,
   type ClaimResult,
   type NewTicketClaim,
 } from "./tickets"
@@ -181,4 +186,192 @@ test("claims at the same time make one claim and one run", async () => {
   expect(
     await claimTicket(db, claimOf(listId, agentId, winner.claim.issueNumber))
   ).toEqual({ claimed: false, reason: "claimed" })
+})
+
+// Bug: "an approved ticket waits for good". An approval that keeps a ticket
+// but leaves out its blocker in the list would leave that ticket blocked by a
+// ticket that never runs (spec 5.1).
+test("an approval refuses a left-out blocker and cancels only the left-out tickets", async () => {
+  const repository = "example/pick"
+  const pin = (issueNumber: number, blockers: number[]) => ({
+    issueNumber,
+    nodeId: `I_${issueNumber}`,
+    title: `Ticket ${issueNumber}`,
+    body: "Do the thing.",
+    blockedBy: blockers.map((number) => ({
+      nodeId: `I_${number}`,
+      repository,
+      number,
+    })),
+  })
+  // #3 waits on #2, and #4 waits on #3.
+  const list = await insertTicketList(db, {
+    repository,
+    specIssue: 1,
+    items: [pin(2, []), pin(3, [2]), pin(4, [3]), pin(5, [])],
+  })
+
+  const refused = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+    issues: [2, 4, 5],
+  })
+  expect(refused).toEqual({
+    answered: false,
+    reason: "invalid",
+    message: "#4 waits on #3, so keep it too or leave #4 out.",
+  })
+
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+    issues: [2, 5],
+  })
+  if (!approved.answered) throw new Error(`refused: ${approved.reason}`)
+  expect(approved.list.state).toBe("approved")
+  const answeredAt = approved.list.answeredAt?.getTime() ?? null
+  expect(
+    approved.list.items.map((item) => [
+      item.issueNumber,
+      item.cancelledAt?.getTime() ?? null,
+    ])
+  ).toEqual([
+    [2, null],
+    [3, answeredAt],
+    [4, answeredAt],
+    [5, null],
+  ])
+})
+
+// The bug: `agents tickets propose` writes in its own process, so an event in
+// that process never reached the live stream of the service.
+test("a list written on another connection reaches the change listener", async () => {
+  const heard: string[] = []
+  const listener = listenTicketChanges(postgres.url, (kind) => heard.push(kind))
+  try {
+    // The listener connects in the background. A note sent before its LISTEN
+    // would be lost, so wait for the connection first.
+    for (let i = 0; i < 100; i++) {
+      const rows = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+         WHERE application_name = 'agents-ticket-changes'
+           AND query LIKE 'LISTEN%'`
+      )
+      if ((rows[0]?.n ?? 0) > 0) break
+      await Bun.sleep(20)
+    }
+    const other = createDb(postgres.url)
+    try {
+      await insertTicketList(other, {
+        repository: "example/notify",
+        specIssue: 1,
+        items: [
+          {
+            issueNumber: 2,
+            nodeId: "I_2",
+            title: "Ticket 2",
+            body: "Do the thing.",
+            blockedBy: [],
+          },
+        ],
+      })
+    } finally {
+      await other.close()
+    }
+    for (let i = 0; i < 100 && heard.length === 0; i++) await Bun.sleep(20)
+    expect(heard).toEqual(["list"])
+  } finally {
+    await listener.stop()
+  }
+})
+
+// The bugs: a cancel walked through a ticket with a claim, which the cancel
+// keeps and which can still merge, so it dropped the tickets after it. And a
+// walk that stopped at a released claim, which never merges, left the tickets
+// after it blocked for good. A stopped ticket keeps its reason, so a cancel
+// leaves it, and the card counts only what the cancel drops.
+test("a cancel of a blocker stops its walk at a claim that can still merge", async () => {
+  const repository = "example/walk"
+  const pinned = (number: number, repo = repository) => ({
+    nodeId: `I_${repo}_${number}`,
+    repository: repo,
+    number,
+  })
+  const ticket = (n: number, blockedBy: ReturnType<typeof pinned>[]) => ({
+    issueNumber: n,
+    nodeId: `I_${repository}_${n}`,
+    title: `Ticket ${n}`,
+    body: "Do the thing.",
+    blockedBy,
+  })
+  // #2, #3, #6 and #8 wait on the blocker. #4 waits on #3, #5 on #2, #7 on
+  // #6, and #10 on #8.
+  const blocker = pinned(9, "example/other")
+  const list = await insertTicketList(db, {
+    repository,
+    specIssue: 1,
+    items: [
+      ticket(2, [blocker]),
+      ticket(3, [blocker]),
+      ticket(4, [pinned(3)]),
+      ticket(5, [pinned(2)]),
+      ticket(6, [blocker]),
+      ticket(7, [pinned(6)]),
+      ticket(8, [blocker]),
+      ticket(10, [pinned(8)]),
+    ],
+  })
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) throw new Error(`Not approved: ${approved.reason}`)
+  const claimed = await claimTicket(db, claimOf(list.id, "coder-walk", 3))
+  if (!claimed.claimed) throw new Error(`Not claimed: ${claimed.reason}`)
+  // #3 has a pull request open. The owner released #6.
+  await db.query(
+    `UPDATE ticket_claims
+     SET state = 'pr_open', pr_url = 'https://github.com/example/walk/pull/1'
+     WHERE repository = $1 AND issue_number = 3`,
+    [repository]
+  )
+  const second = await claimTicket(db, claimOf(list.id, "coder-walk", 6))
+  if (!second.claimed) throw new Error(`Not claimed: ${second.reason}`)
+  await db.query(
+    `UPDATE ticket_claims SET state = 'released'
+     WHERE repository = $1 AND issue_number = 6`,
+    [repository]
+  )
+
+  // #8 changed since the approval, so it stopped. It never runs again.
+  await stopTicket(db, { listId: list.id, issueNumber: 8, reason: "edited" })
+
+  const [card] = await syncBlockerCards(db, list.id, [
+    { ...blocker, closed: "not_planned" },
+  ])
+  if (card === undefined) throw new Error("no card")
+  expect(card.dependents).toEqual([2, 5, 7, 10])
+
+  const answer = await answerTicketCard(db, {
+    cardId: card.id,
+    answer: "cancel",
+    version: card.version,
+  })
+  expect(answer.answered).toBe(true)
+  const after = await getTicketList(db, list.id)
+  expect(
+    after?.items.map((i) => [i.issueNumber, i.cancelledAt !== null])
+  ).toEqual([
+    [2, true],
+    [3, false],
+    [4, false],
+    [5, true],
+    [6, false],
+    [7, true],
+    [8, false],
+    [10, true],
+  ])
 })

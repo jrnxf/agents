@@ -1,3 +1,4 @@
+import { Suspense } from "react"
 import { Link } from "@tanstack/react-router"
 import type { ApiAgentEntry, ApiLiveRun } from "@platform/http/api-types"
 import { cn } from "cn"
@@ -19,7 +20,9 @@ import {
 } from "@/api/queries"
 import { runStatusOf, type Run } from "@/api/view"
 import { useLive } from "@/app/live-runs"
+import { TicketsSkeleton } from "@/app/skeletons"
 import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
+import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
 import {
   RunStrip,
   StatusIcon,
@@ -356,6 +359,12 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
       <PageHeader title="Home" sub={<Clock />} />
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
         <NowList agents={agents} />
+
+        <TicketsBoundary className="mt-7">
+          <Suspense fallback={<TicketsSkeleton className="mt-7" />}>
+            <TicketsSection className="mt-7" />
+          </Suspense>
+        </TicketsBoundary>
 
         <SectionLabel className="mt-7" count={agents.length}>
           Agents

@@ -17,6 +17,7 @@ import {
   recentQuery,
   runQuery,
   scheduleQuery,
+  ticketsQuery,
   sourceQuery,
   storeQuery,
   usageQuery,
@@ -59,6 +60,10 @@ const homeRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/",
   loader: async () => {
+    // The tickets load beside the rest, and the loader does not wait on
+    // them: a failed read shows in the Tickets section alone, and the
+    // section shows its skeleton until they come.
+    void queryClient.prefetchQuery(ticketsQuery)
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
       queryClient.ensureQueryData(scheduleQuery),
