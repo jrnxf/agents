@@ -181,16 +181,19 @@ export function treeRows(
   blockersIn: (n: number) => number[],
   statuses: Record<number, Status> | null
 ): TreeNode[] {
-  const score = (b: number) =>
-    (statuses?.[b] ? rank[statuses[b].kind] : 0) * 100 + numbers.indexOf(b)
+  const rankOf = (b: number) => (statuses?.[b] ? rank[statuses[b].kind] : 0)
+  // b finishes no sooner than a: a higher rank, or the same rank and later in
+  // the list. A pair, so a list of any length keeps the rank first.
+  const later = (b: number, a: number) =>
+    rankOf(b) !== rankOf(a)
+      ? rankOf(b) > rankOf(a)
+      : numbers.indexOf(b) >= numbers.indexOf(a)
   const parent = new Map<number, number | null>(
     numbers.map((n) => {
       const bs = blockersIn(n)
       return [
         n,
-        bs.length === 0
-          ? null
-          : bs.reduce((a, b) => (score(b) >= score(a) ? b : a)),
+        bs.length === 0 ? null : bs.reduce((a, b) => (later(b, a) ? b : a)),
       ]
     })
   )
