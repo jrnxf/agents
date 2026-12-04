@@ -171,12 +171,12 @@ export function createRunRepository(
   // Creates the branch. A branch that exists stays as it is: only a branch on
   // a commit of the same tree with the base as its one parent, from an earlier
   // try of this call, counts as made.
-  async function createBranch(commit: string, work: Received): Promise<void> {
+  async function createBranch(commit: string, work: Received) {
     const response = await github.create(name, "git/refs", {
       ref: `refs/heads/${branch}`,
       sha: commit,
     })
-    if (response.status === 201) return
+    if (response.status === 201) return "created"
     const error = await refusal(
       response,
       `the creation of the branch ${branch}`
@@ -184,7 +184,7 @@ export function createRunRepository(
     if (response.status !== 422) throw error
     const existing = await existingBranchMatches(work)
     if (existing === null) throw error
-    if (existing) return
+    if (existing) return "existing"
     throw new ToolError(
       `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`
     )
@@ -239,7 +239,14 @@ export function createRunRepository(
         "The commits of the workspace change no file, so there is nothing to open a pull request for."
       )
     }
-    await createBranch(await commitOf(work, text.title), work)
+    const branchState = await createBranch(
+      await commitOf(work, text.title),
+      work
+    )
+    if (branchState === "existing") {
+      const earlier = await findPullRequest()
+      if (earlier !== null) return earlier
+    }
     // Step 5. No run number and no link to the run: the repository can be
     // public, and the run URL is a private address (ticket loop spec 5.7).
     const response = await github.create(name, "pulls", {
