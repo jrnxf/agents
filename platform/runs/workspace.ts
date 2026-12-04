@@ -373,9 +373,6 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
     async end(runId, state) {
       if (sandbox === undefined) return
-      // Also for a run whose open failed before its row: the proxy opens
-      // first. A run with no open socket is no error.
-      await closeModel(runId)
       await quietly(
         `The end of the workspace of the run ${runId}`,
         async () => {
@@ -399,6 +396,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           }
         }
       )
+      // After the sandbox: its container mounts the folder of the socket.
+      // Also for a run whose open failed before its row, as the proxy opens
+      // first. A run with no open socket is no error.
+      await closeModel(runId)
     },
 
     async kill(runId) {

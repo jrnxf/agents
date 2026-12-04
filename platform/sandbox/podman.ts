@@ -549,7 +549,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           // Only what Podman needs to find its storage: never a value of the
           // service reaches the container, which gets the pairs above.
           env: podmanEnv(),
-          stdio: ["pipe", "pipe", "pipe"],
+          // The SDK reads only stdin and stdout. A stderr pipe that no one
+          // reads fills, and then `claude` blocks on its next write.
+          stdio: ["pipe", "pipe", "ignore"],
         }
       )
     },
