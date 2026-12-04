@@ -141,6 +141,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
           : {
               token: (repository, signal) =>
                 github.token(repository, { read: "contents" }, signal),
+              refused: (repository, token) =>
+                github.forget(repository, { read: "contents" }, token),
             }),
         log,
       }),

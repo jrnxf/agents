@@ -85,6 +85,11 @@ export type GitHubClient = {
    */
   token: (repo: string, access: Access, signal?: AbortSignal) => Promise<string>
   /**
+   * Forgets a token from `token` that GitHub refused, so the next call makes
+   * a new one. A newer token in its place stays.
+   */
+  forget: (repo: string, access: Access, token: string) => void
+  /**
    * True when the App is installed on the repository. A run checks it before
    * it starts (M4 spec 6.7). Throws when GitHub gives another answer.
    */
@@ -350,6 +355,8 @@ export function createGitHubClient(
       const both = signal ? AbortSignal.any([signal, limit]) : limit
       return (await installationToken(repo, access, both)).token
     },
+
+    forget,
 
     async installed(repo, signal) {
       const limit = AbortSignal.timeout(timeLimitMs)
