@@ -136,6 +136,24 @@ const headers = (credential: string) => ({
   "x-github-api-version": "2022-11-28",
 })
 
+const refusedCredentials = new WeakMap<Response, string>()
+
+/** The API error body with the credential used for the request removed. */
+export async function githubErrorBody(response: Response): Promise<unknown> {
+  const credential = refusedCredentials.get(response)
+  try {
+    return JSON.parse(await response.text(), (_key, value: unknown) =>
+      credential && typeof value === "string"
+        ? value.replaceAll(credential, "***")
+        : value
+    ) as unknown
+  } catch {
+    return null
+  } finally {
+    refusedCredentials.delete(response)
+  }
+}
+
 // One field of a JSON answer. The caller makes its own error, because the body
 // of an answer can hold a token.
 async function field(response: Response, name: string): Promise<unknown> {
@@ -303,6 +321,7 @@ export function createGitHubClient(
     const sendWith = async (token: string) => {
       const response = await send(token)
       if (response.status === 401) forget(repo, access, token)
+      if (response.status >= 400) refusedCredentials.set(response, token)
       return response
     }
     const { token, reused } = await installationToken(repo, access, signal)

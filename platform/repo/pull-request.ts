@@ -10,7 +10,7 @@ import {
   type Received,
   type ToolRepository,
 } from "../define"
-import type { GitHubClient } from "../github/app"
+import { githubErrorBody, type GitHubClient } from "../github/app"
 import type { Mirrors } from "./mirror"
 
 export type RunRepositoryOptions = {
@@ -28,13 +28,12 @@ export type RunRepositoryOptions = {
 // still be a file mode.
 const DELETED_MODE = "100644"
 
-// The error of a refusal of GitHub. It holds no credential: the client sends
-// the token in a header, and GitHub does not repeat it. A 4xx is a ToolError
+// An API refusal can repeat a credential. A 4xx is a ToolError
 // with the message of GitHub, so the model sees why GitHub said no, for
 // example a change to a workflow file with no Workflows permission. A 5xx
 // stays a plain error: the model cannot act on it.
 async function refusal(response: Response, what: string): Promise<Error> {
-  const body: unknown = await response.json().catch(() => null)
+  const body = await githubErrorBody(response)
   const { message, errors } = (body ?? {}) as {
     message?: unknown
     errors?: unknown
