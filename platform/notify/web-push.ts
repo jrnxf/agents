@@ -136,7 +136,15 @@ export function createWebPushChannel(options: {
               error instanceof webpush.WebPushError &&
               (error.statusCode === 404 || error.statusCode === 410)
             ) {
-              await removePushSubscription(db, subscription.endpoint)
+              // A failed delete must not fail the other sends of this push.
+              try {
+                await removePushSubscription(db, subscription.endpoint)
+              } catch (removeError) {
+                log(
+                  `A Web Push subscription could not be removed after a ${error.statusCode} (${hostOf(subscription.endpoint)}): ${removeError instanceof Error ? removeError.message : "unknown error"}`
+                )
+                return
+              }
               // The host of the push service only: the path of the endpoint
               // is the address of the device.
               log(
