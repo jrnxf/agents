@@ -82,7 +82,7 @@ function toHttpError(error: unknown): unknown {
       : new HttpError(409, "conflict", error.message)
   }
   if (error instanceof RunRejectedError) {
-    return error.reason === "closed"
+    return error.reason === "closed" || error.reason === "unavailable"
       ? new HttpError(503, "unavailable", error.message)
       : new HttpError(409, "conflict", error.message)
   }
