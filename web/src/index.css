@@ -105,6 +105,12 @@
       opacity: 0;
     }
   }
+  @keyframes dot-run {
+    50% {
+      transform: scale(1.4);
+      opacity: 0.36;
+    }
+  }
   @keyframes caret-blink {
     0%,
     45% {
@@ -475,6 +481,23 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .live-dot::after {
+      animation: none;
+    }
+  }
+  /* The mark of a ticket that runs: a green dot with a soft halo. */
+  .dot-run {
+    position: relative;
+  }
+  .dot-run::before {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 9999px;
+    background: color-mix(in oklch, var(--live-dot) 22%, transparent);
+    animation: dot-run 1.8s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot-run::before {
       animation: none;
     }
   }

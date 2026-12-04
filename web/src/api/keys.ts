@@ -24,4 +24,6 @@ export const keys = {
   machine: ["machine"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,
+  // The lists, claims and blocker cards of the ticket loop, in one query.
+  tickets: ["tickets"] as const,
 }

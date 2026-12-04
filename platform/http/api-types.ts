@@ -661,6 +661,21 @@ export type ApiTicketBlocker = { repository: string; number: number }
 export type ApiTicketClaimState =
   "running" | "pr_open" | "needs_human" | "done" | "released"
 
+// One attempt of a claimed ticket: its branch and its run.
+export type ApiTicketAttempt = {
+  attempt: number
+  // `agent/<agent id>/issue-<n>-<attempt>` (spec 5.3).
+  branch: string
+  run: {
+    id: string
+    agentId: string
+    number: number
+    state: ApiRunState
+    startedAt: string | null
+    endedAt: string | null
+  }
+}
+
 // The claim of a ticket (spec 5.3). A retry or a release names `attempt`.
 export type ApiTicketClaim = {
   repository: string
@@ -673,12 +688,18 @@ export type ApiTicketClaim = {
   reason: string | null
   prUrl: string | null
   updatedAt: string
+  // Each attempt, the first one first. The last one is the current attempt.
+  attempts: ApiTicketAttempt[]
 }
 
 export type ApiTicket = {
   number: number
   title: string
-  blockers: ApiTicketBlocker[]
+  // The first paragraph of the pinned body, cut to 280 characters.
+  summary: string
+  // `released`: the owner marked the blocker done for this list, on a
+  // blocker card (spec 5.4).
+  blockers: (ApiTicketBlocker & { released: boolean })[]
   cancelledAt: string | null
   // Set when the ticket changed since approval. It never runs from this list.
   stoppedAt: string | null

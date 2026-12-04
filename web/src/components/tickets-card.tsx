@@ -1,0 +1,1206 @@
+// The Tickets card of the home screen (ticket loop spec 5.1, 5.3, 5.4): each
+// list as one tree of rows in the pulse task-row style, the answers of a
+// pending list, the review of a ticket that needs the owner, and the blocker
+// question at the top of its list.
+import * as React from "react"
+import { Link } from "@tanstack/react-router"
+import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CircleAlertIcon,
+  GitBranchIcon,
+} from "lucide-react"
+import type { ApiTicket } from "@platform/http/api-types"
+import { cn } from "cn"
+
+import {
+  useAnswerTicketCard,
+  useAnswerTicketList,
+  useSuspenseTickets,
+  useTicketClaimAnswer,
+} from "@/api/queries"
+import {
+  attemptNote,
+  issueUrl,
+  listNames,
+  showTickets,
+  ticketsModel,
+  type Kind,
+  type ListModel,
+  type Question,
+  type Status,
+  type StatusLink,
+  type TreeNode,
+} from "@/api/tickets-view"
+import { Mono, SectionLabel } from "@/components/page"
+import { Button } from "@/components/ui/button"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
+import { Textarea } from "@/components/ui/textarea"
+import { useMinute } from "@/hooks/use-minute"
+
+type Width = "phone" | "desktop"
+
+const wideQuery = "(min-width: 48rem)"
+
+/** Phone below 768 px, as the sidebar sheet. */
+function useWidth(): Width {
+  const wide = React.useSyncExternalStore(
+    (onChange) => {
+      const media = window.matchMedia(wideQuery)
+      media.addEventListener("change", onChange)
+      return () => media.removeEventListener("change", onChange)
+    },
+    () => window.matchMedia(wideQuery).matches,
+    () => true
+  )
+  return wide ? "desktop" : "phone"
+}
+
+type CardState = {
+  model: ListModel
+  phone: boolean
+  /** The row that a link in a popover moved to. It keeps a quiet mark until the next click. */
+  target: number | null
+  jump: (n: number) => HTMLElement | null
+  scope: string
+}
+
+const CardContext = React.createContext<CardState | null>(null)
+
+function useCard(): CardState {
+  const card = React.useContext(CardContext)
+  if (!card) throw new Error("A ticket row needs its card.")
+  return card
+}
+
+/** The tickets of one list, so that a link in a popover can move to a row. */
+function RelationProvider({
+  model,
+  phone,
+  children,
+}: {
+  model: ListModel
+  phone: boolean
+  children: React.ReactNode
+}) {
+  const [target, setTarget] = React.useState<number | null>(null)
+  const scope = React.useId().replaceAll(":", "")
+  React.useEffect(() => {
+    if (target === null) return
+    const clear = () => setTarget(null)
+    document.addEventListener("pointerdown", clear, { once: true })
+    return () => document.removeEventListener("pointerdown", clear)
+  }, [target])
+  const jump = React.useCallback(
+    (n: number) => {
+      const row = document.getElementById(`${scope}-t${n}`)
+      row?.scrollIntoView({ block: "nearest" })
+      setTarget(n)
+      return row?.querySelector<HTMLElement>("[data-deps-trigger]") ?? row
+    },
+    [scope]
+  )
+  return (
+    <CardContext value={{ model, phone, target, jump, scope }}>
+      {children}
+    </CardContext>
+  )
+}
+
+/** The id of a ticket row, so a popover link can move to it, and the mark of that move: the selected row of pulse. */
+function useRowTarget(n: number) {
+  const card = useCard()
+  return {
+    props: { id: `${card.scope}-t${n}` },
+    className: cn(
+      card.target === n &&
+        "bg-accent after:absolute after:inset-y-0 after:left-0 after:w-0.5 after:bg-foreground hover:bg-accent"
+    ),
+  }
+}
+
+/** A badge for the state of a whole list. Neutral, with a small mark when the owner must act. */
+function ListBadge({
+  tone,
+  children,
+}: {
+  tone: "attn" | "plain"
+  children: React.ReactNode
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap",
+        tone === "attn" && "border-border text-foreground",
+        tone === "plain" && "border-border text-muted-foreground"
+      )}
+    >
+      {tone === "attn" && (
+        <CircleAlertIcon className="size-3.5 text-foreground" />
+      )}
+      {children}
+    </span>
+  )
+}
+
+const extClass =
+  "inline-flex items-center gap-0.5 text-foreground underline decoration-foreground/30 underline-offset-3 hover:decoration-foreground"
+
+/** A link to GitHub. */
+function Ext({
+  href,
+  children,
+  className,
+  arrow = true,
+}: {
+  href: string
+  children: React.ReactNode
+  className?: string
+  arrow?: boolean
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className={cn(extClass, className)}
+    >
+      {children}
+      {arrow && (
+        <ArrowUpRightIcon
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground"
+        />
+      )}
+    </a>
+  )
+}
+
+/** A quiet link on the right of a row, as pulse shows a pull request: to GitHub or to a run. */
+function QuietLink({ link }: { link: StatusLink }) {
+  const className = cn(
+    extClass,
+    "text-xs text-muted-foreground no-underline hover:text-foreground hover:underline"
+  )
+  const arrow = (
+    <ArrowUpRightIcon
+      aria-hidden
+      className="size-3 shrink-0 text-muted-foreground"
+    />
+  )
+  if ("runId" in link) {
+    return (
+      <Link
+        to="/runs/$runId"
+        params={{ runId: link.runId }}
+        className={className}
+      >
+        {link.label}
+        {arrow}
+      </Link>
+    )
+  }
+  return (
+    <a href={link.href} target="_blank" rel="noreferrer" className={className}>
+      {link.label}
+      {arrow}
+    </a>
+  )
+}
+
+/**
+ * The mark of a ticket, as pulse draws a task: solid when it waits on the
+ * owner, a green dot with a halo while it runs, small and grey when the agent
+ * can start it, a small ring while it waits on another ticket, a grey ring
+ * when it waits on the owner's answer about another ticket, a check when
+ * done, and a short dash when it left the list.
+ */
+type DotKind = "now" | "later" | "run" | "todo" | "wait" | "done" | "off"
+
+const dotOf: Record<Kind, DotKind> = {
+  done: "done",
+  pr: "now",
+  running: "run",
+  ready: "todo",
+  waiting: "wait",
+  human: "now",
+  changed: "now",
+  held: "later",
+  closed: "now",
+  released: "off",
+  cancelled: "off",
+}
+
+function Dot({ kind, className }: { kind: DotKind; className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn("grid size-4 flex-none place-items-center", className)}
+    >
+      {kind === "done" ? (
+        <CheckIcon
+          className="size-3.5 text-muted-foreground"
+          strokeWidth={2.5}
+        />
+      ) : kind === "off" ? (
+        <span className="h-px w-2 bg-muted-foreground" />
+      ) : (
+        <span
+          className={cn(
+            "rounded-full",
+            kind === "now" && "size-2 bg-foreground",
+            kind === "later" && "size-2 border-[1.5px] border-foreground/45",
+            kind === "run" && "dot-run size-2 bg-live-dot",
+            kind === "todo" && "size-1.5 bg-muted-foreground",
+            kind === "wait" && "size-1.5 border border-muted-foreground"
+          )}
+        />
+      )}
+    </span>
+  )
+}
+
+/** The text of a row is grey when its ticket waits, is done or left the list, as in pulse. */
+const quietDot = (k: DotKind) =>
+  k === "later" || k === "wait" || k === "done" || k === "off"
+
+const GUIDE =
+  "relative w-5 flex-none before:absolute before:left-[7px] before:border-l before:border-muted-foreground/30"
+const ELBOW =
+  "after:absolute after:top-1/2 after:left-[7px] after:w-2.5 after:border-t after:border-muted-foreground/30"
+
+/** The guide lines of a child row, as in pulse: one 20 px column per level, and an elbow into its mark. */
+function Guides({ node }: { node: TreeNode }) {
+  if (node.depth === 0) return null
+  return (
+    <span aria-hidden className="-my-2 flex flex-none self-stretch">
+      {node.rails.map((on, i) => (
+        <span
+          key={i}
+          className={cn(GUIDE, on ? "before:inset-y-0" : "before:hidden")}
+        />
+      ))}
+      <span
+        className={cn(
+          GUIDE,
+          ELBOW,
+          node.last ? "before:top-0 before:h-1/2" : "before:inset-y-0"
+        )}
+      />
+    </span>
+  )
+}
+
+/** The lines that run on through the open detail under a row: to its next sibling, and down to its children. */
+function GuideRun({ node, left }: { node: TreeNode; left: number }) {
+  const cols =
+    node.depth === 0
+      ? [node.hasKids]
+      : [...node.rails, !node.last, node.hasKids]
+  if (!cols.some(Boolean)) return null
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none absolute inset-y-0 flex"
+      style={{ left }}
+    >
+      {cols.map((on, i) => (
+        <span
+          key={i}
+          className={cn(GUIDE, on ? "before:inset-y-0" : "before:hidden")}
+        />
+      ))}
+    </span>
+  )
+}
+
+/** Where the title of a row starts: 16 px padding, the lead box and its gap, the guides, the mark and its gap. */
+const titleLeft = (node: TreeNode, lead = 0) =>
+  16 + lead + (node.depth > 0 ? node.depth * 20 + 10 : 0) + 26
+
+/**
+ * One ticket as one row of a pulse task list: full width, a thin divider, a
+ * grey band on hover. The mark sits in a fixed column, and a child row
+ * indents under its parent with an elbow. Desktop: the quiet facts sit on the
+ * right. Phone: they make one more line.
+ */
+function TreeRow({
+  node,
+  dot,
+  muted,
+  lead,
+  second,
+  meta,
+  end,
+}: {
+  node: TreeNode
+  dot: DotKind
+  /** Grey text. Default: when the mark waits or is done. */
+  muted?: boolean
+  /** A box before the tree, in its own fixed column. */
+  lead?: React.ReactNode
+  second?: React.ReactNode
+  meta?: React.ReactNode
+  end?: React.ReactNode
+}) {
+  const { model, phone } = useCard()
+  const t = model.ticket(node.n)
+  const row = useRowTarget(node.n)
+  return (
+    <div
+      {...row.props}
+      data-ticket={node.n}
+      className={cn(
+        "relative flex min-h-10 items-center gap-2.5 px-4 py-2 text-[0.8125rem] leading-[1.45] hover:bg-accent/70",
+        (muted ?? quietDot(dot)) && "text-muted-foreground",
+        row.className
+      )}
+    >
+      {lead}
+      <Guides node={node} />
+      <Dot kind={dot} />
+      <span className="min-w-0 flex-1">
+        <span className={cn("block", !phone && "truncate")}>
+          <span className="mr-1.5 font-mono text-xs text-muted-foreground num">
+            #{t.number}
+          </span>
+          {t.title}
+        </span>
+        {second && (
+          <span
+            className={cn(
+              "block text-xs text-muted-foreground num",
+              !phone && "truncate"
+            )}
+          >
+            {second}
+          </span>
+        )}
+        {phone && meta && (
+          <span className="flex flex-wrap items-center gap-x-2.5 text-xs text-muted-foreground num">
+            {meta}
+          </span>
+        )}
+      </span>
+      {!phone && meta && (
+        <span className="inline-flex max-w-[45%] min-w-0 flex-none items-center gap-2.5 text-xs whitespace-nowrap text-muted-foreground num">
+          {meta}
+        </span>
+      )}
+      {end}
+    </div>
+  )
+}
+
+/** "Also waits on #42": the other blockers of a ticket that sits under one of them. */
+function AlsoText({ node }: { node: TreeNode }) {
+  if (node.also.length === 0) return null
+  return (
+    <>
+      Also waits on <RefLinks ns={node.also} />
+    </>
+  )
+}
+
+/** Parts of a second line, with a dot between them. */
+function joinLine(parts: React.ReactNode[]) {
+  const kept = parts.filter(Boolean)
+  if (kept.length === 0) return null
+  return kept.map((p, i) => (
+    <React.Fragment key={i}>
+      {i > 0 && " · "}
+      {p}
+    </React.Fragment>
+  ))
+}
+
+const hoverQuery = "(hover: hover) and (pointer: fine)"
+
+/**
+ * The trigger and the popover of a ticket's links: what blocks it and what it
+ * blocks. The rows never change. Click, tap, Enter or Space opens it. A
+ * desktop mouse also opens it after a short hover.
+ */
+function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
+  const { model, phone } = useCard()
+  const blockers = model.blockersIn(t.number)
+  const blocks = model.blocksOf(t.number)
+  const [hover] = React.useState(() => window.matchMedia(hoverQuery).matches)
+  const next = React.useRef<HTMLElement | null>(null)
+  return (
+    <PopoverPrimitive.Root
+      onOpenChange={(open) => {
+        if (open) next.current = null
+      }}
+    >
+      <PopoverPrimitive.Trigger
+        data-deps-trigger=""
+        openOnHover={hover && !phone}
+        delay={250}
+        closeDelay={120}
+        aria-label={`Links of #${t.number}: ${
+          blockers.length === 0
+            ? "No blockers"
+            : `Blocked by ${blockers.map((b) => `#${b}`).join(", ")}`
+        }. ${blocks.length ? `Blocks ${blocks.length}.` : "Blocks no ticket."}`}
+        className={cn(
+          // The ::after widens the tap area to 32 px tall without moving any text.
+          "relative inline-flex items-center text-left whitespace-nowrap num outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']",
+          // The trigger of pulse's "+1 more wait": dotted, and darker on hover.
+          "cursor-default rounded-sm underline decoration-muted-foreground/40 decoration-dotted underline-offset-4 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-popup-open:text-foreground"
+        )}
+      >
+        {children}
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Positioner
+          side="bottom"
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          className="isolate z-50"
+        >
+          <PopoverPrimitive.Popup
+            finalFocus={() => next.current ?? true}
+            className={cn(
+              // The classes of the app's PopoverContent, with no padding of its own.
+              phone ? "w-[calc(100vw-2.5rem)]" : "w-[26rem]",
+              "z-50 flex max-w-[calc(100vw-2rem)] origin-(--transform-origin) flex-col rounded-lg bg-popover py-1.5 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden",
+              "duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-97 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-97"
+            )}
+          >
+            <DepsList
+              title="Blocked by"
+              ns={blockers}
+              empty="No blockers. It can start first."
+              next={next}
+            />
+            <div className="mx-3 my-1.5 h-px bg-border" />
+            <DepsList
+              title="Blocks"
+              ns={blocks}
+              empty="No ticket waits on it."
+              next={next}
+            />
+            <Later n={t.number} />
+          </PopoverPrimitive.Popup>
+        </PopoverPrimitive.Positioner>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  )
+}
+
+/** One direction in the popover. Each ticket is a link that moves to its row. */
+function DepsList({
+  title,
+  ns,
+  empty,
+  next,
+}: {
+  title: string
+  ns: number[]
+  empty: string
+  next: React.RefObject<HTMLElement | null>
+}) {
+  const card = useCard()
+  const states = card.model.statuses
+  return (
+    <div>
+      <p className="px-3 pt-0.5 pb-1 text-xs font-medium text-muted-foreground">
+        {title}
+      </p>
+      {ns.length === 0 ? (
+        <p className="px-3 pb-1 text-[0.8125rem] leading-5 text-muted-foreground">
+          {empty}
+        </p>
+      ) : (
+        <ul>
+          {ns.map((n) => {
+            const s = states?.[n]
+            return (
+              <li key={n}>
+                <PopoverPrimitive.Close
+                  onClick={() => {
+                    next.current = card.jump(n)
+                  }}
+                  className={cn(
+                    "grid w-full items-center gap-x-2 px-3 py-1.5 text-left text-[0.8125rem] leading-5 outline-none hover:bg-muted focus-visible:bg-muted",
+                    states
+                      ? "grid-cols-[1rem_2.25rem_minmax(0,1fr)_auto]"
+                      : "grid-cols-[2.25rem_minmax(0,1fr)]"
+                  )}
+                >
+                  {s && <Dot kind={dotOf[s.kind]} />}
+                  <IssueRef n={n} />
+                  <span className="min-w-0 truncate">
+                    {card.model.ticket(n).title}
+                  </span>
+                  {s && (
+                    <span className="text-xs text-muted-foreground">
+                      {s.word}
+                    </span>
+                  )}
+                </PopoverPrimitive.Close>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/** The tickets that wait on this one through others: "Then #44, after #42 and #43." */
+function Later({ n }: { n: number }) {
+  const { model } = useCard()
+  const direct = model.blocksOf(n)
+  const later = model.dependentsOf(n).filter((m) => !direct.includes(m))
+  if (later.length === 0) return null
+  return (
+    <p className="px-3 pt-1 pb-0.5 text-xs leading-5 text-muted-foreground num">
+      {later
+        .map((m) => `Then #${m}, after ${listNames(model.blockersIn(m))}.`)
+        .join(" ")}
+    </p>
+  )
+}
+
+/**
+ * The quiet trigger of the links popover on a tree row. The tree already
+ * shows the blocker a ticket sits under, so the label counts the other
+ * direction when it can.
+ */
+function DepsMeta({ t }: { t: ApiTicket }) {
+  const { model } = useCard()
+  const blocks = model.blocksOf(t.number)
+  const blockers = model.blockersIn(t.number)
+  if (blockers.length === 0 && blocks.length === 0) return null
+  return (
+    <Deps t={t}>
+      {blocks.length
+        ? `blocks ${blocks.length}`
+        : `waits on ${blockers.length}`}
+    </Deps>
+  )
+}
+
+/** A ticket number that moves to that ticket's row in the same card. */
+function RefLink({ n }: { n: number }) {
+  const card = useCard()
+  return (
+    <a
+      href={`#${card.scope}-t${n}`}
+      onClick={(e) => {
+        e.preventDefault()
+        card.jump(n)?.focus({ preventScroll: true })
+      }}
+      className="text-foreground underline decoration-foreground/30 underline-offset-3 hover:decoration-foreground"
+    >
+      #{n}
+    </a>
+  )
+}
+
+function RefLinks({ ns }: { ns: number[] }) {
+  return (
+    <>
+      {ns.map((n, i) => (
+        <React.Fragment key={n}>
+          {i > 0 && (i === ns.length - 1 ? " and " : ", ")}
+          <RefLink n={n} />
+        </React.Fragment>
+      ))}
+    </>
+  )
+}
+
+function IssueRef({ n, className }: { n: number; className?: string }) {
+  return (
+    <span
+      className={cn("font-mono text-xs text-muted-foreground num", className)}
+    >
+      #{n}
+    </span>
+  )
+}
+
+/** The repository and the spec issue, one line. */
+function ListSource({ className }: { className?: string }) {
+  const { model } = useCard()
+  const { repository, specIssue } = model.list
+  return (
+    <span
+      className={cn(
+        "flex min-w-0 items-baseline gap-2 text-[0.8125rem]",
+        className
+      )}
+    >
+      <Mono className="shrink-0">{repository}</Mono>
+      <span className="min-w-0 truncate text-muted-foreground">
+        <Ext
+          href={issueUrl(repository, specIssue)}
+          arrow={false}
+          className="text-muted-foreground decoration-muted-foreground/30"
+        >
+          Spec #{specIssue}
+        </Ext>
+      </span>
+    </span>
+  )
+}
+
+/** The pinned summary of a ticket, shown when its row opens. */
+function TicketSummary({
+  t,
+  className,
+  style,
+}: {
+  t: ApiTicket
+  className?: string
+  style?: React.CSSProperties
+}) {
+  const { model } = useCard()
+  const blockers = model.blockersIn(t.number)
+  const blocks = model.blocksOf(t.number)
+  return (
+    <div className={cn("text-[0.8125rem] leading-5", className)} style={style}>
+      {t.summary && <p className="text-muted-foreground">{t.summary}</p>}
+      <p className="mt-1 text-xs leading-5 text-muted-foreground num">
+        {blockers.length === 0 ? (
+          "No blockers."
+        ) : (
+          <>
+            Blocked by <RefLinks ns={blockers} />.
+          </>
+        )}{" "}
+        {blocks.length === 0 ? (
+          "Blocks no ticket."
+        ) : (
+          <>
+            Blocks <RefLinks ns={blocks} />.
+          </>
+        )}{" "}
+        <Ext href={issueUrl(model.list.repository, t.number)}>
+          Open #{t.number} on GitHub
+        </Ext>
+      </p>
+    </div>
+  )
+}
+
+/**
+ * One ticket of a pending list, as one row of the tree: its mark and title
+ * under the blocker it waits on, the links on the right, and a toggle that
+ * opens its pinned summary. No ticket has started, so a ticket that can start
+ * first gets the small grey dot, and one that waits gets a ring.
+ */
+function PendingRow({ node }: { node: TreeNode }) {
+  const { model } = useCard()
+  const t = model.ticket(node.n)
+  const [open, setOpen] = React.useState(false)
+  const dot: DotKind = node.depth > 0 ? "wait" : "todo"
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <TreeRow
+        node={node}
+        dot={dot}
+        second={joinLine([node.also.length > 0 && <AlsoText node={node} />])}
+        meta={<DepsMeta t={t} />}
+        end={
+          <CollapsibleTrigger
+            aria-label={`Summary of #${t.number}`}
+            className="-my-1 -mr-1 inline-flex size-6 flex-none items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <ChevronDownIcon
+              className={cn(
+                "size-4 transition-transform",
+                open && "rotate-180"
+              )}
+            />
+          </CollapsibleTrigger>
+        }
+      />
+      <CollapsibleContent className="relative">
+        <GuideRun node={node} left={16} />
+        <TicketSummary
+          t={t}
+          className="pr-4 pb-3"
+          style={{ paddingLeft: titleLeft(node) }}
+        />
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+/**
+ * The two answers of a list. Approve needs one click. Deny opens a note field
+ * first, with one line on what Deny does. Phone: big buttons, as the phone
+ * approval dock.
+ */
+function ApproveBar({ className }: { className?: string }) {
+  const { model, phone } = useCard()
+  const answer = useAnswerTicketList(model.list.id)
+  const [denying, setDenying] = React.useState(false)
+  // Focus the note only when a click opens it, so a page load does not jump.
+  const [moved, setMoved] = React.useState(false)
+  const [note, setNote] = React.useState("")
+  const helpId = React.useId()
+  const big = phone ? "h-12 rounded-xl text-base" : ""
+  const total = model.numbers.length
+  const send = (kind: "approve" | "deny") =>
+    answer.mutate({
+      answer: kind,
+      version: model.list.version,
+      ...(kind === "deny" && note.trim() ? { note: note.trim() } : {}),
+    })
+  return (
+    <div className={className}>
+      {denying && (
+        <div className="mb-2.5">
+          <Textarea
+            autoFocus={moved}
+            aria-label="Why you deny the list"
+            aria-describedby={helpId}
+            name="note"
+            placeholder="Why? (optional)"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            rows={2}
+            maxLength={2000}
+            className={cn(
+              "min-h-0 resize-none bg-background",
+              phone
+                ? "rounded-xl py-2.5 text-base md:text-base"
+                : "py-1.5 text-sm"
+            )}
+          />
+          <p
+            id={helpId}
+            className="mt-1 text-xs leading-5 text-muted-foreground"
+          >
+            Nothing runs, and GitHub does not change.
+          </p>
+        </div>
+      )}
+      {answer.error && (
+        <p role="alert" className="mb-2 text-xs leading-5 text-destructive">
+          {answer.error.message}
+        </p>
+      )}
+      <div
+        className={cn(
+          phone
+            ? "grid grid-cols-2 gap-2.5"
+            : "flex items-center justify-end gap-2"
+        )}
+      >
+        <Button
+          variant="outline"
+          className={cn("bg-background", big)}
+          disabled={answer.isPending}
+          onClick={() => {
+            setMoved(true)
+            setDenying(!denying)
+          }}
+        >
+          {denying ? "Back" : "Deny"}
+        </Button>
+        {denying ? (
+          <Button
+            className={big}
+            disabled={answer.isPending}
+            onClick={() => send("deny")}
+          >
+            Deny the list
+          </Button>
+        ) : (
+          <Button
+            className={big}
+            disabled={answer.isPending}
+            onClick={() => send("approve")}
+          >
+            Approve {total}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** The old branches of a ticket. Long names scroll sideways with a fade. */
+function OldBranches({ t, className }: { t: ApiTicket; className?: string }) {
+  const { phone } = useCard()
+  const claim = t.claim
+  if (!claim || claim.attempts.length === 0) return null
+  return (
+    <ul className={cn("grid", phone ? "gap-1.5" : "gap-1", className)}>
+      {claim.attempts.map((a) => (
+        <li
+          key={a.branch}
+          className={cn(
+            "min-w-0 text-[0.8125rem] leading-5",
+            phone
+              ? "grid grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2"
+              : "flex items-center gap-2"
+          )}
+        >
+          <GitBranchIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <span className="no-scrollbar min-w-0 shrink scroll-fade-x overflow-x-auto font-mono text-xs whitespace-nowrap">
+            {a.branch}
+          </span>
+          <span
+            className={cn(
+              "text-xs text-muted-foreground",
+              phone ? "col-start-2" : "shrink-0"
+            )}
+          >
+            {attemptNote(a, a.attempt === claim.attempt ? claim.prUrl : null)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Retry and Release of a ticket that needs a human. */
+function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
+  const { model, phone } = useCard()
+  const retry = useTicketClaimAnswer("retry")
+  const release = useTicketClaimAnswer("release")
+  const claim = t.claim
+  if (!claim) return null
+  const key = {
+    repository: model.list.repository,
+    issue: t.number,
+    attempt: claim.attempt,
+  }
+  const busy = retry.isPending || release.isPending
+  const error = retry.error ?? release.error
+  const next = claim.attempt + 1
+  return (
+    <div className={className}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size={phone ? "default" : "sm"}
+          className={cn(phone && "h-10 flex-1 rounded-xl text-[0.9375rem]")}
+          disabled={busy}
+          onClick={() => {
+            release.reset()
+            retry.mutate(key)
+          }}
+        >
+          Retry as attempt {next}
+        </Button>
+        <Button
+          size={phone ? "default" : "sm"}
+          variant="outline"
+          className={cn(
+            "bg-background",
+            phone && "h-10 flex-1 rounded-xl text-[0.9375rem]"
+          )}
+          disabled={busy}
+          onClick={() => {
+            retry.reset()
+            release.mutate(key)
+          }}
+        >
+          Release
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
+          {error.message}
+        </p>
+      )}
+      <p className="mt-2 text-xs leading-5 text-muted-foreground">
+        Retry starts attempt {next} on a new branch. Release ends the ticket for
+        good.
+      </p>
+    </div>
+  )
+}
+
+/** What each answer of the blocker card does, in one line each. */
+function BlockerHelp({ q, className }: { q: Question; className?: string }) {
+  return (
+    <ul
+      className={cn(
+        "grid gap-0.5 text-xs leading-5 text-muted-foreground",
+        className
+      )}
+    >
+      <li>
+        <span className="font-medium text-foreground">{q.releaseLabel}:</span>{" "}
+        {q.releaseHelp}
+      </li>
+      <li>
+        <span className="font-medium text-foreground">{q.cancelLabel}:</span>{" "}
+        {q.cancelHelp}
+      </li>
+    </ul>
+  )
+}
+
+/** The two answers of the blocker card. Each says what it does and to how many tickets. */
+function BlockerActions({ q, className }: { q: Question; className?: string }) {
+  const { phone } = useCard()
+  const answer = useAnswerTicketCard(q.card.id)
+  const send = (kind: "release" | "cancel") =>
+    answer.mutate({ answer: kind, version: q.card.version })
+  return (
+    <>
+      <div
+        className={cn(
+          phone ? "grid gap-2" : "flex flex-wrap items-center gap-2",
+          className
+        )}
+      >
+        <Button
+          className={cn(phone && "h-10 rounded-xl text-[0.9375rem]")}
+          disabled={answer.isPending}
+          onClick={() => send("release")}
+        >
+          {q.releaseLabel}
+        </Button>
+        <Button
+          variant="outline"
+          className={cn(
+            "bg-background",
+            phone && "h-10 rounded-xl text-[0.9375rem]"
+          )}
+          disabled={answer.isPending}
+          onClick={() => send("cancel")}
+        >
+          {q.cancelLabel}
+        </Button>
+      </div>
+      {answer.error && (
+        <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
+          {answer.error.message}
+        </p>
+      )}
+    </>
+  )
+}
+
+/**
+ * The blocker question: a short headline, one muted line, the two answers,
+ * and the detail behind a toggle.
+ */
+function BlockerQuestion({
+  q,
+  className,
+}: {
+  q: Question
+  className?: string
+}) {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <div data-question={q.card.id} className={cn("flex gap-2.5", className)}>
+      <CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="text-[0.8125rem] leading-5 font-medium">{q.headline}</p>
+        <p className="text-xs leading-5 text-muted-foreground">{q.waitLine}</p>
+        <BlockerActions q={q} className="mt-2.5" />
+        <Collapsible open={open} onOpenChange={setOpen} className="mt-2">
+          <CollapsibleTrigger className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+            Details
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 transition-transform",
+                open && "rotate-180"
+              )}
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+              {q.how}
+            </p>
+            <BlockerHelp q={q} className="mt-1" />
+          </CollapsibleContent>
+        </Collapsible>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * One ticket of a list that runs, as one row of a pulse task list: its mark,
+ * its title, and one grey line with its state, the fact behind it and any
+ * other blocker. The links popover and the run or pull request link sit on
+ * the right.
+ */
+function Row({
+  node,
+  s,
+  end,
+}: {
+  node: TreeNode
+  s: Status
+  end?: React.ReactNode
+}) {
+  const { model } = useCard()
+  return (
+    <TreeRow
+      node={node}
+      dot={dotOf[s.kind]}
+      second={joinLine([
+        s.word,
+        s.detail,
+        node.also.length > 0 && <AlsoText node={node} />,
+      ])}
+      meta={
+        <>
+          <DepsMeta t={model.ticket(node.n)} />
+          {s.link && <QuietLink link={s.link} />}
+        </>
+      }
+      end={end}
+    />
+  )
+}
+
+/** A ticket that needs the owner: its row, and Review, which opens the reason, the old branches, Retry and Release in place. */
+function HumanRow({ node, s }: { node: TreeNode; s: Status }) {
+  const { model } = useCard()
+  const t = model.ticket(node.n)
+  const [open, setOpen] = React.useState(false)
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <Row
+        node={node}
+        s={s}
+        end={
+          <CollapsibleTrigger
+            render={
+              <Button
+                size="xs"
+                variant={open ? "outline" : "default"}
+                className={cn("-my-1", open && "bg-background")}
+              />
+            }
+          >
+            {open ? "Hide" : "Review"}
+            <ChevronDownIcon
+              className={cn("transition-transform", open && "rotate-180")}
+            />
+          </CollapsibleTrigger>
+        }
+      />
+      <CollapsibleContent className="relative pt-0.5 pr-4 pb-3.5">
+        <GuideRun node={node} left={16} />
+        <div style={{ paddingLeft: titleLeft(node) }}>
+          {t.claim?.reason && (
+            <p className="text-[0.8125rem] leading-5">{t.claim.reason}</p>
+          )}
+          {(t.claim?.attempts.length ?? 0) > 0 && (
+            <>
+              <p className="mt-2.5 text-xs font-medium text-muted-foreground">
+                Old branches
+              </p>
+              <OldBranches t={t} className="mt-1" />
+            </>
+          )}
+          <HumanActions t={t} className="mt-3.5" />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  const { model, phone } = useCard()
+  return (
+    <div
+      data-card="tickets"
+      data-list={model.list.id}
+      className="overflow-hidden rounded-xl border"
+    >
+      <div
+        className={cn(
+          "border-b bg-subtle px-4 py-2.5",
+          phone ? "grid gap-1.5" : "flex items-center gap-3"
+        )}
+      >
+        <ListSource className="min-w-0 flex-1" />
+        <span className={cn(!phone && "ml-auto")}>
+          <ListBadge tone={model.badge.tone}>{model.badge.text}</ListBadge>
+        </span>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function PendingList() {
+  const { model } = useCard()
+  return (
+    <Shell>
+      <div className="divide-y">
+        {model.rows.map((node) => (
+          <PendingRow key={node.n} node={node} />
+        ))}
+      </div>
+      <div className="border-t bg-subtle px-4 pt-3 pb-3">
+        <ApproveBar />
+      </div>
+    </Shell>
+  )
+}
+
+function RunningList() {
+  const { model } = useCard()
+  const statuses = model.statuses ?? {}
+  return (
+    <Shell>
+      {model.questions.map((q) => (
+        <BlockerQuestion key={q.card.id} q={q} className="border-b px-4 py-3" />
+      ))}
+      <div className="divide-y">
+        {model.rows.map((node) => {
+          const s = statuses[node.n]
+          if (!s) return null
+          return s.kind === "human" ? (
+            <HumanRow key={node.n} node={node} s={s} />
+          ) : (
+            <Row key={node.n} node={node} s={s} />
+          )
+        })}
+      </div>
+    </Shell>
+  )
+}
+
+/**
+ * The Tickets section of the home screen. It shows only when a list waits
+ * for an answer, a list runs, or a blocker card asks.
+ */
+export function TicketsSection({ className }: { className?: string }) {
+  const { data } = useSuspenseTickets()
+  const now = useMinute()
+  const phone = useWidth() === "phone"
+  if (!showTickets(data)) return null
+  const models = ticketsModel(data, now)
+  const count = models.reduce((sum, m) => sum + m.numbers.length, 0)
+  return (
+    <section data-section="tickets" className={className}>
+      <SectionLabel count={count}>Tickets</SectionLabel>
+      <div className="mt-2 grid gap-3">
+        {models.map((model) => (
+          <RelationProvider key={model.list.id} model={model} phone={phone}>
+            {model.list.state === "pending" ? <PendingList /> : <RunningList />}
+          </RelationProvider>
+        ))}
+      </div>
+    </section>
+  )
+}

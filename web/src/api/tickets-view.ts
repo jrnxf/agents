@@ -1,0 +1,541 @@
+// The view model of the Tickets card on the home screen (ticket loop spec
+// 5.1, 5.3, 5.4): each list as a tree, the state of each ticket in a few
+// words, and the blocker question. Every word comes from a stored field.
+import type {
+  ApiTicket,
+  ApiTicketAttempt,
+  ApiTicketCard,
+  ApiTicketList,
+} from "@platform/http/api-types"
+
+/** What the card reads: the lists that wait or run, and the open questions. */
+export type TicketsData = {
+  pending: ApiTicketList[]
+  approved: ApiTicketList[]
+  cards: ApiTicketCard[]
+}
+
+/** The card shows when a list waits for an answer, a list runs, or a card asks. */
+export const showTickets = (data: TicketsData) =>
+  data.pending.length + data.approved.length + data.cards.length > 0
+
+export type Kind =
+  | "done"
+  | "pr"
+  | "running"
+  | "ready"
+  | "waiting"
+  | "human"
+  | "changed"
+  | "held"
+  | "closed"
+  | "released"
+  | "cancelled"
+
+/** A link of a row: a pull request on GitHub, or a run of this console. */
+export type StatusLink =
+  { label: string; href: string } | { label: string; runId: string }
+
+export type Status = {
+  kind: Kind
+  /** The state in a few words. */
+  word: string
+  /** One more fact: the run, the time, the attempt. */
+  detail?: string
+  link?: StatusLink
+}
+
+export type TreeNode = {
+  n: number
+  depth: number
+  /** The last child of its parent: its own line ends at its elbow. */
+  last: boolean
+  /** For each ancestor level from 1 to depth - 1: a line runs on past this row. */
+  rails: boolean[]
+  hasKids: boolean
+  /** The blockers in the list other than the parent. */
+  also: number[]
+}
+
+/** The blocker question of a card (spec 5.4), in the words of its buttons. */
+export type Question = {
+  card: ApiTicketCard
+  blocker: number
+  /** "#41 closed without a merge". */
+  headline: string
+  /** "4 tickets wait on it". */
+  waitLine: string
+  /** "Closed as not planned, seen 12m ago. No merged pull request." */
+  how: string
+  releaseLabel: string
+  releaseHelp: string
+  cancelLabel: string
+  cancelHelp: string
+}
+
+export type ListModel = {
+  list: ApiTicketList
+  /** The ticket numbers in list order. */
+  numbers: number[]
+  ticket: (n: number) => ApiTicket
+  /** The blockers of a ticket that are in the list. */
+  blockersIn: (n: number) => number[]
+  /** The tickets of the list that name a ticket as a blocker. */
+  blocksOf: (n: number) => number[]
+  /** The tickets that wait on a ticket, directly or through others. */
+  dependentsOf: (n: number) => number[]
+  /** Null for a pending list: no ticket has started. */
+  statuses: Record<number, Status> | null
+  rows: TreeNode[]
+  questions: Question[]
+  badge: { tone: "attn" | "plain"; text: string }
+}
+
+const plural = (count: number, word: string) =>
+  `${count} ${word}${count === 1 ? "" : "s"}`
+
+/** "#42", "#42 and #43", "#42, #43 and #44". */
+export function listNames(ns: readonly number[]): string {
+  const names = ns.map((n) => `#${n}`)
+  if (names.length <= 1) return names.join("")
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+}
+
+/** How long ago: "40s ago", "18m ago", "2h ago", "2d ago". */
+export function ago(iso: string, nowMs: number): string {
+  const seconds = Math.max(0, Math.floor((nowMs - Date.parse(iso)) / 1000))
+  if (seconds < 60) return `${seconds}s ago`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h ago`
+  return `${Math.floor(hours / 24)}d ago`
+}
+
+/** The number of a pull request link, or null. */
+export function pullNumber(url: string | null): number | null {
+  const match = url ? /\/pull\/(\d+)/.exec(url) : null
+  return match?.[1] ? Number(match[1]) : null
+}
+
+export const issueUrl = (repository: string, n: number) =>
+  `https://github.com/${repository}/issues/${n}`
+
+function pullLink(url: string | null): StatusLink | undefined {
+  const n = pullNumber(url)
+  return url && n !== null ? { label: `PR #${n}`, href: url } : undefined
+}
+
+const runWord = (run: ApiTicketAttempt["run"]) =>
+  run.state === "failed"
+    ? `Run #${run.number} failed`
+    : run.state === "cancelled"
+      ? `Run #${run.number} was cancelled`
+      : run.state === "succeeded"
+        ? `Run #${run.number} ended`
+        : `Run #${run.number}`
+
+/** The line of an old branch: "PR #50, run #212 ended". */
+export function attemptNote(
+  attempt: ApiTicketAttempt,
+  prUrl: string | null
+): string {
+  const pr = pullNumber(prUrl)
+  const run = runWord(attempt.run)
+  return pr === null ? run : `PR #${pr}, ${run.toLowerCase()}`
+}
+
+const closeWords: Record<ApiTicketCard["closeReason"], string> = {
+  not_planned: "Closed as not planned",
+  duplicate: "Closed as a duplicate",
+  no_merged_pull_request: "Closed",
+}
+
+/** How far a ticket is from done. A higher rank finishes later. */
+const rank: Record<Kind, number> = {
+  done: 0,
+  pr: 1,
+  running: 2,
+  ready: 3,
+  human: 3,
+  waiting: 4,
+  held: 4,
+  changed: 5,
+  closed: 5,
+  released: 5,
+  cancelled: 5,
+}
+
+/**
+ * The tickets as a tree, in list order: each dependent sits under the blocker
+ * that finishes last. That is the blocker furthest from done, and on a tie the
+ * later one in list order, as the loop runs the list in order. A ticket shows
+ * once, and its other blockers go on an "Also waits on" line.
+ */
+export function treeRows(
+  numbers: readonly number[],
+  blockersIn: (n: number) => number[],
+  statuses: Record<number, Status> | null
+): TreeNode[] {
+  const score = (b: number) =>
+    (statuses?.[b] ? rank[statuses[b].kind] : 0) * 100 + numbers.indexOf(b)
+  const parent = new Map<number, number | null>(
+    numbers.map((n) => {
+      const bs = blockersIn(n)
+      return [
+        n,
+        bs.length === 0
+          ? null
+          : bs.reduce((a, b) => (score(b) >= score(a) ? b : a)),
+      ]
+    })
+  )
+  const kids = (p: number | null) => numbers.filter((n) => parent.get(n) === p)
+  const out: TreeNode[] = []
+  const walk = (n: number, depth: number, last: boolean, rails: boolean[]) => {
+    const ks = kids(n)
+    out.push({
+      n,
+      depth,
+      last,
+      rails,
+      hasKids: ks.length > 0,
+      also: blockersIn(n).filter((b) => b !== parent.get(n)),
+    })
+    ks.forEach((k, i) =>
+      walk(
+        k,
+        depth + 1,
+        i === ks.length - 1,
+        depth === 0 ? [] : [...rails, !last]
+      )
+    )
+  }
+  kids(null).forEach((n) => walk(n, 0, true, []))
+  return out
+}
+
+/** The state of each ticket of an approved list, from its claim and its list. */
+function statusesOf(
+  list: ApiTicketList,
+  m: Pick<ListModel, "ticket" | "numbers" | "dependentsOf">,
+  cards: readonly ApiTicketCard[],
+  liveRun: number | null,
+  nowMs: number
+): Record<number, Status> {
+  const asked = new Map<number, ApiTicketCard>()
+  const held = new Map<number, number>()
+  for (const card of cards) {
+    if (card.blocker.repository === list.repository) {
+      asked.set(card.blocker.number, card)
+    }
+    for (const n of m.numbers) {
+      const named = m
+        .ticket(n)
+        .blockers.some(
+          (b) =>
+            b.repository === card.blocker.repository &&
+            b.number === card.blocker.number
+        )
+      if (!named) continue
+      for (const d of [n, ...m.dependentsOf(n)]) {
+        if (!held.has(d)) held.set(d, card.blocker.number)
+      }
+    }
+  }
+  const out: Record<number, Status> = {}
+  const done = (n: number) => out[n]?.kind === "done"
+  for (const n of m.numbers) {
+    const t = m.ticket(n)
+    const claim = t.claim
+    const current = claim?.attempts.at(-1)
+    const attempt =
+      claim && claim.attempt > 1 ? `attempt ${claim.attempt}` : null
+    const card = asked.get(n)
+    let status: Status
+    if (t.cancelledAt !== null) {
+      status =
+        t.cancelledAt === list.answeredAt
+          ? { kind: "cancelled", word: "Left out" }
+          : {
+              kind: "cancelled",
+              word: "Cancelled",
+              detail: ago(t.cancelledAt, nowMs),
+            }
+    } else if (card && claim?.state !== "done") {
+      status = {
+        kind: "closed",
+        word: closeWords[card.closeReason],
+        detail: "No merged pull request",
+      }
+    } else if (claim?.state === "done") {
+      const pr = pullNumber(claim.prUrl)
+      status = {
+        kind: "done",
+        word: "Done",
+        detail: [
+          `${pr === null ? "Merged" : `PR #${pr} merged`} ${ago(claim.updatedAt, nowMs)}`,
+          attempt,
+        ]
+          .filter(Boolean)
+          .join(", "),
+        link: pullLink(claim.prUrl),
+      }
+    } else if (claim?.state === "pr_open") {
+      status = {
+        kind: "pr",
+        word: "PR open",
+        detail: [`Opened ${ago(claim.updatedAt, nowMs)}`, attempt]
+          .filter(Boolean)
+          .join(", "),
+        link: pullLink(claim.prUrl),
+      }
+    } else if (claim?.state === "running" && current) {
+      const run = current.run
+      const doing =
+        run.state === "queued"
+          ? `Run #${run.number} waits in the queue`
+          : run.state === "waiting"
+            ? `Run #${run.number} waits for your answer`
+            : run.startedAt
+              ? `${run.agentId} works on it now, for ${Math.max(
+                  0,
+                  Math.floor((nowMs - Date.parse(run.startedAt)) / 60_000)
+                )}m`
+              : `${run.agentId} works on it now`
+      status = {
+        kind: "running",
+        word: "Running",
+        detail: [doing, attempt].filter(Boolean).join(", "),
+        link: {
+          label:
+            run.state === "running"
+              ? `Run #${run.number} live log`
+              : `Run #${run.number}`,
+          runId: run.id,
+        },
+      }
+    } else if (claim?.state === "needs_human") {
+      status = {
+        kind: "human",
+        word: "Needs you",
+        detail: [
+          current ? runWord(current.run) : null,
+          `attempt ${claim.attempt}`,
+        ]
+          .filter(Boolean)
+          .join(", "),
+        link: current
+          ? { label: `Run #${current.run.number}`, runId: current.run.id }
+          : undefined,
+      }
+    } else if (claim?.state === "released") {
+      status = {
+        kind: "released",
+        word: "Released",
+        detail: ago(claim.updatedAt, nowMs),
+      }
+    } else if (t.stoppedAt !== null) {
+      status = {
+        kind: "changed",
+        word: "Stopped",
+        detail: `${(t.stopReason ?? "It changed since approval").replace(/\.$/, "")}, ${ago(t.stoppedAt, nowMs)}`,
+      }
+    } else if (held.has(n)) {
+      status = {
+        kind: "held",
+        word: "Held",
+        detail: `Waits on your answer about #${held.get(n)}`,
+      }
+    } else {
+      const inList = t.blockers.filter(
+        (b) =>
+          !b.released &&
+          b.repository === list.repository &&
+          m.numbers.includes(b.number)
+      )
+      const open = inList.filter((b) => !done(b.number)).map((b) => b.number)
+      const outside = t.blockers
+        .filter(
+          (b) =>
+            !b.released &&
+            !(b.repository === list.repository && m.numbers.includes(b.number))
+        )
+        .map((b) =>
+          b.repository === list.repository
+            ? `#${b.number}`
+            : `${b.repository}#${b.number}`
+        )
+      if (open.length > 0) {
+        status = {
+          kind: "waiting",
+          word: "Blocked",
+          detail: `Starts after ${listNames(open)} ${open.length === 1 ? "merges" : "merge"}`,
+        }
+      } else if (outside.length > 0) {
+        const names =
+          outside.length === 1
+            ? outside[0]
+            : `${outside.slice(0, -1).join(", ")} and ${outside.at(-1)}`
+        status = {
+          kind: "waiting",
+          word: "Blocked",
+          detail: `Starts after ${names} ${outside.length === 1 ? "closes" : "close"}`,
+        }
+      } else {
+        status = {
+          kind: "ready",
+          word: "Ready",
+          detail:
+            liveRun === null ? undefined : `Starts when run #${liveRun} ends`,
+        }
+      }
+    }
+    out[n] = status
+  }
+  return out
+}
+
+/** The blocker question of a card, with what each answer does. */
+function questionOf(
+  card: ApiTicketCard,
+  m: Pick<ListModel, "ticket" | "numbers" | "dependentsOf">,
+  nowMs: number
+): Question {
+  const blocker = card.blocker.number
+  const name = (b: { repository: string; number: number }) =>
+    b.repository === card.repository
+      ? `#${b.number}`
+      : `${b.repository}#${b.number}`
+  const direct = m.numbers.filter((n) =>
+    m
+      .ticket(n)
+      .blockers.some(
+        (b) => b.repository === card.blocker.repository && b.number === blocker
+      )
+  )
+  const live = (n: number) => m.ticket(n).cancelledAt === null
+  const unclaimed = (n: number) => live(n) && m.ticket(n).claim === null
+  const all = m.numbers.filter(
+    (n) =>
+      direct.includes(n) || direct.some((d) => m.dependentsOf(d).includes(n))
+  )
+  const waiting = all.filter(live)
+  const later = waiting.filter((n) => !direct.includes(n))
+  const dropped = direct.filter(unclaimed)
+  const releaseLabel = `Mark ${name(card.blocker)} done`
+  const cancelLabel = `Cancel ${plural(dropped.length, "ticket")}`
+  const directLive = direct.filter(live)
+  const releaseHelp = [
+    directLive.length > 0
+      ? `${listNames(directLive)} can start.`
+      : "No ticket of the list waits on it.",
+    ...later.map((n) => {
+      const bs = m
+        .ticket(n)
+        .blockers.filter((b) => m.numbers.includes(b.number))
+        .map((b) => b.number)
+      return `#${n} starts after ${listNames(bs)} ${bs.length === 1 ? "merges" : "merge"}.`
+    }),
+  ].join(" ")
+  const cancelHelp =
+    dropped.length > 0
+      ? `${listNames(dropped)} ${dropped.length === 1 ? "leaves" : "leave"} the list.`
+      : "No ticket leaves the list."
+  return {
+    card,
+    blocker,
+    headline: `${name(card.blocker)} closed without a merge`,
+    waitLine: `${plural(waiting.length, "ticket")} ${waiting.length === 1 ? "waits" : "wait"} on it`,
+    how: `${closeWords[card.closeReason]}, seen ${ago(card.createdAt, nowMs)}. No merged pull request.`,
+    releaseLabel,
+    releaseHelp,
+    cancelLabel,
+    cancelHelp,
+  }
+}
+
+/** One list of the card, with its tree, its states and its questions. */
+export function listModel(
+  list: ApiTicketList,
+  cards: readonly ApiTicketCard[],
+  liveRun: number | null,
+  nowMs: number
+): ListModel {
+  const numbers = list.tickets.map((t) => t.number)
+  const byNumber = new Map(list.tickets.map((t) => [t.number, t]))
+  const ticket = (n: number) => {
+    const t = byNumber.get(n)
+    if (!t) throw new Error(`The list has no ticket #${n}.`)
+    return t
+  }
+  const blockersIn = (n: number) =>
+    ticket(n)
+      .blockers.filter(
+        (b) => b.repository === list.repository && byNumber.has(b.number)
+      )
+      .map((b) => b.number)
+  const blocksOf = (n: number) =>
+    numbers.filter((m) => blockersIn(m).includes(n))
+  const dependentsOf = (n: number) => {
+    const seen = new Set<number>()
+    const visit = (m: number) => {
+      for (const d of blocksOf(m)) {
+        if (!seen.has(d)) {
+          seen.add(d)
+          visit(d)
+        }
+      }
+    }
+    visit(n)
+    return numbers.filter((m) => seen.has(m))
+  }
+  const own = cards.filter((card) => card.listId === list.id)
+  const base = { numbers, ticket, dependentsOf }
+  const statuses =
+    list.state === "pending"
+      ? null
+      : statusesOf(list, base, own, liveRun, nowMs)
+  const questions = own.map((card) => questionOf(card, base, nowMs))
+  const counted = list.tickets.filter((t) => t.cancelledAt === null)
+  const done = counted.filter((t) => t.claim?.state === "done").length
+  return {
+    list,
+    numbers,
+    ticket,
+    blockersIn,
+    blocksOf,
+    dependentsOf,
+    statuses,
+    rows: treeRows(numbers, blockersIn, statuses),
+    questions,
+    badge:
+      list.state === "pending"
+        ? { tone: "attn", text: "Waits for your approval" }
+        : questions.length > 0
+          ? { tone: "attn", text: plural(questions.length, "question") }
+          : { tone: "plain", text: `${done} of ${counted.length} done` },
+  }
+}
+
+/**
+ * The lists of the card: the lists that wait for an answer first, then the
+ * lists that run, the ones with a question first. The live run of the loop
+ * is the one claim at `running` (spec 5.5).
+ */
+export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
+  const liveRun =
+    data.approved
+      .flatMap((list) => list.tickets)
+      .map((t) => t.claim)
+      .find((claim) => claim?.state === "running")
+      ?.attempts.at(-1)?.run.number ?? null
+  const approved = data.approved.map((list) =>
+    listModel(list, data.cards, liveRun, nowMs)
+  )
+  return [
+    ...data.pending.map((list) => listModel(list, [], liveRun, nowMs)),
+    ...approved.filter((m) => m.questions.length > 0),
+    ...approved.filter((m) => m.questions.length === 0),
+  ]
+}

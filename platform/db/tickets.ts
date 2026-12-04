@@ -1127,3 +1127,56 @@ export async function ticketRunAgents(
   )
   return rows.map((row) => row.agent_id)
 }
+
+/** One run of a ticket, for the attempts that the console shows. */
+export type TicketRun = {
+  repository: string
+  issueNumber: number
+  id: string
+  agentId: string
+  number: number
+  state: RunRecord["state"]
+  startedAt: Date | null
+  endedAt: Date | null
+}
+
+/**
+ * The runs of the tickets of these repositories, the oldest first. Each
+ * attempt of a claim makes one run, so the runs of a ticket are its attempts
+ * in order.
+ */
+export async function listTicketRuns(
+  db: Db,
+  repositories: readonly string[]
+): Promise<TicketRun[]> {
+  if (repositories.length === 0) return []
+  const rows = await db.query<{
+    repository: string
+    issue: number
+    id: string
+    agent_id: string
+    number: number
+    state: RunRecord["state"]
+    started_at: Date | null
+    ended_at: Date | null
+  }>(
+    `SELECT lower(trigger_detail->>'repository') AS repository,
+            (trigger_detail->>'issue')::int AS issue,
+            id, agent_id, number, state, started_at, ended_at
+     FROM runs
+     WHERE trigger_kind = 'ticket'
+       AND lower(trigger_detail->>'repository') = ANY($1::text[])
+     ORDER BY created_at, id`,
+    [repositories.map((repository) => repository.toLowerCase())]
+  )
+  return rows.map((row) => ({
+    repository: row.repository,
+    issueNumber: row.issue,
+    id: row.id,
+    agentId: row.agent_id,
+    number: row.number,
+    state: row.state,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+  }))
+}
