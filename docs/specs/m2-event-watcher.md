@@ -73,7 +73,14 @@ Results:
   - One of the 5 is a probe: one new file on a scratch branch of une.haus. Its check "Workers Builds: unehaus" started at 20:32:23 UTC and passed, and its delivery is in the record. The branch was deleted after the run.
   - No `requested` or `rerequested` action arrived. Each commit of une.haus also has a suite of Vercel that stays queued with no check run. Vercel sent no event.
   - The events came from 4 repositories, because the owner installed the App on all repositories (5.4).
-  - Not measured yet: the status of a delivery once the relay is live (part 1, the delivery page risk), a redelivery (part 3), and a re-run of a failed check (the re-run risk). They wait for the relay setup.
+  - Not measured yet: the status of a delivery once the relay is live (part 1, the delivery page risk). The host test of 2026-12-04 measured a redelivery (part 3) and a re-run of a failed check (the re-run risk).
+- The host test (2026-12-04, on the real host, through the relay, with the event watcher agent). It measured the re-run and the redelivery that the delivery check left open.
+  - Three breaks of a CI check. Each run started 9 to 15 s after the failure of the check. Each sent 1 push, and the push named the commit and the text of the failure.
+  - A re-run of a failed job: GitHub sends a new `check_suite` delivery with action `completed` and a new delivery id. So the event comes again, and the claim of 5.6 does not stop it. The run reads the store, finds the same signature with no green run after it, and folds as "repeat" (7.2). No push goes out.
+  - A redelivery of a delivery id that the service already had: the log showed `outcome repeat`, and no run started (5.2).
+  - With the service stopped, 3 failures came. They waited in the queue. After the start, 3 runs started. All 3 were "repeat", with no push.
+  - The relay notices of 5.2 were not confirmed on the phone. The push channel had 0 subscriptions, so every push of the test went to no device, and nothing in the log or the console showed it. The service now logs a send to no device and a removed subscription, and the sidebar warns when no device has notifications on.
+  - The pull of the puller got HTTP 401 for hours before the test. 103 deliveries that GitHub marked OK hid the failure, and 136 queued events were lost at a change of the webhook secret. The Relay card now shows the pull as working, or as failing with the HTTP status of the last failed pull.
 - The delivery rows check (no query, no cost). At 200 000 rows the table of delivery ids takes 209 bytes for each row with its index, so about 200 MiB at a million rows. One claim took 0.16 ms on an empty table and 0.08 ms at 200 000 rows. A webhook body of 18 KB as the input of a run takes 18 028 bytes in the `runs` table: 86 times the delivery row of the same event.
 
 ### 2.2 Docs
@@ -711,7 +718,7 @@ Each one is a guess of the author, not a decision. The owner sent no correction 
 | The message order risk | The queue gives no order (at least once delivery). A failure and a later event of the same check can be read in the wrong order | Each run reads the present state first (7.2, step 1). No rule depends on the order |
 | The removed log risk | GitHub can remove a log before the run reads it (the GitHub objects check saw no log in 2 of 2) | The tool says so, and the diagnosis works from the diff and the check (criterion 64) |
 | The secret copies risk | The webhook secret has two copies, on the host and at Cloudflare. A change of one without the other stops every run | The relay then puts messages in the queue that the service rejects. The service counts rejected messages, and 10 in a row send the notification of 5.2 |
-| The re-run risk | `check_suite` may not fire for every re-run of a failed job. No source was found | the delivery check lists the events by action. Part 2 saw no re-run, so the re-run risk stays open until the relay setup. A missed re-run means a missed "fixed" or a missed repeat, not a missed first failure |
+| The re-run risk | `check_suite` may not fire for every re-run of a failed job. No source was found | Closed by the host test of 2026-12-04: a re-run of a failed job sent a new `check_suite` delivery with action `completed` and a new delivery id. The run folded as "repeat" and sent no push. One re-run was measured, so this is one data point, not a guarantee for every re-run |
 
 ## 16. Out of scope
 
