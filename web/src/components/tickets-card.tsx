@@ -29,6 +29,7 @@ import {
   leftOutOf,
   issueUrl,
   listNames,
+  sameRepository,
   showTickets,
   ticketsModel,
   type Kind,
@@ -435,7 +436,7 @@ function outsideOf(model: ListModel, t: ApiTicket) {
   return t.blockers.filter(
     (b) =>
       !(
-        b.repository === model.list.repository &&
+        sameRepository(b.repository, model.list.repository) &&
         model.numbers.includes(b.number)
       )
   )
@@ -443,7 +444,7 @@ function outsideOf(model: ListModel, t: ApiTicket) {
 
 /** "#7" in the list's own repository, "example/mailer#7" in another. */
 const blockerName = (model: ListModel, b: ApiTicket["blockers"][number]) =>
-  b.repository === model.list.repository
+  sameRepository(b.repository, model.list.repository)
     ? `#${b.number}`
     : `${b.repository}#${b.number}`
 

@@ -15,6 +15,10 @@ export type TicketsData = {
   cards: ApiTicketCard[]
 }
 
+/** GitHub names a repository without case, as the service compares them. */
+export const sameRepository = (a: string, b: string) =>
+  a.toLowerCase() === b.toLowerCase()
+
 /** The card shows when a list waits for an answer, a list runs, or a card asks. */
 export const showTickets = (data: TicketsData) =>
   data.pending.length + data.approved.length + data.cards.length > 0
@@ -227,7 +231,7 @@ function statusesOf(
   // Each held ticket, and the name of the blocker it waits on an answer about.
   const held = new Map<number, string>()
   for (const card of cards) {
-    if (card.blocker.repository === list.repository) {
+    if (sameRepository(card.blocker.repository, list.repository)) {
       asked.set(card.blocker.number, card)
     }
     for (const n of m.numbers) {
@@ -235,7 +239,7 @@ function statusesOf(
         .ticket(n)
         .blockers.some(
           (b) =>
-            b.repository === card.blocker.repository &&
+            sameRepository(b.repository, card.blocker.repository) &&
             b.number === card.blocker.number
         )
       if (!named) continue
@@ -243,7 +247,7 @@ function statusesOf(
         if (!held.has(d)) {
           held.set(
             d,
-            card.blocker.repository === list.repository
+            sameRepository(card.blocker.repository, list.repository)
               ? `#${card.blocker.number}`
               : `${card.blocker.repository}#${card.blocker.number}`
           )
@@ -359,7 +363,7 @@ function statusesOf(
       const inList = t.blockers.filter(
         (b) =>
           !b.released &&
-          b.repository === list.repository &&
+          sameRepository(b.repository, list.repository) &&
           m.numbers.includes(b.number)
       )
       const open = inList.filter((b) => !done(b.number)).map((b) => b.number)
@@ -367,10 +371,13 @@ function statusesOf(
         .filter(
           (b) =>
             !b.released &&
-            !(b.repository === list.repository && m.numbers.includes(b.number))
+            !(
+              sameRepository(b.repository, list.repository) &&
+              m.numbers.includes(b.number)
+            )
         )
         .map((b) =>
-          b.repository === list.repository
+          sameRepository(b.repository, list.repository)
             ? `#${b.number}`
             : `${b.repository}#${b.number}`
         )
@@ -412,14 +419,16 @@ function questionOf(
 ): Question {
   const blocker = card.blocker.number
   const name = (b: { repository: string; number: number }) =>
-    b.repository === card.repository
+    sameRepository(b.repository, card.repository)
       ? `#${b.number}`
       : `${b.repository}#${b.number}`
   const direct = m.numbers.filter((n) =>
     m
       .ticket(n)
       .blockers.some(
-        (b) => b.repository === card.blocker.repository && b.number === blocker
+        (b) =>
+          sameRepository(b.repository, card.blocker.repository) &&
+          b.number === blocker
       )
   )
   const live = (n: number) => m.ticket(n).cancelledAt === null
@@ -445,7 +454,11 @@ function questionOf(
     ...later.map((n) => {
       const bs = m
         .ticket(n)
-        .blockers.filter((b) => m.numbers.includes(b.number))
+        .blockers.filter(
+          (b) =>
+            sameRepository(b.repository, card.repository) &&
+            m.numbers.includes(b.number)
+        )
         .map((b) => b.number)
       return `#${n} starts after ${listNames(bs)} ${bs.length === 1 ? "merges" : "merge"}.`
     }),
@@ -490,7 +503,9 @@ export function listModel(
   const blockersIn = (n: number) =>
     ticket(n)
       .blockers.filter(
-        (b) => b.repository === list.repository && byNumber.has(b.number)
+        (b) =>
+          sameRepository(b.repository, list.repository) &&
+          byNumber.has(b.number)
       )
       .map((b) => b.number)
   const blocksOf = (n: number) =>
