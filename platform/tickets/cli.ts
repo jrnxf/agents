@@ -43,7 +43,10 @@ function describe(list: TicketList): string {
     )
     const after = blockers.length > 0 ? `  (after ${blockers.join(", ")})` : ""
     const cancelled = item.cancelledAt ? "  cancelled" : ""
-    return `  #${item.issueNumber}  ${item.title}${after}${cancelled}`
+    const stopped = item.stopReason
+      ? `  changed since approval: ${item.stopReason}`
+      : ""
+    return `  #${item.issueNumber}  ${item.title}${after}${cancelled}${stopped}`
   })
   return [head, ...tickets].join("\n")
 }

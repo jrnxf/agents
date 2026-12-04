@@ -7,116 +7,12 @@ import { expect, test } from "bun:test"
 
 import { tickets } from "../define/triggers"
 import type { Db } from "../db/pool"
-import type { GitHubGraphQL } from "../github/app"
 import type { Agent } from "../define"
+import { fakeGraphQL, mergedCloser, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
 import { proposeTicketList } from "./propose"
 
-type Blocker = {
-  number: number
-  state: "OPEN" | "CLOSED"
-  stateReason?: string
-  repository?: string
-  // The last closer: a pull request with its merge and branches, or a commit.
-  closer?:
-    | { __typename: "PullRequest"; merged: boolean; base: string }
-    | { __typename: "Commit" }
-}
-
-type Fixture = {
-  state?: "OPEN" | "CLOSED"
-  subIssues?: number
-  blockedBy?: Blocker[]
-  // More blockers than the token can read.
-  hidden?: number
-  // Blockers that GitHub gives as null nodes, each with a FORBIDDEN error.
-  forbidden?: number
-}
-
-function rawIssue(number: number, fixture: Fixture) {
-  const nodes = (fixture.blockedBy ?? []).map((blocker) => ({
-    id: `I_${blocker.number}`,
-    number: blocker.number,
-    state: blocker.state,
-    stateReason: blocker.stateReason ?? null,
-    repository: { nameWithOwner: blocker.repository ?? "acme/shop" },
-    timelineItems: {
-      nodes: blocker.closer
-        ? [
-            {
-              closer:
-                blocker.closer.__typename === "PullRequest"
-                  ? {
-                      __typename: "PullRequest",
-                      merged: blocker.closer.merged,
-                      baseRefName: blocker.closer.base,
-                      repository: { defaultBranchRef: { name: "main" } },
-                    }
-                  : { __typename: "Commit" },
-            },
-          ]
-        : [],
-    },
-  }))
-  const forbidden = Array.from({ length: fixture.forbidden ?? 0 }, () => null)
-  return {
-    id: `I_${number}`,
-    number,
-    state: fixture.state ?? "OPEN",
-    stateReason: null,
-    title: `Ticket ${number}`,
-    body: "Do the thing.",
-    labels: { nodes: [{ name: "ready-for-agent" }] },
-    subIssues: { totalCount: fixture.subIssues ?? 0 },
-    blockedBy: {
-      totalCount: nodes.length + forbidden.length + (fixture.hidden ?? 0),
-      pageInfo: { hasNextPage: false, endCursor: null },
-      nodes: [...nodes, ...forbidden],
-    },
-  }
-}
-
-// GitHub as the query sees it: each alias `iN` reads the issue of `$nN`. A
-// number with no fixture gets null and a NOT_FOUND error, as GitHub answers
-// for a missing issue or a pull request.
-function fakeGraphQL(issues: Record<number, Fixture>): GitHubGraphQL {
-  return {
-    async query(_repository, _permissions, _query, variables) {
-      const repository: Record<string, unknown> = {}
-      const errors = []
-      for (const [key, value] of Object.entries(variables)) {
-        const match = /^n(\d+)$/.exec(key)
-        if (!match) continue
-        const alias = `i${match[1]}`
-        const fixture = issues[value as number]
-        repository[alias] = fixture ? rawIssue(value as number, fixture) : null
-        for (let k = 0; k < (fixture?.forbidden ?? 0); k++) {
-          errors.push({
-            type: "FORBIDDEN",
-            path: ["repository", alias, "blockedBy", "nodes", k],
-            message: "Resource not accessible by integration",
-          })
-        }
-        if (!fixture) {
-          errors.push({
-            type: "NOT_FOUND",
-            path: ["repository", alias],
-            message: "Could not resolve to an issue.",
-          })
-        }
-      }
-      return { data: { repository }, errors }
-    },
-  }
-}
-
-const merged = {
-  __typename: "PullRequest",
-  merged: true,
-  base: "main",
-} as const
-
-const github: Record<number, Fixture> = {
+const github: Record<number, FakeIssue> = {
   1: {}, // the spec issue
   2: {},
   3: { subIssues: 2 },
@@ -125,7 +21,12 @@ const github: Record<number, Fixture> = {
   6: { blockedBy: [{ number: 2, state: "OPEN" }] },
   7: {
     blockedBy: [
-      { number: 41, state: "CLOSED", stateReason: "COMPLETED", closer: merged },
+      {
+        number: 41,
+        state: "CLOSED",
+        stateReason: "COMPLETED",
+        closer: mergedCloser,
+      },
     ],
   },
   8: {
@@ -144,7 +45,7 @@ const github: Record<number, Fixture> = {
         number: 43,
         state: "CLOSED",
         stateReason: "NOT_PLANNED",
-        closer: merged,
+        closer: mergedCloser,
       },
     ],
   },

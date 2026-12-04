@@ -16,6 +16,13 @@ export const maxIssuesPerRead = 50
 // (5.2 step 1), which keeps the node count of a read of 50 issues low.
 const blockerPage = 50
 const labelPage = 100
+// The newest label events of an issue that a read looks through for the last
+// add of the ready label (spec 5.2 step 1). An older add counts as none, so
+// the ticket waits until the owner adds the label again.
+export const labelEventPage = 20
+
+/** The label that lets the dispatcher claim a ticket (spec 5.2). */
+export const readyLabel = "ready-for-agent"
 
 export const ticketReadPermissions = {
   issues: "read",
@@ -55,6 +62,11 @@ export type IssueRead = {
   title: string
   body: string
   labels: string[]
+  /**
+   * The login of the account that last added the ready label, or null when
+   * the newest label events hold no add of it. A deleted account is null.
+   */
+  readyLabeledBy: string | null
   /** Every blocker, after all pages. */
   blockedBy: BlockerRead[]
   /**
@@ -116,6 +128,9 @@ const blockerFields = `
 const issueFields = `
   id number state stateReason title body
   labels(first: ${labelPage}) { nodes { name } }
+  labelEvents: timelineItems(last: ${labelEventPage}, itemTypes: [LABELED_EVENT]) {
+    nodes { ... on LabeledEvent { label { name } actor { login } } }
+  }
   subIssues(first: 1) { totalCount }
   blockedBy(first: ${blockerPage}) { ${blockerFields} }`
 
@@ -166,6 +181,12 @@ type RawIssue = {
   title: string
   body: string
   labels: { nodes: ({ name: string } | null)[] } | null
+  labelEvents?: {
+    nodes?: ({
+      label?: { name?: string } | null
+      actor?: { login?: string } | null
+    } | null)[]
+  } | null
   subIssues: { totalCount: number } | null
   blockedBy: RawConnection | null
 } | null
@@ -182,6 +203,19 @@ function toCloser(blocker: NonNullable<RawBlocker>): Closer | null {
     toDefaultBranch:
       defaultBranch !== undefined && closer.baseRefName === defaultBranch,
   }
+}
+
+// The newest event is the last node.
+function readyLabeledBy(issue: NonNullable<RawIssue>): string | null {
+  const events = issue.labelEvents?.nodes ?? []
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]
+    // GitHub label names do not depend on case.
+    if (event?.label?.name?.toLowerCase() === readyLabel) {
+      return event.actor?.login ?? null
+    }
+  }
+  return null
 }
 
 function toBlockers(nodes: RawBlocker[]): BlockerRead[] {
@@ -308,6 +342,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
           labels: (issue.labels?.nodes ?? []).flatMap((label) =>
             label ? [label.name] : []
           ),
+          readyLabeledBy: readyLabeledBy(issue),
           blockedBy: blockers,
           hiddenBlockers: Math.max(0, total - blockers.length),
           subIssues: issue.subIssues?.totalCount ?? 0,

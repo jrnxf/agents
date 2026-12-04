@@ -48,6 +48,13 @@ export type TicketItem = NewTicketItem & {
   /** The SHA-256 of the title and the body (`ticketRevision`). */
   revision: string
   cancelledAt: Date | null
+  /**
+   * Set when the ticket changed since the approval of its list (spec 5.1).
+   * The ticket never runs from this list.
+   */
+  stoppedAt: Date | null
+  /** Why the ticket stopped, for the console. Set with `stoppedAt`. */
+  stopReason: string | null
 }
 
 export type TicketList = {
@@ -83,9 +90,11 @@ export type TicketClaim = {
 /**
  * Why a claim did not happen. `claimed`: the ticket has a claim. `busy`: the
  * loop has a live run (spec 5.5). `not_approved`: the list is not approved.
- * `cancelled`: the owner dropped the ticket from the list.
+ * `cancelled`: the owner dropped the ticket from the list. `stopped`: the
+ * ticket changed since the approval.
  */
-export type ClaimRefusal = "claimed" | "busy" | "not_approved" | "cancelled"
+export type ClaimRefusal =
+  "claimed" | "busy" | "not_approved" | "cancelled" | "stopped"
 
 export type NewTicketClaim = {
   listId: string
@@ -122,6 +131,8 @@ type ItemRow = {
   body: string
   blocked_by: PinnedBlocker[]
   cancelled_at: Date | null
+  stopped_at: Date | null
+  stop_reason: string | null
 }
 
 type ClaimRow = {
@@ -157,6 +168,8 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
       body: item.body,
       blockedBy: item.blocked_by,
       cancelledAt: item.cancelled_at,
+      stoppedAt: item.stopped_at,
+      stopReason: item.stop_reason,
     })),
   }
 }
@@ -177,7 +190,7 @@ function toClaim(row: ClaimRow): TicketClaim {
 }
 
 const itemColumns = `issue_number, position, node_id, revision, title, body,
-  blocked_by, cancelled_at`
+  blocked_by, cancelled_at, stopped_at, stop_reason`
 
 /**
  * Stores a `pending` list with its pinned tickets, in one transaction. A
@@ -429,8 +442,9 @@ export async function claimTicket(
       repository: string
       state: TicketListState
       cancelled_at: Date | null
+      stopped_at: Date | null
     }>(
-      `SELECT l.repository, l.state, i.cancelled_at
+      `SELECT l.repository, l.state, i.cancelled_at, i.stopped_at
        FROM ticket_lists l
        JOIN ticket_list_items i ON i.list_id = l.id
        WHERE l.id = $1 AND i.issue_number = $2
@@ -448,6 +462,9 @@ export async function claimTicket(
     }
     if (ticket.cancelled_at !== null) {
       return { claimed: false, reason: "cancelled" }
+    }
+    if (ticket.stopped_at !== null) {
+      return { claimed: false, reason: "stopped" }
     }
     const { rows: held } = await client.query<{
       claimed: boolean
@@ -477,5 +494,114 @@ export async function claimTicket(
     const row = rows[0]
     if (!row) throw new Error("The insert of the claim returned no row.")
     return { claimed: true, claim: toClaim(row), run }
+  })
+}
+
+/** The claims of the tickets of these repositories. */
+export async function listTicketClaims(
+  db: Db,
+  repositories: readonly string[]
+): Promise<TicketClaim[]> {
+  if (repositories.length === 0) return []
+  const rows = await db.query<ClaimRow>(
+    "SELECT * FROM ticket_claims WHERE repository = ANY($1::text[])",
+    [repositories]
+  )
+  return rows.map(toClaim)
+}
+
+/**
+ * True when the loop has a live run: a claim in `running`, in any repository
+ * (spec 5.5). A run that waits in the queue for budget, or for an approval,
+ * counts too.
+ */
+export async function loopHasLiveRun(db: Db): Promise<boolean> {
+  const [row] = await db.query<{ busy: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM ticket_claims WHERE state = 'running') AS busy"
+  )
+  return row?.busy === true
+}
+
+/**
+ * The blockers that the owner released on a blocker card, for each list
+ * (spec 5.4). A release marks the blocker done for its list only. A card
+ * that asks again, after the blocker opened and closed again, holds no
+ * release.
+ */
+export async function releasedBlockers(
+  db: Db,
+  listIds: readonly string[]
+): Promise<Map<string, Set<string>>> {
+  const released = new Map<string, Set<string>>()
+  if (listIds.length === 0) return released
+  const rows = await db.query<{ list_id: string; blocker_node_id: string }>(
+    `SELECT list_id, blocker_node_id FROM ticket_cards
+     WHERE list_id = ANY($1::uuid[]) AND state = 'answered'
+       AND answer = 'release'`,
+    [listIds]
+  )
+  for (const row of rows) {
+    const set = released.get(row.list_id) ?? new Set<string>()
+    set.add(row.blocker_node_id)
+    released.set(row.list_id, set)
+  }
+  return released
+}
+
+/**
+ * Stops a ticket that changed since the approval of its list (spec 5.1). A
+ * ticket with a claim, or one that stopped already, keeps its state. True
+ * when this call stopped it.
+ */
+export async function stopTicket(
+  db: Db,
+  stop: { listId: string; issueNumber: number; reason: string }
+): Promise<boolean> {
+  return inTransaction(db, async (client) => {
+    // Under the lock, a claim of the ticket either committed before this
+    // check or sees the stop.
+    await takeLoopLock(client)
+    const { rowCount } = await client.query(
+      `UPDATE ticket_list_items i
+       SET stopped_at = now(), stop_reason = $3
+       FROM ticket_lists l
+       WHERE i.list_id = $1 AND i.issue_number = $2 AND l.id = i.list_id
+         AND i.stopped_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM ticket_claims c
+           WHERE c.repository = l.repository
+             AND c.issue_number = i.issue_number
+         )`,
+      [stop.listId, stop.issueNumber, stop.reason]
+    )
+    return (rowCount ?? 0) > 0
+  })
+}
+
+/**
+ * Closes an approved list whose tickets have all ended: each one is `done`
+ * or cancelled (spec 5.1). True when this call closed it. The claims stay.
+ */
+export async function closeEndedTicketList(
+  db: Db,
+  listId: string
+): Promise<boolean> {
+  return inTransaction(db, async (client) => {
+    await takeLoopLock(client)
+    const { rowCount } = await client.query(
+      `UPDATE ticket_lists l
+       SET state = 'closed', closed_at = now(), version = version + 1
+       WHERE l.id = $1 AND l.state = 'approved'
+         AND NOT EXISTS (
+           SELECT 1 FROM ticket_list_items i
+           LEFT JOIN ticket_claims c
+             ON c.repository = l.repository
+            AND c.issue_number = i.issue_number
+           WHERE i.list_id = l.id AND i.cancelled_at IS NULL
+             AND c.state IS DISTINCT FROM 'done'
+         )`,
+      [listId]
+    )
+    return (rowCount ?? 0) > 0
   })
 }

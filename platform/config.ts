@@ -141,6 +141,15 @@ const schema = z.object({
     .default(10),
   GITHUB_APP_ID: integer.pipe(z.number().int().positive()).optional(),
   GITHUB_APP_PRIVATE_KEY: rsaPrivateKey.optional(),
+  // The owner's GitHub login. Only its add of the ready label lets the
+  // dispatcher claim a ticket (ticket loop spec 5.2).
+  GITHUB_OWNER_LOGIN: z
+    .string()
+    .regex(
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/,
+      "must be a GitHub login"
+    )
+    .optional(),
   CLOUDFLARE_BUILDS_READ_TOKEN: text.optional(),
 })
 
@@ -186,6 +195,8 @@ const variableGroups: {
   { set: pushVariables, needs: [] },
   { set: relayVariables, needs: ["CLOUDFLARE_ACCOUNT_ID"] },
   { set: githubAppVariables, needs: [] },
+  // The dispatcher reads GitHub with the App.
+  { set: ["GITHUB_OWNER_LOGIN"], needs: githubAppVariables },
   { set: ["CLOUDFLARE_BUILDS_READ_TOKEN"], needs: ["CLOUDFLARE_ACCOUNT_ID"] },
 ]
 
@@ -343,6 +354,7 @@ export function loadConfig(source: Env) {
     push,
     relay,
     githubApp,
+    githubOwnerLogin: values.GITHUB_OWNER_LOGIN,
     cloudflareBuilds,
     webhookSecrets,
   }

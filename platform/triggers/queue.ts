@@ -42,6 +42,12 @@ import {
 import type { Registry } from "../registry"
 import type { Executor } from "../runs/executor"
 import {
+  DISPATCH_TASK,
+  dispatchCrontab,
+  dispatchTickets,
+  type DispatchDeps,
+} from "../tickets/dispatch"
+import {
   crontabFor,
   handleSlot,
   recordMissedSlots,
@@ -74,6 +80,11 @@ export type TriggerOptions = {
    * place in the queue for a live slot.
    */
   beforeSlots?: () => Promise<void>
+  /**
+   * The ticket dispatcher (ticket loop spec 5.2). With none, the GitHub App
+   * or the owner login is not set, and the queue has no dispatcher line.
+   */
+  tickets?: Pick<DispatchDeps, "reader" | "executor" | "ownerLogin">
   log?: (message: string) => void
 }
 
@@ -93,7 +104,7 @@ function describeError(error: unknown): string {
 export async function startTriggers(
   options: TriggerOptions
 ): Promise<Triggers> {
-  const { db, registry, executor } = options
+  const { db, registry, executor, tickets } = options
   const log = options.log ?? ((message: string) => console.warn(message))
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
 
@@ -122,6 +133,13 @@ export async function startTriggers(
   // True once the first heartbeat of this start is written.
   let started = false
   let stopped: Promise<void> | undefined
+  // The tick of the ticket dispatcher runs beside the worker, not in it. It
+  // reads GitHub, which can take a minute, and a schedule slot that waited
+  // behind it would count as missed. A fire while a tick runs is skipped.
+  let dispatching: Promise<void> | undefined
+  // The messages of the last tick. A tick logs a message only when the last
+  // one did not, so a lasting state gives one line, not one each minute.
+  let lastSaid = new Set<string>()
 
   const stop = (): Promise<void> => {
     stopped ??= (async () => {
@@ -130,6 +148,7 @@ export async function startTriggers(
         await beating
         await runner?.stop()
       } finally {
+        await dispatching
         await queueDb.close()
         // The last heartbeat is the moment of the stop, so a short stop
         // shows no gap to the next start. A start that failed has stored no
@@ -179,13 +198,40 @@ export async function startTriggers(
       logger: new Logger(() => (level, message) => {
         if (level === "warning" || level === "error") log(message)
       }),
-      parsedCronItems: parseCrontab(crontabFor(registry)),
+      parsedCronItems: parseCrontab(
+        [crontabFor(registry), tickets ? dispatchCrontab : ""]
+          .filter((line) => line !== "")
+          .join("\n")
+      ),
       taskList: {
         [SCHEDULE_TASK]: async (payload) => {
           await handleSlot(
             { db, registry, submit: (input) => executor.submit(input) },
             payload
           )
+        },
+        [DISPATCH_TASK]: () => {
+          if (!tickets || dispatching || stopped) return
+          const said = new Set<string>()
+          const quiet = (message: string) => {
+            said.add(message)
+            if (!lastSaid.has(message)) log(message)
+          }
+          dispatching = dispatchTickets({
+            db,
+            registry,
+            log: quiet,
+            ...tickets,
+          })
+            .then(
+              () => undefined,
+              (error: unknown) =>
+                log(`The ticket dispatcher failed: ${describeError(error)}`)
+            )
+            .finally(() => {
+              lastSaid = said
+              dispatching = undefined
+            })
         },
       },
     })

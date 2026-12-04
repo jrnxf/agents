@@ -80,6 +80,7 @@ import {
   storeRunResult,
   upsertStep,
   appendEvents,
+  type NewRun,
   type RunFork,
   type RunRecord,
   type RunTrigger,
@@ -232,9 +233,22 @@ export type RecoverReport = {
   resumed: string[]
 }
 
+/** The run that `submitWith` asks its caller to store. */
+export type NewSubmittedRun = Omit<NewRun, "trigger" | "retryOf" | "fork">
+
 export type Executor = {
   /** Creates a queued run and starts it when a slot is free. */
   submit(input: SubmitInput): Promise<RunRecord>
+  /**
+   * As submit, but `create` stores the run, so a caller can write it with
+   * other rows in one transaction (ticket loop spec 5.3). The executor checks
+   * the agent and makes the title first. When `create` returns null, no run
+   * was stored and nothing queues.
+   */
+  submitWith(
+    input: Pick<SubmitInput, "agentId" | "input">,
+    create: (run: NewSubmittedRun) => Promise<RunRecord | null>
+  ): Promise<RunRecord | null>
   /**
    * For the start of the service: queues the recovery of each `running`
    * run, the `queued` runs again, and the resume of each `waiting` run
@@ -1555,6 +1569,45 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return agent.id
   }
 
+  // The checks and the queue of submit and submitWith. `create` stores the
+  // run, or stores none and returns null. `queued` runs before the start.
+  async function submitThrough(
+    input: Pick<SubmitInput, "agentId" | "input" | "groupKey">,
+    create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
+    queued?: (run: RunRecord) => void
+  ): Promise<RunRecord | null> {
+    if (closed) throw new RunRejectedError("closed", input.agentId)
+    const entry = registry.get(input.agentId)
+    if (entry === undefined) {
+      throw new RunRejectedError("unknown_agent", input.agentId)
+    }
+    if (entry.kind !== "agent") {
+      throw new RunRejectedError("placeholder", input.agentId)
+    }
+    const missing = registry.missingEnv?.(entry.id) ?? []
+    if (missing.length > 0) {
+      throw new RunRejectedError("missing_env", entry.id, missing)
+    }
+    const title = safeTitle(entry, input.input ?? null)
+    return serial(async () => {
+      // close() may have run while this call waited its turn.
+      if (closed) throw new RunRejectedError("closed", input.agentId)
+      const run = await create({
+        agentId: entry.id,
+        input: input.input,
+        groupKey: input.groupKey,
+        title,
+        pool: entry.pool,
+      })
+      if (run === null) return null
+      queue.push(run.id)
+      notifyState(run)
+      queued?.(run)
+      pump()
+      return run
+    })
+  }
+
   return {
     async steer(runId, text) {
       // A run that the pump took, whose runner has no handle yet.
@@ -1579,40 +1632,27 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return note
     },
     async submit(input) {
-      if (closed) throw new RunRejectedError("closed", input.agentId)
-      const entry = registry.get(input.agentId)
-      if (entry === undefined) {
-        throw new RunRejectedError("unknown_agent", input.agentId)
-      }
-      if (entry.kind !== "agent") {
-        throw new RunRejectedError("placeholder", input.agentId)
-      }
-      const missing = registry.missingEnv?.(entry.id) ?? []
-      if (missing.length > 0) {
-        throw new RunRejectedError("missing_env", entry.id, missing)
-      }
-      const title = safeTitle(entry, input.input ?? null)
-      return serial(async () => {
-        // close() may have run while this call waited its turn.
-        if (closed) throw new RunRejectedError("closed", input.agentId)
-        const run = await createRun(db, {
-          agentId: entry.id,
-          trigger: input.trigger,
-          input: input.input,
-          groupKey: input.groupKey,
-          title,
-          pool: entry.pool,
-          retryOf: input.retryOf,
-          fork: input.fork,
-        })
-        queue.push(run.id)
-        notifyState(run)
+      const run = await submitThrough(
+        input,
+        (prepared) =>
+          createRun(db, {
+            ...prepared,
+            trigger: input.trigger,
+            retryOf: input.retryOf,
+            fork: input.fork,
+          }),
         // The copied steps of a fork are in the log before the run starts.
-        for (const event of input.fork?.events ?? []) notifyEvent(run, event)
-        pump()
-        return run
-      })
+        (created) => {
+          for (const event of input.fork?.events ?? []) {
+            notifyEvent(created, event)
+          }
+        }
+      )
+      if (run === null) throw new Error("The create of the run stored none.")
+      return run
     },
+
+    submitWith: (input, create) => submitThrough(input, create),
 
     async recover() {
       return serial(async () => {
