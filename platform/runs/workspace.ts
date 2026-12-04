@@ -109,7 +109,8 @@ export type OpenWorkspace = {
   container?: RunContainer
   /**
    * The session of `claude` in the volume, from the workspace row (M4 6.5).
-   * Null before the first system:init, or when the row holds no UUID.
+   * Null before the first system:init, when the row holds no UUID, or when
+   * the volume is new and so holds no session.
    */
   sessionId?: string | null
 }
@@ -282,10 +283,13 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // row and the container, or a container that is gone. Its volume can
       // be gone too. A copy is not fresh: it holds the work of the failed run.
       let fresh = known === null && copyFrom === undefined
+      // A new volume holds no session of `claude` (M4 6.5). A new clone in
+      // a volume that was there keeps it.
+      let newVolume = fresh
       const started =
         !copying && known !== null && (await startAgain(sandbox, run.id))
       if (!started) {
-        fresh ||= !(await hasVolume(sandbox, run.id))
+        if (!(await hasVolume(sandbox, run.id))) newVolume = fresh = true
         const { memoryMb, cpus, pids, diskGb } = workspace.limits
         await sandbox.create(run.id, {
           image: workspace.image,
@@ -356,7 +360,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         sandbox: bound,
         fresh,
         container,
-        sessionId: isSessionId(current?.sessionId) ? current.sessionId : null,
+        sessionId:
+          !newVolume && isSessionId(current?.sessionId)
+            ? current.sessionId
+            : null,
       }
     },
 
