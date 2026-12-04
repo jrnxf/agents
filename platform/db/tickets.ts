@@ -107,10 +107,11 @@ export type NewTicketClaim = {
   listId: string
   issueNumber: number
   /**
-   * The run of the ticket. The claim sets its trigger. The caller builds its
+   * The run of the ticket. The claim sets its trigger and its ticket, so
+   * `pr.open` names the branch of the attempt. The caller builds its
    * input from the pinned title and body, with the attempt (1).
    */
-  run: Omit<NewRun, "trigger" | "retryOf" | "fork">
+  run: Omit<NewRun, "trigger" | "retryOf" | "fork" | "ticket">
 }
 
 export type ClaimResult =
@@ -568,12 +569,15 @@ export async function claimTicket(
     )
     if (held[0]?.claimed) return { claimed: false, reason: "claimed" }
     if (held[0]?.busy) return { claimed: false, reason: "busy" }
+    // A new claim is attempt 1, the default of ticket_claims.attempt. The
+    // ticket on the run gives `pr.open` the branch of this attempt.
     const run = await createRunIn(client, {
       ...claim.run,
       trigger: {
         kind: "ticket",
         detail: { repository: ticket.repository, issue: claim.issueNumber },
       },
+      ticket: { issue: claim.issueNumber, attempt: 1 },
     })
     const { rows } = await client.query<ClaimRow>(
       `INSERT INTO ticket_claims (repository, issue_number, list_id, run_id)
@@ -863,7 +867,7 @@ export async function retryTicketClaim(
     /** The attempt that the owner saw. The new run is attempt + 1. */
     attempt: number
     listId: string
-    run: Omit<NewRun, "trigger" | "retryOf" | "fork">
+    run: Omit<NewRun, "trigger" | "retryOf" | "fork" | "ticket">
   }
 ): Promise<RetryClaimResult> {
   const result = await inTransaction<RetryClaimResult>(db, async (client) => {
@@ -894,12 +898,14 @@ export async function retryTicketClaim(
     if (held[0]?.busy) {
       return { retried: false, reason: "busy", claim: toClaim(locked.row) }
     }
+    // The next attempt, read under the lock, so the run gets a new branch.
     const run = await createRunIn(client, {
       ...retry.run,
       trigger: {
         kind: "ticket",
         detail: { repository: retry.repository, issue: retry.issueNumber },
       },
+      ticket: { issue: retry.issueNumber, attempt: locked.row.attempt + 1 },
     })
     const { rows } = await client.query<ClaimRow>(
       `UPDATE ticket_claims SET
