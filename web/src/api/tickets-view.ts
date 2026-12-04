@@ -301,10 +301,13 @@ function statusesOf(
           .join(", "),
         link: pullLink(claim.prUrl),
       }
-    } else if (claim?.state === "running" && current) {
-      const run = current.run
-      const doing =
-        run.state === "queued"
+    } else if (claim?.state === "running") {
+      // A claim turns running before its first run exists, so the status
+      // shows Running then too, with no run link.
+      const run = current?.run
+      const doing = !run
+        ? "Starts a run"
+        : run.state === "queued"
           ? `Run #${run.number} waits in the queue`
           : run.state === "waiting"
             ? `Run #${run.number} waits for your answer`
@@ -318,13 +321,15 @@ function statusesOf(
         kind: "running",
         word: "Running",
         detail: [doing, attempt].filter(Boolean).join(", "),
-        link: {
-          label:
-            run.state === "running"
-              ? `Run #${run.number} live log`
-              : `Run #${run.number}`,
-          runId: run.id,
-        },
+        link: run
+          ? {
+              label:
+                run.state === "running"
+                  ? `Run #${run.number} live log`
+                  : `Run #${run.number}`,
+              runId: run.id,
+            }
+          : undefined,
       }
     } else if (claim?.state === "needs_human") {
       status = {
