@@ -54,8 +54,10 @@ export type RelayState =
 
 /**
  * `waiting` before the first pull ends. `failing` from the first failed pull
- * until a pull works again, with the HTTP status of the last failure: null
- * when no answer came, or the answer was not one of the queue API.
+ * until a pull works again, with the HTTP status of the last refused pull.
+ * A refused pull is any answer that is not a successful queue API envelope,
+ * so a 2xx page of a proxy counts too. The status is null when no answer
+ * came, or when a successful answer held no list of messages.
  */
 export type RelayPullState =
   | { state: "waiting" }

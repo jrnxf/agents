@@ -522,7 +522,8 @@ export type ApiRelay =
       // The start of a refusal of the queue API that goes on now.
       refusedSince: string | null
       // The pull alone. `failing` holds the HTTP status of the last failed
-      // pull, or null when no answer of the queue API came.
+      // pull, or null when no answer came or the answer held no list of
+      // messages.
       pull:
         | { state: "waiting" }
         | { state: "working" }
