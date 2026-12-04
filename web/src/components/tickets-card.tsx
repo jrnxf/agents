@@ -721,8 +721,24 @@ function TicketSummary({
   style?: React.CSSProperties
 }) {
   const { model } = useCard()
-  const blockers = model.blockersIn(t.number)
   const blocks = model.blocksOf(t.number)
+  // The blockers in the list move to their rows. The others open on GitHub.
+  const blockers = [
+    ...model
+      .blockersIn(t.number)
+      .map((n) => ({ key: `#${n}`, node: <RefLink n={n} /> })),
+    ...outsideOf(model, t).map((b) => {
+      const name = blockerName(model, b)
+      return {
+        key: name,
+        node: (
+          <Ext href={issueUrl(b.repository, b.number)} arrow={false}>
+            {name}
+          </Ext>
+        ),
+      }
+    }),
+  ]
   return (
     <div className={cn("text-[0.8125rem] leading-5", className)} style={style}>
       {t.summary && <p className="text-muted-foreground">{t.summary}</p>}
@@ -731,7 +747,14 @@ function TicketSummary({
           "No blockers."
         ) : (
           <>
-            Blocked by <RefLinks ns={blockers} />.
+            Blocked by{" "}
+            {blockers.map((b, i) => (
+              <React.Fragment key={b.key}>
+                {i > 0 && (i === blockers.length - 1 ? " and " : ", ")}
+                {b.node}
+              </React.Fragment>
+            ))}
+            .
           </>
         )}{" "}
         {blocks.length === 0 ? (
