@@ -111,7 +111,7 @@ export function pullFlag(pull: Extract<ApiRelay, { status: "on" }>["pull"]): {
       return {
         text:
           pull.httpStatus === null
-            ? "Pull failing: no answer"
+            ? "Pull failing: no status"
             : `Pull failing: HTTP ${pull.httpStatus}`,
         failing: true,
       }
