@@ -15,9 +15,10 @@ export function memoryWords(mb: number): string {
   return `${Number.isInteger(gib) ? gib : gib.toFixed(1)} GiB`
 }
 
-/** A size in words: "5.1 GiB", "184 MiB". */
+/** A size in words: "3.6 TiB", "5.1 GiB", "184 MiB". */
 export function formatBytes(bytes: number): string {
   const units = [
+    ["TiB", 1024 ** 4],
     ["GiB", 1024 ** 3],
     ["MiB", 1024 ** 2],
   ] as const
