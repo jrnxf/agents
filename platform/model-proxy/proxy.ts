@@ -81,6 +81,10 @@ const MAX_BODY_BYTES = 32 * 1024 * 1024
 // A reply that is not streamed is parsed whole for its usage.
 const MAX_PLAIN_REPLY_BYTES = 16 * 1024 * 1024
 
+// The bytes of a reply that wait for a sandbox that does not read. Past
+// this, the proxy cuts the reply to the sandbox and reads on alone.
+const MAX_QUEUED_BYTES = 16 * 1024 * 1024
+
 // The limit of a Unix socket path on Linux, with its closing zero byte.
 const MAX_SOCKET_PATH_BYTES = 107
 
@@ -230,6 +234,8 @@ type Live = {
   /** The worst cost of the requests that are open, held against the cap. */
   heldUsd: number
   inFlight: number
+  /** The open requests that hold their worst cost against the cap. */
+  holders: number
   /** One promise for each request that holds a place. It ends after the record. */
   replies: Set<Promise<void>>
   /** Cuts the requests of the model API when the proxy of the run closes. */
@@ -577,6 +583,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
     run.inFlight += 1
     let heldUsd = 0
+    let holding = false
     let open = true
     let ended: () => void = () => undefined
     const reply = new Promise<void>((resolve) => {
@@ -589,13 +596,18 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       if (!open) return
       open = false
       run.inFlight -= 1
-      run.heldUsd = Math.max(0, run.heldUsd - heldUsd)
+      if (holding) {
+        run.holders -= 1
+        run.heldUsd = Math.max(0, run.heldUsd - heldUsd)
+      }
       run.replies.delete(reply)
       ended()
     }
     try {
       return await forward(run, request, url, started, release, (usd) => {
         heldUsd = usd
+        holding = true
+        run.holders += 1
         run.heldUsd += usd
       })
     } catch (error) {
@@ -694,7 +706,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       : 0
     if (
       messages &&
-      run.inFlight > 1 &&
+      run.holders > 0 &&
       run.spentUsd + run.heldUsd + worstUsd > run.maxUsd
     ) {
       return refused(
@@ -830,22 +842,31 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     // sandbox, and passes each chunk on while the sandbox reads. When the
     // sandbox goes away, the proxy reads on to the final usage.
     let sandbox: ReadableStreamDefaultController<Uint8Array> | null = null
-    const passed = new ReadableStream<Uint8Array>({
-      start(controller) {
-        sandbox = controller
+    const passed = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          sandbox = controller
+        },
+        cancel() {
+          sandbox = null
+        },
       },
-      cancel() {
-        sandbox = null
-      },
-    })
+      new ByteLengthQueuingStrategy({ highWaterMark: 0 })
+    )
     const toSandbox = (
       send: (c: ReadableStreamDefaultController<Uint8Array>) => void
     ) => {
       if (sandbox === null) return
       try {
         send(sandbox)
-      } catch {
+      } catch (error) {
+        const cut = sandbox
         sandbox = null
+        try {
+          cut.error(error)
+        } catch {
+          // The stream to the sandbox has ended already.
+        }
       }
     }
     const reader = reply.body.getReader()
@@ -855,7 +876,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           const { value, done } = await reader.read()
           if (done) break
           meter.push(value)
-          toSandbox((c) => c.enqueue(value))
+          toSandbox((c) => {
+            c.enqueue(value)
+            if ((c.desiredSize ?? 0) < -MAX_QUEUED_BYTES) {
+              throw new Error("The sandbox does not read the reply.")
+            }
+          })
         }
         finish(null)
         toSandbox((c) => c.close())
@@ -869,7 +895,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     return new Response(passed, { status: reply.status, headers: out })
   }
 
-  async function close(runId: string): Promise<void> {
+  async function closeNow(runId: string): Promise<void> {
     const run = live.get(runId)
     if (run !== undefined) {
       live.delete(runId)
@@ -882,30 +908,31 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     await settled(runId)
   }
 
-  // The open calls of one run, in order, so two calls cannot both start a
-  // server on the same socket.
-  const opening = new Map<string, Promise<unknown>>()
+  // The open and close calls of one run, in order. So two calls cannot
+  // both start a server on the same socket, and a close cannot pass an
+  // open that has not started its server yet.
+  const queues = new Map<string, Promise<unknown>>()
+
+  function inOrder<T>(runId: string, step: () => Promise<T>): Promise<T> {
+    const before = queues.get(runId) ?? Promise.resolve()
+    const next = before.catch(() => undefined).then(step)
+    queues.set(runId, next)
+    const forget = () => {
+      if (queues.get(runId) === next) queues.delete(runId)
+    }
+    next.then(forget, forget)
+    return next
+  }
 
   return {
-    open(runId, input) {
-      const before = opening.get(runId) ?? Promise.resolve()
-      const next = before
-        .catch(() => undefined)
-        .then(() => openNow(runId, input))
-      opening.set(runId, next)
-      const forget = () => {
-        if (opening.get(runId) === next) opening.delete(runId)
-      }
-      next.then(forget, forget)
-      return next
-    },
+    open: (runId, input) => inOrder(runId, () => openNow(runId, input)),
 
     async spend(runId) {
       await settled(runId)
       return readModelSpend(db, runId)
     },
 
-    close,
+    close: (runId) => inOrder(runId, () => closeNow(runId)),
   }
 
   async function openNow(
@@ -945,7 +972,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       }
     }
 
-    await close(runId)
+    await closeNow(runId)
     const { usd } = await readModelSpend(db, runId)
 
     // The folder of the run is the account's alone. The relay of the
@@ -966,6 +993,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       spentUsd: usd,
       heldUsd: 0,
       inFlight: 0,
+      holders: 0,
       replies: new Set(),
       abort: new AbortController(),
       refusalRecords: 0,

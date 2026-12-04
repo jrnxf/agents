@@ -9,7 +9,7 @@ import {
   expect,
   test,
 } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -477,6 +477,29 @@ describe("the rules", () => {
     const after = await send(message())
     expect(after.status).toBe(200)
     await after.text()
+  })
+})
+
+describe("the socket", () => {
+  // Bug: a run stops while its proxy still opens, and the socket with the
+  // credential of the host stays open after the run.
+  test("a close during an open leaves no socket", async () => {
+    const { id } = await newRun()
+    const proxy = createModelProxy({
+      dir: root,
+      db,
+      credentials: { planToken: PLAN_TOKEN },
+      upstream: upstream.url.origin,
+      log: () => undefined,
+    })
+    const opening = proxy.open(id, {
+      pool: "plan",
+      models: ["sonnet"],
+      maxUsd: 5,
+    })
+    await proxy.close(id)
+    const { socketDir } = await opening
+    expect(existsSync(join(socketDir, MODEL_SOCKET))).toBe(false)
   })
 })
 
