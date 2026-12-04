@@ -439,9 +439,12 @@ function questionOf(
   )
   const waiting = all.filter(live)
   const later = waiting.filter((n) => !direct.includes(n))
-  // A cancel drops each ticket that waits on the blocker, directly or through
-  // others, and has no claim (spec 5.4).
-  const dropped = all.filter(unclaimed)
+  // A cancel drops each ticket with no claim that waits on the blocker,
+  // directly or through others with no claim (spec 5.4). The service names
+  // them, so the button counts what the cancel drops.
+  const dropped = m.numbers.filter(
+    (n) => card.dependents.includes(n) && unclaimed(n)
+  )
   const droppedDirect = dropped.filter((n) => direct.includes(n))
   const droppedLater = dropped.filter((n) => !direct.includes(n))
   const releaseLabel = `Mark ${name(card.blocker)} done`

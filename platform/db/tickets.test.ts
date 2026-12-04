@@ -9,9 +9,12 @@ import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { listenTicketChanges } from "./ticket-changes"
 import {
+  answerTicketCard,
   answerTicketList,
   claimTicket,
+  getTicketList,
   insertTicketList,
+  syncBlockerCards,
   type ClaimResult,
   type NewTicketClaim,
 } from "./tickets"
@@ -281,4 +284,64 @@ test("a list written on another connection reaches the change listener", async (
   } finally {
     await listener.stop()
   }
+})
+
+// The bug: a cancel walked through a ticket with a claim, which the cancel
+// keeps and which can still merge, so it dropped the tickets after it.
+test("a cancel of a blocker stops its walk at a ticket with a claim", async () => {
+  const repository = "example/walk"
+  const pinned = (number: number, repo = repository) => ({
+    nodeId: `I_${repo}_${number}`,
+    repository: repo,
+    number,
+  })
+  const ticket = (n: number, blockedBy: ReturnType<typeof pinned>[]) => ({
+    issueNumber: n,
+    nodeId: `I_${repository}_${n}`,
+    title: `Ticket ${n}`,
+    body: "Do the thing.",
+    blockedBy,
+  })
+  // #2 and #3 wait on the blocker. #4 waits on #3, and #5 on #2.
+  const blocker = pinned(9, "example/other")
+  const list = await insertTicketList(db, {
+    repository,
+    specIssue: 1,
+    items: [
+      ticket(2, [blocker]),
+      ticket(3, [blocker]),
+      ticket(4, [pinned(3)]),
+      ticket(5, [pinned(2)]),
+    ],
+  })
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) throw new Error(`Not approved: ${approved.reason}`)
+  const claimed = await claimTicket(db, claimOf(list.id, "coder-walk", 3))
+  if (!claimed.claimed) throw new Error(`Not claimed: ${claimed.reason}`)
+
+  const [card] = await syncBlockerCards(db, list.id, [
+    { ...blocker, closed: "not_planned" },
+  ])
+  if (card === undefined) throw new Error("no card")
+  expect(card.dependents).toEqual([2, 5])
+
+  const answer = await answerTicketCard(db, {
+    cardId: card.id,
+    answer: "cancel",
+    version: card.version,
+  })
+  expect(answer.answered).toBe(true)
+  const after = await getTicketList(db, list.id)
+  expect(
+    after?.items.map((i) => [i.issueNumber, i.cancelledAt !== null])
+  ).toEqual([
+    [2, true],
+    [3, false],
+    [4, false],
+    [5, true],
+  ])
 })
