@@ -14,14 +14,13 @@ import {
   type Agent,
   type PromptContext,
   type ToolSandbox,
-  type ToolContext,
   type ToolStore,
 } from "../define"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
 import type { ToolCall, ToolDecider } from "./runner"
-import type { ToolLedger } from "./ledger"
+import type { CallApprovals, ToolLedger } from "./ledger"
 import { wrapTools, type ToolFailure } from "./wrap-tools"
 
 export type RunDirs = {
@@ -63,7 +62,8 @@ export type QueryOptionsInput = {
   store?: ToolStore
   /** The sandbox of the run, for the tools of a workspace (M4 6.4). */
   sandbox?: ToolSandbox
-  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
+  /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
+  approvals?: CallApprovals
   onToolFailure: (failure: ToolFailure) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
@@ -178,7 +178,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       ledger: input.ledger,
       store: input.store,
       sandbox: input.sandbox,
-      approvedCalls: input.approvedCalls,
+      approvals: input.approvals,
       onToolFailure: input.onToolFailure,
     }),
     hooks: input.hooks ?? policyHooks(agent),

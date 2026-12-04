@@ -85,6 +85,7 @@ async function rerunApproval(
       `The service stopped during this call, so its result is not known. Approve runs it one more time. Deny does not run it. ${view.effect}`.trim(),
     fields: [...view.fields],
     body: view.body ?? null,
+    commit: view.commit ?? null,
     calls: 1,
   }
 }
@@ -228,7 +229,7 @@ export async function runReruns(
       await abandonToolCall(db, runId, asked.toolUseId)
       continue
     }
-    const { call, fields } = claimed
+    const { call, approved } = claimed
     const tool = toolOf(agent, call)
     const parsed = tool?.input.safeParse(call.input)
     if (tool === undefined || parsed === undefined || !parsed.success) {
@@ -244,7 +245,7 @@ export async function runReruns(
     }
     const end = await runHandler(tool, parsed.data, {
       ...callContext(db, agent, call, { ...scope, runNumber: run.number }),
-      approvedCall: { toolUseId: call.toolUseId, fields },
+      approvedCall: { toolUseId: call.toolUseId, ...approved },
     })
     const finished = await finishToolCall(
       db,

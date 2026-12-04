@@ -7,12 +7,11 @@ import type {
   Agent,
   PromptContext,
   ToolName,
-  ToolContext,
   ToolSandbox,
   ToolStore,
 } from "../define"
 import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
-import type { ToolLedger } from "./ledger"
+import type { CallApprovals, ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
 
 /** One call of an agent tool, as the policy hook sees it. */
@@ -42,7 +41,8 @@ export type StartRunInput = {
   run: { id: string; number?: number }
   context: PromptContext
   decide?: ToolDecider
-  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
+  /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
+  approvals?: CallApprovals
   /**
    * The ledger of the tool calls (spec 5.6). The executor passes the one in
    * Postgres. The default keeps the ledger of one stream in memory, for the
