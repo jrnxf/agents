@@ -83,6 +83,17 @@ describe("liveOutput", () => {
     expect(chunks).toEqual([output])
   })
 
+  // The bug: a first look past the cap with no line break in its end moved
+  // the follower past those bytes, so the view never got them.
+  test("keeps a part line of a first look past the cap for a later look", () => {
+    const chunks: string[] = []
+    const live = liveOutput((chunk) => chunks.push(chunk))
+    const output = "[900 bytes are cut here.]\n" + "x".repeat(100)
+    live.update({ ...endOf("x".repeat(900), 800), output })
+    live.end({ ...endOf(`${"x".repeat(900)}\n`, 800), output: `${output}\n` })
+    expect(chunks).toEqual([`${output}\n`])
+  })
+
   test("says that it skipped a part when the end of the log starts past what it has", () => {
     const chunks: string[] = []
     const live = liveOutput((chunk) => chunks.push(chunk))
