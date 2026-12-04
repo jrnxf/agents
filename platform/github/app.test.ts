@@ -161,27 +161,30 @@ describe("the GitHub App client", () => {
     expect(created).toHaveLength(2)
   })
 
-  // The bug: a refusal that a new token cannot change makes the client send the
-  // read again and again, or ask for tokens until it reaches the rate limit.
-  test("sends a refused read once more at most, and only after a 401", async () => {
-    let status = 401
+  // A refused token must leave the cache even when no retry is left.
+  test("retries a kept token once and forgets every token GitHub refuses", async () => {
+    let status = 200
     github.route("commits", () => new Response(null, { status }))
     const client = createGitHubClient(app, { apiUrl: github.url })
-    // The reads that one call sends.
-    const readsOfOne = async () => {
+    const credentials = async () => {
       const before = github.requests.length
       expect((await client.request(repo, "commits")).status).toBe(status)
       return github.requests
         .slice(before)
-        .filter((call) => call.path.endsWith("/commits")).length
+        .filter((call) => call.path.endsWith("/commits"))
+        .map((call) => call.headers.get("authorization"))
     }
 
-    // With a new token.
-    expect(await readsOfOne()).toBe(1)
-    // With the kept token.
-    expect(await readsOfOne()).toBe(2)
+    expect(await credentials()).toEqual(["Bearer fake-installation-token-1"])
+    status = 401
+    expect(await credentials()).toEqual([
+      "Bearer fake-installation-token-1",
+      "Bearer fake-installation-token-2",
+    ])
+    expect(await credentials()).toEqual(["Bearer fake-installation-token-3"])
     status = 403
-    expect(await readsOfOne()).toBe(1)
+    expect(await credentials()).toEqual(["Bearer fake-installation-token-4"])
+    expect(await credentials()).toEqual(["Bearer fake-installation-token-4"])
   })
 
   // The bug: a run reads a repository that the owner did not pick, or the

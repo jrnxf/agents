@@ -300,12 +300,16 @@ export function createGitHubClient(
     signal: AbortSignal,
     send: (token: string) => Promise<Response>
   ) {
+    const sendWith = async (token: string) => {
+      const response = await send(token)
+      if (response.status === 401) forget(repo, access, token)
+      return response
+    }
     const { token, reused } = await installationToken(repo, access, signal)
-    const response = await send(token)
+    const response = await sendWith(token)
     if (response.status !== 401 || !reused) return response
     await response.body?.cancel()
-    forget(repo, access, token)
-    return send((await installationToken(repo, access, signal)).token)
+    return sendWith((await installationToken(repo, access, signal)).token)
   }
 
   return {
