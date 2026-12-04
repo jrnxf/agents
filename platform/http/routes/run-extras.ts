@@ -1,19 +1,15 @@
-// The two fields of a run that its row does not hold (M4 8): the link of its
-// result, and what is left of its workspace. The lists and the detail of the
-// runs fill them. The reads cost one query each for a page of runs, and none
-// for an agent that has no result link and no workspace.
+// The field of a run that its row does not hold (M4 8): what is left of its
+// workspace. The lists and the detail of the runs fill it, with one query for
+// a page of runs.
 
 import pLimit from "p-limit"
 
-import type { Agent } from "../../define"
-import { resultJsonSchema } from "../../define/agent"
 import type { Registry } from "../../registry"
 
 import { MEASURE_LIMIT_MS, overDiskLimit } from "../../controls/retry"
 import type { Db } from "../../db/pool"
-import { readResultUrls, type RunRecord } from "../../db/runs"
+import type { RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
-import { safeResultUrl } from "../../runs/result-url"
 import { SandboxError, type Sandbox } from "../../sandbox"
 import type { ApiRun, ApiRunWorkspace } from "../api-types"
 import { remember } from "../remember"
@@ -29,23 +25,6 @@ const MEASURES_AT_ONCE = 4
 // by then offers its retry, and the measure goes on for the next load.
 const LIST_WAIT_MS = 5_000
 
-const hasUrl = new WeakMap<Agent, boolean>()
-
-/** True when the result of the agent can hold a `url`. */
-function resultHasUrl(agent: Agent | undefined): boolean {
-  if (agent?.result === undefined) return false
-  let known = hasUrl.get(agent)
-  if (known === undefined) {
-    const { properties } = resultJsonSchema(agent.result)
-    known =
-      typeof properties === "object" &&
-      properties !== null &&
-      "url" in properties
-    hasUrl.set(agent, known)
-  }
-  return known
-}
-
 export type RunExtrasDeps = {
   registry: Pick<Registry, "getAgent">
   db: Db
@@ -55,7 +34,7 @@ export type RunExtrasDeps = {
   listWaitMs?: number
 }
 
-/** Turns run rows into API runs with their result link and workspace. */
+/** Turns run rows into API runs with their workspace. */
 export type RunExtras = (runs: readonly RunRecord[]) => Promise<ApiRun[]>
 
 export function createRunExtras(deps: RunExtrasDeps): RunExtras {
@@ -102,20 +81,10 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   }
 
   return async (runs) => {
-    const linked = runs
-      .filter(
-        (run) =>
-          run.state === "succeeded" &&
-          resultHasUrl(registry.getAgent(run.agentId))
-      )
-      .map((run) => run.id)
-    const [urls, rows] = await Promise.all([
-      readResultUrls(db, linked),
-      getWorkspaces(
-        db,
-        runs.map((run) => run.id)
-      ),
-    ])
+    const rows = await getWorkspaces(
+      db,
+      runs.map((run) => run.id)
+    )
     // One wait for the whole list, so the measures that queue do not add up.
     const late = Promise.withResolvers<null>()
     const timer = setTimeout(
@@ -127,7 +96,6 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
-          resultUrl: safeResultUrl(urls.get(run.id)),
           workspace:
             row === undefined
               ? null

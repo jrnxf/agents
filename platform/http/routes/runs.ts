@@ -23,6 +23,7 @@ import {
 import type { Db } from "../../db/pool"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
 import { RunRejectedError, type Executor } from "../../runs/executor"
+import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
 import type {
   AllRunsResponse,
@@ -63,8 +64,10 @@ export function toApiRun(run: RunRecord): ApiRun {
     pool: run.pool,
     resultSentence: run.resultSentence,
     foldLabel: run.foldLabel,
-    // `createRunExtras` fills these two for a list and for a detail.
-    resultUrl: null,
+    // Only a run that passed links its result. The model wrote the link, so
+    // it is checked on each read too: old rows came from the events as-is.
+    resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
+    // `createRunExtras` fills this for a list and for a detail.
     workspace: null,
     failedStep: run.failedStep,
     failureMessage: run.failureMessage,
