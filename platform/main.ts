@@ -19,6 +19,10 @@ import type { query } from "@anthropic-ai/claude-agent-sdk"
 import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
 import { createDb, type Db } from "./db/pool"
+import {
+  listenTicketChanges,
+  type TicketChangeListener,
+} from "./db/ticket-changes"
 import { createGitHubGraphQL } from "./github/app"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
@@ -36,6 +40,7 @@ import { createSdkRunner } from "./runtime/sdk-runner"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
+import { publishTicketChange } from "./tickets/changes"
 import { startTriggers, type Triggers } from "./triggers/queue"
 import {
   relayOff,
@@ -111,6 +116,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let notifier: Notifier | undefined
   let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
+  let ticketChanges: TicketChangeListener | undefined
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // folders must outlive a reboot, so they sit in the data dir.
@@ -251,6 +257,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       },
       staticDir: options.staticDir,
     })
+    // The CLI writes ticket lists in its own process, so the live stream
+    // hears each change through Postgres.
+    ticketChanges = listenTicketChanges(
+      config.databaseUrl,
+      publishTicketChange,
+      { log }
+    )
     return serviceOf({
       db,
       executor,
@@ -260,9 +273,11 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       notifier,
       relay,
       sweeper,
+      ticketChanges,
       recovered: report.recovered,
     })
   } catch (error) {
+    await ticketChanges?.stop().catch(() => undefined)
     await relay?.stop().catch(() => undefined)
     notifier?.stop()
     await sweeper?.stop().catch(() => undefined)
@@ -303,10 +318,20 @@ export function serviceOf(parts: {
   notifier?: Pick<Notifier, "stop">
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
+  ticketChanges?: Pick<TicketChangeListener, "stop">
   recovered: string[]
 }): Service {
-  const { db, executor, triggers, server, sampler, notifier, relay, sweeper } =
-    parts
+  const {
+    db,
+    executor,
+    triggers,
+    server,
+    sampler,
+    notifier,
+    relay,
+    sweeper,
+    ticketChanges,
+  } = parts
   let stopped: Promise<string[]> | undefined
   return {
     url: server.url,
@@ -337,6 +362,7 @@ export function serviceOf(parts: {
         // the pool closes after them.
         const held = await attempt(() => executor.suspend())
         await attempt(() => server.stop())
+        await attempt(async () => ticketChanges?.stop())
         // A sweep that is in flight reads the pool, so the pool closes after
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
