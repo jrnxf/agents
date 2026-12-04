@@ -431,7 +431,10 @@ function questionOf(
       )
   )
   const live = (n: number) => m.ticket(n).cancelledAt === null
-  const unclaimed = (n: number) => live(n) && m.ticket(n).claim === null
+  // An open ticket: no claim, not cancelled, not stopped. A cancel drops
+  // only these, as the push of the card counts them.
+  const open = (n: number) =>
+    live(n) && m.ticket(n).claim === null && m.ticket(n).stoppedAt === null
   // The tickets that wait on the blocker: each one with no claim, directly or
   // through others with no claim or a released one (spec 5.4). The service
   // names them, so the wait line, the held rows and the button agree with
@@ -440,7 +443,7 @@ function questionOf(
     (n) => card.dependents.includes(n) && live(n)
   )
   const later = waiting.filter((n) => !direct.includes(n))
-  const dropped = waiting.filter(unclaimed)
+  const dropped = waiting.filter(open)
   const droppedDirect = dropped.filter((n) => direct.includes(n))
   const droppedLater = dropped.filter((n) => !direct.includes(n))
   const releaseLabel = `Mark ${name(card.blocker)} done`

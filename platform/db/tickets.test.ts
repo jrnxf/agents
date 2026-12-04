@@ -14,6 +14,7 @@ import {
   claimTicket,
   getTicketList,
   insertTicketList,
+  stopTicket,
   syncBlockerCards,
   type ClaimResult,
   type NewTicketClaim,
@@ -289,7 +290,8 @@ test("a list written on another connection reaches the change listener", async (
 // The bugs: a cancel walked through a ticket with a claim, which the cancel
 // keeps and which can still merge, so it dropped the tickets after it. And a
 // walk that stopped at a released claim, which never merges, left the tickets
-// after it blocked for good.
+// after it blocked for good. A stopped ticket keeps its reason, so a cancel
+// leaves it, and the card counts only what the cancel drops.
 test("a cancel of a blocker stops its walk at a claim that can still merge", async () => {
   const repository = "example/walk"
   const pinned = (number: number, repo = repository) => ({
@@ -304,7 +306,8 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
     body: "Do the thing.",
     blockedBy,
   })
-  // #2, #3 and #6 wait on the blocker. #4 waits on #3, #5 on #2, #7 on #6.
+  // #2, #3, #6 and #8 wait on the blocker. #4 waits on #3, #5 on #2, #7 on
+  // #6, and #10 on #8.
   const blocker = pinned(9, "example/other")
   const list = await insertTicketList(db, {
     repository,
@@ -316,6 +319,8 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
       ticket(5, [pinned(2)]),
       ticket(6, [blocker]),
       ticket(7, [pinned(6)]),
+      ticket(8, [blocker]),
+      ticket(10, [pinned(8)]),
     ],
   })
   const approved = await answerTicketList(db, {
@@ -341,11 +346,14 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
     [repository]
   )
 
+  // #8 changed since the approval, so it stopped. It never runs again.
+  await stopTicket(db, { listId: list.id, issueNumber: 8, reason: "edited" })
+
   const [card] = await syncBlockerCards(db, list.id, [
     { ...blocker, closed: "not_planned" },
   ])
   if (card === undefined) throw new Error("no card")
-  expect(card.dependents).toEqual([2, 5, 7])
+  expect(card.dependents).toEqual([2, 5, 7, 10])
 
   const answer = await answerTicketCard(db, {
     cardId: card.id,
@@ -363,5 +371,7 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
     [5, true],
     [6, false],
     [7, true],
+    [8, false],
+    [10, true],
   ])
 })
