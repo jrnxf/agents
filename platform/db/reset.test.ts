@@ -11,6 +11,7 @@ import { createDb, type Db } from "./pool"
 import { runReset } from "./reset"
 import { createRun, moveRun, type NewRun } from "./runs"
 import { listStore, setOwnerValue } from "./store"
+import { claimTicket, insertTicketList } from "./tickets"
 import {
   claimSlot,
   claimedSlotKeys,
@@ -114,6 +115,50 @@ describe("the reset command", () => {
         new Set([slot])
       )
       expect(await claimSlot(db, "daily-digest", slot)).toBeNull()
+    } finally {
+      await db.close()
+    }
+  })
+
+  // Bug: "the reset fails once a ticket ran", as a claim holds its run.
+  test("--yes deletes a ticket claim with its run and leaves no approved list", async () => {
+    const { db, databaseUrl } = await freshDb()
+    try {
+      const list = await insertTicketList(db, {
+        repository: "example/app",
+        specIssue: 1,
+        items: [
+          {
+            issueNumber: 2,
+            nodeId: "I_2",
+            title: "A",
+            body: "",
+            blockedBy: [],
+          },
+        ],
+      })
+      await db.query(
+        `UPDATE ticket_lists SET state = 'approved', answered_at = now()
+         WHERE id = $1`,
+        [list.id]
+      )
+      const claim = await claimTicket(db, {
+        listId: list.id,
+        issueNumber: 2,
+        run: { agentId: "coder", title: "A", pool: "api" },
+      })
+      if (!claim.claimed) throw new Error(`refused: ${claim.reason}`)
+      await moveRun(db, claim.run.id, "running")
+      await moveRun(db, claim.run.id, "succeeded")
+
+      expect((await runReset(["--yes"], { db, databaseUrl })).code).toBe(0)
+
+      expect(await runCount(db)).toBe(0)
+      const [left] = await db.query<{ lists: number; claims: number }>(
+        `SELECT (SELECT count(*)::int FROM ticket_lists) AS lists,
+                (SELECT count(*)::int FROM ticket_claims) AS claims`
+      )
+      expect(left).toEqual({ lists: 0, claims: 0 })
     } finally {
       await db.close()
     }

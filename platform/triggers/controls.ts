@@ -84,7 +84,7 @@ export type MissedView =
 
 export type UnscheduledView = {
   agentId: string
-  triggers: Array<"manual" | "webhook">
+  triggers: Array<"manual" | "webhook" | "tickets">
 }
 
 export type ScheduleOverview = {

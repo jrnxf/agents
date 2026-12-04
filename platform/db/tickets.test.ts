@@ -1,0 +1,184 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "../../platform/testing/postgres"
+import { migrate } from "./migrate"
+import { createDb, type Db } from "./pool"
+import {
+  answerTicketList,
+  claimTicket,
+  insertTicketList,
+  type ClaimResult,
+  type NewTicketClaim,
+} from "./tickets"
+
+let postgres: TestPostgres
+let db: Db
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+}, POSTGRES_START_TIMEOUT_MS)
+
+// The loop has one live run in all repositories. Each test starts with none.
+afterEach(async () => {
+  await db.query(
+    `UPDATE ticket_claims SET state = 'needs_human', reason = 'test ended'
+     WHERE state = 'running'`
+  )
+})
+
+afterAll(async () => {
+  await db.close()
+  await postgres.stop()
+})
+
+// An approved list of two tickets that nothing blocks. Each test has its own
+// repository and agent, so the claims and run numbers of one test do not
+// reach the next.
+async function approvedList(repository: string): Promise<string> {
+  const list = await insertTicketList(db, {
+    repository,
+    specIssue: 1,
+    items: [2, 3].map((issueNumber) => ({
+      issueNumber,
+      nodeId: `I_${issueNumber}`,
+      title: `Ticket ${issueNumber}`,
+      body: "Do the thing.",
+      blockedBy: [],
+    })),
+  })
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) throw new Error(`Not approved: ${approved.reason}`)
+  return list.id
+}
+
+function claimOf(
+  listId: string,
+  agentId: string,
+  issueNumber: number
+): NewTicketClaim {
+  return {
+    listId,
+    issueNumber,
+    run: {
+      agentId,
+      input: { ticket: { issue: issueNumber, attempt: 1 } },
+      title: `Ticket ${issueNumber}`,
+      pool: "api",
+    },
+  }
+}
+
+async function counts(agentId: string, repository: string) {
+  const [row] = await db.query<{ runs: number; claims: number }>(
+    `SELECT
+       (SELECT count(*)::int FROM runs WHERE agent_id = $1) AS runs,
+       (SELECT count(*)::int FROM ticket_claims WHERE repository = $2) AS claims`,
+    [agentId, repository]
+  )
+  return row
+}
+
+/** Waits until this many queries of the test database wait for a lock. */
+async function lockWaiters(count: number): Promise<void> {
+  for (;;) {
+    const [row] = await db.query<{ waiting: number }>(
+      `SELECT count(*)::int AS waiting FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`
+    )
+    if (row?.waiting === count) return
+    await Bun.sleep(5)
+  }
+}
+
+// Bug: "a ticket is stuck after a crash", or "a ticket runs with no claim and
+// runs again". A write that fails after the run insert must take the run and
+// its number back with it.
+test("a claim that fails after the run insert leaves no claim and no run", async () => {
+  const repository = "example/fail"
+  const agentId = "coder-fail"
+  const listId = await approvedList(repository)
+
+  // Any failure of the claim insert stands for a crash after the run insert.
+  await db.query(`
+    CREATE FUNCTION fail_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'the claim insert fails'; END $$;
+    CREATE TRIGGER fail_claim BEFORE INSERT ON ticket_claims
+      FOR EACH ROW EXECUTE FUNCTION fail_claim();
+  `)
+  try {
+    await expect(claimTicket(db, claimOf(listId, agentId, 2))).rejects.toThrow(
+      "the claim insert fails"
+    )
+  } finally {
+    await db.query(`
+      DROP TRIGGER fail_claim ON ticket_claims;
+      DROP FUNCTION fail_claim();
+    `)
+  }
+  expect(await counts(agentId, repository)).toEqual({ runs: 0, claims: 0 })
+
+  // The run number went back too: the next claim makes run 1.
+  const result = await claimTicket(db, claimOf(listId, agentId, 2))
+  if (!result.claimed) throw new Error(`refused: ${result.reason}`)
+  expect(result.run.number).toBe(1)
+  expect(result.run.state).toBe("queued")
+  expect(result.claim.runId).toBe(result.run.id)
+})
+
+// Bug: "a ticket runs two times", and "two ticks start two runs at once"
+// (criteria 74 and 75).
+test("claims at the same time make one claim and one run", async () => {
+  const repository = "example/race"
+  const agentId = "coder-race"
+  const listId = await approvedList(repository)
+
+  // The test holds the ticket rows, so all three claims start and wait before
+  // their checks. Only the lock of the loop then makes them go one by one.
+  const holder = await db.pool.connect()
+  let settled: PromiseSettledResult<ClaimResult>[]
+  try {
+    await holder.query("BEGIN")
+    await holder.query("LOCK TABLE ticket_list_items IN EXCLUSIVE MODE")
+    const claims = Promise.allSettled([
+      claimTicket(db, claimOf(listId, agentId, 2)),
+      claimTicket(db, claimOf(listId, agentId, 2)),
+      claimTicket(db, claimOf(listId, agentId, 3)),
+    ])
+    await lockWaiters(3)
+    await holder.query("COMMIT")
+    settled = await claims
+  } finally {
+    holder.release()
+  }
+
+  const results = settled.map((outcome) => {
+    if (outcome.status === "rejected") throw outcome.reason
+    return outcome.value
+  })
+  const won = results.filter((result) => result.claimed)
+  expect(won).toHaveLength(1)
+  expect(await counts(agentId, repository)).toEqual({ runs: 1, claims: 1 })
+
+  // A later claim of the claimed ticket is refused for its claim, not only
+  // for the live run of the loop.
+  const winner = won[0]
+  if (!winner?.claimed) throw new Error("no claim")
+  await db.query(
+    `UPDATE ticket_claims SET state = 'needs_human', reason = 'failed'
+     WHERE repository = $1`,
+    [repository]
+  )
+  expect(
+    await claimTicket(db, claimOf(listId, agentId, winner.claim.issueNumber))
+  ).toEqual({ claimed: false, reason: "claimed" })
+})

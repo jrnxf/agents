@@ -5,8 +5,10 @@ import type { Config } from "../config"
 import type { Registry } from "../registry"
 
 import type { Db } from "../db/pool"
+import type { NotificationChannel } from "../notify/channel"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
+import type { TicketReader } from "../tickets/github"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
 import type { ApiRelay } from "./api-types"
@@ -19,6 +21,7 @@ import { machineRoutes } from "./routes/machine"
 import { pushRoutes } from "./routes/push"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
+import { ticketRoutes } from "./routes/tickets"
 import { usageRoutes } from "./routes/usage"
 import {
   errorResponse,
@@ -44,6 +47,11 @@ export type ServerDeps = {
   // The log of the receive steps of the webhook route. With none, they write
   // to the console.
   log?: (message: string) => void
+  // The GitHub read of the ticket loop. With none, the GitHub App is not set
+  // up, and a proposed ticket list gets 503.
+  ticketReader?: TicketReader
+  // The push of a proposed ticket list. With none, push is off.
+  channel?: NotificationChannel
 }
 
 export type ServerOptions = {
@@ -95,6 +103,7 @@ export function defaultRoutes(
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...pushRoutes({ db: deps.db, push: config.push }),
+    ...ticketRoutes(deps),
     ...machineRoutes({
       db: deps.db,
       dataDir: config.dataDir,
