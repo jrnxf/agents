@@ -3,6 +3,8 @@
 // behind them: podman.ts, the only module that starts Podman, and fake.ts,
 // which keeps files in memory so every test below the container level is free.
 
+import type { Readable, Writable } from "node:stream"
+
 /** The limits of one sandbox (M4 6.9). The disk limit is checked by the service. */
 export type SandboxLimits = {
   memoryMb: number
@@ -20,14 +22,73 @@ export type SandboxEgress = {
   socketDir: string
 }
 
+/**
+ * The way to the model API (M4 6.11): a host folder that holds the Unix
+ * socket of the model proxy of the run, as `MODEL_SOCKET`. A relay on the
+ * loopback of the container carries port `MODEL_PORT` to it. With none, the
+ * sandbox cannot reach the model.
+ */
+export type SandboxModel = {
+  socketDir: string
+}
+
 export type SandboxSpec = {
   image: string
   limits: SandboxLimits
   egress?: SandboxEgress
+  model?: SandboxModel
 }
 
 /** The file name of the socket of the egress proxy in its folder. */
 export const EGRESS_SOCKET = "proxy.sock"
+
+/** The file name of the socket of the model proxy in its folder. */
+export const MODEL_SOCKET = "model.sock"
+
+/** The port of the relay to the model proxy, on the loopback of a sandbox. */
+export const MODEL_PORT = 3129
+
+/**
+ * The image label that holds the version of the `claude` binary in the image
+ * (M4 6.12). The service compares it with the version of its SDK.
+ */
+export const CLAUDE_LABEL = "agents.claude"
+
+/**
+ * One process in the container, with its standard input and output open to
+ * the service (M4 6.2). Its shape is the `SpawnedProcess` of the Agent SDK,
+ * which a Node `ChildProcess` already has.
+ */
+export interface AttachedProcess {
+  stdin: Writable
+  stdout: Readable
+  readonly killed: boolean
+  readonly exitCode: number | null
+  readonly signalCode?: NodeJS.Signals | null
+  kill(signal: NodeJS.Signals): boolean
+  on(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void
+  ): void
+  on(event: "error", listener: (error: Error) => void): void
+  once(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void
+  ): void
+  once(event: "error", listener: (error: Error) => void): void
+  off(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void
+  ): void
+  off(event: "error", listener: (error: Error) => void): void
+}
+
+export type AttachOptions = {
+  /** The whole env of the process. Nothing of the env of the service passes. */
+  env: Record<string, string>
+  /** The working folder in the container. */
+  cwd: string
+}
 
 /** The limits of one command. The wrapper in the container enforces the time. */
 export type ExecLimits = {
@@ -76,8 +137,28 @@ export interface Sandbox {
     limits: ExecLimits
   ): Promise<void>
   status(runId: string, callId: string): Promise<CommandStatus>
-  /** Stops one command, or with no callId every command of the run. */
+  /**
+   * Stops one command, or with no callId every process of the run: each
+   * command, the attached process and every process that they left.
+   */
   kill(runId: string, callId?: string): Promise<void>
+  /**
+   * Starts one process in the running container of a run, as its user, with
+   * its standard input and output open to the service (M4 6.3). It returns
+   * at once: a failure to start shows as an exit of the process. Only the
+   * runner calls it, for `claude`. A kill of the run ends it, with all that
+   * it started.
+   */
+  attach(
+    runId: string,
+    command: readonly string[],
+    options: AttachOptions
+  ): AttachedProcess
+  /**
+   * The value of the `CLAUDE_LABEL` of the image of the container of a run,
+   * or null when the image has none (M4 6.12).
+   */
+  claudeVersion(runId: string): Promise<string | null>
   /**
    * The bytes of a file in the volume, or undefined when it does not exist. A
    * file over `maxBytes` is a `too_large` error, and the service takes no more

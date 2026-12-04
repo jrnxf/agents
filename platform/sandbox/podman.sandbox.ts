@@ -2,7 +2,9 @@
 // also meets, the probes of M4 criteria 29 to 31 from inside the container,
 // the tools of the image (M4 7), the clone of a run from a bundle (M4 6.7),
 // and the probes of one command: its record, its time limit and its end (M4
-// 6.5, criteria 32, 35 and 39). Run it with
+// 6.5, criteria 32, 35 and 39), and `claude` in the container: its start
+// at the process limit, the relay to the model proxy and its end at a kill
+// (M4 6.3, 6.5, 6.11, 6.12). Run it with
 // `bun run test:sandbox`. It is not part of `bun run check`, because a
 // machine may have no Podman (M4 10).
 //
@@ -10,7 +12,8 @@
 // service", reaches a service of the host or of the private network, or
 // takes the memory or the processes of the host; "a deploy kills the test
 // run of an agent"; "a cancelled or timed out command still runs"; "a
-// container, a volume or a proxy that no run owns stays for ever" (45).
+// container, a volume or a proxy that no run owns stays for ever" (45); "an
+// orphan `claude` goes on and calls the model after a cancel or a restart".
 //
 // It needs rootless Podman, the image of `agents sandbox build` and the
 // Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
@@ -27,7 +30,7 @@ import {
   test,
 } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -47,8 +50,10 @@ import {
 import { until } from "../../tests/support/service-process"
 import { migrate } from "../db/migrate"
 import { createDb } from "../db/pool"
+import { defaultImage } from "../define/agent"
 import { ToolError, type ToolContext } from "../define"
 import { createMirrors, hasClone } from "../repo/mirror"
+import { bundledCliVersion } from "../runtime/child-detail"
 import { isBlockedAddress } from "../tools/address-guard"
 import { createFsTools } from "../tools/fs"
 import { memoryStore } from "../tools/kv"
@@ -61,10 +66,17 @@ import {
 } from "./egress"
 import { createPodmanSandbox } from "./podman"
 import { sweep } from "./sweeper"
-import { EGRESS_SOCKET, SandboxError, type SandboxSpec } from "./types"
+import {
+  EGRESS_SOCKET,
+  MODEL_PORT,
+  MODEL_SOCKET,
+  SandboxError,
+  type AttachedProcess,
+  type SandboxSpec,
+} from "./types"
 
 // The name that `agents sandbox build` gives the image.
-const image = "agents-sandbox:1"
+const image = defaultImage
 
 const spec: SandboxSpec = {
   image,
@@ -1061,3 +1073,218 @@ test(
   },
   TIMEOUT_MS
 )
+
+/** The text of an attached process up to its exit, and how it exited. */
+async function attachedEnd(child: AttachedProcess) {
+  let text = ""
+  child.stdout.on("data", (chunk: Buffer) => (text += chunk.toString()))
+  const [code, signal] = await new Promise<
+    [number | null, NodeJS.Signals | null]
+  >((resolve) =>
+    child.exitCode !== null || child.signalCode
+      ? resolve([child.exitCode, child.signalCode ?? null])
+      : child.once("exit", (code, signal) => resolve([code, signal]))
+  )
+  return { text, code, signal }
+}
+
+/** Resolves with the first line of an attached process. */
+function firstLine(child: AttachedProcess): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = ""
+    child.stdout.on("data", (chunk: Buffer) => {
+      text += chunk.toString()
+      const end = text.indexOf("\n")
+      if (end >= 0) resolve(text.slice(0, end))
+    })
+    child.once("exit", (code) =>
+      reject(new Error(`The process exited with ${code}: ${text}`))
+    )
+  })
+}
+
+describe("claude in the Podman sandbox (M4 6.3)", () => {
+  let runId = ""
+  let dir = ""
+  let server: ReturnType<typeof Bun.serve> | undefined
+
+  beforeEach(async () => {
+    runId = testRunId()
+    // A stand-in for the model proxy: one socket in a folder that the relay
+    // of the container can pass, as the proxy of the service makes it.
+    dir = await mkdtemp(join(tmpdir(), "m4-model-"))
+    const socketDir = join(dir, "sockets")
+    await mkdir(socketDir, { mode: 0o755 })
+    await chmod(dir, 0o755)
+    const unix = join(socketDir, MODEL_SOCKET)
+    server = Bun.serve({
+      unix,
+      fetch: (request) =>
+        new Response(`model proxy: ${new URL(request.url).pathname}`),
+    })
+    await chmod(unix, 0o666)
+    await sandbox.create(runId, {
+      ...spec,
+      limits: { ...spec.limits, pids: 512, memoryMb: 2048 },
+      model: { socketDir },
+    })
+  }, TIMEOUT_MS)
+
+  afterEach(async () => {
+    await sandbox.remove(runId)
+    await server?.stop(true)
+    await rm(dir, { recursive: true, force: true })
+  }, TIMEOUT_MS)
+
+  // The bug: "the image holds another claude than the SDK of the service",
+  // which speaks another protocol (M4 6.12).
+  test(
+    "the claude of the image has the version of the SDK, in its label",
+    async () => {
+      expect(await sandbox.claudeVersion(runId)).toBe(bundledCliVersion())
+    },
+    TIMEOUT_MS
+  )
+
+  // The bug: "claude cannot reach the model", also in a run with no egress
+  // list, which has no egress relay (M4 6.11).
+  test(
+    "an attached process reaches the model proxy on the loopback, with only the env it got",
+    async () => {
+      const child = sandbox.attach(
+        runId,
+        [
+          "node",
+          "-e",
+          `fetch("http://127.0.0.1:${MODEL_PORT}/v1/messages").then((r) => r.text()).then((t) => console.log(t, process.env.MARK, process.env.HOME, Object.keys(process.env).sort().join(",")))`,
+        ],
+        { env: { MARK: "set", HOME: "/work/.home" }, cwd: "/work" }
+      )
+      child.stdin.end()
+      const { text, code } = await attachedEnd(child)
+      expect(code).toBe(0)
+      const [reply, env] = text.trim().split(" set /work/.home ")
+      expect(reply).toBe("model proxy: /v1/messages")
+      // The image adds PATH and its cache folders, and Podman adds
+      // `container`. Nothing of the env of the service passes.
+      expect(env?.split(",")).toEqual([
+        "BUN_INSTALL_CACHE_DIR",
+        "HOME",
+        "MARK",
+        "PATH",
+        "container",
+        "npm_config_cache",
+      ])
+    },
+    TIMEOUT_MS
+  )
+
+  // The bug: "an orphan claude goes on and calls the model after a cancel or
+  // a restart", as a SIGKILL of the host side of podman exec leaves it alive
+  // with its commands (M4 6.5). A command of the model can leave the session
+  // and the group of its shell, so the kill cannot follow either.
+  test(
+    "a kill of the run ends the attached process and each process it started, also in the background and in a new session",
+    async () => {
+      const child = sandbox.attach(
+        runId,
+        [
+          "sh",
+          "-c",
+          "sleep 310 & setsid sleep 311 & (sleep 312 &); setsid sh -c 'sleep 314 &'; sleep 0.2; echo up; exec sleep 313",
+        ],
+        { env: {}, cwd: "/work" }
+      )
+      expect(await firstLine(child)).toBe("up")
+      expect(await sleeps(runId)).toEqual([
+        "sleep 310",
+        "sleep 311",
+        "sleep 312",
+        "sleep 313",
+        "sleep 314",
+      ])
+      const end = attachedEnd(child)
+
+      await sandbox.kill(runId)
+
+      expect((await end).code).not.toBe(0)
+      expect(await sleeps(runId)).toEqual([])
+      // The container stays, for the resume.
+      const after = await runToEnd(sandbox, runId, "echo alive")
+      expect(after).toMatchObject({ state: "ended", output: "alive\n" })
+    },
+    TIMEOUT_MS
+  )
+
+  // The bug: "claude cannot start at the process limit, or takes the slots
+  // that its commands need" (S27). A process limit counts threads.
+  test(
+    "claude starts at the process limit of 512 and leaves more than 450 slots to its commands",
+    async () => {
+      await runToEnd(
+        sandbox,
+        runId,
+        "mkdir -p /work/.home /work/.claude-config /work/repo"
+      )
+      // A start with no user message: claude waits on its input, and calls
+      // no model.
+      const child = sandbox.attach(
+        runId,
+        [
+          "claude",
+          "-p",
+          "--input-format",
+          "stream-json",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+        ],
+        {
+          env: {
+            HOME: "/work/.home",
+            CLAUDE_CONFIG_DIR: "/work/.claude-config",
+            ANTHROPIC_API_KEY: "placeholder",
+            ANTHROPIC_BASE_URL: `http://127.0.0.1:${MODEL_PORT}`,
+            DISABLE_AUTOUPDATER: "1",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          },
+          cwd: "/work/repo",
+        }
+      )
+      const end = attachedEnd(child)
+      try {
+        // The threads of claude start in its first seconds.
+        await until(
+          "the threads of claude",
+          async () => {
+            const status = await runToEnd(
+              sandbox,
+              runId,
+              "cat /sys/fs/cgroup/pids.current"
+            )
+            return status.state === "ended" && Number(status.output) > 10
+              ? true
+              : null
+          },
+          20_000
+        )
+        await Bun.sleep(2_000)
+        const status = await runToEnd(
+          sandbox,
+          runId,
+          "cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.max"
+        )
+        const [current, max] =
+          status.state === "ended" ? status.output.trim().split("\n") : []
+        expect(max).toBe("512")
+        expect(512 - Number(current)).toBeGreaterThan(450)
+        expect(child.exitCode).toBeNull()
+      } finally {
+        child.stdin.end()
+        await sandbox.kill(runId)
+        await end
+      }
+    },
+    TIMEOUT_MS
+  )
+})
