@@ -400,7 +400,6 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         )
       } catch (error) {
         if (
-          !again ||
           secret === undefined ||
           refused === undefined ||
           !(error instanceof GitError && error.refused)
@@ -408,6 +407,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
           throw error
         }
         refused(run.repository, secret)
+        if (!again) throw error
         await fetchRef(source, false)
       }
     }
