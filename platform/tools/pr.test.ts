@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { ToolError } from "../define"
-import { findClosingKeyword, refuseClosingKeywords } from "./pr"
+import { findClosingKeyword } from "./pr"
 
 describe("the closing keyword check of pr.open", () => {
   // Bug: the model writes "fixes #12" for an unrelated issue, and the merge of
@@ -32,15 +31,5 @@ describe("the closing keyword check of pr.open", () => {
       "resolves https://github.com/owner/repo/pull/10",
     ])
     expect(clean.map(findClosingKeyword)).toEqual(clean.map(() => null))
-  })
-
-  // Bug: a squash merge copies a commit message with "closes #4", and GitHub
-  // closes that issue, though the title and the body are clean.
-  test("refuses a keyword in a commit message, as an error the model can act on", () => {
-    const text = { title: "Parse dates", body: "For #4." }
-    expect(() => refuseClosingKeywords(text, ["Parse dates"])).not.toThrow()
-    expect(() =>
-      refuseClosingKeywords(text, ["Tidy", "Parse dates\n\ncloses #4"])
-    ).toThrow(ToolError)
   })
 })

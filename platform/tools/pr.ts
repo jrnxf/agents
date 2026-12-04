@@ -43,8 +43,9 @@ const input = z.object({
 })
 
 // GitHub closes an issue when one of these words comes before a reference to
-// it (closing keywords), from a pull request text or from a commit message
-// that reaches the default branch.
+// it (closing keywords) in a pull request text. The commit messages of the
+// workspace never reach GitHub: the service makes one commit with the title as
+// its message.
 const closingKeyword = new RegExp(
   String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*` +
     String.raw`(?:(?:[\w.-]+\/[\w.-]+)?#\d+` +
@@ -58,27 +59,20 @@ export function findClosingKeyword(text: string): string | null {
 }
 
 /**
- * Refuses a closing keyword before an issue reference in the title, the body
- * or a commit message. The model gets the error and can reword (ticket loop
- * spec 5.7): the service writes the only `Closes` line, for a ticket run.
+ * Refuses a closing keyword before an issue reference in the title or the
+ * body. The model gets the error and can reword (ticket loop spec 5.7): the
+ * service writes the only `Closes` line, for a ticket run.
  */
-export function refuseClosingKeywords(
-  text: { title: string; body: string },
-  messages: readonly string[]
-): void {
+function refuseClosingKeywords(text: { title: string; body: string }): void {
   const places: [string, string][] = [
     ["the title", text.title],
     ["the body", text.body],
-    ...messages.map((message, index): [string, string] => [
-      `the message of commit ${index + 1} (newest first)`,
-      message,
-    ]),
   ]
   for (const [place, value] of places) {
     const found = findClosingKeyword(value)
     if (found !== null) {
       throw new ToolError(
-        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12"), and for a commit message amend the commit, then call ${NAME} again.`
+        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12"), then call ${NAME} again.`
       )
     }
   }
@@ -147,19 +141,18 @@ async function bundleOf(
   return bytes
 }
 
-// Steps 1 to 3, and the keyword check before step 4.
+// The keyword check, then steps 1 to 3.
 async function prepare(
   text: { title: string; body: string },
   context: ToolContext
 ): Promise<{ repository: ToolRepository; work: Received }> {
   const repository = repositoryOf(context)
-  refuseClosingKeywords(text, [])
+  refuseClosingKeywords(text)
   const work = await repository.receive(
     context.toolCall.id,
     await bundleOf(context, repository.baseCommit),
     context.signal
   )
-  refuseClosingKeywords(text, work.messages)
   if (work.files.length === 0) {
     throw new ToolError(
       "The commits of the workspace change no file, so there is nothing to open a pull request for."
@@ -192,7 +185,7 @@ function fileList(files: readonly ChangedFile[]): string {
 export function createPrOpenTool() {
   return defineTool({
     name: NAME,
-    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference in the title, the body or a commit message: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
+    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
     effect: "write",
     needsSandbox: true,
     requires: githubAppVariables,
@@ -225,7 +218,7 @@ export function createPrOpenTool() {
       if (kept === null) {
         work = (await prepare(text, context)).work
       } else {
-        refuseClosingKeywords(text, kept.messages)
+        refuseClosingKeywords(text)
         work = kept
       }
       return repository.openPullRequest(work, text, context.signal)
