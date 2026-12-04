@@ -1,16 +1,19 @@
 // The webhook trigger (spec 5.9, 5.13). The sender signs the raw body with
 // HMAC-SHA256 and the secret of the agent, and sends the hex digest in a
 // header as `sha256=<hex>` (the GitHub scheme). A delivery id in a second
-// header makes a repeat harmless.
+// header makes a repeat harmless. `receiveDelivery` holds the receive steps
+// (M2 spec 5.2) for each way that a delivery arrives.
 //
 // The signature has no timestamp, because the spec asks for none. A captured
 // request can replay only with its own delivery id, and that is a no-op. Its
 // protection against a replay ends when the table of ids is cleaned, and V1
 // never cleans it.
 
-import { createHmac, timingSafeEqual } from "node:crypto"
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 import type { Agent, WebhookTrigger } from "../define"
+import { isGroupedInput } from "../define/triggers"
+import type { Registry } from "../registry"
 import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
 import { getRun, type RunRecord } from "../db/runs"
 import type { Db } from "../db/pool"
@@ -19,6 +22,39 @@ import type { Json } from "../runtime/events"
 
 const prefix = "sha256="
 const maxDeliveryIdLength = 200
+
+// The header of an agent that has no webhook trigger. The name is the default
+// of `webhook()`, and no signature can match here anyway.
+const defaultSignatureHeader = "x-signature-256"
+
+// A secret for the check of a delivery to an agent without one. It is random
+// for each process and never leaves it.
+const unknownSecret = randomBytes(32).toString("hex")
+
+function warn(message: string): void {
+  console.warn(message)
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+// A sender can choose an agent id and a delivery id with no signature. The log
+// takes one only in this shape, so no sender can add words to a line.
+const loggable = /^[A-Za-z0-9._:-]{1,200}$/
+
+/**
+ * The line of one outcome (M2 spec 5.2). It takes the two ids and the outcome,
+ * and no body, no other header and no secret.
+ */
+function outcomeLine(
+  agentId: string,
+  deliveryId: string | null,
+  outcome: ReceiveOutcome["kind"] | "error"
+): string {
+  const shown = (id: string) => (loggable.test(id) ? id : "(not shown)")
+  return `Delivery: agent ${shown(agentId)}, id ${shown(deliveryId ?? "")}, outcome ${outcome}.`
+}
 
 export function signBody(secret: string, body: Uint8Array): string {
   return prefix + createHmac("sha256", secret).update(body).digest("hex")
@@ -50,10 +86,37 @@ export type DeliveryProblem = {
   message: string
 }
 
-export type DeliveryResult =
+/**
+ * What happened to a delivery (M2 spec 5.2). The caller answers the sender or
+ * the queue from it. A failure that a later try can pass, such as a database
+ * that is down or a service that is stopping, is a thrown error instead.
+ */
+export type ReceiveOutcome =
   | { kind: "started"; run: RunRecord }
+  // The delivery id is known. Nothing new started.
   | { kind: "repeat"; run: RunRecord }
-  | { kind: "in_progress" }
+  // `select` returned null. No run, and nothing is stored.
+  | { kind: "ignored" }
+  // The same delivery gets the same answer each time. `message` is for the
+  // sender. It can name a field of the body, so a log line takes `reason`.
+  | {
+      kind: "rejected"
+      reason:
+        | DeliveryProblem["kind"]
+        // A bad signature, an unknown agent, or one with no secret or no
+        // webhook trigger. They are one reason, so no answer tells them apart.
+        | "unauthorized"
+        | "bad_json"
+        | "select_failed"
+      message: string
+    }
+  // The first request of this delivery has not set its run yet.
+  | { kind: "busy" }
+
+export type DeliveryResult = Extract<
+  ReceiveOutcome,
+  { kind: "started" | "repeat" | "busy" }
+>
 
 export function validateDeliveryId(
   trigger: WebhookTrigger,
@@ -86,31 +149,37 @@ export function checkInput(
 }
 
 /**
- * Starts the run of a signed, checked delivery, once for each delivery id.
- * The caller has verified the signature and the input.
+ * The last of the receive steps: starts the run of a signed, checked
+ * delivery, once for each delivery id.
  */
 export async function deliver(deps: {
   db: Db
   executor: Pick<Executor, "submit">
   agentId: string
   deliveryId: string
+  event?: string | null
   input: Json
+  groupKey?: string
   log?: (message: string) => void
 }): Promise<DeliveryResult> {
   const { db, executor, agentId, deliveryId } = deps
-  const log = deps.log ?? ((message: string) => console.warn(message))
+  const log = deps.log ?? warn
   const claim = await claimDelivery(db, agentId, deliveryId)
   if (!claim.claimed) {
     const run = claim.runId === null ? null : await getRun(db, claim.runId)
     // The first request holds the claim and has not set its run yet.
-    return run === null ? { kind: "in_progress" } : { kind: "repeat", run }
+    return run === null ? { kind: "busy" } : { kind: "repeat", run }
   }
   let run: RunRecord
   try {
     run = await executor.submit({
       agentId,
-      trigger: { kind: "webhook", detail: { deliveryId } },
+      trigger: {
+        kind: "webhook",
+        detail: { deliveryId, event: deps.event ?? null },
+      },
       input: deps.input,
+      groupKey: deps.groupKey,
     })
   } catch (error) {
     // No run started, so the sender may send the same delivery again.
@@ -124,8 +193,158 @@ export async function deliver(deps: {
     await setDeliveryRun(db, agentId, deliveryId, run.id)
   } catch (error) {
     log(
-      `The run ${run.id} started, but its delivery id was not stored: ${error instanceof Error ? error.message : String(error)}`
+      `The run ${run.id} started, but its delivery id was not stored: ${errorText(error)}`
     )
   }
   return { kind: "started", run }
+}
+
+type ReceiveDeps = {
+  registry: Pick<Registry, "getAgent">
+  db: Db
+  executor: Pick<Executor, "submit">
+  webhookSecrets: Readonly<Record<string, string>>
+  log?: (message: string) => void
+}
+
+type Delivery = {
+  agentId: string
+  headers: Headers
+  // The bytes as sent: the signature covers them.
+  body: Uint8Array
+  receivedAt: Date
+}
+
+/**
+ * The receive steps (M2 spec 5.2, 5.3): signature, delivery id, JSON, schema,
+ * `select`, claim, run. The caller limits the size of the body. Each call
+ * writes one log line with its outcome, or with `error` when it throws.
+ */
+export async function receiveDelivery(
+  deps: ReceiveDeps,
+  delivery: Delivery
+): Promise<ReceiveOutcome> {
+  const log = deps.log ?? warn
+  const { agentId, headers } = delivery
+  const agent = deps.registry.getAgent(agentId)
+  const trigger = agent && webhookTrigger(agent)
+  // An agent with no webhook trigger names no header, so the line takes the
+  // default of `webhook()` or the name that GitHub uses.
+  const deliveryId =
+    trigger === undefined
+      ? (headers.get("x-delivery-id") ?? headers.get("x-github-delivery"))
+      : headers.get(trigger.deliveryIdHeader)
+  const line = (outcome: ReceiveOutcome["kind"] | "error") =>
+    log(outcomeLine(agentId, deliveryId, outcome))
+  let outcome: ReceiveOutcome
+  try {
+    outcome = await receiveSteps(deps, delivery)
+  } catch (error) {
+    line("error")
+    throw error
+  }
+  line(outcome.kind)
+  return outcome
+}
+
+async function receiveSteps(
+  deps: ReceiveDeps,
+  delivery: Delivery
+): Promise<ReceiveOutcome> {
+  const { agentId, headers, receivedAt } = delivery
+  const log = deps.log ?? warn
+  const agent = deps.registry.getAgent(agentId)
+  const trigger = agent && webhookTrigger(agent)
+  const secret = Object.hasOwn(deps.webhookSecrets, agentId)
+    ? deps.webhookSecrets[agentId]
+    : undefined
+
+  // The raw bytes are signed, so they are checked before any parse. A delivery
+  // without a valid signature gets one outcome for every agent id, whether the
+  // agent exists, has a webhook trigger or has a secret, so a stranger cannot
+  // learn which ids exist. The check runs against a secret that nobody knows
+  // when the agent has none, so the time is the same too. An agent that is not
+  // real never gets past this check.
+  const real = trigger !== undefined && secret !== undefined
+  const signed = verifySignature(
+    real ? secret : unknownSecret,
+    delivery.body,
+    headers.get(trigger?.signatureHeader ?? defaultSignatureHeader)
+  )
+  if (!signed || !real) {
+    return {
+      kind: "rejected",
+      reason: "unauthorized",
+      message: "The signature is missing or does not match.",
+    }
+  }
+
+  const deliveryId = validateDeliveryId(
+    trigger,
+    headers.get(trigger.deliveryIdHeader)
+  )
+  if (typeof deliveryId !== "string") {
+    const { kind: reason, message } = deliveryId
+    return { kind: "rejected", reason, message }
+  }
+
+  let body: unknown
+  try {
+    body = JSON.parse(new TextDecoder().decode(delivery.body))
+  } catch {
+    return {
+      kind: "rejected",
+      reason: "bad_json",
+      message: "The body is not valid JSON.",
+    }
+  }
+  const problem = checkInput(trigger, body)
+  if (problem !== null) {
+    const { kind: reason, message } = problem
+    return { kind: "rejected", reason, message }
+  }
+
+  const event =
+    trigger.eventHeader === undefined ? null : headers.get(trigger.eventHeader)
+  // Without `select`, stored as sent. The schema checked the body and did not
+  // change it.
+  let input = body as Json
+  let groupKey: string | undefined
+  // Before the claim, so an event of no interest writes nothing.
+  if (trigger.select !== undefined) {
+    try {
+      const selected = trigger.select({ event, body, receivedAt })
+      if (isGroupedInput(selected)) {
+        input = selected.input
+        groupKey = selected.groupKey
+      } else {
+        input = selected
+      }
+    } catch (error) {
+      // The message of the error can quote the body, so the line takes the
+      // name only.
+      const name =
+        error instanceof Error ? error.name : "a value that is not an Error"
+      log(
+        `The select of the agent ${agentId} failed on the delivery ${deliveryId}: ${name}`
+      )
+      return {
+        kind: "rejected",
+        reason: "select_failed",
+        message: "The agent could not read this event.",
+      }
+    }
+    if (input === null) return { kind: "ignored" }
+  }
+
+  return deliver({
+    db: deps.db,
+    executor: deps.executor,
+    agentId,
+    deliveryId,
+    event,
+    input,
+    groupKey,
+    log,
+  })
 }

@@ -5,6 +5,7 @@
 // them and hold no logic of their own.
 
 import * as React from "react"
+import { useQueryClient } from "@tanstack/react-query"
 
 import type {
   ApiJson,
@@ -26,6 +27,9 @@ import type {
 // This file has no import of its own, so the browser bundle gets no server
 // code with it.
 import { fromSdkName } from "@platform/define/names"
+
+import { keys } from "./keys"
+import { refresh } from "./refresh"
 
 /* ------------------------------------------------------------------
    The run stream: state
@@ -617,10 +621,13 @@ export function reduceLiveRuns(
         r.id === frame.runId ? { ...r, step: frame.step } : r
       )
     }
+    case "tickets":
+      // No run changed. The hook refreshes the tickets.
+      return runs
   }
 }
 
-const liveFrameTypes = new Set(["snapshot", "run", "step"])
+const liveFrameTypes = new Set(["snapshot", "run", "step", "tickets"])
 
 export function parseLiveFrame(
   event: string,
@@ -664,7 +671,7 @@ const runEventNames = [
   "end",
 ] as const
 
-const liveEventNames = ["snapshot", "run", "step"] as const
+const liveEventNames = ["snapshot", "run", "step", "tickets"] as const
 
 /** `not_found`: the service answered a 4xx that a new try will not change. */
 export type Connection = "connecting" | "open" | "closed" | "not_found"
@@ -835,6 +842,7 @@ export function useLiveRuns(
 } {
   const [runs, dispatch] = React.useReducer(reduceLiveRuns, initialLiveRuns)
   const [connection, setConnection] = React.useState<Connection>("connecting")
+  const client = useQueryClient()
   const callback = React.useRef(onRunChange)
   const resyncCallback = React.useRef(onResync)
   React.useEffect(() => {
@@ -852,12 +860,14 @@ export function useLiveRuns(
         if (frame === null) return "continue"
         dispatch(frame)
         if (frame.type === "run") callback.current?.(frame.run)
+        // A write of the ticket loop: the Tickets card reads its lists again.
+        if (frame.type === "tickets") void refresh(client, keys.tickets)
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },
       onConnection: setConnection,
     })
-  }, [])
+  }, [client])
 
   return { runs, connection }
 }

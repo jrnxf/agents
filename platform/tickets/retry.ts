@@ -1,0 +1,277 @@
+// The owner's retry and release of a ticket at `needs_human` (ticket loop
+// spec 5.3). The dispatcher never starts a second run for a claimed ticket
+// by itself: only these answers of the owner move a `needs_human` claim.
+
+import {
+  getTicketClaim,
+  listTicketLists,
+  releasedBlockers,
+  releaseTicketClaim,
+  retryTicketClaim,
+  ticketRunAgents,
+  type RetryClaimResult,
+  type TicketClaim,
+} from "../db/tickets"
+import type { Db } from "../db/pool"
+import type { RunRecord } from "../db/runs"
+import type { Json } from "../runtime/events"
+import { ticketAgentOf, type Registry } from "../registry"
+import { RunRejectedError, type Executor } from "../runs/executor"
+import { ticketBranch } from "./claim-moves"
+import type { TicketRunInput } from "./dispatch"
+import type { TicketReader } from "./github"
+import { ticketStatus } from "./ready"
+
+export type ClaimKey = {
+  /** `owner/name`. Any case. */
+  repository: string
+  issueNumber: number
+  /** The attempt that the owner saw on the claim. */
+  attempt: number
+}
+
+/**
+ * Why a retry or a release did not apply. `not_found`: the ticket has no
+ * claim. `moved`: the claim is not at `needs_human` with this attempt.
+ * `refused`: a check of the retry failed. `busy`: the loop has a live run.
+ */
+export type ClaimAnswerOutcome<T> =
+  | ({ applied: true; claim: TicketClaim } & T)
+  | {
+      applied: false
+      reason: "not_found" | "moved" | "refused" | "busy"
+      /** One sentence for the owner. */
+      message: string
+      claim?: TicketClaim
+    }
+
+/** A GitHub read of a retry failed. The route gives it as a 502. */
+export class RetryReadError extends Error {
+  constructor(repository: string, cause: unknown) {
+    super(
+      `The service could not check ${repository} on GitHub: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause }
+    )
+    this.name = "RetryReadError"
+  }
+}
+
+export type RetryDeps = {
+  db: Db
+  registry: Pick<Registry, "agents">
+  reader: TicketReader
+  executor: Pick<Executor, "submitWith">
+}
+
+function moved(claim: TicketClaim, attempt: number): string {
+  return claim.state === "needs_human"
+    ? `The claim is at attempt ${claim.attempt}, not ${attempt}. Read it again.`
+    : `The claim is ${claim.state}, so it takes no retry or release.`
+}
+
+function refused(
+  message: string,
+  claim: TicketClaim
+): ClaimAnswerOutcome<never> {
+  return { applied: false, reason: "refused", message, claim }
+}
+
+/**
+ * The retry of spec 5.3: the checks of the dispatcher with no label check,
+ * then no open pull request from a branch of the ticket, then the new run
+ * with the next attempt under the lock of the loop. It throws a
+ * RetryReadError when GitHub fails, and throws when the database fails.
+ */
+export async function retryTicket(
+  deps: RetryDeps,
+  key: ClaimKey
+): Promise<ClaimAnswerOutcome<{ run: RunRecord }>> {
+  const repository = key.repository.toLowerCase()
+  const claim = await getTicketClaim(deps.db, repository, key.issueNumber)
+  if (claim === null) {
+    return {
+      applied: false,
+      reason: "not_found",
+      message: `${repository}#${key.issueNumber} has no claim.`,
+    }
+  }
+  if (claim.state !== "needs_human" || claim.attempt !== key.attempt) {
+    return {
+      applied: false,
+      reason: "moved",
+      message: moved(claim, key.attempt),
+      claim,
+    }
+  }
+
+  // The ticket runs from the approved list of its repository now, with the
+  // text that the owner approved there.
+  const list = (await listTicketLists(deps.db, { state: "approved" })).find(
+    (each) => each.repository === repository
+  )
+  const item = list?.items.find((each) => each.issueNumber === key.issueNumber)
+  if (list === undefined || item === undefined) {
+    return refused(
+      `No approved list of ${repository} holds #${key.issueNumber}. Approve a list with it first.`,
+      claim
+    )
+  }
+  if (item.cancelledAt !== null) {
+    return refused(
+      `The owner cancelled #${key.issueNumber} in its list.`,
+      claim
+    )
+  }
+  if (item.stoppedAt !== null) {
+    return refused(
+      `#${key.issueNumber} stopped in its list: ${item.stopReason ?? "it changed since approval."}`,
+      claim
+    )
+  }
+  const found = ticketAgentOf(deps.registry, repository)
+  if (found === undefined) {
+    return refused(
+      `No agent has a tickets trigger that names ${repository} now.`,
+      claim
+    )
+  }
+
+  // Step 1: the checks of the dispatcher. The label is not checked.
+  let issue
+  try {
+    issue = (await deps.reader.readIssues(repository, [key.issueNumber])).get(
+      key.issueNumber
+    )
+  } catch (error) {
+    throw new RetryReadError(repository, error)
+  }
+  const released = await releasedBlockers(deps.db, [list.id])
+  const status = ticketStatus(item, issue ?? null, {
+    repository,
+    ownerLogin: "",
+    released: released.get(list.id) ?? new Set<string>(),
+    skipLabel: true,
+  })
+  if (status.kind !== "ready") return refused(status.reason, claim)
+
+  // Step 2: an open pull request from a branch of any attempt of the ticket,
+  // of any agent that ran it, refuses the retry.
+  const agents = new Set([
+    ...(await ticketRunAgents(deps.db, repository, key.issueNumber)),
+    found.agent.id,
+  ])
+  const branches = [...agents].flatMap((agentId) =>
+    Array.from({ length: claim.attempt }, (_, index) =>
+      ticketBranch(agentId, key.issueNumber, index + 1)
+    )
+  )
+  let open
+  try {
+    open = await deps.reader.openPullRequests(repository, branches)
+  } catch (error) {
+    throw new RetryReadError(repository, error)
+  }
+  const first = open[0]
+  if (first !== undefined) {
+    return refused(
+      `The pull request ${first.url} from ${first.headRefName} is open. Merge or close it first.`,
+      claim
+    )
+  }
+
+  // Step 3: the next attempt and its run, in one transaction.
+  const input: TicketRunInput = {
+    issue: {
+      repository,
+      number: item.issueNumber,
+      title: item.title,
+      body: item.body,
+    },
+    attempt: claim.attempt + 1,
+  }
+  const outcome: { result?: RetryClaimResult } = {}
+  try {
+    await deps.executor.submitWith(
+      { agentId: found.agent.id, input: input as Json },
+      async (run) => {
+        outcome.result = await retryTicketClaim(deps.db, {
+          repository,
+          issueNumber: key.issueNumber,
+          attempt: key.attempt,
+          listId: list.id,
+          run,
+        })
+        return outcome.result.retried ? outcome.result.run : null
+      }
+    )
+  } catch (error) {
+    if (!(error instanceof RunRejectedError)) throw error
+    return refused(
+      `The agent ${found.agent.id} cannot run: ${error.message}`,
+      claim
+    )
+  }
+  const result = outcome.result
+  if (result === undefined) {
+    throw new Error("The executor stored no retry and gave no reason.")
+  }
+  if (result.retried) {
+    return { applied: true, claim: result.claim, run: result.run }
+  }
+  const now = result.claim ?? claim
+  switch (result.reason) {
+    case "not_found":
+    case "moved":
+      return {
+        applied: false,
+        reason: result.reason === "not_found" ? "not_found" : "moved",
+        message: moved(now, key.attempt),
+        claim: now,
+      }
+    case "not_listed":
+      return refused(
+        `The list of #${key.issueNumber} changed during the retry. Try again.`,
+        now
+      )
+    case "busy":
+      return {
+        applied: false,
+        reason: "busy",
+        message:
+          "The loop has a live run, and it runs one ticket at a time. Retry when it ends.",
+        claim: now,
+      }
+  }
+}
+
+/**
+ * The owner's release of a ticket at `needs_human`: the loop lets go of it
+ * for good, and its list counts it as ended.
+ */
+export async function releaseTicket(
+  db: Db,
+  key: ClaimKey
+): Promise<ClaimAnswerOutcome<object>> {
+  const repository = key.repository.toLowerCase()
+  const result = await releaseTicketClaim(db, {
+    repository,
+    issueNumber: key.issueNumber,
+    attempt: key.attempt,
+  })
+  if (result.released) return { applied: true, claim: result.claim }
+  if (result.reason === "not_found" || result.claim === undefined) {
+    return {
+      applied: false,
+      reason: "not_found",
+      message: `${repository}#${key.issueNumber} has no claim.`,
+    }
+  }
+  return {
+    applied: false,
+    reason: "moved",
+    message: moved(result.claim, key.attempt),
+    claim: result.claim,
+  }
+}

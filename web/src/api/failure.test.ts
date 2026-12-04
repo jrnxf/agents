@@ -8,7 +8,7 @@ import {
 } from "./failure"
 
 const said =
-  "The feeds key is empty, so there is nothing to read. Add feed URLs with `bun run store set daily-digest feeds '[...]'`."
+  "The feeds key is empty, so there is nothing to read. Add feed URLs with `agents store set daily-digest feeds '[...]'`."
 
 function failure(overrides: Partial<RunFailure>): RunFailure {
   return {
@@ -23,7 +23,7 @@ function failure(overrides: Partial<RunFailure>): RunFailure {
 describe("firstCommand", () => {
   test("gives the first code span of the text", () => {
     expect(firstCommand(said)).toBe(
-      "bun run store set daily-digest feeds '[...]'"
+      "agents store set daily-digest feeds '[...]'"
     )
     expect(firstCommand("Run `a` then `b`.")).toBe("a")
     expect(firstCommand("No command here.")).toBeNull()
@@ -36,7 +36,7 @@ describe("firstCommand", () => {
 describe("storeTargetOf", () => {
   test("gives the agent and the key of a store set command", () => {
     expect(
-      storeTargetOf("bun run store set daily-digest feeds '[...]'")
+      storeTargetOf("agents store set daily-digest feeds '[...]'")
     ).toEqual({ agentId: "daily-digest", key: "feeds" })
     expect(storeTargetOf("bun run store set digest 'my key' 1")).toEqual({
       agentId: "digest",
@@ -64,7 +64,7 @@ describe("failureView", () => {
       })
     )
     expect(view.said).toBe(said)
-    expect(view.command).toBe("bun run store set daily-digest feeds '[...]'")
+    expect(view.command).toBe("agents store set daily-digest feeds '[...]'")
     expect(view.storeTarget).toEqual({ agentId: "daily-digest", key: "feeds" })
     // The failed step shows the error of the SDK, not the words of the model.
     expect(view.stepError).toContain("error_max_structured_output_retries")

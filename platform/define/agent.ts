@@ -6,7 +6,7 @@ import type { AnyTool } from "./tool"
 import { isEgressHost } from "../sandbox/hosts"
 import type { SandboxLimits } from "../sandbox/types"
 import { schedulePeriodMs } from "../triggers/slots"
-import type { Trigger } from "./triggers"
+import { ticketRepositories, type Trigger } from "./triggers"
 
 export type Pool = "plan" | "api"
 export type PolicyRule = "auto" | "ask"
@@ -15,9 +15,21 @@ export type AtBudget = "ask" | "queue"
 // The structured output of a run (spec 5.3). The run feed shows `sentence`
 // and folds passed runs that share a `foldLabel`. T13 reads this. `url` is the
 // link of a result, such as a pull request (M4 7).
-export type AgentResult = { sentence: string; foldLabel?: string; url?: string }
+export type AgentResult = {
+  sentence: string
+  foldLabel?: string
+  notify?: boolean
+  url?: string
+}
 
-export type PromptContext = { now: Date; input: unknown }
+/** What the title of a run gets. It is made before the run has a number. */
+export type TitleContext = { now: Date; input: unknown }
+
+/**
+ * What the prompt of a run gets. The run number lets an agent name a run in its
+ * store and in a result, such as "as run #12" (M2 spec 7.2).
+ */
+export type PromptContext = TitleContext & { runNumber: number }
 
 // Plan pool: dollars at API prices for each 7-day window (spec 5.10).
 // API pool: dollars for each month.
@@ -47,8 +59,8 @@ export type Workspace = Readonly<{
   limits: Readonly<WorkspaceLimits>
 }>
 
-// The image that `bun run sandbox:build` makes.
-const defaultImage = "agents-sandbox:1"
+// The image that `agents sandbox build` makes.
+export const defaultImage = "agents-sandbox:1"
 
 type Bound = { default: number; max: number }
 
@@ -81,7 +93,7 @@ type AgentShape = {
   limits: { maxTurns: number; maxMinutes?: number }
   /** Without it, a run gets no sandbox. */
   workspace?: WorkspaceDefinition
-  title: (context: PromptContext) => string
+  title: (context: TitleContext) => string
   prompt: (context: PromptContext) => string
   result?: z.ZodType<AgentResult>
 }
@@ -303,6 +315,44 @@ export function defineAgent(definition: AgentDefinition): Agent {
       "workspace",
       `the tool "${sandboxTool.name}" needs a sandbox, so the agent needs a workspace`
     )
+  }
+  // A ticket run works on the repository of its ticket (ticket loop spec 7),
+  // and a run clones the one repository of the workspace. So the trigger can
+  // name only that repository.
+  for (const repository of ticketRepositories(definition.triggers)) {
+    if (!workspace) {
+      fail(
+        id,
+        "workspace",
+        "the tickets trigger starts runs that change a repository, so the agent needs a workspace"
+      )
+    }
+    if (repository.toLowerCase() !== workspace.repository.toLowerCase()) {
+      fail(
+        id,
+        "triggers",
+        `the tickets trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`
+      )
+    }
+  }
+  // The claim of a ticket run moves on the pull request URL in `result.url`
+  // (ticket loop spec 5.3). With no such field, every run ends at
+  // needs_human.
+  if (ticketRepositories(definition.triggers).length > 0) {
+    const properties = definition.result
+      ? resultJsonSchema(definition.result).properties
+      : undefined
+    if (
+      typeof properties !== "object" ||
+      properties === null ||
+      !("url" in properties)
+    ) {
+      fail(
+        id,
+        "result",
+        "the tickets trigger reads the pull request from result.url, so the result schema needs a url field"
+      )
+    }
   }
   if (typeof definition.title !== "function") {
     fail(id, "title", "it must be a function")

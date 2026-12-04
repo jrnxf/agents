@@ -21,6 +21,8 @@ export type ScheduleRow = {
   nextRunKey: string | null
   /** The owner skipped the next slot, so `when` is the slot after it. */
   skipped: boolean
+  /** The agent is broken, so the schedule makes no run. */
+  broken: boolean
   skipNote: string | null
   /** The local key of the skipped slot, for Undo. */
   skippedSlot: string | null
@@ -48,9 +50,12 @@ export function scheduleRows(
         id: s.id,
         agentId: s.agentId,
         paused: s.paused,
+        broken: s.broken === true,
         countdown: s.nextRun
           ? inWords(Date.parse(s.nextRun.at), nowMs)
-          : "Paused",
+          : s.broken
+            ? "Broken"
+            : "Paused",
         when: s.nextRun ? labelOf(s.nextRun.at, nowMs) : "",
         nextRunKey: s.nextRun?.key ?? null,
         skipped,
@@ -82,12 +87,12 @@ export type MissedRow = {
 const slotWall = (key: string, nowMs: number) =>
   startedLabel(key.slice(0, 10), key.slice(11, 16), localDay(new Date(nowMs)))
 
-/** How late a run started: "26 min", "1 h 05 min". At least one minute. */
+/** How late a run started: "26m", "1h 05m". At least one minute. */
 function lateWords(ms: number): string {
   const minutes = Math.max(1, Math.round(ms / 60_000))
   return minutes < 60
-    ? `${minutes} min`
-    : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`
+    ? `${minutes}m`
+    : `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`
 }
 
 /** The missed slots of the last 7 days, newest first as the service sends. */
@@ -145,9 +150,10 @@ export function unscheduledWords(triggers: ApiUnscheduled["triggers"]): string {
   const ways = [
     ...(triggers.includes("manual") ? ["by hand"] : []),
     ...(triggers.includes("webhook") ? ["by webhook"] : []),
+    ...(triggers.includes("tickets") ? ["from approved tickets"] : []),
   ]
   if (ways.length === 0) return "It has no trigger."
   return ways.length === 1
     ? `It starts ${ways[0]} only.`
-    : `It starts ${ways.join(" or ")}.`
+    : `It starts ${ways.slice(0, -1).join(", ")} or ${ways.at(-1)}.`
 }

@@ -1,7 +1,8 @@
 // The mirror of a repository and the clone from it (M4 6.7, D12). The service
-// keeps one bare repository for each agent with a workspace, under the data
-// folder. It fetches into it from GitHub, with the token in the env of that
-// git process only, and gives the sandbox a bundle of the base commit. The
+// keeps one bare repository for each repository that runs use, under the data
+// folder. It fetches into it from GitHub, with a read token for that one
+// repository in the env of that git process only, and gives the sandbox a
+// bundle of the base commit. The
 // service made the mirror, so its config and hooks are its own. The mirror is
 // never checked out, and no git command of the service runs in a workspace.
 //
@@ -9,11 +10,16 @@
 // a deploy, does not wait for them.
 
 import { randomUUID } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 
-import type { ToolSandbox } from "../define"
+import {
+  ToolError,
+  type ChangedFile,
+  type Received,
+  type ToolSandbox,
+} from "../define"
 import { SandboxError } from "../sandbox/types"
 import { follow, REPO } from "../tools/sandbox"
 
@@ -25,6 +31,10 @@ const NO_ORIGIN = "/nonexistent/origin"
 // clone replaces them.
 const CLONE_DIR = "/work/.clone"
 const BUNDLE = "/work/.clone.bundle"
+
+// Made when a clone is in place. The agent owns /work/repo and can remove or
+// replace its .git, so only this file tells that a clone was made.
+const CLONED = "/work/.repo-cloned"
 
 // No data supports these two limits. The second is the most that one command
 // in a sandbox may take (M4 6.9).
@@ -63,19 +73,56 @@ export type Checkout = {
   clone(sandbox: ToolSandbox, signal?: AbortSignal): Promise<boolean>
 }
 
+/** The run and the call of one receive. */
+export type ReceiveKey = {
+  repository: string
+  runId: string
+  callId: string
+  /** The base commit of the run. */
+  base: string
+}
+
 export type Mirrors = {
   /**
-   * Puts the base commit of a run into the mirror of its agent. With no base
+   * Puts the base commit of a run into the mirror of its repository. With no base
    * commit yet, that is the head of the default branch, which it fetches.
    */
   prepare(run: CloneRun, signal?: AbortSignal): Promise<Checkout>
+  /**
+   * Fetches a bundle of the work of a run into the mirror, with a check of each
+   * object, under a ref that only the service uses (M4 6.7 steps 2 and 3).
+   * Throws a ToolError when the head does not descend from the base, or when
+   * the work changes a submodule.
+   */
+  receive(
+    key: ReceiveKey,
+    bundle: Uint8Array,
+    signal?: AbortSignal
+  ): Promise<Received>
+  /** The work that an earlier receive of the call kept, or null. */
+  kept(key: ReceiveKey, signal?: AbortSignal): Promise<Received | null>
+  /** The bytes of a blob in the mirror of a repository. */
+  blob(
+    repository: string,
+    sha: string,
+    signal?: AbortSignal
+  ): Promise<Uint8Array>
 }
 
 export type MirrorOptions = {
   /** The folder of the mirrors, in the data folder. */
   dir: string
-  /** The GitHub token of an agent. With none, the fetch sends no credential. */
-  token?: (agentId: string) => string | undefined
+  /**
+   * A read token for one repository (`owner/name`), made for this fetch. With
+   * none, the fetch sends no credential.
+   */
+  token?: (repository: string, signal?: AbortSignal) => Promise<string>
+  /**
+   * Forgets a token that GitHub refused (a 401), so the next `token` call
+   * makes a new one. GitHub can end a token before its hour, for example
+   * after a revoke.
+   */
+  refused?: (repository: string, token: string) => void
   /** Where a repository is. Default: GitHub. A test gives a local one. */
   remoteUrl?: (repository: string) => string
   /** The time limit of one git command. */
@@ -116,6 +163,22 @@ function oneLine(text: string, secrets: string[] = []): string {
     .join(" ")
     .slice(-ERROR_CHARS)
 }
+
+/** A git command that failed. `refused` is true when the server answered 401. */
+class GitError extends Error {
+  constructor(
+    message: string,
+    readonly refused: boolean
+  ) {
+    super(message)
+    this.name = "GitError"
+  }
+}
+
+// What git prints when the server refuses the credential: a 401 with no
+// prompt to ask for another one.
+const REFUSED =
+  /Authentication failed|could not read (Username|Password)|returned error: 401/
 
 type GitOptions = {
   timeoutMs: number
@@ -172,8 +235,9 @@ async function runGit(
       )
     }
     if (exitCode !== 0) {
-      throw new Error(
-        `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`
+      throw new GitError(
+        `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`,
+        REFUSED.test(stderr)
       )
     }
     return stdout
@@ -183,16 +247,24 @@ async function runGit(
   }
 }
 
-/** True when the sandbox holds a repository. */
+/**
+ * True when the sandbox holds a clone, as the clone keeps it: one that the
+ * clone made, whatever the agent did to it since.
+ */
 export async function hasClone(sandbox: ToolSandbox): Promise<boolean> {
-  try {
-    // The agent owns the file, so the service takes only a little of it.
-    const head = await sandbox.readFile(`${REPO}/.git/HEAD`, HEAD_BYTES)
-    return head !== undefined
-  } catch (error) {
-    if (error instanceof SandboxError && error.code === "too_large") return true
-    throw error
+  // The agent can write the files, so the service takes only a little of them.
+  // A clone of an older service has no marker, but has its .git/HEAD.
+  for (const path of [CLONED, `${REPO}/.git/HEAD`]) {
+    try {
+      if ((await sandbox.readFile(path, HEAD_BYTES)) !== undefined) return true
+    } catch (error) {
+      if (error instanceof SandboxError && error.code === "too_large") {
+        return true
+      }
+      throw error
+    }
   }
+  return false
 }
 
 async function cloneBundle(
@@ -209,7 +281,7 @@ async function cloneBundle(
       "set -e",
       `trap 'rm -rf ${CLONE_DIR} ${BUNDLE}' EXIT`,
       // It can hold the work of the agent.
-      `if [ -e ${REPO} ]; then echo ${KEPT}; exit 0; fi`,
+      `if [ -e ${REPO} ]; then : > ${CLONED}; echo ${KEPT}; exit 0; fi`,
       `rm -rf ${CLONE_DIR}`,
       `git init --quiet ${CLONE_DIR}`,
       `cd ${CLONE_DIR}`,
@@ -219,6 +291,7 @@ async function cloneBundle(
       // The last step is one rename, so a repository that is there is a
       // complete clone.
       `mv ${CLONE_DIR} ${REPO}`,
+      `: > ${CLONED}`,
     ].join("\n"),
     { timeoutSeconds: CLONE_TIMEOUT_SEC }
   )
@@ -249,17 +322,34 @@ function untilAborted<T>(
   })
 }
 
+// The folder of the mirror of `owner/name`. GitHub names are not
+// case-sensitive, so one repository has one mirror. A name of dots alone
+// would leave the folder of the mirrors.
+function mirrorPath(dir: string, repository: string): string {
+  const [owner = "", name = ""] = repository.toLowerCase().split("/")
+  const part = /^(?!\.+$)[\w.-]+$/
+  if (
+    !part.test(owner) ||
+    !part.test(name) ||
+    repository.split("/").length !== 2
+  ) {
+    throw new Error(`"${repository}" is not a repository name (owner/name).`)
+  }
+  return resolve(dir, owner, `${name}.git`)
+}
+
 export function createMirrors(options: MirrorOptions): Mirrors {
   const {
     dir,
     token,
+    refused,
     remoteUrl = (repository) => `https://github.com/${repository}.git`,
     timeoutMs = GIT_TIMEOUT_MS,
     log = () => undefined,
   } = options
 
-  // One git work at a time in each mirror: two runs of one agent can start
-  // together, and git fails on the lock of the other one.
+  // One git work at a time in each mirror: two runs on one repository can
+  // start together, and git fails on the lock of the other one.
   const turns = new Map<string, Promise<unknown>>()
   function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
     const next = (turns.get(key) ?? Promise.resolve()).then(work)
@@ -276,7 +366,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   ): Promise<Checkout> {
     // A stop can come while the run waits for its turn.
     signal?.throwIfAborted()
-    const mirror = resolve(dir, `${run.agentId}.git`)
+    const mirror = mirrorPath(dir, run.repository)
     // The ref keeps the commit in the mirror, and a bundle needs a ref.
     const ref = `refs/runs/${run.runId}`
     const git = (args: string[], signIn?: Credential) =>
@@ -289,26 +379,57 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         () => false
       )
 
-    await mkdir(dir, { recursive: true, mode: 0o700 })
+    // One fetch into the ref, and once more with a new token when GitHub
+    // refused the token, which the provider can have kept.
+    const fetchRef = async (source: string, again = true): Promise<void> => {
+      const url = remoteUrl(run.repository)
+      const secret = await token?.(run.repository, signal)
+      try {
+        await inMirror(
+          [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            // The maintenance runs below, with no token in its env.
+            "--no-auto-maintenance",
+            url,
+            `+${source}:${ref}`,
+          ],
+          secret === undefined ? undefined : credential(url, secret)
+        )
+      } catch (error) {
+        if (
+          !again ||
+          secret === undefined ||
+          refused === undefined ||
+          !(error instanceof GitError && error.refused)
+        ) {
+          throw error
+        }
+        refused(run.repository, secret)
+        await fetchRef(source, false)
+      }
+    }
+
+    await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })
     // Safe on a mirror that exists. With no template it has no hooks.
     await git(["init", "--bare", "--quiet", "--template=", mirror])
     const { baseCommit } = run
     if (baseCommit === null || !(await has(baseCommit))) {
-      const url = remoteUrl(run.repository)
-      const secret = token?.(run.agentId)
-      await inMirror(
-        [
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--no-write-fetch-head",
-          // The maintenance runs below, with no token in its env.
-          "--no-auto-maintenance",
-          url,
-          `+HEAD:${ref}`,
-        ],
-        secret === undefined ? undefined : credential(url, secret)
-      )
+      await fetchRef("HEAD")
+      // A force-push or a lost mirror: the base commit is no longer on the
+      // default branch. GitHub can still give it by its id.
+      if (baseCommit !== null && !(await has(baseCommit))) {
+        try {
+          await fetchRef(baseCommit)
+        } catch (error) {
+          throw new Error(
+            `The base commit ${baseCommit} of the run is not on ${run.repository} any more, so its workspace cannot be made again: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          )
+        }
+      }
       await inMirror(["maintenance", "run", "--auto", "--quiet"]).catch(
         (error: Error) => log(`The care of a mirror failed: ${error.message}`)
       )
@@ -326,11 +447,209 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
   }
 
+  const inMirrorOf =
+    (repository: string, signal: AbortSignal | undefined) => (args: string[]) =>
+      runGit([`--git-dir=${mirrorPath(dir, repository)}`, ...args], {
+        timeoutMs,
+        signal,
+      })
+
+  // The ref of the work of one call. A later call of the run gets its own.
+  const callRef = ({ runId, callId }: ReceiveKey) =>
+    `refs/calls/${runId}/${callId}`
+
+  async function receive(
+    key: ReceiveKey,
+    bundle: Uint8Array,
+    signal: AbortSignal | undefined
+  ): Promise<Received> {
+    signal?.throwIfAborted()
+    const git = inMirrorOf(key.repository, signal)
+    // git reads a bundle from a file only. The name is new for each call.
+    const file = resolve(tmpdir(), `agents-bundle-${randomUUID()}.bundle`)
+    await writeFile(file, bundle, { mode: 0o600 })
+    try {
+      await git([
+        "-c",
+        "transfer.fsckObjects=true",
+        "-c",
+        "fetch.fsckObjects=true",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-auto-maintenance",
+        file,
+        `+HEAD:${callRef(key)}`,
+      ])
+    } catch (error) {
+      throw new ToolError(
+        `The service could not take the commits of the workspace: ${(error as Error).message}`
+      )
+    } finally {
+      await rm(file, { force: true })
+    }
+    return read(key, signal)
+  }
+
+  // Step 3: what the service itself sees in the mirror. Nothing here runs in
+  // the workspace.
+  async function read(
+    key: ReceiveKey,
+    signal: AbortSignal | undefined
+  ): Promise<Received> {
+    const git = inMirrorOf(key.repository, signal)
+    const text = async (args: string[]) =>
+      new TextDecoder().decode(await git(args))
+    const { base } = key
+    const head = (
+      await text(["rev-parse", "--verify", `${callRef(key)}^{commit}`])
+    ).trim()
+    const descends = await git([
+      "merge-base",
+      "--is-ancestor",
+      base,
+      head,
+    ]).then(
+      () => true,
+      () => false
+    )
+    if (!descends) {
+      throw new ToolError(
+        `The commit ${head} of the workspace does not descend from the base commit ${base} of the clone. Make the branch from the clone of the run, and try again.`
+      )
+    }
+    const [baseTree, headTree] = (
+      await text(["rev-parse", `${base}^{tree}`, `${head}^{tree}`])
+    )
+      .trim()
+      .split("\n")
+    const files = parseRaw(
+      await text([
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--no-abbrev",
+        base,
+        head,
+      ])
+    )
+    const lines = parseNumstat(
+      await text(["diff", "--numstat", "-z", "--no-renames", base, head])
+    )
+    for (const file of files) {
+      const counted = lines.get(file.path)
+      file.added = counted?.added ?? null
+      file.removed = counted?.removed ?? null
+    }
+    return {
+      base,
+      head,
+      baseTree: baseTree ?? "",
+      headTree: headTree ?? "",
+      files,
+    }
+  }
+
+  async function kept(
+    key: ReceiveKey,
+    signal: AbortSignal | undefined
+  ): Promise<Received | null> {
+    const there = await inMirrorOf(
+      key.repository,
+      signal
+    )(["rev-parse", "--verify", "--quiet", `${callRef(key)}^{commit}`]).then(
+      () => true,
+      () => false
+    )
+    return there ? read(key, signal) : null
+  }
+
   return {
     prepare: (run, signal) =>
       untilAborted(
-        inTurn(run.agentId, () => prepare(run, signal)),
+        inTurn(mirrorPath(dir, run.repository), () => prepare(run, signal)),
         signal
       ),
+    receive: (key, bundle, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, key.repository), () =>
+          receive(key, bundle, signal)
+        ),
+        signal
+      ),
+    kept: (key, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, key.repository), () => kept(key, signal)),
+        signal
+      ),
+    blob: (repository, sha, signal) => {
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        return Promise.reject(new Error(`"${sha}" is not a blob id.`))
+      }
+      return inMirrorOf(repository, signal)(["cat-file", "blob", sha])
+    },
   }
+}
+
+const statuses: Record<string, ChangedFile["status"]> = {
+  A: "added",
+  M: "modified",
+  D: "deleted",
+  T: "type_changed",
+}
+
+const SUBMODULE = "160000"
+const NO_BLOB = /^0+$/
+
+// The `--raw -z` diff: `:<old mode> <new mode> <old> <new> <status>\0<path>\0`.
+function parseRaw(output: string): ChangedFile[] {
+  const parts = output.split("\0")
+  const files: ChangedFile[] = []
+  for (let index = 0; index + 1 < parts.length; index += 2) {
+    const meta = parts[index]!
+    const path = parts[index + 1]!
+    if (meta === "") continue
+    const [oldMode, newMode, , blob, letter] = meta.slice(1).split(" ")
+    if (oldMode === SUBMODULE || newMode === SUBMODULE) {
+      throw new ToolError(
+        `The work changes the submodule ${path}. pr.open cannot open a pull request that changes a submodule. Undo that change, and try again.`
+      )
+    }
+    const status = statuses[letter ?? ""]
+    if (status === undefined) {
+      throw new Error(
+        `The diff of the mirror has the unknown status "${letter}".`
+      )
+    }
+    const deleted = status === "deleted"
+    files.push({
+      path,
+      status,
+      mode: deleted ? null : (newMode ?? null),
+      blob: deleted || NO_BLOB.test(blob ?? "") ? null : (blob ?? null),
+      added: null,
+      removed: null,
+    })
+  }
+  return files
+}
+
+// The `--numstat -z` diff: `<added>\t<removed>\t<path>\0`. A binary file
+// has `-` for both.
+function parseNumstat(
+  output: string
+): Map<string, { added: number | null; removed: number | null }> {
+  const lines = new Map<
+    string,
+    { added: number | null; removed: number | null }
+  >()
+  for (const entry of output.split("\0")) {
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(entry)
+    if (!match) continue
+    const count = (value: string) => (value === "-" ? null : Number(value))
+    lines.set(match[3]!, { added: count(match[1]!), removed: count(match[2]!) })
+  }
+  return lines
 }

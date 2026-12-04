@@ -42,6 +42,11 @@ export type ApiTrigger =
       kind: "manual"
       input: { label: string; required: boolean } | null
     }
+  | {
+      kind: "tickets"
+      // Each one as "owner/name".
+      repositories: string[]
+    }
 
 // How the UI shows the result and the live output of a tool (M4 8, D18).
 // The UI picks the block from this field, never from the name of the tool.
@@ -72,6 +77,9 @@ type ApiAgentBase = {
   limits: { maxTurns: number; maxMinutes: number }
   // The sandbox of each run (M4 7, 8 E3). Null for an agent with none.
   workspace: ApiWorkspace | null
+  // Set when a tool of the agent requires an env variable that is not set.
+  // The agent is then broken, and no run of it starts.
+  missingEnv?: string[]
 }
 
 export type ApiWorkspace = {
@@ -115,7 +123,12 @@ export type ApiPlaceholder = {
 
 export type ApiAgentEntry = ApiAgent | ApiPlaceholder
 
-export type AgentListResponse = { agents: ApiAgentEntry[] }
+export type AgentListResponse = {
+  agents: ApiAgentEntry[]
+  // The agents folder, relative to the working folder of the service when it
+  // is inside it, such as "agents/". Null when the registry has no folder.
+  folder: string | null
+}
 export type AgentResponse = ApiAgentEntry
 export type AgentSourceResponse = {
   path: string
@@ -144,7 +157,7 @@ export type ApiRun = {
   number: number
   state: ApiRunState
   trigger: {
-    kind: "schedule" | "webhook" | "manual" | "retry"
+    kind: "schedule" | "webhook" | "manual" | "retry" | "ticket"
     detail: ApiJson | null
   }
   retryOf: string | null
@@ -209,6 +222,9 @@ export type ApiStep = {
 // POST /api/runs. `input` is the text of the input of the manual trigger.
 export type StartRunRequest = { agentId: string; input?: string }
 export type RunResponse = { run: ApiRun }
+// POST /hooks/:agent answers with a RunResponse, or with this when the filter
+// of the agent has no interest in the event. Then no run starts.
+export type IgnoredDeliveryResponse = { ignored: true }
 // POST /api/runs/:id/cancel. The run is `cancelled` in the answer.
 export type CancelRunResponse = { run: ApiRun }
 // POST /api/runs/:id/steer. A running run gets a steer for the running query.
@@ -548,6 +564,9 @@ export type ApiRunEnd = {
 // - `run`: a run changed its state. A run that ended has the state of its
 //   end, and the client drops it from the live list.
 // - `step`: a running run started a step.
+// - `tickets`: a write changed a ticket list, a claim or a blocker card
+//   (ticket loop spec 5.1). It holds no ticket text: the client reads the
+//   ticket routes again.
 export type ApiLiveRun = {
   id: string
   agentId: string
@@ -564,7 +583,12 @@ export type ApiLiveRun = {
 export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }
 export type ApiLiveRunChange = { type: "run"; run: ApiLiveRun }
 export type ApiLiveStep = { type: "step"; runId: string; step: number }
-export type ApiLiveFrame = ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep
+export type ApiLiveTickets = {
+  type: "tickets"
+  change: "list" | "claim" | "card"
+}
+export type ApiLiveFrame =
+  ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep | ApiLiveTickets
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.
@@ -593,6 +617,28 @@ export type ApiSandboxes = {
   // that it sits on. Null when Podman does not answer.
   disk: { usedBytes: number; totalBytes: number; freeBytes: number } | null
 }
+
+// The outcome of one message of the relay: the outcomes of the receive steps
+// (M2 spec 5.2), and `error` for a message that could not be handled.
+export type ApiRelayOutcome =
+  "started" | "repeat" | "ignored" | "rejected" | "busy" | "error"
+
+// The state of the puller of the relay (M2 spec 5.2), for the Relay card. It
+// lives in the memory of the service, so it starts new with the service.
+export type ApiRelay =
+  // The service has no relay settings, so no puller runs.
+  | { status: "off" }
+  | {
+      status: "on"
+      // The end of the last pull that the queue API took. Null before it.
+      lastGoodPullAt: string | null
+      // The messages of the last hour, by outcome.
+      lastHour: Record<ApiRelayOutcome, number>
+      // The last failure of the puller. The text holds no secret and no body.
+      lastError: { at: string; text: string } | null
+      // The start of a refusal of the queue API that goes on now.
+      refusedSince: string | null
+    }
 
 export type MachineResponse = {
   at: string
@@ -629,6 +675,7 @@ export type MachineResponse = {
   uptime: { startedAt: string; seconds: number }
   // Null when the service does not know its version.
   version: string | null
+  relay: ApiRelay
   // The last 24 hours, oldest first, one sample every 5 minutes.
   samples: ApiMachineSample[]
 }
@@ -652,9 +699,13 @@ export type ApiSchedule = {
   catchUp: string
   catchUpMs: number
   paused: boolean
+  // Set when the agent is broken (`missingEnv` of ApiAgent), so no slot makes
+  // a run.
+  broken?: true
   // The next slot, also when the owner skipped it.
   next: (ApiScheduleSlot & { skipped: boolean }) | null
-  // The next slot that makes a run. Null while the schedule is paused.
+  // The next slot that makes a run. Null while the schedule is paused or the
+  // agent is broken.
   nextRun: ApiScheduleSlot | null
 }
 
@@ -692,7 +743,7 @@ export type ApiMissedSlot =
 
 export type ApiUnscheduled = {
   agentId: string
-  triggers: Array<"manual" | "webhook">
+  triggers: Array<"manual" | "webhook" | "tickets">
 }
 
 export type ScheduleResponse = {
@@ -725,3 +776,149 @@ export type PushSubscribeResponse = { subscribed: true }
 
 // DELETE /api/push/subscriptions. `removed` is false for an unknown endpoint.
 export type PushUnsubscribeResponse = { removed: boolean }
+
+// The ticket loop (ticket loop spec 8). A list holds no body text: the card
+// shows the title and the blockers of each ticket.
+export type ApiTicketListState = "pending" | "approved" | "denied" | "closed"
+
+export type ApiTicketBlocker = { repository: string; number: number }
+
+// `released`: the owner let go of the ticket at `needs_human`. It never runs
+// again from the loop, and its list counts it as ended.
+export type ApiTicketClaimState =
+  "running" | "pr_open" | "needs_human" | "done" | "released"
+
+// One attempt of a claimed ticket: its branch and its run.
+export type ApiTicketAttempt = {
+  attempt: number
+  // `agent/<agent id>/issue-<n>-<attempt>` (spec 5.3).
+  branch: string
+  run: {
+    id: string
+    agentId: string
+    number: number
+    state: ApiRunState
+    startedAt: string | null
+    endedAt: string | null
+  }
+}
+
+// The claim of a ticket (spec 5.3). A retry or a release names `attempt`.
+export type ApiTicketClaim = {
+  repository: string
+  issue: number
+  state: ApiTicketClaimState
+  attempt: number
+  // The run of the current attempt.
+  runId: string
+  // Why the ticket needs the owner. Set only at `needs_human`.
+  reason: string | null
+  prUrl: string | null
+  updatedAt: string
+  // Each attempt, the first one first. The last one is the current attempt.
+  attempts: ApiTicketAttempt[]
+}
+
+export type ApiTicket = {
+  number: number
+  title: string
+  // The first paragraph of the pinned body, cut to 280 characters.
+  summary: string
+  // `released`: the owner marked the blocker done for this list, on a
+  // blocker card (spec 5.4).
+  blockers: (ApiTicketBlocker & { released: boolean })[]
+  cancelledAt: string | null
+  // Set when the ticket changed since approval. It never runs from this list.
+  stoppedAt: string | null
+  stopReason: string | null
+  // The claim of the ticket, from this list or an older one. Null when the
+  // loop has not claimed it.
+  claim: ApiTicketClaim | null
+}
+
+export type ApiTicketList = {
+  id: string
+  repository: string
+  specIssue: number
+  state: ApiTicketListState
+  // An answer names this version. A stale one gets 409.
+  version: number
+  note: string | null
+  answeredAt: string | null
+  createdAt: string
+  closedAt: string | null
+  tickets: ApiTicket[]
+}
+
+// GET /api/ticket-lists?state=pending: the newest lists first.
+export type TicketListsResponse = { lists: ApiTicketList[] }
+
+// POST /api/ticket-lists. A refused list gets 400, with one sentence per
+// issue in the message.
+export type ProposeTicketListRequest = {
+  repository: string
+  specIssue: number
+  issues: number[]
+}
+export type ProposeTicketListResponse = { list: ApiTicketList }
+
+// POST /api/ticket-lists/:id/answer. 409 when the version changed or the
+// list was answered. 400 when the kept tickets do not fit the list.
+export type AnswerTicketListRequest = {
+  answer: "approve" | "deny"
+  version: number
+  note?: string
+  /**
+   * Approve only: the tickets to keep. The others leave the list as
+   * cancelled. 400 when a kept ticket waits on a ticket of the list that is
+   * left out. Absent: every ticket.
+   */
+  issues?: number[]
+}
+export type AnswerTicketListResponse = { list: ApiTicketList }
+
+// POST /api/ticket-claims/retry and /api/ticket-claims/release: the owner's
+// answer on a ticket at `needs_human` (spec 5.3). 404 for a ticket with no
+// claim. 409 when the claim moved, when a check of the retry fails (the
+// message says which, with the link of an open pull request), or when the
+// loop has a live run. 502 when GitHub fails.
+export type TicketClaimRequest = {
+  repository: string
+  issue: number
+  attempt: number
+}
+export type TicketClaimResponse = { claim: ApiTicketClaim }
+
+// A card for a blocker that closed with no merged pull request (spec 5.4).
+export type ApiTicketCard = {
+  id: string
+  listId: string
+  repository: string
+  blocker: ApiTicketBlocker
+  closeReason: "not_planned" | "duplicate" | "no_merged_pull_request"
+  // `closed`: it ended with no answer, as the blocker opened again.
+  state: "pending" | "answered" | "closed"
+  // An answer names this version. A stale one gets 409.
+  version: number
+  answer: "release" | "cancel" | null
+  note: string | null
+  answeredAt: string | null
+  createdAt: string
+  // The tickets of the list that wait on the blocker, directly or through
+  // others, in list order.
+  dependents: number[]
+}
+
+// GET /api/ticket-cards?state=pending: the oldest cards first.
+export type TicketCardsResponse = { cards: ApiTicketCard[] }
+
+// POST /api/ticket-cards/:id/answer. Release marks the blocker done for its
+// list. Cancel drops each ticket that waits on the blocker, directly or
+// through others, and has no claim. 409 when the version
+// changed or the card was answered.
+export type AnswerTicketCardRequest = {
+  answer: "release" | "cancel"
+  version: number
+  note?: string
+}
+export type AnswerTicketCardResponse = { card: ApiTicketCard }

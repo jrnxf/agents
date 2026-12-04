@@ -25,6 +25,8 @@ export type Agent = {
   blurb: string
   file: string
   setup: boolean
+  /** The env variables that are not set. With one, no run can start. */
+  missingEnv: string[]
   pool: Pool
   model: string
   budget: string
@@ -43,7 +45,7 @@ export type Run = {
   n: number
   status: RunStatus
   title: string
-  trigger: "Manual" | "Schedule" | "Webhook" | "Retry"
+  trigger: "Manual" | "Schedule" | "Webhook" | "Retry" | "Ticket"
   started: string
   dur: string
   cost: string
@@ -196,6 +198,7 @@ const TRIGGER_WORD: Record<ApiRun["trigger"]["kind"], Run["trigger"]> = {
   schedule: "Schedule",
   webhook: "Webhook",
   retry: "Retry",
+  ticket: "Ticket",
 }
 
 /** How a run began, in the words of the second line of a feed entry. */
@@ -204,6 +207,7 @@ export const startedBy: Record<Run["trigger"], string> = {
   Schedule: "Started on schedule",
   Webhook: "Started by webhook",
   Retry: "Started by a retry",
+  Ticket: "Started for a ticket",
 }
 
 export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
@@ -269,12 +273,29 @@ export function budgetLine(entry: ApiAgent): string {
     : `$${entry.budget.usdPerWeek.toFixed(2)} each week`
 }
 
+/**
+ * The agents that the owner can start by hand: real agents with a manual
+ * trigger. The start dialog lists them. With none, the start controls are
+ * off.
+ */
+export function startableAgents(
+  entries: readonly ApiAgentEntry[]
+): ApiAgentEntry[] {
+  return entries.filter(
+    (entry) =>
+      entry.kind === "agent" &&
+      !entry.missingEnv &&
+      entry.triggers.some((trigger) => trigger.kind === "manual")
+  )
+}
+
 export function toViewAgent(entry: ApiAgentEntry): Agent {
   const base = { id: entry.id, blurb: entry.description, file: entry.file }
   if (entry.kind === "placeholder") {
     return {
       ...base,
       setup: false,
+      missingEnv: [],
       pool: "plan",
       model: "-",
       budget: "-",
@@ -285,6 +306,7 @@ export function toViewAgent(entry: ApiAgentEntry): Agent {
   return {
     ...base,
     setup: true,
+    missingEnv: entry.missingEnv ?? [],
     pool: entry.pool,
     model: entry.model,
     budget: budgetLine(entry),

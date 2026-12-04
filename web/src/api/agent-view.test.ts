@@ -175,7 +175,7 @@ describe("triggerCard", () => {
     ])
     expect(card.next).toBe("Tomorrow 07:00")
     expect(card.nextSub).toBe("in 16h 38m")
-    expect(card.typical).toBe("about 4 min")
+    expect(card.typical).toBe("about 4m")
   })
 
   test("one trigger gives its kind, and no finished run gives no length", () => {

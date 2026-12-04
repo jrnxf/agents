@@ -1,7 +1,9 @@
 import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
+import { githubAppVariables, type Env } from "./config"
 import type { Agent, AgentEntry, Placeholder } from "./define"
+import { ticketRepositories } from "./define/triggers"
 
 export type Registry = {
   // Real agents first (by id), then placeholders by `order`, so the build
@@ -13,6 +15,23 @@ export type Registry = {
   // The definition file of an entry as it was loaded: its path under the
   // name of the agents folder, and its text.
   source(id: string): AgentSource | undefined
+  // The absolute path of the folder the agents loaded from. A registry that a
+  // test builds by hand has none.
+  readonly folder?: string
+  // The env variables that the tools of an agent require and that are not
+  // set. An agent with one is broken: no run of it starts. A registry that a
+  // test builds by hand has none.
+  missingEnv?(id: string): readonly string[]
+}
+
+// An empty value is not set, as in loadConfig. An agent with a workspace
+// needs the GitHub App, for its clone and its pull request (M4 6.7).
+function unsetVariables(agent: Agent, env: Env): readonly string[] {
+  const names = [
+    ...agent.tools.flatMap((tool) => tool.requires ?? []),
+    ...(agent.workspace === undefined ? [] : githubAppVariables),
+  ]
+  return [...new Set(names)].filter((name) => !env[name])
 }
 
 export type AgentSource = { path: string; text: string }
@@ -44,7 +63,46 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export async function loadRegistry(folder: string): Promise<Registry> {
+// A ticket of a repository runs on one agent, so two agents must not name one
+// repository in their tickets triggers (ticket loop spec 5.5).
+function assertOneTicketAgent(agents: readonly Agent[]): void {
+  const owners = new Map<string, string>()
+  for (const agent of agents) {
+    for (const repository of ticketRepositories(agent.triggers)) {
+      const key = repository.toLowerCase()
+      const other = owners.get(key)
+      if (other !== undefined && other !== agent.id) {
+        throw new Error(
+          `The tickets triggers of both ${other} and ${agent.id} name ${repository}. A repository can have one ticket agent.`
+        )
+      }
+      owners.set(key, agent.id)
+    }
+  }
+}
+
+/**
+ * The agent whose tickets trigger names the repository, and the name as the
+ * trigger writes it. GitHub names are not case-sensitive.
+ */
+export function ticketAgentOf(
+  registry: Pick<Registry, "agents">,
+  repository: string
+): { agent: Agent; repository: string } | undefined {
+  const key = repository.toLowerCase()
+  for (const agent of registry.agents()) {
+    for (const named of ticketRepositories(agent.triggers)) {
+      if (named.toLowerCase() === key) return { agent, repository: named }
+    }
+  }
+  return undefined
+}
+
+// With no `env`, as for `agents check`, no agent is broken.
+export async function loadRegistry(
+  folder: string,
+  env?: Env
+): Promise<Registry> {
   const root = resolve(folder)
   let names: string[]
   try {
@@ -56,15 +114,23 @@ export async function loadRegistry(folder: string): Promise<Registry> {
           entry.name.endsWith(".ts") &&
           !entry.name.endsWith(".d.ts") &&
           !entry.name.endsWith(".test.ts") &&
-          // The prompt text of an agent, such as digest-prompt.ts. It is not
+          // A part of an agent: its prompt text, such as digest-prompt.ts, or
+          // the event that it reads, such as watcher-event.ts. It is not
           // an agent, so it has no default export.
-          !entry.name.endsWith("-prompt.ts")
+          !entry.name.endsWith("-prompt.ts") &&
+          !entry.name.endsWith("-event.ts")
       )
       .map((entry) => entry.name)
       .sort()
   } catch (error) {
+    // A typo in the path must not look like a folder with no agents.
+    if (isRecord(error) && error.code === "ENOENT") {
+      throw new Error(`Agent folder "${root}" does not exist.`, {
+        cause: error,
+      })
+    }
     throw new Error(
-      `Agent folder "${folder}" cannot be read: ${describeError(error)}`,
+      `Agent folder "${root}" cannot be read: ${describeError(error)}`,
       { cause: error }
     )
   }
@@ -113,8 +179,14 @@ export async function loadRegistry(folder: string): Promise<Registry> {
   const placeholders = all
     .filter((entry): entry is Placeholder => entry.kind === "placeholder")
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+  assertOneTicketAgent(agents)
   const list: readonly AgentEntry[] = [...agents, ...placeholders]
   const byId = new Map(list.map((entry) => [entry.id, entry]))
+  const missing = new Map(
+    env === undefined
+      ? []
+      : agents.map((agent) => [agent.id, unsetVariables(agent, env)])
+  )
 
   return {
     list: () => list,
@@ -125,5 +197,7 @@ export async function loadRegistry(folder: string): Promise<Registry> {
       return entry?.kind === "agent" ? entry : undefined
     },
     source: (id) => entries.get(id)?.source,
+    folder: root,
+    missingEnv: (id) => missing.get(id) ?? [],
   }
 }

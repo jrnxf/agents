@@ -33,7 +33,10 @@ import {
   markWorkspaceRemoved,
   setBaseCommit,
 } from "../db/workspaces"
+import type { RunTicket } from "../db/runs"
+import type { GitHubClient } from "../github/app"
 import { hasClone, type Mirrors } from "../repo/mirror"
+import { createRunRepository } from "../repo/pull-request"
 import {
   SandboxError,
   sandboxName,
@@ -59,9 +62,19 @@ export function bindSandbox(
   }
 }
 
-/** The branch that `pr.open` pushes (M4 6.7). The model does not choose it. */
-export function workspaceBranch(agentId: string, runNumber: number): string {
-  return `agent/${agentId}/${runNumber}`
+/**
+ * The branch that `pr.open` creates (M4 6.7 step 4). A ticket run gets the
+ * branch of its issue and attempt, which the ticket loop looks for. The model
+ * does not choose it.
+ */
+export function workspaceBranch(
+  agentId: string,
+  run: { number: number; ticket?: RunTicket | null }
+): string {
+  const { ticket } = run
+  return ticket == null
+    ? `agent/${agentId}/${run.number}`
+    : `agent/${agentId}/issue-${ticket.issue}-${ticket.attempt}`
 }
 
 /** The branch of any run of an agent, for a reader: `<run>` is the number. */
@@ -90,7 +103,7 @@ export type Workspaces = {
    * the signal ends the fetch and the clone, and open then throws.
    */
   open(
-    run: { id: string; number: number },
+    run: { id: string; number: number; ticket?: RunTicket | null },
     agent: Agent,
     options?: {
       /**
@@ -121,6 +134,8 @@ export type WorkspaceDeps = {
   egress?: Egress
   /** With none, an agent with a workspace fails at its start. */
   mirrors?: Mirrors
+  /** The GitHub App client. With none, `pr.open` has no repository. */
+  github?: Pick<GitHubClient, "create" | "request">
   now: () => Date
   log: (message: string) => void
   /** `config.sandbox.keepDays`: the days that a kept volume stays. */
@@ -133,7 +148,7 @@ function describeError(error: unknown): string {
 }
 
 export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
-  const { db, sandbox, egress, mirrors, now, log, keepDays } = deps
+  const { db, sandbox, egress, mirrors, github, now, log, keepDays } = deps
 
   // A failure of a cleanup must not change how the run ended. The sweeper
   // finds what is left.
@@ -177,7 +192,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         row = await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
-          branch: workspaceBranch(agent.id, run.number),
+          branch: workspaceBranch(agent.id, run),
           // The copy holds the clone of the failed run, from its base.
           ...(source?.baseCommit == null
             ? {}
@@ -211,6 +226,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         })
       }
       const bound = bindSandbox(sandbox, run.id, workspace.limits.commandSec)
+      let baseCommit = row.baseCommit
       // No repository: the first stream, a new volume, or a clone that a stop
       // or a crash cut off.
       if (!(await hasClone(bound))) {
@@ -232,9 +248,21 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         if (row.baseCommit === null) {
           await setBaseCommit(db, run.id, checkout.baseCommit)
         }
+        baseCommit = checkout.baseCommit
         // Also in a container that was there: a stop cut its clone off, so
         // the workspace is new.
         if (await checkout.clone(bound, signal)) fresh = true
+      }
+      if (github !== undefined && baseCommit !== null) {
+        bound.repository = createRunRepository({
+          github,
+          mirrors,
+          name: workspace.repository,
+          runId: run.id,
+          branch: row.branch,
+          baseCommit,
+          ticket: run.ticket ?? null,
+        })
       }
       return { sandbox: bound, fresh }
     },

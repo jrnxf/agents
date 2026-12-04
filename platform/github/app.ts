@@ -1,0 +1,522 @@
+// The token provider of the GitHub App, and the one client that calls GitHub
+// with its tokens (M2 spec 5.4, M4 spec 6.7). One App serves all agents. Each
+// token names one repository and asks only for what its caller needs: a read
+// gets one read permission, and only the calls of `pr.open` get write. No key,
+// no token and no signed URL goes into an error, and this file writes no log
+// line.
+
+import { sign, type KeyObject } from "node:crypto"
+
+export type GitHubApp = { appId: number; privateKey: KeyObject }
+
+export type GitHubClientOptions = {
+  /** The base URL of the API. Tests point it at a local server. */
+  apiUrl?: string
+  /** Tests inject one. */
+  now?: () => Date
+}
+
+/**
+ * What a read token may do, besides Metadata: read, which every token has.
+ * Contents for code, commits and compares. Checks and Actions for the checks
+ * of a commit. Issues for the issues of the ticket loop.
+ */
+export type ReadPermission =
+  "contents" | "checks" | "actions" | "issues" | "pull_requests"
+
+/**
+ * What one token asks for. No token asks for Workflows, Administration or any
+ * other permission (M4 spec 6.7).
+ */
+export type Access =
+  | { read: ReadPermission }
+  /** Contents and Pull requests: write, for `pr.open` only. */
+  | "write"
+
+/**
+ * The only writes of the client (M4 spec 6.7, step 4 and 5): a blob, a tree,
+ * a commit, a new reference, and a pull request. Each one creates. There is
+ * no path to update a reference, so a bug cannot move a branch that exists.
+ */
+export type CreatePath =
+  "git/blobs" | "git/trees" | "git/commits" | "git/refs" | "pulls"
+
+const createPaths: ReadonlySet<string> = new Set<CreatePath>([
+  "git/blobs",
+  "git/trees",
+  "git/commits",
+  "git/refs",
+  "pulls",
+])
+
+export type GitHubClient = {
+  /**
+   * Reads `/repos/{repo}/{path}` with an installation token for that one
+   * repository. `repo` is `owner/name`. `path` has no leading slash, can hold a
+   * query, and goes out as it is: encode each value that comes from outside.
+   *
+   * It sends GET only. Any other method throws before a request leaves.
+   *
+   * When GitHub answers 401 to a token that the client kept, it drops that
+   * token and sends the read once more with a new one.
+   *
+   * It returns every status. It throws when the App has no installation on the
+   * repository, or when GitHub gives no token. It follows a redirect (a job log
+   * is on another host) with no token. That answer holds the status and, for a
+   * 2xx, the body, but no URL and no headers.
+   */
+  request: (
+    repo: string,
+    path: string,
+    init?: {
+      method?: string
+      /** The one read permission of the token. Default: Contents. */
+      permission?: ReadPermission
+    }
+  ) => Promise<Response>
+  /**
+   * Sends one POST that creates an object of `pr.open` in `repo`, with a
+   * token that has Contents and Pull requests: write for that one
+   * repository. It returns every status, and follows no redirect.
+   */
+  create: (repo: string, path: CreatePath, body: unknown) => Promise<Response>
+  /**
+   * A token for one repository, for a git process of the service (the fetch
+   * into the mirror). It throws as `request` does.
+   */
+  token: (repo: string, access: Access, signal?: AbortSignal) => Promise<string>
+  /**
+   * Forgets a token from `token` that GitHub refused, so the next call makes
+   * a new one. A newer token in its place stays.
+   */
+  forget: (repo: string, access: Access, token: string) => void
+  /**
+   * True when the App is installed on the repository. A run checks it before
+   * it starts (M4 spec 6.7). Throws when GitHub gives another answer.
+   */
+  installed: (repo: string, signal?: AbortSignal) => Promise<boolean>
+}
+
+// The permissions of the token request. Metadata: read comes with each one.
+function permissions(access: Access): Record<string, "read" | "write"> {
+  return access === "write"
+    ? { contents: "write", pull_requests: "write" }
+    : { [access.read]: "read" }
+}
+
+function accessKey(access: Access): string {
+  return access === "write" ? "write" : `read:${access.read}`
+}
+
+// An installation token lives one hour. The rest of the hour is the margin for
+// the call that uses it.
+const tokenKeepMs = 50 * 60 * 1000
+
+// One time limit for a call: the token, the answer and its body.
+const timeLimitMs = 60_000
+
+// The app token: a JWT that the App key signs with RS256. GitHub wants iat a
+// minute in the past, against clock drift, and exp 10 minutes ahead at most.
+function appToken({ appId, privateKey }: GitHubApp, now: Date) {
+  const seconds = Math.floor(now.getTime() / 1000)
+  const encode = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url")
+  const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({
+    iat: seconds - 60,
+    exp: seconds + 540,
+    iss: String(appId),
+  })}`
+  const signature = sign("sha256", Buffer.from(unsigned), privateKey)
+  return `${unsigned}.${signature.toString("base64url")}`
+}
+
+const headers = (credential: string) => ({
+  accept: "application/vnd.github+json",
+  authorization: `Bearer ${credential}`,
+  "x-github-api-version": "2022-11-28",
+})
+
+// One field of a JSON answer. The caller makes its own error, because the body
+// of an answer can hold a token.
+async function field(response: Response, name: string): Promise<unknown> {
+  const body: unknown = await response.json().catch(() => null)
+  return (body as Record<string, unknown> | null)?.[name]
+}
+
+function checkRepo(repo: string) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    throw new Error(`"${repo}" is not a repository name (owner/name).`)
+  }
+}
+
+// The URL of a read. It stays below the repository of the call, so a value that
+// the model chose cannot move the request. The parsed URL has resolved each `.`
+// and `..` segment, also an encoded one, so such a segment in the name or in the
+// path breaks the prefix.
+function readUrl(apiUrl: string, repo: string, path: string): URL {
+  checkRepo(repo)
+  const root = `${apiUrl}/repos/${repo}/`
+  // An empty path reads the repository itself.
+  if (path === "") return new URL(root.slice(0, -1))
+  const url = new URL(root + path)
+  if (path.startsWith("/") || !url.href.startsWith(root)) {
+    throw new Error(
+      `The path "${path}" of ${repo} does not stay below the repository.`
+    )
+  }
+  return url
+}
+
+const downloadFailed = () =>
+  new Error("The download that GitHub redirected to failed.")
+
+// The same bytes. A read that fails gets a new error.
+function withNewError(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+      } catch {
+        controller.error(downloadFailed())
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  })
+}
+
+// The target of a redirect is a signed URL, so it is a credential too. No token
+// goes there. The URL stays in this function: the answer does not hold it, and
+// no error does (an error of `fetch` holds the URL). The answer is the status
+// and, for a 2xx, the bytes: the body of a refusal can repeat the signature.
+async function download(location: string, base: URL, signal: AbortSignal) {
+  try {
+    const { ok, status, body } = await fetch(new URL(location, base), {
+      signal,
+    })
+    if (ok && body) return new Response(withNewError(body), { status })
+    await body?.cancel()
+    return new Response(null, { status })
+  } catch {
+    throw downloadFailed()
+  }
+}
+
+export function createGitHubClient(
+  app: GitHubApp,
+  options: GitHubClientOptions = {}
+): GitHubClient {
+  const apiUrl = new URL(
+    options.apiUrl ?? "https://api.github.com"
+  ).href.replace(/\/$/, "")
+  const now = options.now ?? (() => new Date())
+
+  // One token for each repository and access. GitHub names are not
+  // case-sensitive.
+  const tokens = new Map<string, { token: string; until: number }>()
+  const keyOf = (repo: string, access: Access) =>
+    `${repo.toLowerCase()} ${accessKey(access)}`
+
+  // The installation of a repository, or null when the App has none. The
+  // only calls with the app token, and the only other POST. Nothing outside
+  // this file can reach them. Like every call with a credential, they follow
+  // no redirect.
+  async function installation(repo: string, signal: AbortSignal) {
+    checkRepo(repo)
+    const found = await fetch(`${apiUrl}/repos/${repo}/installation`, {
+      headers: headers(appToken(app, now())),
+      redirect: "manual",
+      signal,
+    })
+    if (found.status === 404) {
+      await found.body?.cancel()
+      return null
+    }
+    const id = await field(found, "id")
+    if (!found.ok || typeof id !== "number") {
+      throw new Error(
+        `GitHub answered ${found.status} to the installation lookup of ${repo}.`
+      )
+    }
+    return id
+  }
+
+  async function installationToken(
+    repo: string,
+    access: Access,
+    signal: AbortSignal
+  ) {
+    const key = keyOf(repo, access)
+    const time = now()
+    const kept = tokens.get(key)
+    if (kept && time.getTime() < kept.until) {
+      return { token: kept.token, reused: true }
+    }
+
+    const id = await installation(repo, signal)
+    if (id === null) {
+      throw new Error(`The GitHub App has no installation on ${repo}.`)
+    }
+    const created = await fetch(
+      `${apiUrl}/app/installations/${id}/access_tokens`,
+      {
+        method: "POST",
+        headers: headers(appToken(app, time)),
+        body: JSON.stringify({
+          repositories: [repo.split("/")[1]],
+          permissions: permissions(access),
+        }),
+        redirect: "manual",
+        signal,
+      }
+    )
+    const token = await field(created, "token")
+    if (!created.ok || typeof token !== "string") {
+      throw new Error(
+        `GitHub answered ${created.status} to the token request for ${repo}.`
+      )
+    }
+    tokens.set(key, { token, until: time.getTime() + tokenKeepMs })
+    return { token, reused: false }
+  }
+
+  // Forgets a token that GitHub refused. A call that ran at the same time can
+  // have put a new one in its place, and that one stays.
+  function forget(repo: string, access: Access, token: string) {
+    const key = keyOf(repo, access)
+    if (tokens.get(key)?.token === token) tokens.delete(key)
+  }
+
+  // Sends a call with a token, and once more with a new token when GitHub
+  // answers 401 to a token that the client kept. GitHub can end a token
+  // before its hour, for example after a revoke. A 403 keeps the token: it
+  // names a permission or a rate limit, and a new token would only use up
+  // the limit. A 401 means that GitHub did nothing, so a POST can go again.
+  async function withToken(
+    repo: string,
+    access: Access,
+    signal: AbortSignal,
+    send: (token: string) => Promise<Response>
+  ) {
+    const { token, reused } = await installationToken(repo, access, signal)
+    const response = await send(token)
+    if (response.status !== 401 || !reused) return response
+    await response.body?.cancel()
+    forget(repo, access, token)
+    return send((await installationToken(repo, access, signal)).token)
+  }
+
+  return {
+    async request(repo, path, init = {}) {
+      // Contents: read lets the token create a commit comment, so this check is
+      // the guard of that write. It comes before every request.
+      if (init.method !== undefined && init.method !== "GET") {
+        throw new Error("The GitHub client sends GET only.")
+      }
+      const url = readUrl(apiUrl, repo, path)
+      const signal = AbortSignal.timeout(timeLimitMs)
+      const access: Access = { read: init.permission ?? "contents" }
+      const response = await withToken(repo, access, signal, (token) =>
+        fetch(url, {
+          method: "GET",
+          headers: headers(token),
+          redirect: "manual",
+          signal,
+        })
+      )
+      const location = response.headers.get("location")
+      if (response.status < 300 || response.status >= 400 || !location) {
+        return response
+      }
+      await response.body?.cancel()
+      return download(location, url, signal)
+    },
+
+    async create(repo, path, body) {
+      // The type holds the paths, and this check holds them for a caller
+      // that casts.
+      if (!createPaths.has(path)) {
+        throw new Error(`The GitHub client creates nothing at "${path}".`)
+      }
+      const url = readUrl(apiUrl, repo, path)
+      const signal = AbortSignal.timeout(timeLimitMs)
+      return withToken(repo, "write", signal, (token) =>
+        fetch(url, {
+          method: "POST",
+          headers: headers(token),
+          body: JSON.stringify(body),
+          redirect: "manual",
+          signal,
+        })
+      )
+    },
+
+    async token(repo, access, signal) {
+      const limit = AbortSignal.timeout(timeLimitMs)
+      const both = signal ? AbortSignal.any([signal, limit]) : limit
+      return (await installationToken(repo, access, both)).token
+    },
+
+    forget,
+
+    async installed(repo, signal) {
+      const limit = AbortSignal.timeout(timeLimitMs)
+      const both = signal ? AbortSignal.any([signal, limit]) : limit
+      return (await installation(repo, both)) !== null
+    },
+  }
+}
+
+/** The read permissions of a token, such as `{ issues: "read" }`. */
+export type ReadPermissions = Readonly<Record<string, "read">>
+
+/** One error of a GraphQL answer. `path` names the field that has no data. */
+export type GraphQLError = {
+  type?: string
+  path?: readonly (string | number)[]
+  message: string
+}
+
+export type GitHubGraphQL = {
+  /**
+   * Sends one GraphQL query with an installation token that names `repo`
+   * only and has only `permissions`, all of them reads (ticket loop spec 3.2,
+   * the narrow token). A mutation throws before a request leaves.
+   *
+   * It returns the data and the errors of a 200. A field that GitHub could
+   * not resolve is null in the data and has an error. It throws on any other
+   * status, with no body in the error.
+   */
+  query: (
+    repo: string,
+    permissions: ReadPermissions,
+    query: string,
+    variables: Record<string, unknown>
+  ) => Promise<{ data: unknown; errors: GraphQLError[] }>
+}
+
+/**
+ * The GraphQL reads of the App. It keeps its own tokens, apart from those of
+ * `createGitHubClient`, as each of its tokens names its permissions.
+ */
+export function createGitHubGraphQL(
+  app: GitHubApp,
+  options: GitHubClientOptions = {}
+): GitHubGraphQL {
+  const apiUrl = new URL(
+    options.apiUrl ?? "https://api.github.com"
+  ).href.replace(/\/$/, "")
+  const now = options.now ?? (() => new Date())
+  const tokens = new Map<string, { token: string; until: number }>()
+
+  async function narrowToken(
+    repo: string,
+    permissions: ReadPermissions,
+    signal: AbortSignal
+  ) {
+    const key = `${repo.toLowerCase()} ${JSON.stringify(
+      Object.entries(permissions).sort(([a], [b]) => a.localeCompare(b))
+    )}`
+    const time = now()
+    const kept = tokens.get(key)
+    if (kept && time.getTime() < kept.until) {
+      return { key, token: kept.token, reused: true }
+    }
+    const authorization = headers(appToken(app, time))
+    const found = await fetch(`${apiUrl}/repos/${repo}/installation`, {
+      headers: authorization,
+      redirect: "manual",
+      signal,
+    })
+    if (found.status === 404) {
+      await found.body?.cancel()
+      throw new Error(`The GitHub App has no installation on ${repo}.`)
+    }
+    const id = await field(found, "id")
+    if (!found.ok || typeof id !== "number") {
+      throw new Error(
+        `GitHub answered ${found.status} to the installation lookup of ${repo}.`
+      )
+    }
+    const created = await fetch(
+      `${apiUrl}/app/installations/${id}/access_tokens`,
+      {
+        method: "POST",
+        headers: authorization,
+        body: JSON.stringify({
+          repositories: [repo.split("/")[1]],
+          permissions,
+        }),
+        redirect: "manual",
+        signal,
+      }
+    )
+    const token = await field(created, "token")
+    if (!created.ok || typeof token !== "string") {
+      throw new Error(
+        `GitHub answered ${created.status} to the token request for ${repo}.`
+      )
+    }
+    tokens.set(key, { token, until: time.getTime() + tokenKeepMs })
+    return { key, token, reused: false }
+  }
+
+  return {
+    async query(repo, permissions, query, variables) {
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+        throw new Error(`"${repo}" is not a repository name (owner/name).`)
+      }
+      const names = Object.keys(permissions)
+      if (
+        names.length === 0 ||
+        Object.values(permissions).some((level) => level !== "read")
+      ) {
+        throw new Error("A GraphQL read needs read permissions only.")
+      }
+      // An operation starts the document or follows the closing brace of the
+      // one before it. A comment could hide the keyword, so comments go
+      // first. A field named "mutation" is refused too, which is safe.
+      const operations = query.replace(/#[^\n]*/g, "")
+      if (/(?:^|\})\s*(?:mutation|subscription)\b/.test(operations)) {
+        throw new Error("The GraphQL client sends queries only.")
+      }
+      const signal = AbortSignal.timeout(timeLimitMs)
+      const post = (token: string) =>
+        fetch(`${apiUrl}/graphql`, {
+          method: "POST",
+          headers: headers(token),
+          body: JSON.stringify({ query, variables }),
+          redirect: "manual",
+          signal,
+        })
+      const first = await narrowToken(repo, permissions, signal)
+      let response = await post(first.token)
+      if (response.status === 401 && first.reused) {
+        await response.body?.cancel()
+        if (tokens.get(first.key)?.token === first.token) {
+          tokens.delete(first.key)
+        }
+        response = await post(
+          (await narrowToken(repo, permissions, signal)).token
+        )
+      }
+      if (response.status !== 200) {
+        await response.body?.cancel()
+        throw new Error(
+          `GitHub answered ${response.status} to the GraphQL read of ${repo}.`
+        )
+      }
+      const body: unknown = await response.json().catch(() => null)
+      if (typeof body !== "object" || body === null) {
+        throw new Error(`GitHub sent no JSON to the GraphQL read of ${repo}.`)
+      }
+      const { data = null, errors = [] } = body as {
+        data?: unknown
+        errors?: GraphQLError[]
+      }
+      return { data, errors: Array.isArray(errors) ? errors : [] }
+    },
+  }
+}

@@ -1,6 +1,13 @@
 import { createHmac } from "node:crypto"
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test"
 
 import { loadConfig } from "@/platform/config"
 import {
@@ -8,8 +15,10 @@ import {
   definePlaceholder,
   manual,
   webhook,
+  withGroupKey,
 } from "@/platform/define"
 import type { Agent } from "@/platform/define"
+import selectAgent from "@/tests/fixtures/agents/select-agent"
 import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -19,12 +28,15 @@ import {
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { getRun, moveRun } from "../db/runs"
+import { claimDelivery } from "../db/triggers"
 import type { ApiError, RunResponse } from "../http/api-types"
 import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
-import { deliver } from "./webhook"
+import type { RunHandle, RunOutcome } from "../runtime/runner"
+import { deliver, receiveDelivery } from "./webhook"
 
 const origin = "https://agents.example.com"
 const secret = "test-secret-value"
@@ -71,13 +83,65 @@ const anyBody = defineAgent({
   title: () => "Any",
   prompt: () => "Any.",
 })
+// A filter with no event header, which fails on a body that asks for it. Its
+// error quotes the body.
+const noEventHeader = defineAgent({
+  id: "no-event-header",
+  description: "A webhook agent with a filter and no event header.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [
+    webhook({
+      select: ({ event, body }) => {
+        if ((body as { fail?: boolean }).fail) {
+          throw new TypeError(`The filter broke on ${JSON.stringify(body)}`)
+        }
+        return { event }
+      },
+    }),
+  ],
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "Filtered",
+  prompt: () => "Filtered.",
+})
+const grouped = defineAgent({
+  id: "grouped",
+  description: "A webhook agent that gives each repository a group key.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [
+    webhook({
+      select: ({ body }) => {
+        const { repository } = body as { repository?: string }
+        return repository === undefined
+          ? {}
+          : withGroupKey({ repository }, `${repository}:main`)
+      },
+    }),
+  ],
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "Grouped",
+  prompt: () => "Grouped.",
+})
 const placeholder = definePlaceholder({
   id: "later",
   description: "A placeholder.",
   order: 1,
 })
 
-const agents: Agent[] = [webhookAgent, freeHook, manualOnly, anyBody]
+const agents: Agent[] = [
+  webhookAgent,
+  selectAgent,
+  freeHook,
+  manualOnly,
+  anyBody,
+  noEventHeader,
+  grouped,
+]
 const registry: Registry = {
   list: () => [...agents, placeholder],
   agents: () => agents,
@@ -89,6 +153,9 @@ const secrets = {
   ...config.webhookSecrets,
   "manual-only": "other-secret",
   "any-body": "any-secret",
+  "select-agent": "select-secret",
+  "no-event-header": "filter-secret",
+  grouped: "grouped-secret",
 }
 
 let postgres: TestPostgres
@@ -111,7 +178,7 @@ beforeAll(async () => {
   })
   server = startServer({
     config: { ...config, webhookSecrets: secrets },
-    deps: { registry, db, executor },
+    deps: { registry, db, executor, log: () => undefined },
     staticDir: "/nonexistent",
     port: 0,
   })
@@ -119,10 +186,10 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
-  await server.stop()
-  await executor.close()
-  await db.close()
-  await postgres.stop()
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
 })
 
 function sign(body: string, key = secret): string {
@@ -170,7 +237,58 @@ async function runCount(agentId: string): Promise<number> {
   return Number(rows[0]?.n)
 }
 
+async function deliveryRows(agentId: string): Promise<number> {
+  const rows = await db.query<{ n: string }>(
+    "SELECT count(*) AS n FROM webhook_deliveries WHERE agent_id = $1",
+    [agentId]
+  )
+  return Number(rows[0]?.n)
+}
+
+// A signed delivery as the puller gives it to the receive steps: no request.
+function receive(
+  agentId: string,
+  body: string,
+  headers: Record<string, string>,
+  over: {
+    db?: Db
+    executor?: Executor
+    receivedAt?: Date
+    log?: (message: string) => void
+  } = {}
+) {
+  const raw = new TextEncoder().encode(body)
+  return receiveDelivery(
+    {
+      registry,
+      db: over.db ?? db,
+      executor: over.executor ?? executor,
+      webhookSecrets: secrets,
+      log: over.log ?? (() => undefined),
+    },
+    {
+      agentId,
+      headers: new Headers({
+        "x-signature-256": sign(
+          body,
+          (secrets as Record<string, string>)[agentId]
+        ),
+        ...headers,
+      }),
+      body: raw,
+      receivedAt: over.receivedAt ?? new Date(),
+    }
+  )
+}
+
 const good = JSON.stringify({ event: "pushed", count: 2 })
+
+const failedCheck = JSON.stringify({
+  action: "completed",
+  repository: "example/widgets",
+  conclusion: "failure",
+  sender: "a field that the filter drops",
+})
 
 describe("deliver", () => {
   const input = { event: "pushed", count: 2 }
@@ -214,6 +332,267 @@ describe("deliver", () => {
       expect(second.run.id).toBe(first.run.id)
     }
     expect(await runCount("any-body")).toBe(1 + before)
+  })
+})
+
+describe("receiveDelivery", () => {
+  // Bug: the run gets the whole body of the sender as its input, cannot tell
+  // which event started it, or gets the time of the pull as the receive time.
+  test("the run takes what select returned, and keeps the delivery id and event name", async () => {
+    const outcome = await receive(
+      "select-agent",
+      failedCheck,
+      { "x-delivery-id": "d-selected", "x-github-event": "check_suite" },
+      { receivedAt: new Date("2026-01-02T03:04:05Z") }
+    )
+    if (outcome.kind !== "started") throw new Error(outcome.kind)
+    expect(outcome.run.input).toEqual({
+      repository: "example/widgets",
+      receivedAt: "2026-01-02T03:04:05.000Z",
+    })
+    expect(outcome.run.trigger).toEqual({
+      kind: "webhook",
+      detail: { deliveryId: "d-selected", event: "check_suite" },
+    })
+  })
+
+  // Bug: an agent that names no event header gets a name from a header that it
+  // never asked for.
+  test("without eventHeader, the event is null", async () => {
+    const outcome = await receive("no-event-header", "{}", {
+      "x-delivery-id": "d-no-header",
+      "x-github-event": "check_suite",
+    })
+    if (outcome.kind !== "started") throw new Error(outcome.kind)
+    expect(outcome.run.input).toEqual({ event: null })
+    expect(outcome.run.trigger.detail).toEqual({
+      deliveryId: "d-no-header",
+      event: null,
+    })
+  })
+
+  // Bug: a fault in the filter of an agent starts a run, claims the delivery
+  // id so a redelivery starts nothing, or fails as an error that the puller
+  // takes again for ever.
+  // Bug: the error of a filter quotes the body, and the body goes into the
+  // service log.
+  test("a select that throws rejects the delivery, logs the error name with no body content and writes no row", async () => {
+    const runs = await runCount("no-event-header")
+    const rows = await deliveryRows("no-event-header")
+    const logged: string[] = []
+    const outcome = await receive(
+      "no-event-header",
+      JSON.stringify({ fail: true, note: "private-note-value" }),
+      { "x-delivery-id": "d-throws" },
+      { log: (message) => logged.push(message) }
+    )
+    expect(outcome.kind).toBe("rejected")
+    // The line of the failed filter, then the line of the outcome.
+    expect(logged).toHaveLength(2)
+    expect(logged[0]).toContain("TypeError")
+    expect(logged[1]).toContain("rejected")
+    for (const line of logged) {
+      expect(line).toContain("no-event-header")
+      expect(line).toContain("d-throws")
+      expect(line).not.toContain("private-note-value")
+    }
+    expect(await runCount("no-event-header")).toBe(runs)
+    expect(await deliveryRows("no-event-header")).toBe(rows)
+  })
+
+  // Bug: a database outage looks like a bad delivery, so the puller
+  // acknowledges the message and the event is lost.
+  test("a database that is down is an error, not an outcome", async () => {
+    const down: Db = {
+      ...db,
+      query: (() =>
+        Promise.reject(new Error("The database is down."))) as Db["query"],
+    }
+    const logged: string[] = []
+    await expect(
+      receive(
+        "select-agent",
+        failedCheck,
+        { "x-delivery-id": "d-down", "x-github-event": "check_suite" },
+        { db: down, log: (message) => logged.push(message) }
+      )
+    ).rejects.toThrow("The database is down.")
+    // The line says that it failed. It leaves out the text of the error.
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain("select-agent")
+    expect(logged[0]).toContain("d-down")
+    expect(logged[0]).toContain("error")
+    expect(logged[0]).not.toContain("The database is down.")
+  })
+
+  // Bug: a sender with no secret writes a delivery id that reads in the
+  // journal as the line of a run that started.
+  test("the log leaves out a delivery id that could pass as more of the line", async () => {
+    const logged: string[] = []
+    const forged = "d-1, outcome started"
+    await receive(
+      "webhook-agent",
+      "{}",
+      { "x-delivery-id": forged, "x-signature-256": "sha256=00" },
+      { log: (message) => logged.push(message) }
+    )
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain("rejected")
+    expect(logged[0]).not.toContain(forged)
+    expect(logged[0]).not.toContain("started")
+  })
+})
+
+// The bug: two runs about the same failure run at one time, both read an empty
+// store key, and both send a push.
+describe("a group key from select", () => {
+  // The streams that are open, by run id. Each ends when the test calls it.
+  const open = new Map<string, () => void>()
+  let gated: Executor
+
+  function heldStream(runId: string): RunHandle {
+    const { promise, resolve } = Promise.withResolvers<RunOutcome>()
+    open.set(runId, () => {
+      open.delete(runId)
+      resolve({
+        status: "interrupted",
+        result: null,
+        sessionId: null,
+        mapperState: {
+          nextSeq: 1,
+          nextStep: 1,
+          costBaselineUsd: 0,
+          waitingTools: [],
+        },
+        undeliveredSteers: [],
+      })
+    })
+    return {
+      events: (async function* () {})(),
+      outcome: promise,
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }
+  }
+
+  beforeAll(() => {
+    gated = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      runner: {
+        start: ({ run }) => heldStream(run.id),
+        resume: ({ run }) => heldStream(run.id),
+      },
+    })
+  })
+
+  afterAll(async () => {
+    await gated?.close()
+  })
+
+  async function send(repository?: string): Promise<string> {
+    const outcome = await receive(
+      "grouped",
+      JSON.stringify({ repository }),
+      { "x-delivery-id": `grouped-${++counter}` },
+      { executor: gated }
+    )
+    if (outcome.kind !== "started") throw new Error(outcome.kind)
+    return outcome.run.id
+  }
+
+  async function opened(runId: string): Promise<void> {
+    while (!open.has(runId)) await Bun.sleep(5)
+  }
+
+  async function stateOf(runId: string) {
+    return (await getRun(db, runId))?.state
+  }
+
+  // Ends each stream, also the one of a run that starts when another ends, so a
+  // failed test leaves no live run for the next one.
+  afterEach(async () => {
+    let idle = false
+    void gated.idle().then(() => (idle = true))
+    while (!idle) {
+      for (const end of [...open.values()]) end()
+      await Bun.sleep(5)
+    }
+  })
+
+  test("a run waits while a run with its key is live, and starts when that one ends", async () => {
+    const first = await send("example/widgets")
+    const second = await send("example/widgets")
+    // The runs are claimed in order, so the start of a run behind the second
+    // one shows that the second one was checked and held. It has no key.
+    const behind = await send()
+    await opened(first)
+    await opened(behind)
+    expect(await stateOf(second)).toBe("queued")
+    // Two workers can both pass the check. The database refuses the second.
+    await expect(moveRun(db, second, "running")).rejects.toThrow(
+      "runs_group_key_idx"
+    )
+
+    open.get(first)?.()
+    await opened(second)
+    expect(await stateOf(second)).toBe("running")
+  })
+
+  test("runs with different keys run at one time", async () => {
+    const widgets = await send("example/widgets")
+    const gears = await send("example/gears")
+    await opened(widgets)
+    await opened(gears)
+    expect(await stateOf(widgets)).toBe("running")
+    expect(await stateOf(gears)).toBe("running")
+  })
+})
+
+describe("POST /hooks/:agent with select", () => {
+  const send = (body: string, event: string, delivery: string) =>
+    hook(body, {
+      agent: "select-agent",
+      key: "select-secret",
+      delivery,
+      headers: { "x-github-event": event },
+    })
+
+  // Bug: a passed check, or a ping, costs a model call.
+  test("an event that select drops starts no run, writes no row and answers 200", async () => {
+    const runs = await runCount("select-agent")
+    const rows = await deliveryRows("select-agent")
+    const passed = JSON.stringify({
+      action: "completed",
+      conclusion: "success",
+    })
+    const answers = [
+      await send(passed, "check_suite", "d-passed"),
+      // A repeat of an ignored event is ignored again.
+      await send(passed, "check_suite", "d-passed"),
+      await send("{}", "ping", "d-ping"),
+    ]
+    for (const response of answers) {
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ ignored: true })
+    }
+    expect(await runCount("select-agent")).toBe(runs)
+    expect(await deliveryRows("select-agent")).toBe(rows)
+  })
+
+  // Bug: a body that does not fit the schema reaches select and is answered as
+  // ignored, so the sender never learns that it is wrong.
+  test("a body that fails the schema gets 400 before select sees it", async () => {
+    const response = await send(
+      JSON.stringify({ action: 5 }),
+      "check_suite",
+      "d-shape"
+    )
+    expect(response.status).toBe(400)
+    expect((await errorOf(response)).message).toContain("action")
   })
 })
 
@@ -322,6 +701,57 @@ describe("POST /hooks/:agent", () => {
     expect(response.status).toBe(202)
     const { run } = (await response.json()) as RunResponse
     expect(run.input).toEqual([1, "two", { three: 3 }])
+  })
+
+  // Bug: a sender whose first request still starts its run gets an answer
+  // that tells it not to send again, and a start that fails loses the event.
+  test("a delivery that another request still handles gets 409 and a retry time", async () => {
+    await claimDelivery(db, "webhook-agent", "d-busy")
+    const before = await runCount("webhook-agent")
+    const response = await hook(good, { delivery: "d-busy" })
+    expect(response.status).toBe(409)
+    expect(response.headers.get("retry-after")).toBe("1")
+    expect((await errorOf(response)).code).toBe("conflict")
+    expect(await runCount("webhook-agent")).toBe(before)
+  })
+
+  // Bug: a delivery that arrives during a deploy gets a 500, or leaves a claim
+  // that makes its redelivery wait or start nothing.
+  test("a service that is stopping answers 503, and the same delivery starts a run later", async () => {
+    const closed = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 1,
+      log: () => undefined,
+      runner: createFakeRunner({ recordings: () => ({ start: "text" }) }),
+    })
+    await closed.close()
+    const stopping = startServer({
+      config: { ...config, webhookSecrets: secrets },
+      deps: { registry, db, executor: closed, log: () => undefined },
+      staticDir: "/nonexistent",
+      port: 0,
+    })
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${stopping.port}/hooks/webhook-agent`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            host: new URL(origin).host,
+            "x-signature-256": sign(good),
+            "x-delivery-id": "d-stopping",
+          },
+          body: good,
+        }
+      )
+      expect(response.status).toBe(503)
+      expect((await errorOf(response)).code).toBe("unavailable")
+    } finally {
+      await stopping.stop()
+    }
+    expect((await hook(good, { delivery: "d-stopping" })).status).toBe(202)
   })
 
   test("a missing delivery id gets 400", async () => {

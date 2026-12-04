@@ -5,7 +5,9 @@
 import { cn } from "cn"
 
 import { nowLabel } from "@/api/home-view"
-import { useAgents } from "@/api/queries"
+import { keys } from "@/api/keys"
+import { queryClient, useAgents } from "@/api/queries"
+import { showTickets, type TicketsData } from "@/api/tickets-view"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { RunsFeedSkeleton } from "@/components/runs-feed"
 import { Marker, MarkerContent } from "@/components/ui/marker"
@@ -17,6 +19,8 @@ import {
   machineCard,
   sandboxesCard,
   machinePane,
+  relayCard,
+  relayText,
   smallGrid,
 } from "@/routes/machine"
 import { RunsCuts } from "@/routes/runs"
@@ -32,6 +36,46 @@ function TwoLines({ top, bottom }: { top: string; bottom: string }) {
   )
 }
 
+/** The home screen keeps a place for the Tickets card only when the last read showed it, so the card is not a box that comes and goes. */
+function ticketsShown(): boolean {
+  const data = queryClient.getQueryData<TicketsData>(keys.tickets)
+  return data ? showTickets(data) : false
+}
+
+/** The Tickets card: its header, three ticket rows with a second line, and the answer bar. */
+export function TicketsSkeleton({ className }: { className?: string }) {
+  return (
+    <section aria-busy className={className}>
+      <SectionLabel>Tickets</SectionLabel>
+      <div className="mt-2 overflow-hidden rounded-xl border">
+        <div className="flex items-center gap-3 border-b bg-subtle px-4 py-2.5">
+          <div className="flex h-6 min-w-0 flex-1 items-center gap-2">
+            <Skeleton className="h-3.5 w-36" />
+            <Skeleton className="h-3.5 w-16" />
+          </div>
+          <Skeleton className="h-6 w-28 rounded-full" />
+        </div>
+        <div className="divide-y">
+          {["w-3/5", "w-2/5", "w-1/2"].map((width, row) => (
+            <div
+              key={row}
+              className="flex min-h-10 items-center gap-2.5 px-4 py-2"
+            >
+              {row > 0 && <span className="w-[30px] flex-none" />}
+              <Skeleton className="size-2 flex-none rounded-full" />
+              <span className="grid min-w-0 flex-1 gap-1.5 py-0.5">
+                <Skeleton className={cn("h-3.5", width)} />
+                <Skeleton className="h-3 w-32" />
+              </span>
+              <Skeleton className="h-3 w-14" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
@@ -43,6 +87,8 @@ export function HomeSkeleton() {
             <Skeleton className="h-3.5 w-64" />
           </div>
         </div>
+
+        {ticketsShown() && <TicketsSkeleton className="mt-7" />}
 
         <SectionLabel className="mt-7">Agents</SectionLabel>
         <div className="mt-2 overflow-hidden rounded-xl border">
@@ -255,7 +301,7 @@ const HERO = [
     title: "CPU",
     meta: "12 CPUs",
     value: "0.00",
-    unit: "load, 1 min",
+    unit: "load, 1m",
     note: heroNote.cpu("0.00", "0.00", "0.00"),
   },
   {
@@ -276,15 +322,20 @@ const HERO = [
 
 const SMALL = [
   { title: "Disk", meta: "", value: "00 GiB", unit: "free, 00%" },
-  { title: "Postgres", meta: "version 00", value: "000 MiB", unit: "" },
+  { title: "Postgres", meta: "v00", value: "000 MiB", unit: "" },
   { title: "Job queue", meta: "", value: "0", unit: "jobs wait" },
   { title: "Uptime", meta: "", value: "00d 00h", unit: "v0.0.0" },
 ]
 
+// The normal outcomes of a message, each with a count.
+const RELAY_LEGEND = ["0 started", "0 repeat", "00 ignored"]
+
 /**
- * The Machine screen while the host answers: seven cards with their titles.
- * Each value is a bar with the box of a usual value, and each note wraps as
- * its sentence will, so the cards have their final size.
+ * The Machine screen while the host answers: eight cards with their titles,
+ * and the Sandboxes card as a ninth when it shows. Each value is a bar with
+ * the box of a usual value, and each note wraps as its sentence will, so the
+ * cards have their final size. The Relay card has the box of a relay that is
+ * on and has no problem.
  */
 export function MachineSkeleton() {
   // The Sandboxes card shows when an agent has a workspace. The agents are
@@ -299,7 +350,7 @@ export function MachineSkeleton() {
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
-      <PageHeader title="Machine" sub={<Ghost>updated 0 s ago</Ghost>} />
+      <PageHeader title="Machine" sub={<Ghost>updated 0s ago</Ghost>} />
       <div className={cn(machinePane, "overflow-hidden")}>
         <div className={heroGrid}>
           {HERO.map((card) => (
@@ -391,6 +442,32 @@ export function MachineSkeleton() {
               </div>
             </section>
           )}
+          <section data-slot="machine-card" className={relayCard.card}>
+            <div className={machineCard.head}>
+              <h4 className={machineCard.title}>Relay</h4>
+            </div>
+            <div className={relayCard.value}>
+              <Ghost bar="h-4" className="text-lg leading-6 font-medium num">
+                00s ago
+              </Ghost>
+              <span className="text-xs whitespace-nowrap text-muted-foreground">
+                {relayText.unit}
+              </span>
+            </div>
+            <Skeleton className={relayCard.bar} />
+            <div className={relayCard.legend}>
+              {RELAY_LEGEND.map((item) => (
+                <span key={item} className="whitespace-nowrap">
+                  <i className={relayCard.mark} />
+                  <Ghost>{item}</Ghost>
+                </span>
+              ))}
+              <span className="whitespace-nowrap">{relayText.window}</span>
+            </div>
+            <div className={relayCard.note}>
+              <Ghost>No error since the service started.</Ghost>
+            </div>
+          </section>
         </div>
       </div>
     </div>

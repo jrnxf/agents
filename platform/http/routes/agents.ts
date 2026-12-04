@@ -1,3 +1,5 @@
+import { isAbsolute, relative, sep } from "node:path"
+
 import { z } from "zod"
 
 import type { Agent, AgentEntry, Trigger } from "../../define"
@@ -103,6 +105,8 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
         kind: "manual",
         input: trigger.input ? { ...trigger.input } : null,
       }
+    case "tickets":
+      return { kind: "tickets", repositories: [...trigger.repositories] }
   }
 }
 
@@ -144,6 +148,7 @@ async function toApiWorkspace(
 async function toApiAgent(
   agent: Agent,
   file: string,
+  missingEnv: readonly string[],
   facts: WorkspaceFacts | undefined
 ): Promise<ApiAgentEntry> {
   // Named fields only, so a later field of the definition (a function, a
@@ -167,6 +172,7 @@ async function toApiAgent(
       maxMinutes: agent.limits.maxMinutes,
     },
     workspace: await toApiWorkspace(agent, facts),
+    ...(missingEnv.length > 0 && { missingEnv: [...missingEnv] }),
   }
   return agent.pool === "plan"
     ? { ...shared, pool: "plan", budget: { ...agent.budget } }
@@ -176,10 +182,11 @@ async function toApiAgent(
 export async function toApiEntry(
   entry: AgentEntry,
   file: string,
+  missingEnv: readonly string[] = [],
   facts?: WorkspaceFacts
 ): Promise<ApiAgentEntry> {
   return entry.kind === "agent"
-    ? toApiAgent(entry, file, facts)
+    ? toApiAgent(entry, file, missingEnv, facts)
     : {
         kind: "placeholder",
         id: entry.id,
@@ -187,6 +194,22 @@ export async function toApiEntry(
         file,
         order: entry.order,
       }
+}
+
+/**
+ * The agents folder as the console shows it: relative to the working folder
+ * when it is inside it ("agents/"). A folder outside the working folder
+ * gives null, so the response never holds a full path of the server.
+ */
+export function folderLabel(
+  folder: string | undefined,
+  cwd = process.cwd()
+): string | null {
+  if (folder === undefined) return null
+  const path = relative(cwd, folder)
+  if (path === "") return `.${sep}`
+  const inside = path.split(sep)[0] !== ".." && !isAbsolute(path)
+  return inside ? `${path}${sep}` : null
 }
 
 export function agentRoutes(deps: {
@@ -198,6 +221,7 @@ export function agentRoutes(deps: {
     toApiEntry(
       entry,
       deps.registry.source(entry.id)?.path ?? "",
+      deps.registry.missingEnv?.(entry.id),
       deps.workspaceFacts
     )
   const find = (id: string | undefined) => {
@@ -214,6 +238,7 @@ export function agentRoutes(deps: {
       handler: async () => {
         const body: AgentListResponse = {
           agents: await Promise.all(deps.registry.list().map(toApi)),
+          folder: folderLabel(deps.registry.folder),
         }
         return json(body)
       },

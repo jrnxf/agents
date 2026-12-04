@@ -36,6 +36,7 @@ function toApiSchedule(view: ScheduleView): ApiSchedule {
     catchUp: view.catchUp,
     catchUpMs: view.catchUpMs,
     paused: view.paused,
+    ...(view.broken && { broken: view.broken }),
     next: view.next ? { ...slot(view.next), skipped: view.next.skipped } : null,
     nextRun: view.nextRun ? slot(view.nextRun) : null,
   }
@@ -81,7 +82,7 @@ function toHttpError(error: unknown): unknown {
       : new HttpError(409, "conflict", error.message)
   }
   if (error instanceof RunRejectedError) {
-    return error.reason === "closed"
+    return error.reason === "closed" || error.reason === "unavailable"
       ? new HttpError(503, "unavailable", error.message)
       : new HttpError(409, "conflict", error.message)
   }

@@ -39,12 +39,21 @@ import type {
   SteerRunRequest,
   SteerRunResponse,
   UsageResponse,
+  AnswerTicketCardRequest,
+  AnswerTicketCardResponse,
+  AnswerTicketListRequest,
+  AnswerTicketListResponse,
+  TicketCardsResponse,
+  TicketClaimRequest,
+  TicketClaimResponse,
+  TicketListsResponse,
 } from "@platform/http/api-types"
 
 import { ApiRequestError, api } from "./client"
 import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
+import type { TicketsData } from "./tickets-view"
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -197,6 +206,11 @@ export function useAgents() {
 /** The agent list for a screen under a route loader that fetched it. */
 export function useSuspenseAgents() {
   return useSuspenseQuery(agentsQuery)
+}
+
+/** The agents folder of the service, from the same request as the list. */
+export function useSuspenseAgentsFolder() {
+  return useSuspenseQuery({ ...agentsQuery, select: (data) => data.folder })
 }
 
 /** The usage for the sidebar ring. It loads again each half minute. */
@@ -458,5 +472,63 @@ export function useRetryRun(runId: string) {
     // refreshes too.
     onSettled: (data) =>
       runChanged(client, { runId, agentId: data?.run.agentId }),
+  })
+}
+
+// The Tickets card reads three routes at once: the lists that wait for an
+// answer, the lists that run, and the blocker cards that ask.
+export const ticketsQuery = queryOptions({
+  queryKey: keys.tickets,
+  queryFn: async ({ signal }): Promise<TicketsData> => {
+    const [pending, approved, cards] = await Promise.all([
+      api.get<TicketListsResponse>("/api/ticket-lists?state=pending", signal),
+      api.get<TicketListsResponse>("/api/ticket-lists?state=approved", signal),
+      api.get<TicketCardsResponse>("/api/ticket-cards?state=pending", signal),
+    ])
+    return {
+      pending: pending.lists,
+      approved: approved.lists,
+      cards: cards.cards,
+    }
+  },
+})
+
+export function useSuspenseTickets() {
+  return useSuspenseQuery(ticketsQuery)
+}
+
+/** Approves or denies a pending list. */
+export function useAnswerTicketList(listId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: AnswerTicketListRequest) =>
+      api.post<AnswerTicketListResponse>(
+        `/api/ticket-lists/${encodeURIComponent(listId)}/answer`,
+        request
+      ),
+    onSettled: () => refresh(client, keys.tickets),
+  })
+}
+
+/** Answers a blocker card: release marks the blocker done, cancel drops. */
+export function useAnswerTicketCard(cardId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: AnswerTicketCardRequest) =>
+      api.post<AnswerTicketCardResponse>(
+        `/api/ticket-cards/${encodeURIComponent(cardId)}/answer`,
+        request
+      ),
+    onSettled: () => refresh(client, keys.tickets),
+  })
+}
+
+/** Retries or releases a ticket that needs the owner. */
+export function useTicketClaimAnswer(answer: "retry" | "release") {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: TicketClaimRequest) =>
+      api.post<TicketClaimResponse>(`/api/ticket-claims/${answer}`, request),
+    onSettled: () => refresh(client, keys.tickets),
   })
 }

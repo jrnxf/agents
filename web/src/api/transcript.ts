@@ -246,6 +246,7 @@ const TRIGGER_WORDS: Record<ApiRun["trigger"]["kind"], string> = {
   schedule: "Started by schedule",
   webhook: "Started by webhook",
   retry: "Started as a retry",
+  ticket: "Started for a ticket",
 }
 
 const POOL_WORDS: Record<ApiRun["pool"], string> = {

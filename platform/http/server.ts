@@ -5,10 +5,13 @@ import type { Config } from "../config"
 import type { Registry } from "../registry"
 
 import type { Db } from "../db/pool"
+import type { NotificationChannel } from "../notify/channel"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
+import type { TicketReader } from "../tickets/github"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
+import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
 import { remember } from "./remember"
 import { agentRoutes } from "./routes/agents"
@@ -20,6 +23,7 @@ import { pushRoutes } from "./routes/push"
 import { createRunExtras } from "./routes/run-extras"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
+import { ticketRoutes } from "./routes/tickets"
 import { usageRoutes } from "./routes/usage"
 import {
   errorResponse,
@@ -39,12 +43,25 @@ export type ServerDeps = {
   sandbox?: Sandbox
   // The version of the service, for the machine screen. Null if unknown.
   version?: string | null
+  // The state of the puller of the relay, for the machine screen. With none,
+  // the relay is off.
+  relay?: () => ApiRelay
+  // The log of the receive steps of the webhook route. With none, they write
+  // to the console.
+  log?: (message: string) => void
+  // The GitHub read of the ticket loop. With none, the GitHub App is not set
+  // up, and a proposed ticket list gets 503.
+  ticketReader?: TicketReader
+  // The push of a proposed ticket list. With none, push is off.
+  channel?: NotificationChannel
 }
 
 export type ServerOptions = {
   config: Config
   deps: ServerDeps
-  // The built UI. Default `web/dist`, relative to the working directory.
+  // The built UI. The default is `web/dist` of the app, from the place of
+  // this file: in the project of an installer, the working folder is that
+  // project, and the app is a package under it.
   staticDir?: string
   // 0 picks a free port, for tests. Default `config.listenPort`.
   port?: number
@@ -106,6 +123,7 @@ export function defaultRoutes(
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...pushRoutes({ db: deps.db, push: config.push }),
+    ...ticketRoutes(deps),
     ...machineRoutes({
       db: deps.db,
       dataDir: config.dataDir,
@@ -124,6 +142,7 @@ export function defaultRoutes(
         live: () => deps.executor.liveSandboxes(),
         storage: () => storage(""),
       },
+      relay: deps.relay,
     }),
     ...usageRoutes({
       ...deps,
@@ -237,11 +256,13 @@ async function serveStatic(
   })
 }
 
+const defaultStaticDir = resolve(import.meta.dir, "../../web/dist")
+
 const notFound = () => new HttpError(404, "not_found", "Not found.")
 
 export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
-  const staticRoot = resolve(options.staticDir ?? "web/dist")
+  const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
   const liveBuffer = createLiveBuffer(deps.executor)
   const router = new Router([
     ...defaultRoutes(deps, config, {
