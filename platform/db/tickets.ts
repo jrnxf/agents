@@ -962,7 +962,10 @@ export type TicketCard = {
   answerNote: string | null
   answeredAt: Date | null
   createdAt: Date
-  /** The tickets of the list that wait on the blocker, in list order. */
+  /**
+   * The tickets of the list that wait on the blocker, directly or through
+   * others, in list order.
+   */
   dependents: number[]
 }
 
@@ -981,10 +984,26 @@ type CardRow = {
   created_at: Date
 }
 
+/**
+ * The tickets of a list that wait on a blocker, directly or through other
+ * tickets of the list, in list order. A cancel drops them all: a ticket
+ * that waits on a dropped ticket could never run.
+ */
 function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
-  return items
-    .filter((item) => item.blocked_by.some((b) => b.nodeId === nodeId))
-    .map((item) => item.issue_number)
+  const waiting = new Set<string>([nodeId])
+  const found = new Set<number>()
+  for (let grew = true; grew;) {
+    grew = false
+    for (const item of items) {
+      if (found.has(item.issue_number)) continue
+      if (item.blocked_by.some((b) => waiting.has(b.nodeId))) {
+        found.add(item.issue_number)
+        waiting.add(item.node_id)
+        grew = true
+      }
+    }
+  }
+  return items.map((item) => item.issue_number).filter((n) => found.has(n))
 }
 
 function toCard(

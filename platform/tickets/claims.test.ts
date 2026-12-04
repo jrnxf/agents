@@ -16,6 +16,7 @@ import {
   answerTicketCard,
   answerTicketList,
   getTicketClaim,
+  getTicketList,
   insertTicketList,
   listTicketCards,
   type NewTicketItem,
@@ -345,4 +346,58 @@ test("a card ends when a merge closes its blocker since, so a cancel cannot drop
       version: card.version,
     })
   ).toMatchObject({ answered: false, reason: "answered", state: "closed" })
+})
+
+// Bug: "a cancel leaves a ticket that can never run". A ticket that waits on
+// a dependent of the blocker, not on the blocker itself, must leave the list
+// with it, and the card and its push count it (spec 5.4).
+test("a cancel drops every ticket that waits on the blocker, directly or through others", async () => {
+  const blocker = { nodeId: "I_20", repository: "acme/shop", number: 20 }
+  const pinned = (n: number) => ({
+    nodeId: `I_${n}`,
+    repository: "acme/shop",
+    number: n,
+  })
+  // #21 waits on #20, #22 on #21, and #23 on #22. #24 waits on nothing.
+  const listId = await approveList([
+    item(21, [blocker]),
+    item(22, [pinned(21)]),
+    item(23, [pinned(22)]),
+    item(24),
+  ])
+  const notPlanned = {
+    number: 20,
+    state: "CLOSED" as const,
+    stateReason: "NOT_PLANNED" as const,
+  }
+  const github: GitHub = {
+    issues: {
+      21: { blockedBy: [notPlanned] },
+      22: { blockedBy: [{ number: 21, state: "OPEN" as const }] },
+      23: { blockedBy: [{ number: 22, state: "OPEN" as const }] },
+      24: {},
+    },
+    pulls: {},
+  }
+  const pushes: Notification[] = []
+  const [card] = (await tick(github, pushes)).cards
+  if (card === undefined) throw new Error("no card")
+  expect(card.dependents).toEqual([21, 22, 23])
+  expect(pushes[0]?.title).toBe("Release 3 dependents, or cancel them?")
+
+  const cancelled = await answerTicketCard(db, {
+    cardId: card.id,
+    answer: "cancel",
+    version: card.version,
+  })
+  expect(cancelled.answered).toBe(true)
+  const list = await getTicketList(db, listId)
+  expect(
+    list?.items.map((i) => [i.issueNumber, i.cancelledAt !== null])
+  ).toEqual([
+    [21, true],
+    [22, true],
+    [23, true],
+    [24, false],
+  ])
 })

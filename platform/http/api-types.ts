@@ -785,7 +785,8 @@ export type ApiTicketCard = {
   note: string | null
   answeredAt: string | null
   createdAt: string
-  // The tickets of the list that wait on the blocker.
+  // The tickets of the list that wait on the blocker, directly or through
+  // others, in list order.
   dependents: number[]
 }
 
@@ -793,7 +794,8 @@ export type ApiTicketCard = {
 export type TicketCardsResponse = { cards: ApiTicketCard[] }
 
 // POST /api/ticket-cards/:id/answer. Release marks the blocker done for its
-// list. Cancel drops the dependents that have no claim. 409 when the version
+// list. Cancel drops each ticket that waits on the blocker, directly or
+// through others, and has no claim. 409 when the version
 // changed or the card was answered.
 export type AnswerTicketCardRequest = {
   answer: "release" | "cancel"

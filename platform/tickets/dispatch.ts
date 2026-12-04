@@ -307,6 +307,8 @@ export async function dispatchTickets(
     const waiting = new Set(open.map((item) => item.issueNumber))
     for (const card of cards) {
       report.cards.push(card)
+      // The dependents hold the tickets that wait through others too, as a
+      // cancel drops them all.
       const count = card.dependents.filter((n) => waiting.has(n)).length
       await push(blockerCardNotice(card, count), `the blocker card ${card.id}`)
     }

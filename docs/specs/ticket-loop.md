@@ -218,7 +218,7 @@ Evidence: the run create, submit and queued recovery lines. The design's risk ta
 A blocker is done when it is closed with `stateReason: COMPLETED` and its last `ClosedEvent` has a `closer` that is a merged pull request (the closer).
 
 - A blocker closed by hand, by a commit, or with a merged pull request that does not target the default branch, is not done.
-- A blocker closed as `NOT_PLANNED` or `DUPLICATE`, or closed with no merged pull request, does not release its dependents. The owner gets one card for that blocker: "Release its 3 dependents, or cancel them?". Release marks the blocker done for this list. Cancel drops the dependents from the list.
+- A blocker closed as `NOT_PLANNED` or `DUPLICATE`, or closed with no merged pull request, does not release its dependents. The owner gets one card for that blocker: "Release its 3 dependents, or cancel them?". Release marks the blocker done for this list. Cancel drops from the list each ticket that waits on the blocker, directly or through other tickets of the list, because a ticket that waits on a dropped ticket could never run. A ticket with a claim stays. The card and its push count all of these tickets.
 - A blocker that opens again is not done, also after a release.
 
 This is stricter than the tracker guide, which counts any closed blocker (the tracker guide). Evidence: anyone with write access can close an issue, and that would release work whose prerequisite never shipped (the design's conflicts table). No data on how often a blocker closes by hand.
