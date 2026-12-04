@@ -1465,6 +1465,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
       let container: RunContainer | undefined
+      let kept: string | null = null
       let fresh = false
       const cancel = new AbortController()
       if (stopRequested.has(runId)) cancel.abort()
@@ -1483,7 +1484,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         fresh = opened?.fresh ?? false
         // The session files are in the volume, and its row keeps the id of
         // the last system:init (M4 6.5). A fork names its source session.
-        const kept = opened?.sessionId
+        kept = opened?.sessionId ?? null
         if (resume !== null && resume.forkSession !== true && kept) {
           resume = { ...resume, sessionId: kept }
         }
@@ -1508,9 +1509,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         opening.delete(runId)
       }
       if (sandbox !== undefined) sandboxed.add(runId)
-      // The session files of a `claude` in the sandbox were in the volume.
-      // A new volume has none, so that session cannot go on.
-      if (container !== undefined && fresh && resume !== null) {
+      // The session files of a `claude` in the sandbox are in the volume,
+      // and its row names them. A new volume has none, and a session that
+      // `claude` made on the host is not there, so that session cannot go on.
+      if (container !== undefined && resume !== null && kept === null) {
         await fail(run, sandboxSessionLostMessage, null, { kind: "start" })
         return
       }
