@@ -199,3 +199,24 @@ describe("a refusal of GitHub in pr.open", () => {
     expect((error as Error).message).toContain(reason)
   })
 })
+
+test("reports why GitHub refused to create a branch when no branch exists", async () => {
+  const { github, repo } = setup({ tree: work.headTree, parents: [base] })
+  github.route(
+    "git/refs",
+    () =>
+      Response.json(
+        { message: "Repository rules rejected the branch" },
+        { status: 422 }
+      ),
+    "POST"
+  )
+  github.route(
+    "git/ref/heads/agent/coder/issue-12-1",
+    () => new Response(null, { status: 404 })
+  )
+
+  await expect(
+    repo.openPullRequest(work, { title: "Add the answer", body: "" })
+  ).rejects.toThrow("Repository rules rejected the branch")
+})
