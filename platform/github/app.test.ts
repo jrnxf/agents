@@ -91,8 +91,8 @@ describe("the GitHub App client", () => {
   })
 
   // The bug: a read goes out with a token that reaches every repository of the
-  // owner, or with the app token.
-  test("reads with a token for that one repository", async () => {
+  // owner, that can write, or that is the app token (M4 spec 6.7).
+  test("reads with a read token for that one repository", async () => {
     github.route("commits/:ref", ({ params }) =>
       Response.json({ sha: params.ref })
     )
@@ -104,6 +104,7 @@ describe("the GitHub App client", () => {
     const [, create, read] = github.requests
     expect(JSON.parse(create!.body)).toEqual({
       repositories: ["example-repo"],
+      permissions: { contents: "read" },
     })
     expect(read!.headers.get("authorization")).toBe(
       "Bearer fake-installation-token-1"

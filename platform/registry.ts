@@ -1,7 +1,7 @@
 import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
-import type { Env } from "./config"
+import { githubAppVariables, type Env } from "./config"
 import type { Agent, AgentEntry, Placeholder } from "./define"
 import { ticketRepositories } from "./define/triggers"
 
@@ -24,9 +24,13 @@ export type Registry = {
   missingEnv?(id: string): readonly string[]
 }
 
-// An empty value is not set, as in loadConfig.
+// An empty value is not set, as in loadConfig. An agent with a workspace
+// needs the GitHub App, for its clone and its pull request (M4 6.7).
 function unsetVariables(agent: Agent, env: Env): readonly string[] {
-  const names = agent.tools.flatMap((tool) => tool.requires ?? [])
+  const names = [
+    ...agent.tools.flatMap((tool) => tool.requires ?? []),
+    ...(agent.workspace === undefined ? [] : githubAppVariables),
+  ]
   return [...new Set(names)].filter((name) => !env[name])
 }
 

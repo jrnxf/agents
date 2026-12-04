@@ -33,6 +33,8 @@ import {
   type RecoverReport,
 } from "./runs/executor"
 import { createSdkRunner } from "./runtime/sdk-runner"
+import { createGitHubClient } from "./github/app"
+import { createMirrors } from "./repo/mirror"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
@@ -119,6 +121,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       dir: join(resolve(config.dataDir), "egress"),
       instance: config.sandbox.instance,
     })
+    // One GitHub App for all agents (M4 6.7). The mirror fetches with a read
+    // token for the repository of the run.
+    const github =
+      config.githubApp === undefined
+        ? undefined
+        : createGitHubClient(config.githubApp)
     executor = createExecutor({
       db,
       registry,
@@ -126,6 +134,19 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       log,
       sandbox,
       egress,
+      mirrors: createMirrors({
+        dir: join(resolve(config.dataDir), "mirrors"),
+        ...(github === undefined
+          ? {}
+          : {
+              token: (repository, signal) =>
+                github.token(repository, { read: "contents" }, signal),
+              refused: (repository, token) =>
+                github.forget(repository, { read: "contents" }, token),
+            }),
+        log,
+      }),
+      ...(github === undefined ? {} : { github }),
       sandboxLimits: config.sandbox,
       budget: {
         planCeiling: config.planCeiling,

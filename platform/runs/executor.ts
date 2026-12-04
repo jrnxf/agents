@@ -54,7 +54,12 @@ import {
   type BudgetStream,
 } from "../budget/enforce"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
-import { fromSdkName, type Agent, type ToolSandbox } from "../define"
+import {
+  fromSdkName,
+  type Agent,
+  type ApprovalView,
+  type ToolSandbox,
+} from "../define"
 import {
   claimResume,
   endRun,
@@ -89,6 +94,7 @@ import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
 import { createLedger } from "../runtime/ledger"
 import type { Egress, Sandbox } from "../sandbox"
 import { sandboxDefaults } from "../sandbox/defaults"
@@ -132,7 +138,10 @@ export class RunRejectedError extends Error {
   constructor(
     reason: RunRejection,
     agentId: string,
-    /** For "missing_env": the variables that are not set. */
+    /**
+     * For "missing_env": the variables that are not set. For
+     * "not_installed" and "unavailable": the repository.
+     */
     missing: readonly string[] = []
   ) {
     super(
@@ -142,14 +151,29 @@ export class RunRejectedError extends Error {
           ? `The agent "${agentId}" is a placeholder and cannot run yet.`
           : reason === "missing_env"
             ? missingEnvMessage(agentId, missing)
-            : "The service is shutting down and takes no new runs."
+            : reason === "not_installed"
+              ? `The agent "${agentId}" cannot run: the GitHub App is not installed on ${missing[0]}.`
+              : reason === "unavailable"
+                ? `The agent "${agentId}" cannot run now: GitHub did not say if the App is installed on ${missing[0]}. Try again later.`
+                : "The service is shutting down and takes no new runs."
     )
     this.name = "RunRejectedError"
     this.reason = reason
   }
 }
 
-type RunRejection = "unknown_agent" | "placeholder" | "missing_env" | "closed"
+/**
+ * `unavailable`: a check that the service needs before the run could not
+ * decide, such as the App installation lookup on a GitHub error. A later
+ * try can work.
+ */
+type RunRejection =
+  | "unknown_agent"
+  | "placeholder"
+  | "missing_env"
+  | "not_installed"
+  | "unavailable"
+  | "closed"
 
 function missingEnvMessage(
   agentId: string,
@@ -357,6 +381,16 @@ export type ExecutorDeps = {
   sandbox?: Sandbox
   /** The egress proxies of those sandboxes (M4 6.8). */
   egress?: Egress
+  /**
+   * The mirrors that those sandboxes get their repository from (M4 6.7). With
+   * none, such a run fails at its start.
+   */
+  mirrors?: Mirrors
+  /**
+   * The GitHub App (M4 6.7). A run of an agent with a workspace starts only
+   * when the App is installed on its repository. With none, no run checks it.
+   */
+  github?: { installed(repository: string): Promise<boolean> }
   /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
   sandboxLimits?: {
     memoryTotalMb?: number
@@ -420,6 +454,8 @@ type StreamState = {
    */
   lastText: string | null
   budget: BudgetStream | null
+  /** The approval view of each call that the decider deferred, by call id. */
+  views: ReadonlyMap<string, ApprovalView>
 }
 
 /** The longest last text of the model that a failed run keeps as its reason. */
@@ -473,6 +509,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     db,
     sandbox: deps.sandbox,
     egress: deps.egress,
+    mirrors: deps.mirrors,
     now: clock,
     log,
     keepDays: limits.keepDays,
@@ -489,6 +526,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   })
   // The live runs whose sandbox runs, for the kill of a cancel.
   const sandboxed = new Set<string>()
+  // The live runs whose workspace opens, for the stop of a cancel: a fetch
+  // and a clone can take minutes.
+  const opening = new Map<string, AbortController>()
   // The runs that passed their time limit or their disk limit, with the
   // message of their failure. Their interrupt is a failure.
   const breached = new Map<string, string>()
@@ -970,8 +1010,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const calls = outcome.deferred.filter(
           (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true
         )
+        // A stop for a deploy or a limit cut the view of a call off
+        // (approvalDecider), so no card can open. The stream ends as a stop.
+        if (
+          (suspending || breached.has(run.id)) &&
+          calls.some((call) => !stream.views.has(call.toolUseId))
+        ) {
+          await endStopped(run, stream, suspending)
+          return
+        }
         const opened = await openApprovals(db, run.id, [
-          ...newApprovals(agent, calls),
+          ...newApprovals(calls, stream.views),
           ...(budgetStop === null ? [] : [budgetStop.approval]),
         ])
         for (const event of opened.events) notifyEvent(opened.run, event)
@@ -981,22 +1030,31 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       case "interrupted": {
-        // The stop for a deploy cut the stream off. The run stays in
-        // `running`, and the next start recovers it. A cancel wins.
-        if (staysRunning) {
-          log(`The run ${run.id} stays running for the next start.`)
-          return
-        }
-        // A limit of the run interrupted the stream. A cancel wins.
-        const limit = breached.get(run.id)
-        if (limit !== undefined && !stopRequested.has(run.id)) {
-          await fail(run, limit, stream.lastStep)
-          return
-        }
-        await settleCancelled(run.id, "running")
+        await endStopped(run, stream, staysRunning)
         return
       }
     }
+  }
+
+  // The end of a stream that a stop cut off.
+  async function endStopped(
+    run: RunRecord,
+    stream: StreamState,
+    staysRunning: boolean
+  ): Promise<void> {
+    // The stop for a deploy cut the stream off. The run stays in
+    // `running`, and the next start recovers it. A cancel wins.
+    if (staysRunning && !stopRequested.has(run.id)) {
+      log(`The run ${run.id} stays running for the next start.`)
+      return
+    }
+    // A limit of the run interrupted the stream. A cancel wins.
+    const limit = breached.get(run.id)
+    if (limit !== undefined && !stopRequested.has(run.id)) {
+      await fail(run, limit, stream.lastStep)
+      return
+    }
+    await settleCancelled(run.id, "running")
   }
 
   async function settleCancelled(
@@ -1373,19 +1431,30 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
       let fresh = false
+      const cancel = new AbortController()
+      if (stopRequested.has(runId)) cancel.abort()
+      opening.set(runId, cancel)
       try {
         // A retry from the failed step starts on a copy of the failed
         // workspace (M4 6.5).
-        const opened = await workspaces.open(
-          run,
-          entry,
-          run.retryOf !== null && isStepRetry(run)
+        const opened = await workspaces.open(run, entry, {
+          ...(run.retryOf !== null && isStepRetry(run)
             ? { copyFrom: run.retryOf }
-            : {}
-        )
+            : {}),
+          signal: AbortSignal.any([cancel.signal, suspended.signal]),
+        })
         sandbox = opened?.sandbox
         fresh = opened?.fresh ?? false
       } catch (error) {
+        // A cancel stopped the open, so no stream ends the run. A cancel
+        // wins over a stop for a deploy.
+        if (cancel.signal.aborted) {
+          await settleCancelled(runId, "running")
+          return
+        }
+        // The stop for a deploy cut the open off. The run stays in
+        // `running`, and the next start recovers it.
+        if (suspending) return
         await fail(
           run,
           `The workspace could not start: ${describeError(error)}`,
@@ -1393,6 +1462,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           { kind: "start" }
         )
         return
+      } finally {
+        opening.delete(runId)
       }
       if (sandbox !== undefined) sandboxed.add(runId)
       // The timer starts before the settle and the reruns of a resume, so a
@@ -1413,14 +1484,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           onOver: () => breach(diskLimitMessage(diskGb)),
         })
       }
+      // What the code of a tool gets for a reconcile, a rerun or an approval
+      // view of this run.
+      const scope = {
+        runNumber: run.number,
+        ...(sandbox === undefined ? {} : { sandbox }),
+        // A passed time limit also stops a settle or a view.
+        signal: AbortSignal.any([suspended.signal, limitStop.signal]),
+      }
       // A resume of this run, not a fork: the calls that a crash
       // interrupted settle, get their reruns, and the model gets their
       // results.
       if (resume !== null && resume.forkSession !== true) {
-        const scope = {
-          ...(sandbox === undefined ? {} : { sandbox }),
-          signal: AbortSignal.any([suspended.signal, limitStop.signal]),
-        }
         const settled = await settleInterruptedCalls(db, entry, runId, scope)
         if (settled.next === "stopped") {
           // A limit stopped the settle: the run fails with it.
@@ -1488,13 +1563,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, early, null)
         return
       }
-      const decide = approvalDecider(db, entry, run.id)
+      const views = new Map<string, ApprovalView>()
+      const decide = approvalDecider(db, entry, run.id, scope, views)
       budget = enforcer?.openStream(run, entry, decide) ?? null
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
         lastText: null,
         budget,
+        views,
       }
       let handle: RunHandle
       try {
@@ -1612,6 +1689,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const missing = registry.missingEnv?.(entry.id) ?? []
     if (missing.length > 0) {
       throw new RunRejectedError("missing_env", entry.id, missing)
+    }
+    // Before the run row: a run on a repository that the App cannot reach
+    // would only fail at its clone (M4 6.7).
+    const repository = entry.workspace?.repository
+    if (repository !== undefined && deps.github !== undefined) {
+      let installed: boolean
+      try {
+        installed = await deps.github.installed(repository)
+      } catch (error) {
+        // A 5xx, a rate limit or a timeout says nothing about the App.
+        log(
+          `The App installation lookup of ${repository} failed: ${describeError(error)}`
+        )
+        throw new RunRejectedError("unavailable", entry.id, [repository])
+      }
+      if (!installed) {
+        throw new RunRejectedError("not_installed", entry.id, [repository])
+      }
     }
     const title = safeTitle(entry, input.input ?? null)
     return serial(async () => {
@@ -1743,6 +1838,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const done = active.get(runId)
       if (done === undefined) return false
       stopRequested.add(runId)
+      opening.get(runId)?.abort()
       // A handler that waits for a command returns only when the command
       // ends, so the kill comes first (D15). The stop for a deploy does not
       // come here: its commands must live on.

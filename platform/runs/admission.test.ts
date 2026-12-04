@@ -17,6 +17,7 @@ import {
   type Agent,
   type ToolContext,
 } from "@/platform/define"
+import { fakeMirrors } from "@/tests/support/mirrors"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -157,6 +158,7 @@ function setup(limits: Limits = {}, executorDb: Db = db) {
     liveRunLimit: 4,
     log: () => undefined,
     sandbox,
+    mirrors: fakeMirrors().mirrors,
     sandboxLimits: { memoryTotalMb: 3000, ...limits },
     runner: createFakeRunner({
       recordings: (entry) =>
