@@ -146,6 +146,7 @@ describe("readMachine", () => {
         text: "The message m1 could not be handled: down",
       },
       refusedSince: null,
+      pull: { state: "working" },
     }
     const broken: Db = {
       ...db,

@@ -565,6 +565,13 @@ describe("the puller", () => {
     expect(harness.sent[0]?.body).toContain("CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN")
     const refused = harness.puller.state()
     expect(refused.status === "on" && refused.lastError?.text).toContain("403")
+    // The host test (2026-12-04): the pull got 401 for hours and the console
+    // did not say so. The card reads this state.
+    expect(refused.status === "on" && refused.pull).toEqual({
+      state: "failing",
+      since: new Date(start).toISOString(),
+      httpStatus: 403,
+    })
 
     harness.queue.refusePulls(null)
     await wakeUntil(harness, () => harness.sent.length === 2)
@@ -572,6 +579,7 @@ describe("the puller", () => {
     expect(works.status === "on" && works.lastGoodPullAt).toBe(
       new Date(harness.clock.now()).toISOString()
     )
+    expect(works.status === "on" && works.pull).toEqual({ state: "working" })
 
     // The token is in no notification, no log line and no state.
     const token = harness.queue.relay.queueToken
@@ -611,6 +619,7 @@ describe("the puller", () => {
       new Date(harness.clock.now()).toISOString()
     )
     expect(refused.refusedSince).not.toBeNull()
+    expect(refused.pull).toEqual({ state: "working" })
 
     harness.queue.refuseAcks(null)
     await wakeUntil(harness, () => {

@@ -402,6 +402,9 @@ export function MachineSkeleton() {
           <section data-slot="machine-card" className={relayCard.card}>
             <div className={machineCard.head}>
               <h4 className={machineCard.title}>Relay</h4>
+              <div className={relayCard.flags}>
+                <Skeleton className="h-5 w-24 rounded-4xl" />
+              </div>
             </div>
             <div className={relayCard.value}>
               <Ghost bar="h-4" className="text-lg leading-6 font-medium num">
