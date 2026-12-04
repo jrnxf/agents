@@ -188,11 +188,16 @@ function oneLine(text: string, secrets: string[] = []): string {
     .slice(-ERROR_CHARS)
 }
 
-/** A git command that failed. `refused` is true when the server answered 401. */
+/**
+ * A git command that failed. `refused` is true when the server answered 401.
+ * `silent` is true when it exited with 1 and printed nothing, as
+ * `rev-parse --verify --quiet` does for a ref that does not exist.
+ */
 class GitError extends Error {
   constructor(
     message: string,
-    readonly refused: boolean
+    readonly refused: boolean,
+    readonly silent = false
   ) {
     super(message)
     this.name = "GitError"
@@ -311,7 +316,8 @@ async function runGit(
     if (exitCode !== 0) {
       throw new GitError(
         `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`,
-        REFUSED.test(stderr)
+        REFUSED.test(stderr),
+        exitCode === 1 && stderr.trim() === ""
       )
     }
     return stdout
@@ -673,6 +679,8 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     signal: AbortSignal | undefined
   ): Promise<Received> {
     const git = inMirrorOf(key.repository, signal)
+    // Only a ref that does not exist means "not imported". Any other
+    // failure, such as a scope that does not start, keeps its own message.
     const there =
       /^[0-9a-f]{40}$/.test(commit) &&
       (await git([
@@ -682,7 +690,10 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         `${importRef(key.runId, commit)}^{commit}`,
       ]).then(
         () => true,
-        () => false
+        (error: unknown) => {
+          if (error instanceof GitError && error.silent) return false
+          throw error
+        }
       ))
     if (!there) {
       throw new ToolError(

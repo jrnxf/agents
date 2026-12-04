@@ -51,6 +51,12 @@ export function checkBundle(
   // The header ends at the first empty line. The pack comes next.
   const end = head.indexOf("\n\n")
   if (end === -1) refuse("its header has no end.")
+  // A v3 bundle can name another object format. The approval keeps a SHA-1
+  // id, so a SHA-256 repository fails here with a clear reason.
+  const format = /^@object-format=(.*)$/m.exec(head.slice(0, end))?.[1]
+  if (format !== undefined && format !== "sha1") {
+    refuse(`it uses the object format ${format}, and pr.open takes only sha1.`)
+  }
   const pack = end + 2
   if (bytes.byteLength < pack + 12) refuse("it has no pack.")
   const view = new DataView(bytes.buffer, bytes.byteOffset + pack, 12)
