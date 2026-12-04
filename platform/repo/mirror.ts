@@ -322,11 +322,8 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         () => false
       )
 
-    await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })
-    // Safe on a mirror that exists. With no template it has no hooks.
-    await git(["init", "--bare", "--quiet", "--template=", mirror])
-    const { baseCommit } = run
-    if (baseCommit === null || !(await has(baseCommit))) {
+    // One fetch into the ref.
+    const fetchRef = async (source: string): Promise<void> => {
       const url = remoteUrl(run.repository)
       const secret = await token?.(run.repository, signal)
       await inMirror(
@@ -338,10 +335,30 @@ export function createMirrors(options: MirrorOptions): Mirrors {
           // The maintenance runs below, with no token in its env.
           "--no-auto-maintenance",
           url,
-          `+HEAD:${ref}`,
+          `+${source}:${ref}`,
         ],
         secret === undefined ? undefined : credential(url, secret)
       )
+    }
+
+    await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })
+    // Safe on a mirror that exists. With no template it has no hooks.
+    await git(["init", "--bare", "--quiet", "--template=", mirror])
+    const { baseCommit } = run
+    if (baseCommit === null || !(await has(baseCommit))) {
+      await fetchRef("HEAD")
+      // A force-push or a lost mirror: the base commit is no longer on the
+      // default branch. GitHub can still give it by its id.
+      if (baseCommit !== null && !(await has(baseCommit))) {
+        try {
+          await fetchRef(baseCommit)
+        } catch (error) {
+          throw new Error(
+            `The base commit ${baseCommit} of the run is not on ${run.repository} any more, so its workspace cannot be made again: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          )
+        }
+      }
       await inMirror(["maintenance", "run", "--auto", "--quiet"]).catch(
         (error: Error) => log(`The care of a mirror failed: ${error.message}`)
       )

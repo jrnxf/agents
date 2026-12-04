@@ -187,6 +187,39 @@ describe("the clone of a run", () => {
     expect(git(fresh.repo, "rev-parse", "HEAD")).toBe(first)
   })
 
+  // Bug: after a force-push and a lost mirror, the run fails with a raw git
+  // error, though GitHub still has its base commit.
+  test("fetches a base commit that left the default branch by its id, and says when it is gone", async () => {
+    const remote = github()
+    const first = await remote.commit("one")
+    await cloneRun(localMirrors(), "1")
+    git(
+      remote.bare,
+      "update-ref",
+      "refs/heads/trunk",
+      await remote.commit("two")
+    )
+    git(join(root, "author"), "reset", "--quiet", "--hard", "HEAD~1")
+    git(join(root, "author"), "commit", "--quiet", "--amend", "-m", "other")
+    git(
+      join(root, "author"),
+      "push",
+      "--quiet",
+      "--force",
+      remote.bare,
+      "trunk"
+    )
+    await rm(join(root, "mirrors"), { recursive: true })
+    await rm(join(root, "sandboxes"), { recursive: true })
+
+    const again = await cloneRun(localMirrors(), "1", first)
+    expect(git(again.repo, "rev-parse", "HEAD")).toBe(first)
+
+    const gone = "0123456789abcdef0123456789abcdef01234567"
+    const message = await failureOf(localMirrors().prepare(run("2", gone)))
+    expect(message).toContain(`The base commit ${gone} of the run is not on`)
+  })
+
   // Bugs: "the rest of a clone that was cut off blocks the next clone", and
   // "a clone overwrites the files that the agent changed".
   test("replaces a cut-off clone, and keeps a repository that is there", async () => {
