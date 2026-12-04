@@ -462,6 +462,9 @@ export type ApiRunEnd = {
 // - `run`: a run changed its state. A run that ended has the state of its
 //   end, and the client drops it from the live list.
 // - `step`: a running run started a step.
+// - `tickets`: a write changed a ticket list, a claim or a blocker card
+//   (ticket loop spec 5.1). It holds no ticket text: the client reads the
+//   ticket routes again.
 export type ApiLiveRun = {
   id: string
   agentId: string
@@ -478,7 +481,12 @@ export type ApiLiveRun = {
 export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }
 export type ApiLiveRunChange = { type: "run"; run: ApiLiveRun }
 export type ApiLiveStep = { type: "step"; runId: string; step: number }
-export type ApiLiveFrame = ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep
+export type ApiLiveTickets = {
+  type: "tickets"
+  change: "list" | "claim" | "card"
+}
+export type ApiLiveFrame =
+  ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep | ApiLiveTickets
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.
