@@ -16,6 +16,7 @@ import type {
 import {
   listApprovals,
   takeAnswer,
+  takenAnswer,
   type ApprovalRecord,
   type NewApproval,
 } from "../db/approvals"
@@ -267,11 +268,16 @@ export function callApprovals(
     }
     const taken = approvedCalls.get(call.toolUseId)
     if (taken !== undefined) return { state: "approved", approved: taken }
-    const answer = await takeAnswer(db, runId, {
+    const key = {
       toolName: call.toolName,
       matchKey: matchKey(call.input),
       toolUseId: call.toolUseId,
-    })
+    }
+    // A read that runs again took its answer on its first attempt, so it
+    // does not spend the answer of a later call.
+    const answer =
+      (call.restart ? await takenAnswer(db, runId, key) : null) ??
+      (await takeAnswer(db, runId, key))
     if (answer === null) return null
     return answer.state === "approved"
       ? { state: "approved", approved: approvedOf(answer) }

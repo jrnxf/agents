@@ -268,6 +268,29 @@ export async function takeAnswer(
   return row ? toApproval(row) : null
 }
 
+/**
+ * The answer that a call took already, for a read that runs again after a
+ * stop. It gives no new use. Only the call of the card counts, so a forged
+ * call with another id gets nothing.
+ */
+export async function takenAnswer(
+  db: Db,
+  runId: string,
+  call: { toolName: string; matchKey: string; toolUseId: string }
+): Promise<ApprovalRecord | null> {
+  const rows = await db.query<ApprovalRow>(
+    `SELECT * FROM approvals
+     WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
+       AND tool_use_id = $4 AND kind = 'call'
+       AND state IN ('approved', 'denied') AND uses > 0
+     ORDER BY wait DESC, position DESC
+     LIMIT 1`,
+    [runId, call.toolName, call.matchKey, call.toolUseId]
+  )
+  const row = rows[0]
+  return row ? toApproval(row) : null
+}
+
 export type AnswerResult =
   | { kind: "not_found" }
   | { kind: "run_ended"; run: RunRecord }
