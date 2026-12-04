@@ -178,30 +178,39 @@ export function createRunRepository(
       sha: commit,
     })
     if (response.status === 201) return
-    if (response.status !== 422) {
-      throw await refusal(response, `the creation of the branch ${branch}`)
-    }
-    await response.body?.cancel()
-    if (await sameWork(work)) return
+    const error = await refusal(
+      response,
+      `the creation of the branch ${branch}`
+    )
+    if (response.status !== 422) throw error
+    const existing = await existingBranchMatches(work)
+    if (existing === null) throw error
+    if (existing) return
     throw new ToolError(
       `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`
     )
   }
 
-  // True when the head of the branch is one commit with the tree of the work
-  // on the base commit.
-  async function sameWork(work: Received): Promise<boolean> {
+  // Null when no branch exists. Otherwise checks its tree and parent.
+  async function existingBranchMatches(
+    work: Received
+  ): Promise<boolean | null> {
     const found = await github.request(name, `git/ref/heads/${branch}`)
-    const ref = found.ok
-      ? ((await found.json()) as { object?: { sha?: unknown } })
-      : null
-    const sha = ref?.object?.sha
-    if (typeof sha !== "string") return false
-    const read = await github.request(name, `git/commits/${sha}`)
-    if (!read.ok) {
-      await read.body?.cancel()
-      return false
+    if (found.status === 404) {
+      await found.body?.cancel()
+      return null
     }
+    if (!found.ok)
+      throw await refusal(found, `the read of the branch ${branch}`)
+    const ref = (await found.json()) as { object?: { sha?: unknown } }
+    const sha = ref.object?.sha
+    if (typeof sha !== "string") {
+      throw new Error(
+        `The answer of GitHub to the read of ${branch} has no commit id.`
+      )
+    }
+    const read = await github.request(name, `git/commits/${sha}`)
+    if (!read.ok) throw await refusal(read, "the read of the branch commit")
     const head = (await read.json()) as {
       tree?: { sha?: unknown }
       parents?: { sha?: unknown }[]
