@@ -18,6 +18,9 @@ export type Route = {
   // Skips the Origin check, for a route that proves itself in another way
   // (the webhook route, by its signature). Host and Content-Type stay.
   exemptOrigin?: boolean
+  // Takes the ticket API token in place of the Origin check (ticket loop spec
+  // 8). A route with no such mark refuses the token.
+  acceptsTicketToken?: boolean
   handler: (context: RouteContext) => Response | Promise<Response>
 }
 

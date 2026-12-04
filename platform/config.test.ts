@@ -188,6 +188,9 @@ describe("loadConfig", () => {
     ["RELAY_POLL_SECONDS", "0"],
     ["RELAY_POLL_SECONDS", "3601"],
     ["RELAY_POLL_SECONDS", "2.5"],
+    // Bug: a token that a caller can guess, or that no header can hold.
+    ["TICKETS_API_TOKEN", "0123456789abcdef"],
+    ["TICKETS_API_TOKEN", "a long token with spaces in the value"],
   ])("rejects %s=%s by name", (name, value) => {
     const error = failure({ ...base, [name]: value })
     expect(error.variables).toEqual([name])
