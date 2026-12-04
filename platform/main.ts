@@ -19,11 +19,13 @@ import type { query } from "@anthropic-ai/claude-agent-sdk"
 import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
 import { createDb, type Db } from "./db/pool"
+import { createGitHubGraphQL } from "./github/app"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import type { NotificationChannel } from "./notify/channel"
 import { startNotifier, type Notifier } from "./notify/notifier"
 import { createWebPushChannel } from "./notify/web-push"
+import { createGitHubTicketReader } from "./tickets/github"
 import { loadRegistry } from "./registry"
 import {
   createExecutor,
@@ -139,6 +141,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
           : {
               token: (repository, signal) =>
                 github.token(repository, { read: "contents" }, signal),
+              refused: (repository, token) =>
+                github.forget(repository, { read: "contents" }, token),
             }),
         log,
       }),
@@ -175,12 +179,36 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // the runs that the first one runs. The recovery comes before the first
     // slot: a due slot must not take the live slot of a recovered run.
     const live = executor
+    // One reader for the routes and the dispatcher, so they share tokens.
+    const ticketReader =
+      config.githubApp &&
+      createGitHubTicketReader(createGitHubGraphQL(config.githubApp))
+    const tickets =
+      ticketReader && config.githubOwnerLogin !== undefined
+        ? {
+            reader: ticketReader,
+            executor,
+            ownerLogin: config.githubOwnerLogin,
+            channel,
+          }
+        : undefined
+    if (
+      tickets === undefined &&
+      registry
+        .agents()
+        .some((agent) => agent.triggers.some((t) => t.kind === "tickets"))
+    ) {
+      log(
+        "An agent has a tickets trigger, but GITHUB_OWNER_LOGIN or the GitHub App is not set, so the dispatcher claims no ticket."
+      )
+    }
     const recovery: { report?: RecoverReport } = {}
     triggers = await startTriggers({
       databaseUrl: config.databaseUrl,
       db,
       registry,
       executor,
+      tickets,
       log,
       beforeSlots: async () => {
         recovery.report = await live.recover()
@@ -239,6 +267,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         version,
         relay: () => relay?.state() ?? relayOff,
         log,
+        ticketReader,
+        channel,
       },
       staticDir: options.staticDir,
     })

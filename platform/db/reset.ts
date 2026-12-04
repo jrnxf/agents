@@ -11,7 +11,9 @@
 // samples. A history reset keeps the agent store, the phone subscriptions and
 // the schedule controls. It also keeps the claimed schedule slots and the
 // webhook delivery ids, without their run links, so a reset never starts a
-// slot or a delivery again.
+// slot or a delivery again. The ticket lists and their claims go: a claim
+// cannot be without its run, and with no approved list the loop starts no
+// ticket until the owner approves a new list.
 
 import { migrate } from "./migrate"
 import type { Db } from "./pool"
@@ -30,6 +32,8 @@ export const historyTables = [
   "agent_run_counters",
   "missed_slots",
   "machine_samples",
+  "ticket_lists",
+  "ticket_claims",
 ] as const
 
 /** The states of a run that a process can still change. */
@@ -77,6 +81,10 @@ async function resetHistory(db: Db): Promise<void> {
     await client.query(
       "UPDATE webhook_deliveries SET run_id = NULL WHERE run_id IS NOT NULL"
     )
+    // A claim always has its run (ON DELETE RESTRICT). The tickets and the
+    // blocker cards of a list go with the list (ON DELETE CASCADE).
+    await client.query("DELETE FROM ticket_claims")
+    await client.query("DELETE FROM ticket_lists")
     // TRUNCATE refuses a table that another table references, even with no
     // linked rows, so the runs go by DELETE. The steps, events, approvals and
     // tool calls of a run go with it (ON DELETE CASCADE).
