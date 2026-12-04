@@ -2,7 +2,8 @@
 // 5.1, 8). The bugs: a list goes from propose to approved with no answer of
 // the owner, or with a version the owner did not see (criteria 69, 72), and a
 // repository ends up with two open lists, so the tickets of a replaced list
-// still run.
+// still run. With the ticket API token (spec 8, criterion 85), the bugs: the
+// external status app cannot answer a list, or its token reaches another route.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 
@@ -28,11 +29,14 @@ import type {
   ProposeTicketListResponse,
   TicketListsResponse,
 } from "./api-types"
-import { startServer, type HttpServer } from "./server"
+import { defaultRoutes, startServer, type HttpServer } from "./server"
+
+const token = "0123456789abcdef".repeat(4)
 
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
   PUBLIC_ORIGIN: "https://agents.example.com",
+  TICKETS_API_TOKEN: token,
 })
 
 const agent = {
@@ -127,12 +131,18 @@ afterAll(async () => {
   await postgres?.stop()
 })
 
-function call(method: string, path: string, body?: unknown) {
+function call(
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {}
+) {
   return fetch(`http://127.0.0.1:${server.port}${path}`, {
     method,
     headers: {
       origin: `http://127.0.0.1:${server.port}`,
       "content-type": "application/json",
+      ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -213,4 +223,69 @@ test("an answer with an old version, or to a list that has an answer, gets 409 a
   })
   expect(twice.status).toBe(409)
   expect(await stateOf(list.id)).toBe("denied")
+})
+
+// A call of the external status app: the token, and no Origin.
+function machine(method: string, path: string, body?: unknown) {
+  return fetch(`http://127.0.0.1:${server.port}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+test("the token reads and answers a list with no Origin, with the 409 of a stale version, and the answer sends a push", async () => {
+  const list = await propose([7])
+  const read = await machine("GET", "/api/ticket-lists?state=pending")
+  expect(
+    ((await read.json()) as TicketListsResponse).lists.map((l) => l.id)
+  ).toEqual([list.id])
+
+  const path = `/api/ticket-lists/${list.id}/answer`
+  const stale = await machine("POST", path, {
+    answer: "approve",
+    version: list.version + 1,
+  })
+  expect(stale.status).toBe(409)
+  const approved = await machine("POST", path, {
+    answer: "approve",
+    version: list.version,
+  })
+  expect(approved.status).toBe(200)
+  expect(await stateOf(list.id)).toBe("approved")
+  expect(pushes.at(-1)?.title).toBe("Approved: 1 ticket for acme/shop")
+})
+
+test("of all routes of the service, only the four of the spec take the token", async () => {
+  const routes = defaultRoutes(
+    { registry, db, executor },
+    config,
+    // No handler runs here, so the streams are never read.
+    { liveBuffer: undefined as never, keepaliveMs: 1 }
+  )
+  const taken: string[] = []
+  for (const route of routes) {
+    const path = route.path
+      .replaceAll(":steerId", "00000000-0000-4000-8000-000000000000")
+      .replaceAll(":id", "00000000-0000-4000-8000-000000000000")
+      .replaceAll(":agent", "coder")
+    // With a good Origin, so only the token can be the reason of a refusal.
+    const response = await call(
+      route.method,
+      path,
+      route.method === "GET" ? undefined : {},
+      { authorization: `Bearer ${token}` }
+    )
+    if (response.status !== 403) taken.push(`${route.method} ${route.path}`)
+    await response.body?.cancel()
+  }
+  expect(taken.sort()).toEqual([
+    "GET /api/ticket-cards",
+    "GET /api/ticket-lists",
+    "POST /api/ticket-cards/:id/answer",
+    "POST /api/ticket-lists/:id/answer",
+  ])
 })

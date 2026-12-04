@@ -1,8 +1,8 @@
-// The pushes of the ticket loop after a claim (ticket loop spec 12): a ticket
-// at `needs_human`, and a blocker card. The text holds the repository, the
+// The pushes of the ticket loop (ticket loop spec 7): a ticket at
+// `needs_human`, a blocker card, and each answer of a list or a card. The text holds the repository, the
 // numbers and the service's own reason. It holds no model output.
 
-import type { TicketCard, TicketClaim } from "../db/tickets"
+import type { TicketCard, TicketClaim, TicketList } from "../db/tickets"
 import type { Notification } from "../notify/channel"
 
 /**
@@ -38,6 +38,33 @@ export function blockerCardNotice(
   return {
     title: `Release ${dependents}, or cancel them?`,
     body: `${card.blocker.repository}#${card.blocker.number} closed ${how}. ${card.repository} waits on it.`,
+    url: "/",
+  }
+}
+
+/**
+ * The push of an answered list (spec 14). The owner learns of each answer,
+ * also of one that came with the ticket API token.
+ */
+export function listAnswerNotice(list: TicketList): Notification {
+  const count = list.items.length
+  const tickets = count === 1 ? "1 ticket" : `${count} tickets`
+  const verb = list.state === "approved" ? "Approved" : "Denied"
+  return {
+    title: `${verb}: ${tickets} for ${list.repository}`,
+    body: `Spec issue #${list.specIssue}.`,
+    url: "/",
+  }
+}
+
+/**
+ * The push of an answered blocker card (spec 14). It states the answer only: a
+ * cancel leaves a dependent that has a claim, so it can cancel none.
+ */
+export function cardAnswerNotice(card: TicketCard): Notification {
+  return {
+    title: `Blocker #${card.blocker.number}: answered ${card.answer}`,
+    body: `${card.repository} waited on ${card.blocker.repository}#${card.blocker.number}.`,
     url: "/",
   }
 }

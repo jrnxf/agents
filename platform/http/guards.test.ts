@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import { loadConfig } from "@/platform/config"
 
-import { guardPolicy } from "./guards"
+import { checkRequest, guardPolicy } from "./guards"
 
 function policyFor(listenHost: string) {
   const config = loadConfig({
@@ -28,5 +28,46 @@ describe("guardPolicy", () => {
       expect(hosts.some((host) => host.startsWith(`${wildcard}:`))).toBe(false)
       expect(hosts.some((host) => host.startsWith(`[${wildcard}]`))).toBe(false)
     }
+  })
+})
+
+// Bugs: a service with no token, or a wrong token, lets a machine answer a
+// ticket list. A service with no token also locks the console out.
+describe("the ticket API token", () => {
+  const token = "0123456789abcdef".repeat(4)
+  const base = {
+    DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
+    PUBLIC_ORIGIN: "https://agents.example.com",
+  }
+  const answer = (headers: Record<string, string>, ticketToken?: string) =>
+    checkRequest(
+      new Request("https://agents.example.com/api/ticket-lists/1/answer", {
+        method: "POST",
+        headers: {
+          host: "agents.example.com",
+          "content-type": "application/json",
+          ...headers,
+        },
+        body: "{}",
+      }),
+      guardPolicy(
+        loadConfig({ ...base, TICKETS_API_TOKEN: ticketToken }),
+        3000
+      ),
+      { acceptsTicketToken: true }
+    )?.status
+
+  test("takes only the token that is set, in place of the Origin", () => {
+    expect(answer({ authorization: `Bearer ${token}` }, token)).toBeUndefined()
+    expect(answer({ authorization: `bearer ${token}` }, token)).toBeUndefined()
+    expect(answer({ authorization: `Bearer ${token}0` }, token)).toBe(401)
+    expect(answer({ authorization: "Bearer" }, token)).toBe(401)
+    expect(answer({ authorization: `Basic ${token}` }, token)).toBe(403)
+    expect(answer({}, token)).toBe(403)
+  })
+
+  test("with no token set, a bearer request gets 404 and the console goes on", () => {
+    expect(answer({ authorization: `Bearer ${token}` })).toBe(404)
+    expect(answer({ origin: "https://agents.example.com" })).toBeUndefined()
   })
 })
