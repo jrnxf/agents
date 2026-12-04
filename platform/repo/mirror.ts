@@ -50,6 +50,11 @@ const HEAD_BYTES = 4096
 /** The most of the output of a failed command that an error holds. */
 const ERROR_CHARS = 500
 
+// The largest file that `pr.open` sends. GitHub refuses a file over 100 MB.
+// The service holds each file in memory to send it, and a pack can hold a
+// file that is a thousand times larger than its bytes in the bundle.
+const MAX_FILE_BYTES = 100 * 1024 * 1024
+
 export type CloneRun = {
   agentId: string
   /** `owner/name` on GitHub. */
@@ -127,6 +132,8 @@ export type MirrorOptions = {
   remoteUrl?: (repository: string) => string
   /** The time limit of one git command. */
   timeoutMs?: number
+  /** The largest file of the work of a run. A test gives a small one. */
+  maxFileBytes?: number
   log?: (message: string) => void
 }
 
@@ -184,11 +191,13 @@ type GitOptions = {
   timeoutMs: number
   signal?: AbortSignal
   signIn?: Credential
+  /** What the command reads. With none, it reads nothing. */
+  input?: string
 }
 
 async function runGit(
   args: string[],
-  { timeoutMs, signal, signIn }: GitOptions
+  { timeoutMs, signal, signIn, input }: GitOptions
 ): Promise<Uint8Array> {
   signal?.throwIfAborted()
   const child = Bun.spawn(["git", ...args], {
@@ -201,7 +210,7 @@ async function runGit(
       GIT_TERMINAL_PROMPT: "0",
       ...signIn?.env,
     },
-    stdin: "ignore",
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",
     // Its own process group, so a kill also ends the helpers that git
@@ -345,6 +354,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     refused,
     remoteUrl = (repository) => `https://github.com/${repository}.git`,
     timeoutMs = GIT_TIMEOUT_MS,
+    maxFileBytes = MAX_FILE_BYTES,
     log = () => undefined,
   } = options
 
@@ -448,10 +458,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   }
 
   const inMirrorOf =
-    (repository: string, signal: AbortSignal | undefined) => (args: string[]) =>
+    (repository: string, signal: AbortSignal | undefined) =>
+    (args: string[], input?: string) =>
       runGit([`--git-dir=${mirrorPath(dir, repository)}`, ...args], {
         timeoutMs,
         signal,
+        ...(input === undefined ? {} : { input }),
       })
 
   // The ref of the work of one call. A later call of the run gets its own.
@@ -499,8 +511,8 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     signal: AbortSignal | undefined
   ): Promise<Received> {
     const git = inMirrorOf(key.repository, signal)
-    const text = async (args: string[]) =>
-      new TextDecoder().decode(await git(args))
+    const text = async (args: string[], input?: string) =>
+      new TextDecoder().decode(await git(args, input))
     const { base } = key
     const head = (
       await text(["rev-parse", "--verify", `${callRef(key)}^{commit}`])
@@ -535,6 +547,25 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         head,
       ])
     )
+    // Before the card, so the owner never approves work that cannot be sent.
+    // Git prints one size for each id, in the order of the ids.
+    const changed = files.filter((file) => file.blob !== null)
+    const sizes = (
+      await text(
+        ["cat-file", "--batch-check=%(objectsize)"],
+        changed.map((file) => `${file.blob}\n`).join("")
+      )
+    )
+      .trim()
+      .split("\n")
+    for (const [index, file] of changed.entries()) {
+      const size = Number(sizes[index])
+      if (!(size <= maxFileBytes)) {
+        throw new ToolError(
+          `The file ${file.path} of the work has ${size} bytes, and pr.open sends no file over ${maxFileBytes} bytes. Take it out of the commits, and try again.`
+        )
+      }
+    }
     const lines = parseNumstat(
       await text(["diff", "--numstat", "-z", "--no-renames", base, head])
     )
