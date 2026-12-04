@@ -223,11 +223,12 @@ export async function runReruns(
   const runId = run.id
   for (const asked of await listAskedToolCalls(db, runId)) {
     if (stopped()) break
-    const call = await claimRerun(db, runId, asked.toolUseId)
-    if (call === null) {
+    const claimed = await claimRerun(db, runId, asked.toolUseId)
+    if (claimed === null) {
       await abandonToolCall(db, runId, asked.toolUseId)
       continue
     }
+    const { call, fields } = claimed
     const tool = toolOf(agent, call)
     const parsed = tool?.input.safeParse(call.input)
     if (tool === undefined || parsed === undefined || !parsed.success) {
@@ -241,11 +242,10 @@ export async function runReruns(
       })
       return { failure: message }
     }
-    const end = await runHandler(
-      tool,
-      parsed.data,
-      callContext(db, agent, call, { ...scope, runNumber: run.number })
-    )
+    const end = await runHandler(tool, parsed.data, {
+      ...callContext(db, agent, call, { ...scope, runNumber: run.number }),
+      approvedCall: { toolUseId: call.toolUseId, fields },
+    })
     const finished = await finishToolCall(
       db,
       runId,

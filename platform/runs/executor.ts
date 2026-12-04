@@ -58,6 +58,7 @@ import {
   fromSdkName,
   type Agent,
   type ApprovalView,
+  type ToolContext,
   type ToolSandbox,
 } from "../define"
 import {
@@ -1613,7 +1614,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       const views = new Map<string, ApprovalView>()
-      const decide = approvalDecider(db, entry, run.id, scope, views)
+      const approvedCalls = new Map<
+        string,
+        NonNullable<ToolContext["approvedCall"]>
+      >()
+      const decide = approvalDecider(
+        db,
+        entry,
+        run.id,
+        scope,
+        views,
+        approvedCalls
+      )
       budget = enforcer?.openStream(run, entry, decide) ?? null
       const stream: StreamState = {
         stepOfTool: new Map(),
@@ -1629,6 +1641,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run: { id: run.id, number: run.number },
           context: { now: clock(), input: run.input, runNumber: run.number },
           decide: budget?.decide ?? decide,
+          approvedCalls,
           ledger,
           store: createAgentStore(db, entry.id),
           ...(sandbox === undefined ? {} : { sandbox }),

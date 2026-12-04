@@ -7,6 +7,7 @@ import type {
   Agent,
   PromptContext,
   ToolName,
+  ToolContext,
   ToolSandbox,
   ToolStore,
 } from "../define"
@@ -42,6 +43,7 @@ export type StartRunInput = {
   run: { id: string; number?: number }
   context: PromptContext
   decide?: ToolDecider
+  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
   /**
    * The ledger of the tool calls (spec 5.6). The executor passes the one in
    * Postgres. The default keeps the ledger of one stream in memory, for the
