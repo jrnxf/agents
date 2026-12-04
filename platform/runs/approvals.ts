@@ -178,7 +178,9 @@ export function denyReason(note: string | null): string {
  *
  * The decider makes the view of each call that it defers, and puts it in
  * `views`. So a view that throws fails its call: the model gets the reason
- * as a deny, and no card opens. A call with an answer gets no new view.
+ * as a deny, and no card opens. A call with an answer gets no new view. A
+ * view that a stop of `scope.signal` cut off defers with no view: the run
+ * stops, and the next start asks about the call again.
  */
 export function approvalDecider(
   db: Db,
@@ -212,6 +214,10 @@ export function approvalDecider(
     try {
       views.set(call.toolUseId, await approvalView(agent, call, context))
     } catch (error) {
+      // A stop for a deploy or a passed limit cut the view off. The call
+      // defers with no view, and the executor ends the stream as a stop, so
+      // the owner never gets a deny that no person gave.
+      if (scope.signal?.aborted) return { decision: "defer" }
       return {
         decision: "deny",
         reason: `The approval card of ${call.toolName} could not be made, so the call did not run: ${shortMessage(error)}`,
