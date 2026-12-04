@@ -56,6 +56,7 @@ function createHub() {
   }
   const executor: Executor = {
     submit: unused,
+    submitWith: unused,
     recover: unused,
     subscribe: unused,
     interrupt: unused,

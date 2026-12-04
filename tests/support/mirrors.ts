@@ -1,6 +1,6 @@
 // A mirror with no git, for the tests of runs with a workspace. The fake
 // sandbox runs no command, so its clone writes only the file that says that a
-// repository is there.
+// clone was made.
 
 import type { CloneRun, Mirrors } from "@/platform/repo/mirror"
 
@@ -25,7 +25,7 @@ export function fakeMirrors(
         async clone(sandbox, signal) {
           await options.cloning?.(signal)
           // Empty, so it adds no bytes to the volume of a disk limit test.
-          await sandbox.writeFile("/work/repo/.git/HEAD", new Uint8Array())
+          await sandbox.writeFile("/work/.repo-cloned", new Uint8Array())
           return true
         },
       }

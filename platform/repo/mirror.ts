@@ -32,6 +32,10 @@ const NO_ORIGIN = "/nonexistent/origin"
 const CLONE_DIR = "/work/.clone"
 const BUNDLE = "/work/.clone.bundle"
 
+// Made when a clone is in place. The agent owns /work/repo and can remove or
+// replace its .git, so only this file tells that a clone was made.
+const CLONED = "/work/.repo-cloned"
+
 // No data supports these two limits. The second is the most that one command
 // in a sandbox may take (M4 6.9).
 const GIT_TIMEOUT_MS = 10 * 60_000
@@ -113,6 +117,12 @@ export type MirrorOptions = {
    * none, the fetch sends no credential.
    */
   token?: (repository: string, signal?: AbortSignal) => Promise<string>
+  /**
+   * Forgets a token that GitHub refused (a 401), so the next `token` call
+   * makes a new one. GitHub can end a token before its hour, for example
+   * after a revoke.
+   */
+  refused?: (repository: string, token: string) => void
   /** Where a repository is. Default: GitHub. A test gives a local one. */
   remoteUrl?: (repository: string) => string
   /** The time limit of one git command. */
@@ -153,6 +163,22 @@ function oneLine(text: string, secrets: string[] = []): string {
     .join(" ")
     .slice(-ERROR_CHARS)
 }
+
+/** A git command that failed. `refused` is true when the server answered 401. */
+class GitError extends Error {
+  constructor(
+    message: string,
+    readonly refused: boolean
+  ) {
+    super(message)
+    this.name = "GitError"
+  }
+}
+
+// What git prints when the server refuses the credential: a 401 with no
+// prompt to ask for another one.
+const REFUSED =
+  /Authentication failed|could not read (Username|Password)|returned error: 401/
 
 type GitOptions = {
   timeoutMs: number
@@ -209,8 +235,9 @@ async function runGit(
       )
     }
     if (exitCode !== 0) {
-      throw new Error(
-        `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`
+      throw new GitError(
+        `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`,
+        REFUSED.test(stderr)
       )
     }
     return stdout
@@ -220,16 +247,24 @@ async function runGit(
   }
 }
 
-/** True when the sandbox holds a repository. */
+/**
+ * True when the sandbox holds a clone, as the clone keeps it: one that the
+ * clone made, whatever the agent did to it since.
+ */
 export async function hasClone(sandbox: ToolSandbox): Promise<boolean> {
-  try {
-    // The agent owns the file, so the service takes only a little of it.
-    const head = await sandbox.readFile(`${REPO}/.git/HEAD`, HEAD_BYTES)
-    return head !== undefined
-  } catch (error) {
-    if (error instanceof SandboxError && error.code === "too_large") return true
-    throw error
+  // The agent can write the files, so the service takes only a little of them.
+  // A clone of an older service has no marker, but has its .git/HEAD.
+  for (const path of [CLONED, `${REPO}/.git/HEAD`]) {
+    try {
+      if ((await sandbox.readFile(path, HEAD_BYTES)) !== undefined) return true
+    } catch (error) {
+      if (error instanceof SandboxError && error.code === "too_large") {
+        return true
+      }
+      throw error
+    }
   }
+  return false
 }
 
 async function cloneBundle(
@@ -246,7 +281,7 @@ async function cloneBundle(
       "set -e",
       `trap 'rm -rf ${CLONE_DIR} ${BUNDLE}' EXIT`,
       // It can hold the work of the agent.
-      `if [ -e ${REPO} ]; then echo ${KEPT}; exit 0; fi`,
+      `if [ -e ${REPO} ]; then : > ${CLONED}; echo ${KEPT}; exit 0; fi`,
       `rm -rf ${CLONE_DIR}`,
       `git init --quiet ${CLONE_DIR}`,
       `cd ${CLONE_DIR}`,
@@ -256,6 +291,7 @@ async function cloneBundle(
       // The last step is one rename, so a repository that is there is a
       // complete clone.
       `mv ${CLONE_DIR} ${REPO}`,
+      `: > ${CLONED}`,
     ].join("\n"),
     { timeoutSeconds: CLONE_TIMEOUT_SEC }
   )
@@ -306,6 +342,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   const {
     dir,
     token,
+    refused,
     remoteUrl = (repository) => `https://github.com/${repository}.git`,
     timeoutMs = GIT_TIMEOUT_MS,
     log = () => undefined,
@@ -342,26 +379,57 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         () => false
       )
 
+    // One fetch into the ref, and once more with a new token when GitHub
+    // refused the token, which the provider can have kept.
+    const fetchRef = async (source: string, again = true): Promise<void> => {
+      const url = remoteUrl(run.repository)
+      const secret = await token?.(run.repository, signal)
+      try {
+        await inMirror(
+          [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            // The maintenance runs below, with no token in its env.
+            "--no-auto-maintenance",
+            url,
+            `+${source}:${ref}`,
+          ],
+          secret === undefined ? undefined : credential(url, secret)
+        )
+      } catch (error) {
+        if (
+          !again ||
+          secret === undefined ||
+          refused === undefined ||
+          !(error instanceof GitError && error.refused)
+        ) {
+          throw error
+        }
+        refused(run.repository, secret)
+        await fetchRef(source, false)
+      }
+    }
+
     await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })
     // Safe on a mirror that exists. With no template it has no hooks.
     await git(["init", "--bare", "--quiet", "--template=", mirror])
     const { baseCommit } = run
     if (baseCommit === null || !(await has(baseCommit))) {
-      const url = remoteUrl(run.repository)
-      const secret = await token?.(run.repository, signal)
-      await inMirror(
-        [
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--no-write-fetch-head",
-          // The maintenance runs below, with no token in its env.
-          "--no-auto-maintenance",
-          url,
-          `+HEAD:${ref}`,
-        ],
-        secret === undefined ? undefined : credential(url, secret)
-      )
+      await fetchRef("HEAD")
+      // A force-push or a lost mirror: the base commit is no longer on the
+      // default branch. GitHub can still give it by its id.
+      if (baseCommit !== null && !(await has(baseCommit))) {
+        try {
+          await fetchRef(baseCommit)
+        } catch (error) {
+          throw new Error(
+            `The base commit ${baseCommit} of the run is not on ${run.repository} any more, so its workspace cannot be made again: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          )
+        }
+      }
       await inMirror(["maintenance", "run", "--auto", "--quiet"]).catch(
         (error: Error) => log(`The care of a mirror failed: ${error.message}`)
       )

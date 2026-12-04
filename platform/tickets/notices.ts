@@ -1,0 +1,70 @@
+// The pushes of the ticket loop (ticket loop spec 7): a ticket at
+// `needs_human`, a blocker card, and each answer of a list or a card. The text holds the repository, the
+// numbers and the service's own reason. It holds no model output.
+
+import type { TicketCard, TicketClaim, TicketList } from "../db/tickets"
+import type { Notification } from "../notify/channel"
+
+/**
+ * The push of a ticket that moved to `needs_human` (criterion 82). `url` is
+ * the page of its run.
+ */
+export function needsHumanNotice(
+  claim: TicketClaim,
+  url: string
+): Notification {
+  return {
+    title: `Ticket #${claim.issueNumber} needs you`,
+    body: `${claim.repository}, attempt ${claim.attempt}. ${claim.reason ?? ""}`.trim(),
+    url,
+  }
+}
+
+/**
+ * The push of a new blocker card (spec 5.4). `count` is the dependents that
+ * an answer can still move: not cancelled, not stopped, and with no claim.
+ */
+export function blockerCardNotice(
+  card: TicketCard,
+  count: number
+): Notification {
+  const dependents = count === 1 ? "1 dependent" : `${count} dependents`
+  const how =
+    card.closeReason === "not_planned"
+      ? "as not planned"
+      : card.closeReason === "duplicate"
+        ? "as a duplicate"
+        : "with no merged pull request"
+  return {
+    title: `Release ${dependents}, or cancel them?`,
+    body: `${card.blocker.repository}#${card.blocker.number} closed ${how}. ${card.repository} waits on it.`,
+    url: "/",
+  }
+}
+
+/**
+ * The push of an answered list (spec 14). The owner learns of each answer,
+ * also of one that came with the ticket API token.
+ */
+export function listAnswerNotice(list: TicketList): Notification {
+  const count = list.items.length
+  const tickets = count === 1 ? "1 ticket" : `${count} tickets`
+  const verb = list.state === "approved" ? "Approved" : "Denied"
+  return {
+    title: `${verb}: ${tickets} for ${list.repository}`,
+    body: `Spec issue #${list.specIssue}.`,
+    url: "/",
+  }
+}
+
+/**
+ * The push of an answered blocker card (spec 14). It states the answer only: a
+ * cancel leaves a dependent that has a claim, so it can cancel none.
+ */
+export function cardAnswerNotice(card: TicketCard): Notification {
+  return {
+    title: `Blocker #${card.blocker.number}: answered ${card.answer}`,
+    body: `${card.repository} waited on ${card.blocker.repository}#${card.blocker.number}.`,
+    url: "/",
+  }
+}

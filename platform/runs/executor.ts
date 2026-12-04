@@ -85,11 +85,13 @@ import {
   storeRunResult,
   upsertStep,
   appendEvents,
+  type NewRun,
   type RunFork,
   type RunTicket,
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
+import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
 import type { GitHubClient } from "../github/app"
 import { createAgentStore } from "../db/store"
@@ -140,7 +142,7 @@ export class RunRejectedError extends Error {
     agentId: string,
     /**
      * For "missing_env": the variables that are not set. For
-     * "not_installed": the repository.
+     * "not_installed" and "unavailable": the repository.
      */
     missing: readonly string[] = []
   ) {
@@ -153,15 +155,27 @@ export class RunRejectedError extends Error {
             ? missingEnvMessage(agentId, missing)
             : reason === "not_installed"
               ? `The agent "${agentId}" cannot run: the GitHub App is not installed on ${missing[0]}.`
-              : "The service is shutting down and takes no new runs."
+              : reason === "unavailable"
+                ? `The agent "${agentId}" cannot run now: GitHub did not say if the App is installed on ${missing[0]}. Try again later.`
+                : "The service is shutting down and takes no new runs."
     )
     this.name = "RunRejectedError"
     this.reason = reason
   }
 }
 
+/**
+ * `unavailable`: a check that the service needs before the run could not
+ * decide, such as the App installation lookup on a GitHub error. A later
+ * try can work.
+ */
 type RunRejection =
-  "unknown_agent" | "placeholder" | "missing_env" | "not_installed" | "closed"
+  | "unknown_agent"
+  | "placeholder"
+  | "missing_env"
+  | "not_installed"
+  | "unavailable"
+  | "closed"
 
 function missingEnvMessage(
   agentId: string,
@@ -177,8 +191,17 @@ function missingEnvMessage(
  */
 export type ExecutorNotice =
   | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
-  /** `notify`: the result of a passed run asks for a notification. */
-  | { type: "state"; run: RunRecord; notify?: boolean }
+  /**
+   * `notify`: the result of a passed run asks for a notification. `ticket`:
+   * the claim of a ticket run that moved with the end of the run (ticket
+   * loop spec 5.3).
+   */
+  | {
+      type: "state"
+      run: RunRecord
+      notify?: boolean
+      ticket?: TicketClaim
+    }
   /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
   | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
 
@@ -251,9 +274,22 @@ export type RecoverReport = {
   resumed: string[]
 }
 
+/** The run that `submitWith` asks its caller to store. */
+export type NewSubmittedRun = Omit<NewRun, "trigger" | "retryOf" | "fork">
+
 export type Executor = {
   /** Creates a queued run and starts it when a slot is free. */
   submit(input: SubmitInput): Promise<RunRecord>
+  /**
+   * As submit, but `create` stores the run, so a caller can write it with
+   * other rows in one transaction (ticket loop spec 5.3). The executor checks
+   * the agent and makes the title first. When `create` returns null, no run
+   * was stored and nothing queues.
+   */
+  submitWith(
+    input: Pick<SubmitInput, "agentId" | "input">,
+    create: (run: NewSubmittedRun) => Promise<RunRecord | null>
+  ): Promise<RunRecord | null>
   /**
    * For the start of the service: queues the recovery of each `running`
    * run, the `queued` runs again, and the resume of each `waiting` run
@@ -545,9 +581,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  function notifyState(run: RunRecord, notify?: boolean): void {
+  function notifyState(
+    run: RunRecord,
+    notify?: boolean,
+    ticket?: TicketClaim | null
+  ): void {
+    const notice: ExecutorNotice = {
+      type: "state",
+      run,
+      notify,
+      ...(ticket ? { ticket } : {}),
+    }
     for (const listener of allListeners) {
-      guarded(() => listener({ type: "state", run, notify }))
+      guarded(() => listener(notice))
     }
   }
 
@@ -824,7 +870,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       failure: { message, step, ...source },
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
-    notifyState(ended.run)
+    notifyState(ended.run, undefined, ended.ticket)
     await workspaces.end(run.id, "failed")
   }
 
@@ -904,9 +950,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           text: outcome.result.text,
           schema: agent.result,
         })
-        const ended = await endRun(db, run.id, "succeeded")
+        const ended = await endRun(
+          db,
+          run.id,
+          "succeeded",
+          {},
+          undefined,
+          result.url ?? null
+        )
         for (const event of ended.events) notifyEvent(ended.run, event)
-        notifyState(ended.run, result.notify)
+        notifyState(ended.run, result.notify, ended.ticket)
         await workspaces.end(run.id, "succeeded")
         return
       }
@@ -966,6 +1019,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const calls = outcome.deferred.filter(
           (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true
         )
+        // A stop for a deploy or a limit cut the view of a call off
+        // (approvalDecider), so no card can open. The stream ends as a stop.
+        if (
+          (suspending || breached.has(run.id)) &&
+          calls.some((call) => !stream.views.has(call.toolUseId))
+        ) {
+          await endStopped(run, stream, suspending)
+          return
+        }
         const opened = await openApprovals(db, run.id, [
           ...newApprovals(calls, stream.views),
           ...(budgetStop === null ? [] : [budgetStop.approval]),
@@ -977,22 +1039,31 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       case "interrupted": {
-        // The stop for a deploy cut the stream off. The run stays in
-        // `running`, and the next start recovers it. A cancel wins.
-        if (staysRunning) {
-          log(`The run ${run.id} stays running for the next start.`)
-          return
-        }
-        // A limit of the run interrupted the stream. A cancel wins.
-        const limit = breached.get(run.id)
-        if (limit !== undefined && !stopRequested.has(run.id)) {
-          await fail(run, limit, stream.lastStep)
-          return
-        }
-        await settleCancelled(run.id, "running")
+        await endStopped(run, stream, staysRunning)
         return
       }
     }
+  }
+
+  // The end of a stream that a stop cut off.
+  async function endStopped(
+    run: RunRecord,
+    stream: StreamState,
+    staysRunning: boolean
+  ): Promise<void> {
+    // The stop for a deploy cut the stream off. The run stays in
+    // `running`, and the next start recovers it. A cancel wins.
+    if (staysRunning && !stopRequested.has(run.id)) {
+      log(`The run ${run.id} stays running for the next start.`)
+      return
+    }
+    // A limit of the run interrupted the stream. A cancel wins.
+    const limit = breached.get(run.id)
+    if (limit !== undefined && !stopRequested.has(run.id)) {
+      await fail(run, limit, stream.lastStep)
+      return
+    }
+    await settleCancelled(run.id, "running")
   }
 
   async function settleCancelled(
@@ -1005,17 +1076,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // The marks of the open approvals come before the marker too.
     // The move names the state that the cancel saw, so a resume that
     // claimed the run in between is not ended without an interrupt.
-    const { run: cancelled, events } = await endRun(
-      db,
-      runId,
-      "cancelled",
-      {},
-      from
-    )
+    const {
+      run: cancelled,
+      events,
+      ticket,
+    } = await endRun(db, runId, "cancelled", {}, from)
     for (const event of events) notifyEvent(cancelled, event)
     const marker = await appendCancelMarker(db, runId, from)
     notifyEvent(cancelled, marker)
-    notifyState(cancelled)
+    notifyState(cancelled, undefined, ticket)
     // The canceller ends a waiting run that is held for room: it takes its
     // place in no queue after this.
     if (!active.has(runId)) drop(runId)
@@ -1611,6 +1680,63 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return agent.id
   }
 
+  // The checks and the queue of submit and submitWith. `create` stores the
+  // run, or stores none and returns null. `queued` runs before the start.
+  async function submitThrough(
+    input: Pick<SubmitInput, "agentId" | "input" | "groupKey">,
+    create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
+    queued?: (run: RunRecord) => void
+  ): Promise<RunRecord | null> {
+    if (closed) throw new RunRejectedError("closed", input.agentId)
+    const entry = registry.get(input.agentId)
+    if (entry === undefined) {
+      throw new RunRejectedError("unknown_agent", input.agentId)
+    }
+    if (entry.kind !== "agent") {
+      throw new RunRejectedError("placeholder", input.agentId)
+    }
+    const missing = registry.missingEnv?.(entry.id) ?? []
+    if (missing.length > 0) {
+      throw new RunRejectedError("missing_env", entry.id, missing)
+    }
+    // Before the run row: a run on a repository that the App cannot reach
+    // would only fail at its clone (M4 6.7).
+    const repository = entry.workspace?.repository
+    if (repository !== undefined && deps.github !== undefined) {
+      let installed: boolean
+      try {
+        installed = await deps.github.installed(repository)
+      } catch (error) {
+        // A 5xx, a rate limit or a timeout says nothing about the App.
+        log(
+          `The App installation lookup of ${repository} failed: ${describeError(error)}`
+        )
+        throw new RunRejectedError("unavailable", entry.id, [repository])
+      }
+      if (!installed) {
+        throw new RunRejectedError("not_installed", entry.id, [repository])
+      }
+    }
+    const title = safeTitle(entry, input.input ?? null)
+    return serial(async () => {
+      // close() may have run while this call waited its turn.
+      if (closed) throw new RunRejectedError("closed", input.agentId)
+      const run = await create({
+        agentId: entry.id,
+        input: input.input,
+        groupKey: input.groupKey,
+        title,
+        pool: entry.pool,
+      })
+      if (run === null) return null
+      queue.push(run.id)
+      notifyState(run)
+      queued?.(run)
+      pump()
+      return run
+    })
+  }
+
   return {
     async steer(runId, text) {
       // A run that the pump took, whose runner has no handle yet.
@@ -1635,51 +1761,28 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return note
     },
     async submit(input) {
-      if (closed) throw new RunRejectedError("closed", input.agentId)
-      const entry = registry.get(input.agentId)
-      if (entry === undefined) {
-        throw new RunRejectedError("unknown_agent", input.agentId)
-      }
-      if (entry.kind !== "agent") {
-        throw new RunRejectedError("placeholder", input.agentId)
-      }
-      const missing = registry.missingEnv?.(entry.id) ?? []
-      if (missing.length > 0) {
-        throw new RunRejectedError("missing_env", entry.id, missing)
-      }
-      // Before the run row: a run on a repository that the App cannot reach
-      // would only fail at its clone (M4 6.7).
-      const repository = entry.workspace?.repository
-      if (
-        repository !== undefined &&
-        deps.github !== undefined &&
-        !(await deps.github.installed(repository))
-      ) {
-        throw new RunRejectedError("not_installed", entry.id, [repository])
-      }
-      const title = safeTitle(entry, input.input ?? null)
-      return serial(async () => {
-        // close() may have run while this call waited its turn.
-        if (closed) throw new RunRejectedError("closed", input.agentId)
-        const run = await createRun(db, {
-          agentId: entry.id,
-          trigger: input.trigger,
-          input: input.input,
-          groupKey: input.groupKey,
-          title,
-          pool: entry.pool,
-          retryOf: input.retryOf,
-          fork: input.fork,
-          ticket: input.ticket,
-        })
-        queue.push(run.id)
-        notifyState(run)
+      const run = await submitThrough(
+        input,
+        (prepared) =>
+          createRun(db, {
+            ...prepared,
+            trigger: input.trigger,
+            retryOf: input.retryOf,
+            fork: input.fork,
+            ticket: input.ticket,
+          }),
         // The copied steps of a fork are in the log before the run starts.
-        for (const event of input.fork?.events ?? []) notifyEvent(run, event)
-        pump()
-        return run
-      })
+        (created) => {
+          for (const event of input.fork?.events ?? []) {
+            notifyEvent(created, event)
+          }
+        }
+      )
+      if (run === null) throw new Error("The create of the run stored none.")
+      return run
     },
+
+    submitWith: (input, create) => submitThrough(input, create),
 
     async recover() {
       return serial(async () => {

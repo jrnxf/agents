@@ -141,7 +141,39 @@ const broken = defineAgent({
   ],
 })
 
-const agents: Agent[] = [card, broken]
+/** Resolves when the view of the stop agent waits. */
+let viewWaits = Promise.withResolvers<void>()
+
+// defer-allow calls save_note. The view waits until a stop cuts it off.
+const stopped = defineAgent({
+  ...base,
+  id: "view-stop",
+  tools: [
+    demoTool("demo.add_event"),
+    demoTool("demo.read_note"),
+    defineTool({
+      name: "demo.save_note",
+      description: "Saves a note.",
+      effect: "write",
+      input: z.object({ title: z.string(), body: z.string() }),
+      approval: async (_input, context) => {
+        viewWaits.resolve()
+        const signal = context.signal
+        if (signal === undefined) throw new Error("The view has no signal.")
+        if (!signal.aborted) {
+          await new Promise((done) => {
+            signal.addEventListener("abort", done)
+          })
+        }
+        throw new Error("The view command was stopped.")
+      },
+      handler: async () => "done",
+    }),
+    demoTool("demo.send_mail"),
+  ],
+})
+
+const agents: Agent[] = [card, broken, stopped]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -174,7 +206,7 @@ function setup() {
     }),
     runner: createFakeRunner({
       recordings: (agent) =>
-        agent.id === card.id
+        agent.id !== broken.id
           ? { start: "defer-allow.start", resumes: ["defer-allow.resume"] }
           : { start: "echo-read" },
       runTools: true,
@@ -238,6 +270,30 @@ describe("an approval view", () => {
     })
     expect(decision).toMatchObject({ decision: "deny" })
     expect(decision).toHaveProperty("reason", expect.stringContaining(noCommit))
+  })
+
+  // Bug: a deploy stops the service while a view runs, and the model gets a
+  // deny that the owner never gave, so the call never runs.
+  test("that a stop for a deploy cuts off denies nothing, and the run stays for the next start", async () => {
+    viewWaits = Promise.withResolvers<void>()
+    const executor = setup()
+    const run = await executor.submit({ agentId: stopped.id, trigger })
+    await viewWaits.promise
+    await executor.suspend()
+
+    expect(await getRun(db, run.id)).toMatchObject({
+      state: "running",
+      sessionId: expect.any(String),
+    })
+    expect(await listApprovals(db, run.id)).toEqual([])
+    const decision = await approvalDecider(db, stopped, run.id, {
+      signal: AbortSignal.abort(),
+    })({
+      toolName: "demo.save_note",
+      toolUseId: "toolu_again",
+      input: { title: "trip", body: "pack" },
+    })
+    expect(decision).toEqual({ decision: "defer" })
   })
 
   // Bug: after a crash, a write whose view throws gets a rerun card that does

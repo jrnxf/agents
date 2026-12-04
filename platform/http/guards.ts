@@ -1,3 +1,5 @@
+import { createHash, timingSafeEqual } from "node:crypto"
+
 import type { Config } from "../config"
 
 import { changesState, HttpError, type Route } from "./router"
@@ -7,6 +9,9 @@ export type GuardPolicy = {
   hosts: ReadonlySet<string>
   // Origins that a state-changing request may carry.
   origins: ReadonlySet<string>
+  // The bearer token of the external status app. With none, no route takes
+  // a bearer token.
+  ticketToken?: string
 }
 
 // Spec 5.13 names the configured origin. For local use we also allow the
@@ -38,7 +43,22 @@ export function guardPolicy(config: Config, boundPort: number): GuardPolicy {
       config.publicOrigin,
       ...[...local].map((host) => `http://${host}`),
     ]),
+    ticketToken: config.ticketsApiToken,
   }
+}
+
+// The token of an `Authorization: Bearer` header, or null for no header and
+// for another scheme.
+function bearerOf(header: string | null): string | null {
+  const match = header === null ? null : /^bearer(?: +(.*))?$/i.exec(header)
+  return match ? (match[1] ?? "") : null
+}
+
+// Digests have one length, so the compare takes the same time for each value
+// and tells nothing about the token.
+function sameToken(given: string, token: string): boolean {
+  const digest = (value: string) => createHash("sha256").update(value).digest()
+  return timingSafeEqual(digest(given), digest(token))
 }
 
 function isJson(contentType: string | null): boolean {
@@ -52,15 +72,39 @@ function isJson(contentType: string | null): boolean {
 export function checkRequest(
   request: Request,
   policy: GuardPolicy,
-  route: Pick<Route, "exemptOrigin"> | null
+  route: Pick<Route, "exemptOrigin" | "acceptsTicketToken"> | null
 ): HttpError | null {
   const host = request.headers.get("host")?.toLowerCase()
   if (host === undefined || !policy.hosts.has(host)) {
     return new HttpError(403, "forbidden", "This Host is not allowed.")
   }
+  // Reads too: a route with no mark must not answer a request with the token
+  // (ticket loop spec 8).
+  const bearer = bearerOf(request.headers.get("authorization"))
+  let provenByToken = false
+  if (bearer !== null) {
+    const token = policy.ticketToken
+    if (route?.acceptsTicketToken === true) {
+      if (token === undefined) {
+        return new HttpError(404, "not_found", "Not found.")
+      }
+      if (!sameToken(bearer, token)) {
+        return new HttpError(401, "unauthorized", "This token is not valid.", {
+          "WWW-Authenticate": "Bearer",
+        })
+      }
+      provenByToken = true
+    } else if (token !== undefined && sameToken(bearer, token)) {
+      return new HttpError(
+        403,
+        "forbidden",
+        "This route does not take the ticket API token."
+      )
+    }
+  }
   if (!changesState(request.method)) return null
 
-  if (route?.exemptOrigin !== true) {
+  if (route?.exemptOrigin !== true && !provenByToken) {
     const origin = request.headers.get("origin")
     if (origin === null || !policy.origins.has(origin)) {
       return new HttpError(403, "forbidden", "This Origin is not allowed.")
