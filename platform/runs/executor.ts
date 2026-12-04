@@ -998,6 +998,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const calls = outcome.deferred.filter(
           (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true
         )
+        // A stop for a deploy or a limit cut the view of a call off
+        // (approvalDecider), so no card can open. The stream ends as a stop.
+        if (
+          (suspending || breached.has(run.id)) &&
+          calls.some((call) => !stream.views.has(call.toolUseId))
+        ) {
+          await endStopped(run, stream, suspending)
+          return
+        }
         const opened = await openApprovals(db, run.id, [
           ...newApprovals(calls, stream.views),
           ...(budgetStop === null ? [] : [budgetStop.approval]),
@@ -1009,22 +1018,31 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       case "interrupted": {
-        // The stop for a deploy cut the stream off. The run stays in
-        // `running`, and the next start recovers it. A cancel wins.
-        if (staysRunning) {
-          log(`The run ${run.id} stays running for the next start.`)
-          return
-        }
-        // A limit of the run interrupted the stream. A cancel wins.
-        const limit = breached.get(run.id)
-        if (limit !== undefined && !stopRequested.has(run.id)) {
-          await fail(run, limit, stream.lastStep)
-          return
-        }
-        await settleCancelled(run.id, "running")
+        await endStopped(run, stream, staysRunning)
         return
       }
     }
+  }
+
+  // The end of a stream that a stop cut off.
+  async function endStopped(
+    run: RunRecord,
+    stream: StreamState,
+    staysRunning: boolean
+  ): Promise<void> {
+    // The stop for a deploy cut the stream off. The run stays in
+    // `running`, and the next start recovers it. A cancel wins.
+    if (staysRunning && !stopRequested.has(run.id)) {
+      log(`The run ${run.id} stays running for the next start.`)
+      return
+    }
+    // A limit of the run interrupted the stream. A cancel wins.
+    const limit = breached.get(run.id)
+    if (limit !== undefined && !stopRequested.has(run.id)) {
+      await fail(run, limit, stream.lastStep)
+      return
+    }
+    await settleCancelled(run.id, "running")
   }
 
   async function settleCancelled(
