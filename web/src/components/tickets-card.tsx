@@ -22,7 +22,11 @@ import {
   useTicketClaimAnswer,
 } from "@/api/queries"
 import {
+  approveLabel,
   attemptNote,
+  causeOf,
+  leftOutNote,
+  leftOutOf,
   issueUrl,
   listNames,
   showTickets,
@@ -36,6 +40,7 @@ import {
 } from "@/api/tickets-view"
 import { Mono, SectionLabel } from "@/components/page"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Collapsible,
   CollapsibleContent,
@@ -700,17 +705,34 @@ function TicketSummary({
  * opens its pinned summary. No ticket has started, so a ticket that can start
  * first gets the small grey dot, and one that waits gets a ring.
  */
-function PendingRow({ node }: { node: TreeNode }) {
+function PendingRow({ node, pick }: { node: TreeNode; pick: Pick }) {
   const { model } = useCard()
   const t = model.ticket(node.n)
   const [open, setOpen] = React.useState(false)
+  const out = pick.leftOut.has(node.n)
+  const derived = causeOf(model, pick.out, node.n) !== null
+  const note = leftOutNote(model, pick.out, pick.leftOut, node.n)
+  // A left-out line that names the other blocker already says what the Also line says.
+  const also =
+    node.also.length > 0 &&
+    !(derived && node.also.every((b) => pick.leftOut.has(b)))
   const dot: DotKind = node.depth > 0 ? "wait" : "todo"
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <TreeRow
         node={node}
         dot={dot}
-        second={joinLine([node.also.length > 0 && <AlsoText node={node} />])}
+        muted={out || quietDot(dot)}
+        lead={
+          <Checkbox
+            name={`keep-${t.number}`}
+            aria-label={`Keep #${t.number} in the list`}
+            checked={!out}
+            disabled={derived}
+            onCheckedChange={() => pick.toggle(node.n)}
+          />
+        }
+        second={joinLine([also && <AlsoText node={node} />, note])}
         meta={<DepsMeta t={t} />}
         end={
           <CollapsibleTrigger
@@ -727,11 +749,11 @@ function PendingRow({ node }: { node: TreeNode }) {
         }
       />
       <CollapsibleContent className="relative">
-        <GuideRun node={node} left={16} />
+        <GuideRun node={node} left={16 + 26} />
         <TicketSummary
           t={t}
           className="pr-4 pb-3"
-          style={{ paddingLeft: titleLeft(node) }}
+          style={{ paddingLeft: titleLeft(node, 26) }}
         />
       </CollapsibleContent>
     </Collapsible>
@@ -739,11 +761,30 @@ function PendingRow({ node }: { node: TreeNode }) {
 }
 
 /**
+ * Which tickets the owner keeps in a pending list. Leaving one out also leaves
+ * out each ticket that waits on it, directly or through others.
+ */
+function usePick(model: ListModel) {
+  const [out, setOut] = React.useState<ReadonlySet<number>>(() => new Set())
+  const leftOut = leftOutOf(model, out)
+  const toggle = (n: number) =>
+    setOut((prev) => {
+      const next = new Set(prev)
+      if (next.has(n)) next.delete(n)
+      else next.add(n)
+      return next
+    })
+  const kept = model.numbers.filter((n) => !leftOut.has(n))
+  return { out, leftOut, toggle, kept, total: model.numbers.length }
+}
+type Pick = ReturnType<typeof usePick>
+
+/**
  * The two answers of a list. Approve needs one click. Deny opens a note field
  * first, with one line on what Deny does. Phone: big buttons, as the phone
  * approval dock.
  */
-function ApproveBar({ className }: { className?: string }) {
+function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
   const { model, phone } = useCard()
   const answer = useAnswerTicketList(model.list.id)
   const [denying, setDenying] = React.useState(false)
@@ -752,12 +793,14 @@ function ApproveBar({ className }: { className?: string }) {
   const [note, setNote] = React.useState("")
   const helpId = React.useId()
   const big = phone ? "h-12 rounded-xl text-base" : ""
-  const total = model.numbers.length
   const send = (kind: "approve" | "deny") =>
     answer.mutate({
       answer: kind,
       version: model.list.version,
       ...(kind === "deny" && note.trim() ? { note: note.trim() } : {}),
+      ...(kind === "approve" && pick.kept.length < pick.total
+        ? { issues: pick.kept }
+        : {}),
     })
   return (
     <div className={className}>
@@ -822,10 +865,10 @@ function ApproveBar({ className }: { className?: string }) {
         ) : (
           <Button
             className={big}
-            disabled={answer.isPending}
+            disabled={answer.isPending || pick.kept.length === 0}
             onClick={() => send("approve")}
           >
-            Approve {total}
+            {approveLabel(pick.kept.length, pick.total)}
           </Button>
         )}
       </div>
@@ -1143,15 +1186,16 @@ function Shell({ children }: { children: React.ReactNode }) {
 
 function PendingList() {
   const { model } = useCard()
+  const pick = usePick(model)
   return (
     <Shell>
       <div className="divide-y">
         {model.rows.map((node) => (
-          <PendingRow key={node.n} node={node} />
+          <PendingRow key={node.n} node={node} pick={pick} />
         ))}
       </div>
       <div className="border-t bg-subtle px-4 pt-3 pb-3">
-        <ApproveBar />
+        <ApproveBar pick={pick} />
       </div>
     </Shell>
   )
