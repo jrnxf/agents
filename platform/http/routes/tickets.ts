@@ -1,23 +1,41 @@
-// The ticket list routes (ticket loop spec 5.1, 8). The console uses them
-// with the guards of every route: Host, Origin and Content-Type, in
+// The ticket loop routes (ticket loop spec 5.1, 5.3, 5.4, 8): the lists, the
+// owner's retry or release of a claim, and the blocker cards. The console uses
+// them with the guards of every route: Host, Origin and Content-Type, in
 // guards.ts. The bearer token of the external status app comes later.
 
 import { z } from "zod"
 
 import {
+  answerTicketCard,
   answerTicketList,
+  listTicketCards,
+  listTicketClaims,
   listTicketLists,
+  type TicketCard,
+  type TicketClaim,
   type TicketList,
 } from "../../db/tickets"
 import type { Db } from "../../db/pool"
 import type { NotificationChannel } from "../../notify/channel"
 import type { TicketReader } from "../../tickets/github"
 import { ticketAgentOf, type Registry } from "../../registry"
+import type { Executor } from "../../runs/executor"
 import { proposeTicketList, TicketReadError } from "../../tickets/propose"
+import {
+  releaseTicket,
+  retryTicket,
+  RetryReadError,
+  type ClaimAnswerOutcome,
+} from "../../tickets/retry"
 import type {
+  AnswerTicketCardResponse,
   AnswerTicketListResponse,
+  ApiTicketCard,
+  ApiTicketClaim,
   ApiTicketList,
   ProposeTicketListResponse,
+  TicketCardsResponse,
+  TicketClaimResponse,
   TicketListsResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
@@ -37,9 +55,88 @@ const answerBody = z.strictObject({
   note: z.string().max(2000).optional(),
 })
 
-const listStates = ["pending", "approved", "denied", "closed"] as const
+const claimBody = z.strictObject({
+  repository: z.string().min(1).max(200),
+  issue: issueNumber,
+  attempt: z.number().int().min(1),
+})
 
-export function toApiTicketList(list: TicketList): ApiTicketList {
+const cardAnswerBody = z.strictObject({
+  answer: z.enum(["release", "cancel"]),
+  version: z.number().int().min(1),
+  note: z.string().max(2000).optional(),
+})
+
+const listStates = ["pending", "approved", "denied", "closed"] as const
+const cardStates = ["pending", "answered", "closed"] as const
+
+export function toApiTicketClaim(claim: TicketClaim): ApiTicketClaim {
+  return {
+    repository: claim.repository,
+    issue: claim.issueNumber,
+    state: claim.state,
+    attempt: claim.attempt,
+    runId: claim.runId,
+    reason: claim.reason,
+    prUrl: claim.prUrl,
+    updatedAt: claim.updatedAt.toISOString(),
+  }
+}
+
+function toApiTicketCard(card: TicketCard): ApiTicketCard {
+  return {
+    id: card.id,
+    listId: card.listId,
+    repository: card.repository,
+    blocker: {
+      repository: card.blocker.repository,
+      number: card.blocker.number,
+    },
+    closeReason: card.closeReason,
+    state: card.state,
+    version: card.version,
+    answer: card.answer,
+    note: card.answerNote,
+    answeredAt: card.answeredAt?.toISOString() ?? null,
+    createdAt: card.createdAt.toISOString(),
+    dependents: card.dependents,
+  }
+}
+
+// The lists with the claim of each ticket. A claim is keyed by repository
+// and issue, so a ticket shows its claim in each list that holds it.
+async function withClaims(
+  db: Db,
+  lists: readonly TicketList[]
+): Promise<ApiTicketList[]> {
+  const claims = await listTicketClaims(db, [
+    ...new Set(lists.map((list) => list.repository)),
+  ])
+  const byKey = new Map(
+    claims.map((claim) => [`${claim.repository}#${claim.issueNumber}`, claim])
+  )
+  return lists.map((list) =>
+    toApiTicketList(list, (number) => byKey.get(`${list.repository}#${number}`))
+  )
+}
+
+// The answer of a retry or a release, or its HttpError.
+function claimAnswer(outcome: ClaimAnswerOutcome<object>): Response {
+  if (outcome.applied) {
+    const body: TicketClaimResponse = { claim: toApiTicketClaim(outcome.claim) }
+    return json(body)
+  }
+  throw new HttpError(
+    outcome.reason === "not_found" ? 404 : 409,
+    outcome.reason === "not_found" ? "not_found" : "conflict",
+    outcome.message
+  )
+}
+
+export function toApiTicketList(
+  list: TicketList,
+  claimOf: (issueNumber: number) => TicketClaim | undefined = () => undefined
+): ApiTicketList {
   return {
     id: list.id,
     repository: list.repository,
@@ -60,6 +157,10 @@ export function toApiTicketList(list: TicketList): ApiTicketList {
       cancelledAt: item.cancelledAt?.toISOString() ?? null,
       stoppedAt: item.stoppedAt?.toISOString() ?? null,
       stopReason: item.stopReason,
+      claim: (() => {
+        const claim = claimOf(item.issueNumber)
+        return claim ? toApiTicketClaim(claim) : null
+      })(),
     })),
   }
 }
@@ -67,6 +168,7 @@ export function toApiTicketList(list: TicketList): ApiTicketList {
 export function ticketRoutes(deps: {
   db: Db
   registry: Registry
+  executor: Pick<Executor, "submitWith">
   /** The GitHub read. With none, the GitHub App is not set up. */
   ticketReader?: TicketReader
   channel?: NotificationChannel
@@ -91,7 +193,9 @@ export function ticketRoutes(deps: {
         const lists = await listTicketLists(deps.db, {
           state: (state ?? undefined) as TicketList["state"] | undefined,
         })
-        const body: TicketListsResponse = { lists: lists.map(toApiTicketList) }
+        const body: TicketListsResponse = {
+          lists: await withClaims(deps.db, lists),
+        }
         return json(body)
       },
     },
@@ -120,9 +224,9 @@ export function ticketRoutes(deps: {
         if (!result.proposed) {
           throw new HttpError(400, "bad_request", result.reasons.join(" "))
         }
-        const body: ProposeTicketListResponse = {
-          list: toApiTicketList(result.list),
-        }
+        const [list] = await withClaims(deps.db, [result.list])
+        if (!list) throw new Error("The list is gone.")
+        const body: ProposeTicketListResponse = { list }
         return json(body, { status: 201 })
       },
     },
@@ -159,9 +263,9 @@ export function ticketRoutes(deps: {
           ...answer,
         })
         if (result.answered) {
-          const body: AnswerTicketListResponse = {
-            list: toApiTicketList(result.list),
-          }
+          const [list] = await withClaims(deps.db, [result.list])
+          if (!list) throw new Error("The list is gone.")
+          const body: AnswerTicketListResponse = { list }
           return json(body)
         }
         switch (result.reason) {
@@ -182,6 +286,119 @@ export function ticketRoutes(deps: {
               409,
               "conflict",
               `The list is at version ${result.version}, not ${answer.version}. Read it again before you answer.`
+            )
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/ticket-claims/retry",
+      handler: async ({ request }) => {
+        const key = parseBody(claimBody, await readBody(request))
+        const reader = deps.ticketReader
+        if (reader === undefined) {
+          throw new HttpError(
+            503,
+            "unavailable",
+            "The GitHub App is not set up, so the service cannot check the ticket."
+          )
+        }
+        try {
+          return claimAnswer(
+            await retryTicket(
+              { ...deps, reader },
+              {
+                repository: key.repository,
+                issueNumber: key.issue,
+                attempt: key.attempt,
+              }
+            )
+          )
+        } catch (error) {
+          if (error instanceof RetryReadError) {
+            throw new HttpError(502, "unavailable", error.message)
+          }
+          throw error
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/ticket-claims/release",
+      handler: async ({ request }) => {
+        const key = parseBody(claimBody, await readBody(request))
+        return claimAnswer(
+          await releaseTicket(deps.db, {
+            repository: key.repository,
+            issueNumber: key.issue,
+            attempt: key.attempt,
+          })
+        )
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/ticket-cards",
+      handler: async ({ url }) => {
+        const state = url.searchParams.get("state")
+        if (
+          state !== null &&
+          !(cardStates as readonly string[]).includes(state)
+        ) {
+          throw new HttpError(
+            400,
+            "bad_request",
+            `The state must be one of ${cardStates.join(", ")}.`
+          )
+        }
+        const cards = await listTicketCards(deps.db, {
+          state: (state ?? undefined) as TicketCard["state"] | undefined,
+        })
+        const body: TicketCardsResponse = { cards: cards.map(toApiTicketCard) }
+        return json(body)
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/ticket-cards/:id/answer",
+      handler: async ({ params, request }) => {
+        const id = params.id ?? ""
+        if (!uuidPattern.test(id)) {
+          throw new HttpError(
+            404,
+            "not_found",
+            `No ticket card with id "${id}".`
+          )
+        }
+        const answer = parseBody(cardAnswerBody, await readBody(request))
+        const result = await answerTicketCard(deps.db, {
+          cardId: id,
+          ...answer,
+        })
+        if (result.answered) {
+          const body: AnswerTicketCardResponse = {
+            card: toApiTicketCard(result.card),
+          }
+          return json(body)
+        }
+        switch (result.reason) {
+          case "not_found":
+            throw new HttpError(
+              404,
+              "not_found",
+              `No ticket card with id "${id}".`
+            )
+          case "answered":
+            throw new HttpError(
+              409,
+              "conflict",
+              `The card is ${result.state} already, so it takes no answer.`
+            )
+          case "changed":
+            throw new HttpError(
+              409,
+              "conflict",
+              `The card is at version ${result.version}, not ${answer.version}. Read it again before you answer.`
             )
         }
       },

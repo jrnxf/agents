@@ -48,8 +48,18 @@ const registry: Registry = {
   source: () => undefined,
 }
 
-// Every issue is open and free. The spec issue is #1.
+// Every issue is open and free. The spec issue is #1. These routes read no
+// pull request.
 const reader: TicketReader = {
+  async readTick(repository, numbers) {
+    return {
+      issues: await reader.readIssues(repository, numbers),
+      pullRequests: new Map(),
+    }
+  },
+  async openPullRequests() {
+    return []
+  },
   async readIssues(_repository, numbers) {
     return new Map(
       numbers.map((number): [number, IssueRead] => [

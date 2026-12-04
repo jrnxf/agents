@@ -335,6 +335,25 @@ export function defineAgent(definition: AgentDefinition): Agent {
       )
     }
   }
+  // The claim of a ticket run moves on the pull request URL in `result.url`
+  // (ticket loop spec 5.3). With no such field, every run ends at
+  // needs_human.
+  if (ticketRepositories(definition.triggers).length > 0) {
+    const properties = definition.result
+      ? resultJsonSchema(definition.result).properties
+      : undefined
+    if (
+      typeof properties !== "object" ||
+      properties === null ||
+      !("url" in properties)
+    ) {
+      fail(
+        id,
+        "result",
+        "the tickets trigger reads the pull request from result.url, so the result schema needs a url field"
+      )
+    }
+  }
   if (typeof definition.title !== "function") {
     fail(id, "title", "it must be a function")
   }
