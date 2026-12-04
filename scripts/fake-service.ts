@@ -310,7 +310,9 @@ function withoutWorkspaces(registry: Registry): Registry {
     <T>(read: (id: string) => T | undefined) =>
     (id: string) =>
       hidden.has(id) ? undefined : read(id)
+  // The rest, such as the folder and the missing env of an agent, stays.
   return {
+    ...registry,
     list: () => list,
     agents: () => agents,
     get: unlessHidden(registry.get),
