@@ -1,13 +1,16 @@
 // A slow read of the host, such as a Podman command, behind a route that a
 // screen asks again and again. The answer of each key is kept for a time,
-// and the requests of one moment share one read. A failed read is not kept.
-// An answer past its time leaves the memory at the next read of any key.
+// and the requests of one moment share one read. A failed read is kept for a
+// shorter time, so a hung Podman makes one request in that time wait for its
+// time limit, not each request. An answer past its time leaves the memory at
+// the next read of any key.
 
 export function remember<T>(
   read: (key: string) => Promise<T>,
   ms: number,
-  now: () => number = Date.now
+  options: { failMs?: number; now?: () => number } = {}
 ): (key: string) => Promise<T> {
+  const { failMs = Math.min(ms, 30_000), now = Date.now } = options
   const kept = new Map<string, { at: number; value: Promise<T> }>()
   return (key) => {
     const time = now()
@@ -23,7 +26,8 @@ export function remember<T>(
     const entry = { at: time, value: read(key) }
     kept.set(key, entry)
     entry.value.catch(() => {
-      if (kept.get(key) === entry) kept.delete(key)
+      // The failure is kept for `failMs` from the time that it comes.
+      if (kept.get(key) === entry) entry.at = now() - ms + failMs
     })
     return entry.value
   }
