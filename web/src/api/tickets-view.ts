@@ -538,8 +538,9 @@ export function listModel(
 
 /**
  * The lists of the card: the lists that wait for an answer first, then the
- * lists that run, the ones with a question first. The live run of the loop
- * is the one claim at `running` (spec 5.5).
+ * lists that run: the ones with a question, then the ones with a ticket that
+ * needs the owner, then the others, and the ones with no open ticket last.
+ * The live run of the loop is the one claim at `running` (spec 5.5).
  */
 export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
   const liveRun =
@@ -551,10 +552,18 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
   const approved = data.approved.map((list) =>
     listModel(list, data.cards, liveRun, nowMs)
   )
+  // What the owner must answer comes first, and a list with no open ticket
+  // comes last. The sort is stable, so each group keeps the newest first.
+  const ended = new Set<Kind>(["done", "released", "cancelled", "changed"])
+  const rank = (m: ListModel) => {
+    const kinds = Object.values(m.statuses ?? {}).map((s) => s.kind)
+    if (m.questions.length > 0) return 0
+    if (kinds.includes("human")) return 1
+    return kinds.every((k) => ended.has(k)) ? 3 : 2
+  }
   return [
     ...data.pending.map((list) => listModel(list, [], liveRun, nowMs)),
-    ...approved.filter((m) => m.questions.length > 0),
-    ...approved.filter((m) => m.questions.length === 0),
+    ...approved.toSorted((a, b) => rank(a) - rank(b)),
   ]
 }
 
