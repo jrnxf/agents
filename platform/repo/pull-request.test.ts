@@ -178,3 +178,24 @@ describe("the commit of pr.open", () => {
     })
   })
 })
+
+describe("a refusal of GitHub in pr.open", () => {
+  // Bug: GitHub refuses the change (a workflow file with no Workflows
+  // permission), and the model gets an internal error with no reason, so it
+  // cannot tell the owner why no pull request opened.
+  test("reaches the model as a tool error with the message of GitHub", async () => {
+    const { github, repo } = setup({ tree: work.headTree, parents: [base] })
+    const reason =
+      "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"
+    github.route(
+      "git/trees",
+      () => Response.json({ message: reason }, { status: 403 }),
+      "POST"
+    )
+    const error = await repo
+      .openPullRequest(work, { title: "Add the answer", body: "" })
+      .catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(ToolError)
+    expect((error as Error).message).toContain(reason)
+  })
+})

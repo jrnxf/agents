@@ -28,13 +28,34 @@ export type RunRepositoryOptions = {
 // still be a file mode.
 const DELETED_MODE = "100644"
 
-// The message of a refusal of GitHub. It holds no credential: the client
-// sends the token in a header, and GitHub does not repeat it.
+// The error of a refusal of GitHub. It holds no credential: the client sends
+// the token in a header, and GitHub does not repeat it. A 4xx is a ToolError
+// with the message of GitHub, so the model sees why GitHub said no, for
+// example a change to a workflow file with no Workflows permission. A 5xx
+// stays a plain error: the model cannot act on it.
 async function refusal(response: Response, what: string): Promise<Error> {
   const body: unknown = await response.json().catch(() => null)
-  const message = (body as { message?: unknown } | null)?.message
-  const detail = typeof message === "string" ? `: ${message}` : ""
-  return new Error(`GitHub answered ${response.status} to ${what}${detail}.`)
+  const { message, errors } = (body ?? {}) as {
+    message?: unknown
+    errors?: unknown
+  }
+  const details = [
+    message,
+    ...(Array.isArray(errors)
+      ? errors.map((error: unknown) =>
+          typeof error === "string"
+            ? error
+            : (error as { message?: unknown } | null)?.message
+        )
+      : []),
+  ].filter(
+    (value): value is string => typeof value === "string" && value !== ""
+  )
+  const detail = details.length > 0 ? `: ${details.join(". ")}` : ""
+  const text = `GitHub answered ${response.status} to ${what}${detail}.`
+  return response.status >= 400 && response.status < 500
+    ? new ToolError(text)
+    : new Error(text)
 }
 
 async function created<T>(
