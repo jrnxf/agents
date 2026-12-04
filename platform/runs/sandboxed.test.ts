@@ -47,7 +47,10 @@ import {
   type AttachOptions,
   type Sandbox,
 } from "../sandbox"
-import { createFakeModelProxy } from "../sandbox/model-proxy-contract"
+import {
+  createFakeModelProxy,
+  type ModelProxy,
+} from "../sandbox/model-proxy-contract"
 import { createExecutor } from "./executor"
 import { createWorkspaces } from "./workspace"
 
@@ -313,40 +316,7 @@ describe("a run whose claude runs in its sandbox", () => {
   test("a recovery kills the old claude, then resumes its session with the sandbox prompt", async () => {
     const { sandbox, order } = spySandbox()
     const proxy = createFakeModelProxy()
-    const run = await createRun(db, {
-      agentId: coder.id,
-      trigger,
-      title: "Sandbox run",
-      pool: "plan",
-    })
-    await moveRun(db, run.id, "running")
-    // The first stream: its workspace, its claude and its session.
-    const opened = await createWorkspaces({
-      db,
-      sandbox,
-      mirrors: fakeMirrors().mirrors,
-      modelProxy: proxy,
-      now: () => new Date(),
-      log: () => undefined,
-      keepDays: 7,
-    }).open(run, coder)
-    const container = opened?.container
-    if (container === undefined) throw new Error("No container.")
-    const old = container.attach([CLAUDE_PATH], {
-      env: container.proxyEnv,
-      cwd: REPO_DIR,
-    })
-    await container.onSession?.(sessionId)
-    await appendEvents(db, run.id, [
-      {
-        type: "run.start",
-        model: coder.model,
-        tools: [],
-        sessionId,
-        resumed: false,
-        seq: 1,
-      },
-    ])
+    const { run, old } = await crashedRun(sandbox, proxy)
 
     const resumes: ResumeRunInput[] = []
     const executor = createExecutor({
@@ -371,7 +341,76 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(resumes[0]?.prompt).toContain(sandboxRecoveryPrompt)
     expect((await getRun(db, run.id))?.state).toBe("succeeded")
   })
+
+  // Bug: a deploy moves the SDK and not the image, so the recovery fails at
+  // the version check, and the old claude goes on with the proxy that the
+  // recovery opened again.
+  test("a recovery that fails at the version check still kills the old claude", async () => {
+    const { fake, sandbox, order } = spySandbox()
+    const proxy = createFakeModelProxy()
+    const { run, old } = await crashedRun(sandbox, proxy)
+    fake.setClaudeVersion("0.0.1")
+
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      sandbox,
+      mirrors: fakeMirrors().mirrors,
+      modelProxy: proxy,
+      runner: resumeOnly([]),
+    })
+    await executor.recover()
+    await executor.idle()
+    await executor.close()
+
+    expect(ended(old)).toBe(true)
+    expect(order).toEqual(["attach", "kill"])
+    const failed = await getRun(db, run.id)
+    expect(failed?.state).toBe("failed")
+    expect(failed?.failureMessage).toContain("agents sandbox build")
+  })
 })
+
+// A run whose stream a crash of the service cut off: its workspace, its
+// claude, which still runs, and its session.
+async function crashedRun(sandbox: Sandbox, proxy: ModelProxy) {
+  const run = await createRun(db, {
+    agentId: coder.id,
+    trigger,
+    title: "Sandbox run",
+    pool: "plan",
+  })
+  await moveRun(db, run.id, "running")
+  const opened = await createWorkspaces({
+    db,
+    sandbox,
+    mirrors: fakeMirrors().mirrors,
+    modelProxy: proxy,
+    now: () => new Date(),
+    log: () => undefined,
+    keepDays: 7,
+  }).open(run, coder)
+  const container = opened?.container
+  if (container === undefined) throw new Error("No container.")
+  const old = container.attach([CLAUDE_PATH], {
+    env: container.proxyEnv,
+    cwd: REPO_DIR,
+  })
+  await container.onSession?.(sessionId)
+  await appendEvents(db, run.id, [
+    {
+      type: "run.start",
+      model: coder.model,
+      tools: [],
+      sessionId,
+      resumed: false,
+      seq: 1,
+    },
+  ])
+  return { run, old }
+}
 
 // A runner whose resumed stream ends at once with a success. It keeps the
 // input of each resume.

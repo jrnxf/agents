@@ -297,10 +297,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         })
       }
       if (model !== undefined) {
-        await checkClaude(sandbox, run.id)
         // An old `claude` and its commands can live on after a stop of the
-        // service (M4 6.5 step 2), and must not run beside the new one.
+        // service (M4 6.5 step 2), and must not run beside the new one. The
+        // kill comes before the check: the proxy is open again, and a check
+        // that fails must not leave the old one with it.
         if (started) await sandbox.kill(run.id)
+        await checkClaude(sandbox, run.id)
       }
       const bound = bindSandbox(sandbox, run.id, workspace.limits.commandSec)
       let baseCommit = row.baseCommit
