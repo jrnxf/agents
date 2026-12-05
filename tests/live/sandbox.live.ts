@@ -14,10 +14,8 @@
 // Run: AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run test:live sandbox
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { spawnSync } from "node:child_process"
 import {
   existsSync,
-  readdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -25,7 +23,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import type { Subprocess } from "bun"
 
 import { createApprovals } from "@/platform/controls/approvals"
@@ -61,6 +59,7 @@ import {
 } from "./sandbox-agents"
 import {
   makeBareRepository,
+  mirrorTree,
   planToken,
   probePodman,
   processesOf,
@@ -216,25 +215,6 @@ async function report(name: string, runId: string, extra = "") {
   )
 }
 
-/** The tree of a commit in a git dir under the mirrors folder. */
-function mirrorTree(commit: string): string {
-  const dirs = readdirSync(join(dataDir, "mirrors"), { recursive: true })
-    .map(String)
-    .filter((path) => path === "HEAD" || path.endsWith("/HEAD"))
-    .map((path) => join(dataDir, "mirrors", dirname(path)))
-  for (const dir of dirs) {
-    const found = spawnSync("git", [
-      `--git-dir=${dir}`,
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `${commit}^{tree}`,
-    ])
-    if (found.status === 0) return String(found.stdout).trim()
-  }
-  throw new Error(`No mirror holds the commit ${commit}.`)
-}
-
 live("the sandbox path of design B, live", () => {
   test("CLAUDE.md, a subagent and a skill reach the answer (6.10)", async () => {
     const id = await submit(markerAgent.id)
@@ -286,7 +266,7 @@ live("the sandbox path of design B, live", () => {
     // The approved commit is in the mirror of the service. pr.open makes
     // one new commit with its tree on GitHub.
     expect(harness.repo.git(["rev-parse", `${head}^{tree}`])).toBe(
-      mirrorTree(approval?.commit ?? "")
+      mirrorTree(dataDir, approval?.commit ?? "")
     )
     expect(harness.repo.git(["show", `${head}:src/sum.ts`])).toContain("a + b")
     expect(found.pidsPeak).toBeLessThan(512)
