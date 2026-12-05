@@ -817,25 +817,24 @@ export function loggedAt(event: StoredEvent): Date | undefined {
 /**
  * Appends one stored event and returns the time that the log took it: the
  * time that a replay of the event gives too. When the log had the event
- * already, this is the time of that row.
+ * already, this is the time of that row. Undefined when the row of the seq
+ * holds another type of event, or is gone: then no time is known.
  */
 export async function appendEvent(
   db: Db,
   runId: string,
   event: StoredEvent
-): Promise<Date> {
+): Promise<Date | undefined> {
   const logged = await appendEventsWith(db.orm, runId, [event])
   const at = logged.get(event.seq)
   if (at !== undefined) return at
   const [row] = await run(
     db.orm
-      .select({ at: runEvents.createdAt })
+      .select({ type: runEvents.type, at: runEvents.createdAt })
       .from(runEvents)
       .where(and(eq(runEvents.runId, runId), eq(runEvents.seq, event.seq)))
   )
-  if (row === undefined) {
-    throw new Error(`The log of run ${runId} has no event ${event.seq}.`)
-  }
+  if (row === undefined || row.type !== event.type) return undefined
   loggedTimes.set(event, row.at)
   return row.at
 }
@@ -1112,7 +1111,11 @@ export async function readEventLog(
   const rows = await run(
     options.limit === undefined ? query : query.limit(options.limit)
   )
-  return rows.map((row) => ({ event: row.event as StoredEvent, at: row.at }))
+  return rows.map((row) => {
+    const event = row.event as StoredEvent
+    loggedTimes.set(event, row.at)
+    return { event, at: row.at }
+  })
 }
 
 const defaultPageSize = 50

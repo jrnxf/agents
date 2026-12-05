@@ -842,7 +842,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     run: RunRecord,
     event: StoredEvent,
     stream: StreamState
-  ): Promise<Date> {
+  ): Promise<Date | undefined> {
     const at = await appendEvent(db, run.id, event)
     switch (event.type) {
       case "step.start":
