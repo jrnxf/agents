@@ -224,6 +224,9 @@ type GitOptions = {
 // systemd-run starts the scope and then runs git in its own process, so the
 // kill of the process group still reaches git. A system unit gives the
 // service no XDG_RUNTIME_DIR, and systemd-run finds the user manager there.
+// OOMPolicy=continue: by default systemd stops the whole scope when the
+// kernel kills a process of it for memory, so git gets a SIGTERM and exits
+// 143 with no message before it can say that its helper died of signal 9.
 function inScope(scope: GitScope | undefined, command: string[]) {
   if (scope === undefined) return { command, env: {} }
   const runtime =
@@ -239,6 +242,8 @@ function inScope(scope: GitScope | undefined, command: string[]) {
       `MemoryMax=${scope.memory}`,
       "-p",
       "MemorySwapMax=0",
+      "-p",
+      "OOMPolicy=continue",
       "-p",
       `CPUQuota=${scope.cpuQuota}`,
       "--",
