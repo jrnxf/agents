@@ -67,6 +67,7 @@ export function createFakeModelProxy(): FakeModelProxy {
         ? (ends.get(runId) ?? { capRefused: false })
         : { capRefused: false }
     },
+    async flush() {},
     openRuns: () => [...open],
   }
 }

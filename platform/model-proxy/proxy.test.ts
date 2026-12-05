@@ -531,6 +531,28 @@ describe("the rules", () => {
     expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost, 6)
   })
 
+  // Bug: the service stops while a record waits in memory, and its cost
+  // leaves the run row and the budget.
+  test("a flush at the stop writes a record that waits", async () => {
+    let failing = true
+    const flaky: Db = {
+      ...db,
+      query: (text, values) =>
+        failing && text.includes("INSERT INTO model_requests")
+          ? Promise.reject(new Error("The database is down."))
+          : db.query(text, values),
+    }
+    const { proxy, runId, agentId, send } = await openProxy({}, { db: flaky })
+    answer = streamed
+    await (await send(message())).text()
+    await proxy.close(runId)
+    expect(proxy.pending.agent(agentId)).toBeGreaterThan(0)
+    failing = false
+    await proxy.flush()
+    expect(proxy.pending.agent(agentId)).toBe(0)
+    expect(await spentUsd(runId)).toBeCloseTo(usageCost, 6)
+  })
+
   // Bug: a record that the database can never take, as one whose run is
   // gone, stays at the head of the queue, and no later record is written.
   test("a record that the database refuses for its data does not wait", async () => {
@@ -798,6 +820,8 @@ describe("the plan windows", () => {
         "anthropic-ratelimit-unified-5h-status": "allowed",
         "anthropic-ratelimit-unified-7d-utilization": "1",
         "anthropic-ratelimit-unified-7d-reset": "1800000000",
+        "anthropic-ratelimit-unified-overage-utilization": "0",
+        "anthropic-ratelimit-unified-overage-reset": "1900000000",
       })
     )
     expect(
@@ -806,6 +830,9 @@ describe("the plan windows", () => {
       expect.arrayContaining([
         ["seven_day", "rejected", 1, 1800000000],
         ["five_hour", "allowed", 0.25, 1790000000],
+        // The status of the reply is the claim's, not the overage's, so the
+        // run does not wait for the later reset of the overage.
+        ["overage", "allowed", 0, 1900000000],
       ])
     )
   })
