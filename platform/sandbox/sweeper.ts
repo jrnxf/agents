@@ -11,6 +11,10 @@
 //   a `kept` volume, in its keep time   the volume stays, the rest goes
 //   a `kept` volume, after it           containers, volume and proxy go
 //   any other ended run                 containers, volume and proxy go
+//
+// Then it removes the mirror refs of each run whose workspace is not `live`
+// or `kept`. A failed run keeps them with its volume: a rerun of `pr.open`
+// reads the approved commit through them (M4 6.7).
 
 import type { Db } from "../db/pool"
 import {
@@ -21,6 +25,7 @@ import {
   markWorkspaceRemoved,
   type RunLeftover,
 } from "../db/workspaces"
+import type { Mirrors } from "../repo/mirror"
 import { isTerminalState } from "../runs/lifecycle"
 import { createWorkspaces } from "../runs/workspace"
 import type { Egress } from "./egress"
@@ -32,6 +37,8 @@ export type SweeperDeps = {
   db: Db
   sandbox: Sandbox
   egress?: Egress
+  /** The mirrors of the executor, so a removal waits for its turn. */
+  mirrors?: Pick<Mirrors, "forget">
   /** `config.sandbox.keepDays`. */
   keepDays: number
   /** True when an agent of the registry has a workspace. */
@@ -126,6 +133,23 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
         }
         log(`The sweeper removed the sandbox of the run ${runId}.`)
       })
+    }
+  })
+
+  // After the steps above, so a volume that went this sweep takes its refs.
+  // A run makes its workspace row before its first ref.
+  await step("remove the mirror refs of ended runs", async () => {
+    const removed = await deps.mirrors?.forget(async (runIds) => {
+      const rows = await listRunLeftovers(db, runIds)
+      return new Set(
+        runIds.filter((runId) => {
+          const state = rows.get(runId)?.workspaceState
+          return state === "live" || state === "kept"
+        })
+      )
+    }, deps.signal)
+    if (removed !== undefined && removed > 0) {
+      log(`The sweeper removed ${removed} mirror refs of ended runs.`)
     }
   })
 }
