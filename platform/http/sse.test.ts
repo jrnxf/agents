@@ -1,10 +1,10 @@
-import type { QueryResultRow } from "pg"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { z } from "zod"
 
 import { loadConfig } from "@/platform/config"
 import { defineAgent, defineTool } from "@/platform/define"
 import echo from "@/tests/fixtures/agents/echo"
+import { wrappedDb } from "@/tests/support/faulty-db"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -239,24 +239,18 @@ function spyDb(
   inner: Db,
   around: (text: string, run: () => Promise<void>) => Promise<void>
 ): Db {
-  return {
-    ...inner,
-    query: async <Row extends QueryResultRow>(
-      text: string,
-      values?: unknown[]
-    ) => {
-      let rows: Row[] = []
-      await around(text, async () => {
-        rows = await inner.query<Row>(text, values)
-      })
-      return rows
-    },
-  }
+  return wrappedDb(inner, async (text, _values, send) => {
+    let result: Awaited<ReturnType<typeof send>> | undefined
+    await around(text, async () => {
+      result = await send()
+    })
+    return result as Awaited<ReturnType<typeof send>>
+  })
 }
 
 function sseDb(inner: Db): Db {
   return spyDb(inner, async (text, run) => {
-    if (!/FROM run_events/.test(text)) return run()
+    if (!/from "run_events"/i.test(text)) return run()
     await readHooks.before?.()
     await run()
     await readHooks.after?.()
@@ -938,7 +932,7 @@ describe("GET /api/events", () => {
     const slow = spyDb(db, async (text, query) => {
       await query()
       // A state change after the read, before the snapshot goes out.
-      if (!fired && /FROM runs WHERE state/.test(text)) {
+      if (!fired && /from "runs" where "runs"."state"/i.test(text)) {
         fired = true
         hub.emit({ type: "state", run: { ...run, state: "waiting" } })
       }

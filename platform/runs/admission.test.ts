@@ -18,6 +18,7 @@ import {
   type ToolContext,
 } from "@/platform/define"
 import { writeHungPodman } from "@/tests/support/hung-podman"
+import { hookedDb } from "@/tests/support/faulty-db"
 import { fakeMirrors } from "@/tests/support/mirrors"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -311,13 +312,9 @@ describe("the memory total of all sandboxes", () => {
     await moveRun(db, run.id, "running")
     // The check of the slot waits until the cancel has asked for the stop.
     const gate = Promise.withResolvers<void>()
-    const gated: Db = {
-      ...db,
-      query: (async (text: string, values?: unknown[]) => {
-        if (values?.[0] === run.id) await gate.promise
-        return db.query(text, values)
-      }) as Db["query"],
-    }
+    const gated = hookedDb(db, async (_text, values) => {
+      if (values?.[0] === run.id) await gate.promise
+    })
     const s = setup({}, gated)
     const executor: Executor = {
       ...s.executor,
