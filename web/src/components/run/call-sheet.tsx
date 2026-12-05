@@ -22,7 +22,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { CallDetail, callDiff, callDuration } from "./call-detail"
+import { CallDetail, callDiff, callDuration, inTerminal } from "./call-detail"
 import { CopyAction } from "./copy-action"
 import { inputText, showsError } from "./steps"
 
@@ -70,7 +70,7 @@ type Pane = "output" | "input"
 
 /** A call whose output shows as a terminal or a diff, also in the sheet. */
 function hasBlock(step: StreamStep): boolean {
-  if (step.format === "terminal") return !showsError(step)
+  if (step.format === "terminal") return inTerminal(step)
   return callDiff(step)?.text != null
 }
 

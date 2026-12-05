@@ -287,7 +287,7 @@ function callCount(turns: readonly ReplyTurn[]): string | null {
  * agent works, for the newest reply, and when it holds a card or the
  * failure, so the owner sees the step that needs them.
  */
-export const AgentMessage = React.memo(function AgentMessage({
+export function AgentMessage({
   turns,
   cards,
   failure,
@@ -314,7 +314,12 @@ export const AgentMessage = React.memo(function AgentMessage({
     t.turn.steps.some((s) => cards.get(s.step) === "open")
   )
   const [toggled, setToggled] = React.useState<boolean>()
-  const open = toggled ?? (live || latest || holdsCard || failed)
+  // A timeline that opened stays open when a newer reply starts, so the text
+  // the owner reads does not move.
+  const auto = live || latest || holdsCard || failed
+  const [opened, setOpened] = React.useState(auto)
+  if (auto && !opened) setOpened(true)
+  const open = toggled ?? opened
   const calls = callCount(work)
   return (
     <Message from="assistant" data-slot="agent-message">
@@ -354,6 +359,12 @@ export const AgentMessage = React.memo(function AgentMessage({
       )}
       {reply !== null && (
         <TurnItem turn={reply.turn}>
+          {reply.turn.thinking !== "" && (
+            <Reasoning isStreaming={false} className="mb-2">
+              <ReasoningTrigger />
+              <ReasoningContent>{reply.turn.thinking}</ReasoningContent>
+            </Reasoning>
+          )}
           <MessageContent>
             <TurnText turn={reply.turn} />
           </MessageContent>
@@ -366,4 +377,4 @@ export const AgentMessage = React.memo(function AgentMessage({
       )}
     </Message>
   )
-})
+}

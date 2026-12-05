@@ -508,12 +508,22 @@ function RunViewInner({
             {showBar && pinned && (
               <PinnedBar
                 target={pinned}
-                onJump={() =>
-                  scrollToMessage(pinned.itemId, {
-                    align: "end",
-                    behavior: "smooth",
-                  })
-                }
+                onJump={() => {
+                  // The owner can close the timeline that holds the buttons.
+                  // The find of the browser opens a closed panel with this
+                  // event, with no animation, so the jump lands on the
+                  // buttons in the next frame.
+                  const closed = [...anchors.values()]
+                    .map((el) => el.closest("[hidden=until-found]"))
+                    .find((panel) => panel !== null)
+                  closed?.dispatchEvent(new Event("beforematch"))
+                  requestAnimationFrame(() =>
+                    scrollToMessage(pinned.itemId, {
+                      align: "end",
+                      behavior: "smooth",
+                    })
+                  )
+                }}
               />
             )}
             {live && <Composer runId={run.id} state={state} view={view} />}
