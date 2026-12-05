@@ -11,7 +11,7 @@ import {
   type AgentDefinition,
 } from "@/platform/define"
 
-import { checkInitTools, expectedSdkTools } from "./init-check"
+import { checkInitTools } from "./init-check"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 
@@ -58,23 +58,6 @@ const base: AgentDefinition = {
   title: () => "Demo",
   prompt: () => "Do the demo.",
 }
-
-describe("expectedSdkTools", () => {
-  test("the SDK names of the agent tools, plus StructuredOutput for a result", () => {
-    expect(expectedSdkTools(defineAgent(base))).toEqual([
-      "mcp__demo__add_event",
-      "mcp__demo__read_note",
-      "mcp__demo__save_note",
-      "mcp__demo__send_mail",
-    ])
-    const withResult = defineAgent({
-      ...base,
-      tools: [],
-      result: z.object({ sentence: z.string() }),
-    })
-    expect(expectedSdkTools(withResult)).toEqual(["StructuredOutput"])
-  })
-})
 
 describe("checkInitTools", () => {
   test("the recorded init matches the agent, with tools or with none", () => {

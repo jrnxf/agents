@@ -558,14 +558,22 @@ describe("what cannot be retried", () => {
 
   test("a retry from the step needs a failed step and a session", async () => {
     const { executor, retrier } = setup()
-    const failed = await failedRun(executor)
-    await db.query("UPDATE runs SET failed_step = NULL WHERE id = $1", [
-      failed.id,
-    ])
-    expect(await reasonOf(retrier.retry(failed.id, "step"))).toBe("conflict")
-    // From the start needs neither.
+    // Each of the three makes the step retry impossible on its own.
+    for (const column of ["failed_step", "session_id", "mapper_state"]) {
+      const failed = await failedRun(executor)
+      await db.query(`UPDATE runs SET ${column} = NULL WHERE id = $1`, [
+        failed.id,
+      ])
+      expect(await reasonOf(retrier.retry(failed.id, "step"))).toBe("conflict")
+    }
+    // From the start needs none of them.
+    const bare = await failedRun(executor)
+    await db.query(
+      "UPDATE runs SET failed_step = NULL, session_id = NULL, mapper_state = NULL WHERE id = $1",
+      [bare.id]
+    )
     failOn.note = null
-    expect((await retrier.retry(failed.id, "start")).retryOf).toBe(failed.id)
+    expect((await retrier.retry(bare.id, "start")).retryOf).toBe(bare.id)
     await executor.idle()
     await executor.close()
   })

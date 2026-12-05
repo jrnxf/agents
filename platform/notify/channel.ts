@@ -19,31 +19,3 @@ export type NotificationChannel = {
    */
   send(notification: Notification): Promise<void>
 }
-
-/**
- * One channel that sends to each channel of the list. A failure of one
- * channel does not stop the others, and each failure goes to the log.
- */
-export function combineChannels(
-  channels: readonly NotificationChannel[],
-  log: (line: string) => void = (line) => console.warn(line)
-): NotificationChannel {
-  return {
-    name: channels.map((channel) => channel.name).join("+") || "none",
-    async send(notification) {
-      const results = await Promise.allSettled(
-        channels.map((channel) => channel.send(notification))
-      )
-      for (const [index, result] of results.entries()) {
-        if (result.status === "rejected") {
-          const reason: unknown = result.reason
-          log(
-            `The ${channels[index]?.name ?? "?"} channel failed: ${
-              reason instanceof Error ? reason.message : String(reason)
-            }`
-          )
-        }
-      }
-    },
-  }
-}

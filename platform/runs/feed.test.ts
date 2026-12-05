@@ -94,10 +94,6 @@ describe("buildFeed missed slots and queued runs", () => {
     const { entries } = buildFeed({ runs, missed: [gap], filter: "all" })
     expect(kinds(entries)).toEqual(["run", "missed", "run"])
     const entry = entries[1]
-    expect(entry?.kind === "missed" && entry.reason).toContain(
-      "The service was down"
-    )
-    expect(entry?.kind === "missed" && entry.reason).toContain("2 slots")
     expect(entry?.kind === "missed" && entry.reason).toBe(
       "The service was down. 2 slots fell outside the catch-up window."
     )

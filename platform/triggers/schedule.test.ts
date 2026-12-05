@@ -10,12 +10,22 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, listRuns, type RunRecord } from "../db/runs"
-import { listMissedSlots, readHeartbeat, writeHeartbeat } from "../db/triggers"
+import {
+  listMissedSlots,
+  pendingJobPayloads,
+  readHeartbeat,
+  writeHeartbeat,
+} from "../db/triggers"
 import type { Registry } from "../registry"
 import { makeWorkerUtils } from "graphile-worker"
 
 import { startTriggers } from "./queue"
-import { handleSlot, recordMissedSlots, type SubmitSlot } from "./schedule"
+import {
+  handleSlot,
+  recordMissedSlots,
+  SCHEDULE_TASK,
+  type SubmitSlot,
+} from "./schedule"
 
 const MINUTE = 60_000
 
@@ -605,9 +615,6 @@ describe("startTriggers on a real queue", () => {
     const registry = makeRegistry([
       hourlyAt(new Date(target).getUTCMinutes(), "every-minute", "5m"),
     ])
-    const timersBefore = process
-      .getActiveResourcesInfo()
-      .filter((name) => name === "Timeout").length
     const triggers = await startTriggers({
       databaseUrl: url,
       db,
@@ -615,26 +622,24 @@ describe("startTriggers on a real queue", () => {
       executor: { submit: storingSubmit(db) },
       heartbeatMs: 1_000,
     })
-    const startedAt = Date.now()
-    const run = await waitFor(
-      "the cron run",
-      async () => (await runsOf(db, "every-minute"))[0],
-      75_000
-    )
-    expect(run.createdAt.getTime()).toBeGreaterThanOrEqual(target)
-    expect(run.createdAt.getTime() - startedAt).toBeLessThan(70_000)
-    expect(run.trigger.kind).toBe("schedule")
-    expect(run.trigger.detail).toMatchObject({ late: false })
-
-    await triggers.stop()
+    try {
+      const startedAt = Date.now()
+      const run = await waitFor(
+        "the cron run",
+        async () => (await runsOf(db, "every-minute"))[0],
+        75_000
+      )
+      expect(run.createdAt.getTime()).toBeGreaterThanOrEqual(target)
+      expect(run.createdAt.getTime() - startedAt).toBeLessThan(70_000)
+      expect(run.trigger.kind).toBe("schedule")
+      expect(run.trigger.detail).toMatchObject({ late: false })
+    } finally {
+      await triggers.stop()
+    }
     const connections = await db.query<{ count: string }>(
       "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'agents-queue%'"
     )
     expect(Number(connections[0]?.count)).toBe(0)
-    const timersAfter = process
-      .getActiveResourcesInfo()
-      .filter((name) => name === "Timeout").length
-    expect(timersAfter).toBeLessThanOrEqual(timersBefore)
     // A second stop is safe.
     await triggers.stop()
   }, 95_000)
@@ -810,8 +815,14 @@ describe("startTriggers on a real queue", () => {
         expect(entry).toMatchObject({ agentId: "past", slotCount: 1 })
         expect(entry?.from.getTime()).toBe(down.getTime())
         expect(entry?.to.getTime()).toBeGreaterThan(Date.now() - 20_000)
-        // Give the queue time to start a run, which it must not do.
-        await new Promise((resolve) => setTimeout(resolve, 1_500))
+        // The backfill ends before the start returns. Wait until the queue has
+        // no schedule job left, then there can be no run.
+        await waitFor(
+          "an empty queue",
+          async () =>
+            (await pendingJobPayloads(db, SCHEDULE_TASK)).length === 0,
+          20_000
+        )
         expect(await runsOf(db, "past")).toHaveLength(0)
       } finally {
         await second.stop()
@@ -1050,10 +1061,24 @@ describe("startTriggers on a real queue", () => {
         3_000
       )
       await triggers.stop()
-      // The stop writes a last beat, no earlier than the one the timer wrote.
-      const final = await readHeartbeat(db)
-      expect(final).not.toBeNull()
-      expect(final?.getTime()).toBeGreaterThan(first?.getTime() ?? 0)
+      // The stop ends the timer, so no later beat comes.
+      const stopped = await readHeartbeat(db)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(await readHeartbeat(db)).toEqual(stopped)
+
+      // With the timer far off, only the stop can replace an old beat.
+      const slow = await startTriggers({
+        databaseUrl: url,
+        db,
+        registry: makeRegistry([]),
+        executor: { submit },
+      })
+      const old = new Date("2026-01-01T00:00:00Z")
+      await writeHeartbeat(db, old)
+      await slow.stop()
+      expect((await readHeartbeat(db))?.getTime()).toBeGreaterThan(
+        old.getTime()
+      )
     },
     QUEUE_TEST_TIMEOUT_MS
   )

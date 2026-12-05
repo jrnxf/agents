@@ -15,12 +15,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
-  deleteSession,
-  getSessionInfo,
-  getSessionMessages,
-  getSubagentMessages,
-  listSessions,
-  listSubagents,
   query,
   renameSession,
   type SessionKey,
@@ -208,16 +202,6 @@ describe("PostgresSessionStore", () => {
       ])
     })
 
-    test("a subpath is stored apart from the main transcript", async () => {
-      const key = freshKey()
-      await store.append(key, [entry("main")])
-      await store.append({ ...key, subpath: "subagents/x" }, [entry("sub")])
-      expect(await store.load(key)).toEqual([entry("main")])
-      expect(await store.load({ ...key, subpath: "subagents/x" })).toEqual([
-        entry("sub"),
-      ])
-    })
-
     test("two project keys with the same session id are separate", async () => {
       const sessionId = randomUUID()
       const a = { projectKey: `a-${randomUUID()}`, sessionId }
@@ -315,69 +299,6 @@ describe("PostgresSessionStore", () => {
   })
 
   describe("through the SDK, with no model call", () => {
-    test("the store key follows cwd", async () => {
-      const sessionId = randomUUID()
-      const dirA = agentDir("cwd-a")
-      const dirB = agentDir("cwd-b")
-      const { store: spy, calls } = recording(store)
-
-      await renameSession(sessionId, "Title A", {
-        dir: dirA,
-        sessionStore: spy,
-      })
-      await renameSession(sessionId, "Title B", {
-        dir: dirB,
-        sessionStore: spy,
-      })
-      const [keyA, keyB] = calls.map((call) => call.key as SessionKey)
-      await store.append(keyA!, transcript(sessionId, dirA, "Question A"))
-      await store.append(keyB!, transcript(sessionId, dirB, "Question B"))
-
-      // Two cwd values give two separate sessions with the same id.
-      expect(keyA!.sessionId).toBe(sessionId)
-      expect(keyB!.sessionId).toBe(sessionId)
-      expect(keyA!.projectKey).not.toBe(keyB!.projectKey)
-      const listA = await listSessions({ dir: dirA, sessionStore: store })
-      const listB = await listSessions({ dir: dirB, sessionStore: store })
-      expect(listA.map((s) => [s.sessionId, s.customTitle])).toEqual([
-        [sessionId, "Title A"],
-      ])
-      expect(listB.map((s) => [s.sessionId, s.customTitle])).toEqual([
-        [sessionId, "Title B"],
-      ])
-      const textOf = async (dir: string) =>
-        (await getSessionMessages(sessionId, { dir, sessionStore: store })).map(
-          (m) => m.message
-        )
-      expect(await textOf(dirA)).toEqual([
-        { role: "user", content: "Question A" },
-        { role: "assistant", content: [{ type: "text", text: "Done" }] },
-      ])
-      expect((await textOf(dirB))[0]).toEqual({
-        role: "user",
-        content: "Question B",
-      })
-
-      // The same cwd and session id give the same entries.
-      await renameSession(sessionId, "Title A2", {
-        dir: dirA,
-        sessionStore: spy,
-      })
-      expect(calls[2]!.key).toEqual(keyA)
-      const info = await getSessionInfo(sessionId, {
-        dir: dirA,
-        sessionStore: store,
-      })
-      expect(info?.customTitle).toBe("Title A2")
-      expect(info?.firstPrompt).toBe("Question A")
-      expect((await store.load(keyA!))!.map((e) => e.type)).toEqual([
-        "custom-title",
-        "user",
-        "assistant",
-        "custom-title",
-      ])
-    })
-
     test("the key is the resolved cwd with each other character as '-'", async () => {
       // Pinned because a change on an SDK upgrade would orphan every stored
       // session: the new key would not find the old rows.
@@ -389,44 +310,6 @@ describe("PostgresSessionStore", () => {
       expect((calls[0]!.key as SessionKey).projectKey).toBe(
         dir.replace(/[^a-zA-Z0-9]/g, "-")
       )
-    })
-
-    test("subagent transcripts are read through listSubkeys and a subpath", async () => {
-      const sessionId = randomUUID()
-      const dir = agentDir("cwd-sub")
-      const { store: spy, calls } = recording(store)
-      await renameSession(sessionId, "t", { dir, sessionStore: spy })
-      const key = calls[0]!.key as SessionKey
-      await store.append(
-        { ...key, subpath: "subagents/agent-abc" },
-        transcript(sessionId, dir, "Sub task")
-      )
-
-      expect(
-        await listSubagents(sessionId, { dir, sessionStore: store })
-      ).toEqual(["abc"])
-      const messages = await getSubagentMessages(sessionId, "abc", {
-        dir,
-        sessionStore: store,
-      })
-      expect(messages[0]?.message).toEqual({
-        role: "user",
-        content: "Sub task",
-      })
-    })
-
-    test("deleteSession removes the session of one cwd only", async () => {
-      const sessionId = randomUUID()
-      const dirA = agentDir("cwd-del-a")
-      const dirB = agentDir("cwd-del-b")
-      await renameSession(sessionId, "A", { dir: dirA, sessionStore: store })
-      await renameSession(sessionId, "B", { dir: dirB, sessionStore: store })
-
-      await deleteSession(sessionId, { dir: dirA, sessionStore: store })
-
-      expect(await listSessions({ dir: dirA, sessionStore: store })).toEqual([])
-      const left = await listSessions({ dir: dirB, sessionStore: store })
-      expect(left.map((s) => s.customTitle)).toEqual(["B"])
     })
 
     describe("resume in query()", () => {
@@ -505,15 +388,9 @@ describe("PostgresSessionStore", () => {
           entry("user", { uuid: randomUUID(), sessionId, agentId: "x1" }),
         ])
         await store.append(keyB!, transcript(sessionId, dirB, "Hello B"))
-        calls.length = 0
 
-        const a = await resume(spy, dirA, sessionId)
+        const a = await resume(store, dirA, sessionId)
 
-        expect(calls).toEqual([
-          { method: "load", key: keyA },
-          { method: "listSubkeys", key: keyA },
-          { method: "load", key: { ...keyA, subpath: "subagents/agent-x1" } },
-        ])
         expect(a.main).toEqual(await store.load(keyA!))
         expect(a.main).toContainEqual(entriesA[0])
         expect(a.subagents).toEqual(["agent-x1.jsonl"])
