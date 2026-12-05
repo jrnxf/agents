@@ -436,6 +436,7 @@ export const attachments = pgTable("attachments", {
   width: integer("width"),
   height: integer("height"),
   sha256: text("sha256").notNull(),
+  position: integer("position"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),

@@ -285,8 +285,11 @@ export function runRoutes(deps: {
   executor: Executor
   /** Adds the result link and the workspace of each run. */
   runExtras: RunExtras
-  /** The claim of the uploads that a start names. */
-  attachments: Pick<Attachments, "claimIn">
+  /**
+   * The claim of the uploads that a start names. With none, a start that
+   * names one is refused.
+   */
+  attachments?: Pick<Attachments, "claimIn">
 }): Route[] {
   // A start that names uploads claims them in the transaction of its run
   // (spec 5.5). A refused claim rolls the run back, and nothing queues.
@@ -301,6 +304,14 @@ export function runRoutes(deps: {
       })
       return { run, claimed: [] }
     }
+    const { attachments } = deps
+    if (attachments === undefined) {
+      throw new HttpError(
+        400,
+        "bad_request",
+        "This service takes no attachments."
+      )
+    }
     let claimed: AttachmentRecord[] = []
     const run = await deps.executor.submitWith(input, (prepared) =>
       inTransaction(deps.db, async (client) => {
@@ -308,7 +319,7 @@ export function runRoutes(deps: {
           ...prepared,
           trigger: { kind: "manual" },
         })
-        claimed = await deps.attachments.claimIn(client, ids, {
+        claimed = await attachments.claimIn(client, ids, {
           run: created,
           steerId: null,
         })

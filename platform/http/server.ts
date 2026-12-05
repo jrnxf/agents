@@ -12,8 +12,7 @@ import type { TicketReader } from "../tickets/github"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
-import { createAttachments, type Attachments } from "../attachments/service"
-import { createAttachmentStore } from "../attachments/store"
+import type { Attachments } from "../attachments/service"
 import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
 import { remember } from "../remember"
@@ -60,7 +59,8 @@ export type ServerDeps = {
   channel?: NotificationChannel
   // The uploads of the owner and their claim by a send (interactive session
   // spec 5.5). The service passes the one that its executor and its sweep
-  // use. With none, the routes make one in the data folder.
+  // use. With none, the upload and read routes are off, and a send that
+  // names an upload is refused.
   attachments?: Attachments
 }
 
@@ -116,19 +116,7 @@ export function defaultRoutes(
     if (sandbox === undefined) throw new Error("The service has no sandbox.")
     return sandbox.storage()
   }, PODMAN_READ_MS)
-  const attachments =
-    deps.attachments ??
-    createAttachments({
-      db: deps.db,
-      registry: deps.registry,
-      ...(sandbox === undefined ? {} : { sandbox }),
-      store: createAttachmentStore({
-        db: deps.db,
-        dataDir: resolve(config.dataDir),
-        minFreeDiskGb: config.sandbox.minFreeDiskGb,
-      }),
-    })
-  const withAttachments = { ...deps, attachments }
+  const { attachments } = deps
   return [
     ...agentRoutes({
       ...deps,
@@ -138,9 +126,11 @@ export function defaultRoutes(
         tools: (image) => imageTools(image).catch(() => null),
       },
     }),
-    ...runRoutes({ ...withAttachments, runExtras: createRunExtras(deps) }),
-    ...controlRoutes(withAttachments),
-    ...attachmentRoutes({ db: deps.db, store: attachments.store }),
+    ...runRoutes({ ...deps, runExtras: createRunExtras(deps) }),
+    ...controlRoutes(deps),
+    ...(attachments === undefined
+      ? []
+      : attachmentRoutes({ db: deps.db, store: attachments.store })),
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
