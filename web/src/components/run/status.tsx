@@ -1,6 +1,5 @@
 import {
   BanIcon,
-  CheckIcon,
   CircleAlertIcon,
   CircleXIcon,
   ClockIcon,
@@ -16,12 +15,12 @@ const label: Record<RunStatus, string> = {
   running: "Running",
   waiting: "Waiting for approval",
   failed: "Failed",
-  succeeded: "Passed",
+  succeeded: "Done",
   cancelled: "Cancelled",
   scheduled: "Scheduled",
 }
 
-/** The colour of the word. Passed stays grey, so a long list stays calm. */
+/** The colour of the word. Done stays grey, so a long list stays calm. */
 const tone: Record<RunStatus, string> = {
   running: "text-live",
   waiting: "text-attn",
@@ -31,17 +30,18 @@ const tone: Record<RunStatus, string> = {
   scheduled: "text-muted-foreground",
 }
 
-/** The colour of the icon. Each state has its own: green, red, amber or grey. */
-const iconTone: Record<RunStatus, string> = {
-  running: "text-live",
+/** The colour of the icon: red, amber or grey. */
+const iconTone: Record<Exclude<RunStatus, "running" | "succeeded">, string> = {
   waiting: "text-attn",
   failed: "text-destructive",
-  succeeded: "text-pass",
   cancelled: "text-muted-foreground",
   scheduled: "text-muted-foreground",
 }
 
-/** The icon alone. Running is a live pulse. Passed is a green check mark. */
+/**
+ * The icon alone. Running is a live pulse. Done is a small grey dot, so a
+ * long list of runs that worked stays calm and a failed run stands out.
+ */
 export function StatusIcon({
   status,
   className,
@@ -61,10 +61,23 @@ export function StatusIcon({
       </span>
     )
   }
+  if (status === "succeeded") {
+    return (
+      <span
+        aria-hidden
+        data-state-icon={status}
+        className={cn(
+          "flex size-4 shrink-0 items-center justify-center",
+          className
+        )}
+      >
+        <span className="size-[0.4375rem] rounded-full bg-muted-foreground/60" />
+      </span>
+    )
+  }
   const Icon = {
     waiting: CircleAlertIcon,
     failed: XIcon,
-    succeeded: CheckIcon,
     cancelled: BanIcon,
     scheduled: ClockIcon,
   }[status]
@@ -178,7 +191,7 @@ export function StatusBadge({
 }
 
 const stripLabel: Record<StripState, string> = {
-  ok: "Passed",
+  ok: "Done",
   fail: "Failed",
   cancel: "Cancelled",
   run: "Running",

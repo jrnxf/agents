@@ -136,10 +136,54 @@ export function feedHead(item: FeedItem, today: string): string {
   return dayLabel(item.day)
 }
 
+/** The entries of one day, with the number and the cost of its runs. */
+export type FeedDay = {
+  day: string
+  head: string
+  items: FeedItem[]
+  /** "3 runs · $0.02". Empty for a day with no run, only missed slots. */
+  sum: string
+}
+
+/**
+ * The entries in days, newest first. The entries come newest first, so the
+ * entries of one day are next to each other. A queued run has no cost yet,
+ * but it counts as a run.
+ */
+export function feedDays(items: readonly FeedItem[], today: string): FeedDay[] {
+  const days: (FeedDay & { runs: number; costUsd: number })[] = []
+  for (const item of items) {
+    let last = days.at(-1)
+    if (last === undefined || last.day !== item.day) {
+      last = {
+        day: item.day,
+        head: feedHead(item, today),
+        items: [],
+        sum: "",
+        runs: 0,
+        costUsd: 0,
+      }
+      days.push(last)
+    }
+    last.items.push(item)
+    if (item.kind !== "missed") {
+      last.runs++
+      last.costUsd += item.run.costUsd
+    }
+  }
+  return days.map(({ runs, costUsd, ...day }) => ({
+    ...day,
+    sum:
+      runs === 0
+        ? ""
+        : `${runs} ${runs === 1 ? "run" : "runs"} · ${formatCost(costUsd)}`,
+  }))
+}
+
 export type FeedChip = { filter: ApiFeedFilter; count: number; label: string }
 
 const CHIPS: [ApiFeedFilter, string][] = [
-  ["succeeded", "passed"],
+  ["succeeded", "done"],
   ["failed", "failed"],
   ["waiting", "waiting"],
   ["running", "live"],

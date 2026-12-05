@@ -217,7 +217,7 @@ describe("feedChips", () => {
     ])
     expect(chips.map((chip) => `${chip.count} ${chip.label}`)).toEqual([
       "5 runs",
-      "3 passed",
+      "3 done",
       "1 failed",
       "1 queued",
     ])
