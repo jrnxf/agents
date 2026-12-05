@@ -45,6 +45,7 @@ import {
 import { createSdkRunner } from "./runtime/sdk-runner"
 import { createGitHubClient } from "./github/app"
 import { createMirrors } from "./repo/mirror"
+import { createSkillLists } from "./runs/skills"
 import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
@@ -184,6 +185,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         minFreeDiskGb: config.sandbox.minFreeDiskGb,
       }),
     })
+    // The routes and the executor share the lists of the live runs.
+    const skills = createSkillLists({ db, registry, mirrors, log })
     executor = createExecutor({
       db,
       registry,
@@ -194,6 +197,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       modelProxy,
       mirrors,
       attachments,
+      skills,
       ...(github === undefined ? {} : { github }),
       sandboxLimits: config.sandbox,
       budget: {
@@ -326,6 +330,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         ticketReader,
         channel,
         attachments,
+        skills,
       },
       staticDir: options.staticDir,
     })

@@ -11,7 +11,12 @@ import { join } from "node:path"
 
 import { ToolError, type ToolSandbox } from "../define"
 import type { CommandStatus } from "../sandbox"
-import { createMirrors, hasClone, type Mirrors } from "./mirror"
+import {
+  createMirrors,
+  hasClone,
+  MissingCommitError,
+  type Mirrors,
+} from "./mirror"
 
 const repository = "example/repo"
 
@@ -639,5 +644,63 @@ describe("the refs of a run", () => {
         mirrors.imported({ ...kept, runId: "ended" }, imports.get("ended")!)
       )
     ).toContain("imported no commit")
+  })
+})
+
+describe("the skills of a repository", () => {
+  // Bug: "the menu shows a skill that the repository does not have, or a
+  // hostile SKILL.md stalls the service" (interactive session spec 9).
+  test("lists the name and the description of each SKILL.md at a commit, and leaves out the files that break a rule", async () => {
+    const remote = github()
+    const work = join(root, "author")
+    const skill = (folder: string, text: string) =>
+      Bun.write(join(work, ".claude/skills", folder, "SKILL.md"), text)
+    await remote.commit("before the skills")
+    await skill(
+      "marker",
+      "---\nname: marker\ndescription: >-\n  Gives the project\n  marker word.\n---\n\nThe body.\n"
+    )
+    // No name: the name of its folder.
+    await skill("deploy-notes", "---\ndescription: Writes the notes.\n---\n")
+    await skill(
+      "huge",
+      `---\nname: huge\ndescription: Too large.\n---\n${"x".repeat(64 * 1024)}`
+    )
+    await skill("Bad_Name", "---\nname: Bad_Name\ndescription: Bad.\n---\n")
+    // The name of a built-in command of `claude`.
+    await skill("clear", "---\nname: clear\ndescription: Shadows.\n---\n")
+    // Many aliases of aliases: a small file that grows without end.
+    const bomb = ['a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]']
+    for (let level = 0; level < 9; level++) {
+      const from = level === 0 ? "a" : `b${level - 1}`
+      bomb.push(
+        `b${level}: &b${level} [${Array(10).fill(`*${from}`).join(", ")}]`
+      )
+    }
+    await skill("bomb", `---\nname: bomb\n${bomb.join("\n")}\n---\n`)
+    git(work, "add", "--all")
+    const commit = await remote.commit("the skills")
+    const mirrors = localMirrors()
+
+    const head = await mirrors.head(repository)
+
+    expect(head).toBe(commit)
+    expect(await mirrors.skills(repository, head)).toEqual([
+      { name: "deploy-notes", description: "Writes the notes." },
+      { name: "marker", description: "Gives the project marker word." },
+    ])
+  })
+
+  // Bug: for a base commit that the mirror no longer holds, the run skills
+  // route answered 503 "could not be read", not 404 "gone".
+  test("a commit the mirror does not hold is a missing commit", async () => {
+    const remote = github()
+    await remote.commit("one")
+    const mirrors = localMirrors()
+    await mirrors.head(repository)
+
+    await expect(
+      mirrors.skills(repository, "1".repeat(40))
+    ).rejects.toBeInstanceOf(MissingCommitError)
   })
 })
