@@ -31,9 +31,9 @@ describe("the call of a live output file", () => {
 
   test("a string that holds no open command finds no call, unless one call is open and may take it", () => {
     const other = "eval 'ls -1' && pwd -P"
-    expect(matchCall(other, calls, true)).toBeUndefined()
+    expect(matchCall(other, calls, "alone")).toBeUndefined()
     expect(matchCall(other, calls.slice(0, 1))).toBeUndefined()
-    expect(matchCall(other, calls.slice(0, 1), true)).toBe("a")
+    expect(matchCall(other, calls.slice(0, 1), "alone")).toBe("a")
   })
 
   test("two open calls with the same command: the older one takes the file", () => {
@@ -103,6 +103,45 @@ test("a file of a call that ended does not go to the next call with the same com
   follower.close()
   expect(reads.flat()).not.toContain(`${id(1_000_100)}:0`)
   expect(shown).toEqual([])
+})
+
+// Bug: a Bash call of `ls` showed the output of `ls -la /work/repo`, a call
+// whose input was not there yet, because `ls` is part of its text.
+test("a file waits a poll for the call of its own command before a shorter command takes it", async () => {
+  const clock = 1_000_000
+  const shell = (command: string) =>
+    `source /work/.claude-config/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true && eval '${command}' < /dev/null && pwd -P >| /tmp/claude-1-cwd`
+  const b64 = (text: string) => Buffer.from(text).toString("base64")
+  // The file of the longer command sorts first, so it is matched first.
+  const long = `${clock + 100}000000-41`
+  const short = `${clock + 200}000000-42`
+  const listing = [
+    `C ${long} ${b64(shell("ls -la /work/repo"))}`,
+    `C ${short} ${b64(shell("ls"))}`,
+    `O ${long} 0 ${b64("total 0\n")}`,
+    `O ${short} 0 ${b64("src\n")}`,
+  ]
+  const attach = () => {
+    const out = Readable.from([Buffer.from(listing.join("\n") + "\n")])
+    return Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: out,
+      killed: false,
+      exitCode: null,
+      kill: () => true,
+    }) as unknown as AttachedProcess
+  }
+  const shown: string[] = []
+  const follower = createLiveOutputFollower({
+    attach,
+    onOutput: (toolUseId, text) => shown.push(`${toolUseId}: ${text}`),
+    now: () => clock,
+    intervalMs: 1,
+  })
+  follower.start("ls", "ls")
+  await waitFor(() => shown.length > 0)
+  follower.close()
+  expect(shown[0]).toBe("ls: src\n")
 })
 
 async function waitFor(done: () => boolean): Promise<void> {
