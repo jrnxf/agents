@@ -20,10 +20,10 @@
 // makes it again.
 //
 // A follow-up starts on a copy of the volume of the run that it continues in
-// the same way (interactive session 5.2). A copy takes the branch, the base
-// commit and the repository of its source row, so each run of a chat works on
-// one branch of one repository. The first run of a chat records the
-// repository of its agent.
+// the same way (interactive session 5.2). A copy takes the base commit and
+// the repository of its source row, so each run of a chat works on one
+// repository. A follow-up also takes the branch of its source (branchOfCopy).
+// The first run of a chat records the repository of its agent.
 //
 // A copy holds the clone of the failed run, so it gets no new clone. It pins
 // its base commit in the mirror under its own run id before the copy counts
@@ -42,6 +42,7 @@
 import { resolveModel } from "../budget/prices"
 import type { Agent, ToolSandbox } from "../define"
 import { defaultImage } from "../define/agent"
+import { isFollowUpKind } from "./chain"
 import type { Db } from "../db/pool"
 import {
   getWorkspace,
@@ -50,8 +51,9 @@ import {
   markWorkspaceCopied,
   setBaseCommit,
   setWorkspaceSession,
+  type RunWorkspace,
 } from "../db/workspaces"
-import type { RunTicket } from "../db/runs"
+import type { RunRecord, RunTicket } from "../db/runs"
 import type { GitHubClient } from "../github/app"
 import { hasClone, type Mirrors } from "../repo/mirror"
 import { createRunRepository } from "../repo/pull-request"
@@ -113,6 +115,25 @@ export function workspaceBranch(
 }
 
 /**
+ * The branch of a new workspace row. A chat keeps one branch (interactive
+ * session 5.2), so a follow-up and a retry from the start of one take the
+ * branch of their source. Until the PR update task lands, `pr.open` never
+ * moves a branch that exists, so a retry from the failed step keeps its own
+ * branch. The PR update task removes this rule, and a step retry then also
+ * takes the branch of the chat.
+ */
+function branchOfCopy(
+  agentId: string,
+  run: Pick<RunRecord, "number" | "trigger" | "retryOf" | "continues"> & {
+    ticket?: RunTicket | null
+  },
+  source: RunWorkspace | null
+): string {
+  if (source !== null && isFollowUpKind(run)) return source.branch
+  return workspaceBranch(agentId, run)
+}
+
+/**
  * The branch of any run of an agent, for a reader: `<run>` is the number. An
  * agent with a tickets trigger also names the branch of a ticket run.
  */
@@ -158,9 +179,10 @@ export type Workspaces = {
   open(
     // `model`: the model of the run that the executor checked (interactive
     // session spec 5.6). Null or absent: the model of the agent.
-    run: {
-      id: string
-      number: number
+    run: Pick<
+      RunRecord,
+      "id" | "number" | "trigger" | "retryOf" | "continues"
+    > & {
       ticket?: RunTicket | null
       model?: string | null
     },
@@ -348,8 +370,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         row = await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
-          // A chat keeps one branch (interactive session 5.2).
-          branch: source?.branch ?? workspaceBranch(agent.id, run),
+          branch: branchOfCopy(agent.id, run, source),
           // The copy holds the clone of the failed run, from its base.
           ...(source?.baseCommit == null
             ? {}

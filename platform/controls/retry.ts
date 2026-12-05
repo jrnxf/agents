@@ -27,7 +27,7 @@
 // another is a new follow-up of that other run (follow-up.ts). A retry from
 // the start of any other run starts a new chat.
 
-import { holdWorkspaceIn, lockWorkspaceIn } from "../db/chains"
+import { chainTip, holdWorkspaceIn, lockWorkspaceIn } from "../db/chains"
 import {
   getRun,
   getRunWithSteps,
@@ -55,6 +55,7 @@ import {
   checkTip,
   checkTipIn,
   lockChainIn,
+  notNewest,
   precheckFollowUp,
   submitFollowUp,
 } from "./follow-up"
@@ -314,6 +315,8 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     const source = await getRun(db, failed.continues)
     if (source === null) throw goneSource()
     precheckFollowUp(source)
+    const tip = await chainTip(db, source.chain)
+    if (tip !== source.id && tip !== failed.id) throw notNewest()
     try {
       await copyCheck(source)
     } catch (error) {

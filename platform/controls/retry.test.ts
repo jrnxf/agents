@@ -811,9 +811,9 @@ describe("retry of a run with a workspace", () => {
     expect(proxies.filter((runId) => runId === queued.id)).toHaveLength(1)
     expect(await getWorkspace(db, queued.id)).toMatchObject({
       state: "kept",
-      // Every run of a chat works on one branch, from one base commit: the
-      // copy holds the clone of the failed run.
-      branch: `agent/ws-failing-tool/${failed.number}`,
+      // The copy holds the clone of the failed run, from its base commit. A
+      // step retry keeps its own branch until the PR update task lands.
+      branch: `agent/ws-failing-tool/${queued.number}`,
       baseCommit: kept?.baseCommit,
     })
     expect(kept?.baseCommit).toEqual(expect.any(String))
