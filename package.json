@@ -39,6 +39,8 @@
     "sandbox/",
     "scripts/fake-service.ts",
     "tests/fixtures/agents/*.ts",
+    "tests/fixtures/workspace-repo.ts",
+    "tests/support/mirrors.ts",
     "tests/fixtures/sdk/*.jsonl"
   ],
   "packageManager": "bun@1.4.3",
@@ -114,6 +116,7 @@
     "jsonc-parser": "3.3.1",
     "lucide-react": "1.82.0",
     "node-pg-migrate": "9.0.0",
+    "p-limit": "7.3.3",
     "pg": "8.23.1",
     "shiki": "4.6.0",
     "smtp-server": "3.21.7",

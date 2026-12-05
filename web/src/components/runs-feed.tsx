@@ -10,6 +10,7 @@ import type {
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  ExternalLinkIcon,
   LayersIcon,
   PowerOffIcon,
   RotateCcwIcon,
@@ -37,6 +38,7 @@ import {
   liveDur,
   localDay,
   startedBy,
+  type ResultLink,
   type Run,
   type RunStatus,
 } from "@/api/view"
@@ -329,6 +331,36 @@ function RunText({
   )
 }
 
+// An entry with a result link has two links, and a link cannot hold a link.
+// So the entry is a box, the link to the run covers it, and the chip of the
+// result sits above that cover.
+const entryColsLink =
+  "grid-cols-[minmax(0,1fr)_auto] @lg/feed:grid-cols-[minmax(0,1fr)_auto_4.5rem_3.25rem]"
+const entryColsLinkAgent =
+  "grid-cols-[minmax(0,1fr)_auto] @lg/feed:grid-cols-[6.5rem_minmax(0,1fr)_auto_4.5rem_3.25rem]"
+const coverLink =
+  "block min-w-0 outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+
+/** The link of a result as a small chip, so the entry stays one line high. */
+function ResultChip({ link }: { link: ResultLink }) {
+  return (
+    <a
+      href={link.url}
+      target="_blank"
+      rel="noreferrer"
+      data-result-link
+      className={cn(
+        "relative z-10 -mt-px inline-flex h-6 shrink-0 items-center gap-2 self-start rounded-full border bg-background px-2.5 text-xs font-medium whitespace-nowrap hover:bg-muted",
+        focusRing
+      )}
+    >
+      {link.chip}
+      <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
+      <span className="sr-only">, opens in a new tab</span>
+    </a>
+  )
+}
+
 function RunLink({
   run,
   agentColumn,
@@ -342,6 +374,38 @@ function RunLink({
 }) {
   // A queued run has no duration and no cost yet.
   const started = run.status !== "scheduled"
+  const numbers = (
+    <>
+      <span className={numberCell}>
+        {started ? <Duration run={run} /> : ""}
+      </span>
+      <span className={numberCell}>{started ? run.cost : ""}</span>
+    </>
+  )
+  if (run.link) {
+    return (
+      <div
+        className={cn(
+          entryBase,
+          agentColumn ? entryColsLinkAgent : entryColsLink,
+          "relative",
+          className
+        )}
+      >
+        {agentColumn && <AgentCell agent={run.agent} />}
+        <Link
+          to="/runs/$runId"
+          params={{ runId: run.id }}
+          data-run={run.id}
+          className={coverLink}
+        >
+          <RunText run={run} agentColumn={agentColumn} note={note} />
+        </Link>
+        <ResultChip link={run.link} />
+        {numbers}
+      </div>
+    )
+  }
   return (
     <Link
       to="/runs/$runId"
@@ -351,10 +415,7 @@ function RunLink({
     >
       {agentColumn && <AgentCell agent={run.agent} />}
       <RunText run={run} agentColumn={agentColumn} note={note} />
-      <span className={numberCell}>
-        {started ? <Duration run={run} /> : ""}
-      </span>
-      <span className={numberCell}>{started ? run.cost : ""}</span>
+      {numbers}
     </Link>
   )
 }
@@ -373,6 +434,7 @@ function FailedBox({ run }: { run: Run }) {
     message,
     detail: null,
     step,
+    ...(run.fail?.copy ? { copy: run.fail.copy } : {}),
   })
   const from = view.fromStep && step !== null ? "step" : "start"
   // The first line of the entry shows the message when the run has no result

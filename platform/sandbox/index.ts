@@ -13,4 +13,5 @@ export type {
   SandboxEntry,
   SandboxLimits,
   SandboxSpec,
+  SandboxStorage,
 } from "./types"

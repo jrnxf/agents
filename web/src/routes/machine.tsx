@@ -6,6 +6,7 @@
 import * as React from "react"
 import type {
   ApiMachineSample,
+  ApiSandboxes,
   ApiRelay,
   ApiRelayOutcome,
   MachineResponse,
@@ -16,6 +17,7 @@ import {
   agoWords,
   diskState,
   formatBytes,
+  sandboxCard,
   sparkBars,
   sparkline,
   uptimeLine,
@@ -23,6 +25,7 @@ import {
 } from "@/api/machine-view"
 import { useSuspenseMachine } from "@/api/queries"
 import { PageHeader } from "@/components/page"
+import { Meter } from "@/components/run/status"
 import { Badge } from "@/components/ui/badge"
 import { useNow } from "@/hooks/use-now"
 
@@ -60,6 +63,17 @@ export const machineCard = {
   // A narrow card has the chart on its own line, as wide as the card.
   smallChart:
     "h-5 shrink-0 basis-full @[12.5rem]/card:ml-auto @[12.5rem]/card:w-18 @[12.5rem]/card:basis-auto",
+}
+
+// The parts of the Sandboxes card: two halves, side by side, or one under
+// the other in a narrow card. The skeleton uses them too.
+export const sandboxesCard = {
+  card: "@container/sandboxes col-span-2 rounded-xl border bg-card px-3.5 py-3",
+  halves: "grid grid-cols-1 gap-x-3.5 @md/sandboxes:grid-cols-2",
+  second:
+    "mt-2.5 border-t pt-1 @md/sandboxes:mt-0 @md/sandboxes:border-t-0 @md/sandboxes:border-l @md/sandboxes:pt-0 @md/sandboxes:pl-3.5",
+  // The meter has its own line in both halves, so the halves agree.
+  meter: "mt-1 mb-0.5 basis-full",
 }
 
 // The parts of the Relay card. It is a small card of two columns, with a bar
@@ -252,6 +266,91 @@ function SmallCard({
           </span>
         )}
         <div className={machineCard.smallChart}>{chart}</div>
+      </div>
+    </section>
+  )
+}
+
+/** One number of the Sandboxes card, with a meter of it against its top. */
+function SandboxValue({
+  name,
+  value,
+  unit,
+  percent,
+  label,
+}: {
+  name: string
+  value: React.ReactNode
+  unit: string
+  percent: number
+  /** The name of the meter, for a screen reader. */
+  label: string
+}) {
+  return (
+    <div className={machineCard.smallValue}>
+      <span
+        data-value={name}
+        className="text-lg leading-6 font-medium whitespace-nowrap num"
+      >
+        {value}
+      </span>
+      <span className="text-xs whitespace-nowrap text-muted-foreground num">
+        {unit}
+      </span>
+      <Meter value={percent} label={label} className={sandboxesCard.meter} />
+    </div>
+  )
+}
+
+/**
+ * The sandboxes of the runs (M4 8, E5): one card, two halves under one
+ * title. One half is the memory: the live sandboxes against the number that
+ * fits. The other is the disk of the container storage. A failed run keeps
+ * its disk and no memory, so the two halves differ.
+ */
+function SandboxesCard({ sandboxes }: { sandboxes: ApiSandboxes }) {
+  const card = sandboxCard(sandboxes)
+  return (
+    <section
+      data-card="sandboxes"
+      data-slot="machine-card"
+      aria-label="Sandboxes"
+      className={sandboxesCard.card}
+    >
+      <div className={machineCard.head}>
+        <h4 className={machineCard.title}>Sandboxes</h4>
+        <span className={machineCard.meta}>{card.meta}</span>
+      </div>
+      <div className={sandboxesCard.halves}>
+        <div>
+          <SandboxValue
+            name="sandboxes-live"
+            value={card.live}
+            unit={card.liveUnit}
+            percent={card.livePercent}
+            label="Sandboxes that run"
+          />
+        </div>
+        <div className={sandboxesCard.second}>
+          {card.disk === null ? (
+            <div className={machineCard.smallValue}>
+              <span className="text-lg leading-6 font-medium whitespace-nowrap">
+                No data
+              </span>
+              <span className="text-xs text-muted-foreground">
+                Podman did not answer
+              </span>
+            </div>
+          ) : (
+            <SandboxValue
+              name="sandboxes-disk"
+              value={card.disk.value}
+              unit={card.disk.unit}
+              percent={card.disk.percent}
+              label="Disk of the container storage"
+            />
+          )}
+        </div>
       </div>
     </section>
   )
@@ -637,6 +736,7 @@ function Cards({
             />
           }
         />
+        {data.sandboxes && <SandboxesCard sandboxes={data.sandboxes} />}
         <RelayCard relay={data.relay} atMs={span.endMs} since={since} />
       </div>
     </>

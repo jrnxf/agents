@@ -187,7 +187,8 @@ export function approvalDecider(
   agent: Agent,
   runId: string,
   scope: CallScope = {},
-  views: Map<string, ApprovalView> = new Map()
+  views: Map<string, ApprovalView> = new Map(),
+  approvedCalls = new Map<string, NonNullable<ToolContext["approvedCall"]>>()
 ): ToolDecider {
   return async (call) => {
     const policy = policyDecision(agent, call.toolName)
@@ -201,9 +202,14 @@ export function approvalDecider(
       toolUseId: call.toolUseId,
     })
     if (answer !== null) {
-      return answer.state === "approved"
-        ? { decision: "allow" }
-        : { decision: "deny", reason: denyReason(answer.note) }
+      if (answer.state !== "approved") {
+        return { decision: "deny", reason: denyReason(answer.note) }
+      }
+      approvedCalls.set(call.toolUseId, {
+        toolUseId: answer.toolUseId,
+        fields: answer.fields,
+      })
+      return { decision: "allow" }
     }
     const context = callContext(
       db,

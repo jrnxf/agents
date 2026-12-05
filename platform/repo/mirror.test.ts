@@ -352,7 +352,8 @@ describe("the token of the mirror", () => {
       handed.push("bad-1", "bad-2", "bad-3")
       await rm(join(root, "mirrors"), { recursive: true })
       await failureOf(mirrors.prepare(run("2")))
-      expect(forgotten).toEqual(["revoked-token", "bad-1"])
+      expect(forgotten).toEqual(["revoked-token", "bad-1", "bad-2"])
+      expect(handed).toEqual(["bad-3"])
     } finally {
       await server.stop(true)
     }

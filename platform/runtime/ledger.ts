@@ -277,6 +277,12 @@ export type ToolCallerInput = {
    * an agent with a workspace. A handler gets it as `context.sandbox`.
    */
   sandbox?: ToolSandbox
+  /**
+   * Takes the chunks that a handler emits while its call runs (M4 6.4). The
+   * runner turns them into live events. With none, a chunk goes nowhere.
+   */
+  onOutput?: (toolUseId: string, chunk: string) => void
+  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
 }
 
 export type ToolCallInput = {
@@ -356,14 +362,26 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     call: ToolCallInput,
     attemptNumber: number
   ): Promise<ToolResult> {
+    const approvedCall = input.approvedCalls?.get(call.toolUseId)
+    // A handler may keep the function. A chunk after its end is lost: the
+    // result holds the output.
+    let live = true
     const context: ToolContext = {
       run: { id: run.id, number: run.number },
       agent: { id: agent.id },
       toolCall: { id: call.toolUseId },
       store,
+      ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
+      emit: (chunk) => {
+        if (live) input.onOutput?.(call.toolUseId, chunk)
+      },
     }
-    const end = await runHandler(call.tool, call.parsed, context)
+    const end = await runHandler(call.tool, call.parsed, context).finally(
+      () => {
+        live = false
+      }
+    )
     let finished: ToolCallRecord | null
     try {
       finished = await ledger.finish(run.id, call.toolUseId, attemptNumber, end)

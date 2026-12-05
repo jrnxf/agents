@@ -38,6 +38,8 @@ export {
   type ToolContext,
   type ToolDefinition,
   type ToolEffect,
+  type ToolOutput,
+  type ToolLimits,
   type ToolRepository,
   type ToolSandbox,
   type ToolStore,

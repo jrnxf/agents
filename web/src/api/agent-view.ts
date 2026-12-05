@@ -12,6 +12,7 @@ import type {
 } from "@platform/http/api-types"
 
 import { aboutDuration, averageSeconds, homeAgentRow } from "./home-view"
+import { memoryWords } from "./machine-view"
 import {
   AT_BUDGET,
   budgetLine,
@@ -305,4 +306,64 @@ export function storeRows(
           : null,
     }
   })
+}
+
+/* ------------------------------------------------------------------
+   The Workspace card (M4 8, E3).
+------------------------------------------------------------------ */
+
+export type WorkspaceLimit = {
+  key: "memory" | "cpus" | "disk" | "command" | "run"
+  value: string
+  label: string
+}
+
+export type WorkspaceCard = {
+  repository: string
+  branch: string
+  /** The rule of the call that opens the PR of a run. Null: the agent opens none. */
+  pullRequest: "auto" | "ask" | null
+  hosts: string[]
+  /** Null when the image is not on the machine. */
+  tools: string[] | null
+  limits: WorkspaceLimit[]
+  /** "7 days" */
+  keep: string
+}
+
+/** "10m" for whole minutes, else "90s". */
+function secondsWords(seconds: number): string {
+  return seconds >= 60 && seconds % 60 === 0
+    ? `${seconds / 60}m`
+    : `${seconds}s`
+}
+
+export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
+  const { workspace } = entry
+  if (workspace === null) return null
+  const { limits } = workspace
+  return {
+    repository: workspace.repository,
+    branch: workspace.branch,
+    pullRequest: workspace.pullRequest,
+    // A host that the agent file names twice shows once.
+    hosts: [...new Set(workspace.egress)],
+    tools: workspace.tools,
+    limits: [
+      { key: "memory", value: memoryWords(limits.memoryMb), label: "Memory" },
+      {
+        key: "cpus",
+        value: String(limits.cpus),
+        label: limits.cpus === 1 ? "Processor" : "Processors",
+      },
+      { key: "disk", value: `${limits.diskGb} GiB`, label: "Disk" },
+      {
+        key: "command",
+        value: secondsWords(limits.commandSec),
+        label: "One command",
+      },
+      { key: "run", value: `${entry.limits.maxMinutes}m`, label: "One run" },
+    ],
+    keep: `${workspace.keepDays} ${workspace.keepDays === 1 ? "day" : "days"}`,
+  }
 }

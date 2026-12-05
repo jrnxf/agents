@@ -1,7 +1,8 @@
 // The room for a run with a workspace (M4 6.9, criterion 46). Its sandbox
 // takes the memory of its agent from the total of all sandboxes, from the
 // start of a stream to its end. A new run also needs free disk. A run with no
-// room is held: it keeps its state and has a reason.
+// room is held: it keeps its state and has a reason. A new run is held too when
+// the read of the free disk gets no answer in its time.
 //
 // The runs that wait for memory go on in their order. No later run with a
 // workspace passes the first of them, so small runs do not starve a big one.
@@ -9,7 +10,7 @@
 // fails at once, and it blocks no other run.
 
 import type { Agent } from "../define"
-import type { Sandbox } from "../sandbox"
+import { SandboxError, type Sandbox } from "../sandbox"
 
 const GIB = 1024 ** 3
 
@@ -32,6 +33,8 @@ export type Admission = {
   release(runId: string): void
   /** Why a run is held, or undefined. */
   reason(runId: string): string | undefined
+  /** The runs whose sandbox holds memory now, each with its MB. */
+  reserved(): { runId: string; memoryMb: number }[]
 }
 
 export type AdmissionDeps = {
@@ -61,17 +64,24 @@ export function createAdmission(deps: AdmissionDeps): Admission {
     reasons.set(runId, reason)
   }
 
-  /** The free bytes when they are below the limit, else null. */
-  async function lowDisk(from: Sandbox): Promise<number | null> {
+  /** Why the disk holds a new run, or null. */
+  async function diskHold(from: Sandbox): Promise<string | null> {
     if (minFreeDiskGb === 0) return null
     try {
       const free = await from.freeDiskBytes()
-      return free < minFreeDiskGb * GIB ? free : null
+      if (free >= minFreeDiskGb * GIB) return null
+      const gb = (free / GIB).toFixed(1)
+      return `Waits for free disk. The container storage has ${gb} GB free, and a new workspace needs ${minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`
     } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      const line = text.split("\n")[0]
+      log(`The free disk could not be read: ${line}`)
+      // With no answer, the disk can be full, and the start can hang too.
+      if (error instanceof SandboxError && error.code === "no_answer") {
+        return `Waits for free disk. The free disk of the container storage could not be read: ${line}`
+      }
       // A host with no working Podman: the run starts, and its start fails
       // with the real error. A hold would hide it.
-      const text = error instanceof Error ? error.message : String(error)
-      log(`The free disk could not be read: ${text.split("\n")[0]}`)
       return null
     }
   }
@@ -81,13 +91,9 @@ export function createAdmission(deps: AdmissionDeps): Admission {
       const need = agent.workspace?.limits.memoryMb
       if (need === undefined || sandbox === undefined) return "go"
       if (newStart) {
-        const free = await lowDisk(sandbox)
-        if (free !== null) {
-          const gb = (free / GIB).toFixed(1)
-          hold(
-            runId,
-            `Waits for free disk. The container storage has ${gb} GB free, and a new workspace needs ${minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`
-          )
+        const reason = await diskHold(sandbox)
+        if (reason !== null) {
+          hold(runId, reason)
           // A resume needs no free disk, so it must not stay behind this run.
           if (waiting.delete(runId)) onRoom()
           return "disk"
@@ -127,5 +133,8 @@ export function createAdmission(deps: AdmissionDeps): Admission {
     },
 
     reason: (runId) => reasons.get(runId),
+
+    reserved: () =>
+      [...reserved].map(([runId, memoryMb]) => ({ runId, memoryMb })),
   }
 }
