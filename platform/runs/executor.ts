@@ -933,6 +933,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       : modelSpendLimitMessage(maxUsd)
   }
 
+  async function spendAfterClose(proxy: ModelProxy, runId: string) {
+    try {
+      await proxy.close(runId)
+    } catch (error) {
+      log(
+        `The close of the model proxy of the run ${runId} failed: ${describeError(error)}`
+      )
+    }
+    return proxy.spend(runId)
+  }
+
   async function finish(
     run: RunRecord,
     agent: Agent,
@@ -951,10 +962,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // records of its model proxy, in every end state: the cost of its stream
     // comes from the sandbox (M4 6.11). The records belong to this run alone,
     // so a step retry starts a new count. The tokens are shown as the stream
-    // gave them.
+    // gave them. The proxy closes first: the close cuts the replies that are
+    // still open and waits for their records, so no cost comes after the
+    // read. The live meter of the budget holds them until then.
     const proxySpend =
       stream.proxied && deps.modelProxy !== undefined
-        ? await deps.modelProxy.spend(run.id)
+        ? await spendAfterClose(deps.modelProxy, run.id)
         : null
     if (proxySpend !== null) {
       if (outcome.result === null) {

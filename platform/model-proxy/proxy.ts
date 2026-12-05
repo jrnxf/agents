@@ -569,11 +569,18 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       durationMs: 0,
       error: null,
       ...fields,
-    }).catch((error: unknown) => {
-      log(
-        `The record of a model request of the run ${run.runId} failed: ${redact(run, describe(error))}`
-      )
-    })
+    }).then(
+      // A cost whose record failed stays in the live spend while the run
+      // lives, so the budget errs high.
+      () => {
+        run.unrecordedUsd = Math.max(0, run.unrecordedUsd - costUsd)
+      },
+      (error: unknown) => {
+        log(
+          `The record of a model request of the run ${run.runId} failed: ${redact(run, describe(error))}`
+        )
+      }
+    )
     let set = writes.get(run.runId)
     if (set === undefined) {
       set = new Set()
@@ -582,7 +589,6 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const pending = set
     pending.add(write)
     void write.finally(() => {
-      run.unrecordedUsd = Math.max(0, run.unrecordedUsd - costUsd)
       pending.delete(write)
       if (pending.size === 0 && writes.get(run.runId) === pending) {
         writes.delete(run.runId)
