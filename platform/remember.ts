@@ -1,5 +1,6 @@
 // A slow read of the host, such as a Podman command, behind a route that a
-// screen asks again and again. The answer of each key is kept for a time,
+// screen asks again and again, or a check that each held run makes in turn.
+// The answer of each key is kept for a time,
 // and the requests of one moment share one read. A failed read is kept for a
 // shorter time, so a hung Podman makes one request in that time wait for its
 // time limit, not each request. The time of an answer starts when it comes: a

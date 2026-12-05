@@ -435,6 +435,36 @@ describe("the free disk", () => {
       await hung.remove()
     }
   })
+  // Each held run read the free disk in turn. With a hung Podman, 50 held
+  // runs held the queue for 50 time limits at each recheck.
+  test("the runs that wait for disk share one read of the free disk, so a hung Podman holds the queue for one time limit", async () => {
+    const hung = await writeHungPodman()
+    const podman = createPodmanSandbox({
+      instance: "test",
+      binary: hung.binary,
+      readLimits: { imageToolsMs: 500, storageMs: 500, freeDiskMs: 500 },
+    })
+    const s = setup({ minFreeDiskGb: 5 })
+    const answers = s.sandbox.freeDiskBytes
+    let reads = 0
+    s.sandbox.freeDiskBytes = () => {
+      reads++
+      return podman.freeDiskBytes()
+    }
+    try {
+      const held: string[] = []
+      for (let i = 0; i < 10; i++) held.push(await s.submit(small))
+      const other = await s.submit(plain)
+      await waitForState(other, "succeeded")
+
+      expect(reads).toBe(1)
+      for (const run of held) expect(await stateOf(run)).toBe("queued")
+    } finally {
+      s.sandbox.freeDiskBytes = answers
+      await s.executor.suspend()
+      await hung.remove()
+    }
+  })
 })
 
 describe("the disk limit of a workspace", () => {
