@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import type { Received } from "../define"
+import { ToolError, type Received } from "../define"
 import { memoryStore } from "./kv"
 import { createPrOpenTool, findClosingKeyword } from "./pr"
 
@@ -58,13 +58,13 @@ describe("the closing keyword check of pr.open", () => {
   })
 })
 
-test("a repeat with a new tool id publishes the imported commit shown on the approved card", async () => {
+function fakeContext() {
   const base = "1".repeat(40)
-  const approved: Received = {
+  const work = (head: string): Received => ({
     base,
-    head: "2".repeat(40),
+    head,
     baseTree: "3".repeat(40),
-    headTree: "4".repeat(40),
+    headTree: `4${head.slice(1)}`,
     files: [
       {
         path: "approved.txt",
@@ -75,11 +75,14 @@ test("a repeat with a new tool id publishes the imported commit shown on the app
         removed: 0,
       },
     ],
+  })
+  const state = {
+    // The head of the workspace. The sandbox can commit again at any time.
+    head: "2".repeat(40),
+    imported: new Map<string, Received>(),
+    received: 0,
+    published: [] as Received[],
   }
-  const changed = { ...approved, head: "6".repeat(40) }
-  let published: Received | undefined
-  let current = approved
-  const kept = new Map<string, Received>()
   const context = {
     run: { id: "run" },
     agent: { id: "coder" },
@@ -102,27 +105,144 @@ test("a repeat with a new tool id publishes the imported commit shown on the app
         branch: "agent/coder/1",
         baseCommit: base,
         ticket: null,
-        receive: async (id: string) => {
-          kept.set(id, current)
-          return current
+        receive: async () => {
+          state.received += 1
+          const received = work(state.head)
+          state.imported.set(received.head, received)
+          return received
         },
-        kept: async (id: string) => kept.get(id) ?? null,
-        openPullRequest: async (work: Received) => {
-          published = work
+        imported: async (commit: string) => {
+          const found = state.imported.get(commit)
+          if (found === undefined) throw new ToolError("not imported")
+          return found
+        },
+        openPullRequest: async (
+          published: Received,
+          _text: unknown,
+          signal?: AbortSignal
+        ) => {
+          // The real one stops only before the branch is made.
+          signal?.throwIfAborted()
+          state.published.push(published)
           return { url: "https://github.com/example/repo/pull/1" }
         },
         findPullRequest: async () => null,
+        hasBranch: async () => false,
       },
     },
   }
-  const tool = createPrOpenTool()
-  const text = { title: "Add a file", body: "" }
-  const card = await tool.approval!(text, context)
-  current = changed
-  await tool.handler(text, {
-    ...context,
-    toolCall: { id: "repeat" },
-    approvedCall: { toolUseId: "original", fields: card.fields },
+  return { context, state }
+}
+
+describe("the approval check of the pr.open handler", () => {
+  const text = { title: "Add a file", body: "Adds it." }
+
+  // Bug (design B): the sandbox sends a call of pr.open with no hook before
+  // it, and the handler opens a pull request that the owner never saw.
+  test("refuses a call with no approved commit, and writes nothing", async () => {
+    const { context, state } = fakeContext()
+    const tool = createPrOpenTool()
+    await expect(tool.handler(text, context)).rejects.toThrow(
+      "has no approval of the owner"
+    )
+    await expect(
+      tool.handler(text, {
+        ...context,
+        approvedCall: { toolUseId: "original", input: text, commit: null },
+      })
+    ).rejects.toThrow("names no imported commit")
+    expect(state.received).toBe(0)
+    expect(state.published).toEqual([])
   })
-  expect(published?.head).toBe(approved.head)
+
+  // Bug: the model gets approval for one title and body, then calls again
+  // with another text and the same approved commit.
+  test("refuses a title or a body that differs from the card", async () => {
+    const { context, state } = fakeContext()
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    for (const other of [
+      { ...text, title: "Another title" },
+      { ...text, body: "Another body." },
+    ]) {
+      await expect(
+        tool.handler(other, {
+          ...context,
+          approvedCall: {
+            toolUseId: "original",
+            input: text,
+            commit: card.commit!,
+          },
+        })
+      ).rejects.toThrow("differs from the approved card")
+    }
+    expect(state.published).toEqual([])
+  })
+
+  // Bug: the sandbox commits again after the card, and the pull request
+  // holds work that the owner never reviewed.
+  test("publishes the commit on the card, not a later commit of the workspace", async () => {
+    const { context, state } = fakeContext()
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    const approved = state.head
+    state.head = "6".repeat(40)
+    await tool.handler(text, {
+      ...context,
+      toolCall: { id: "repeat" },
+      approvedCall: {
+        toolUseId: "original",
+        input: text,
+        commit: card.commit!,
+      },
+    })
+    expect(card.commit).toBe(approved)
+    expect(state.received).toBe(1)
+    expect(state.published.map(({ head }) => head)).toEqual([approved])
+  })
+
+  // Bug: a stop for a deploy before the branch threw a plain abort, so the
+  // call was recorded as failed and the whole run failed.
+  test("a stop before the branch is a refusal that wrote nothing", async () => {
+    const { context, state } = fakeContext()
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    const stop = new AbortController()
+    stop.abort()
+    const call = tool.handler(text, {
+      ...context,
+      signal: stop.signal,
+      approvedCall: {
+        toolUseId: "original",
+        input: text,
+        commit: card.commit!,
+      },
+    })
+    await expect(call).rejects.toBeInstanceOf(ToolError)
+    await expect(call).rejects.toThrow("stopped before it made the branch")
+    expect(state.published).toEqual([])
+  })
+
+  // Bug: a stop after the branch, then a failure of GitHub, told the model
+  // that nothing was written, while a branch with no pull request was there.
+  test("a failure after the branch keeps its own message under a stop", async () => {
+    const { context } = fakeContext()
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    const stop = new AbortController()
+    context.sandbox.repository.openPullRequest = async () => {
+      stop.abort()
+      throw new Error("GitHub answered 502 to the pull request.")
+    }
+    const call = tool.handler(text, {
+      ...context,
+      signal: stop.signal,
+      approvedCall: {
+        toolUseId: "original",
+        input: text,
+        commit: card.commit!,
+      },
+    })
+    await expect(call).rejects.toThrow("GitHub answered 502")
+  })
 })

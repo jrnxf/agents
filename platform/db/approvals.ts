@@ -5,8 +5,10 @@
 import {
   and,
   count,
+  desc,
   eq,
   getTableColumns,
+  inArray,
   isNotNull,
   lt,
   sql,
@@ -63,6 +65,11 @@ export type ApprovalRecord = {
   effect: string
   fields: ApprovalField[]
   body: string | null
+  /**
+   * The commit that the service imported for the card, which the approval
+   * binds to (M4 6.7). Null for a tool whose card names no commit.
+   */
+  commit: string | null
   /** The calls of the wait that this one answer covers. */
   calls: number
   /** The repeat calls that took the answer. */
@@ -88,6 +95,8 @@ export type NewApproval = {
   effect: string
   fields: ApprovalField[]
   body: string | null
+  /** The imported commit that the card binds to. The default is none. */
+  commit?: string | null
   calls: number
   /** The service approves it by itself at this time. */
   resumeAt?: Date
@@ -110,6 +119,7 @@ function toApproval(row: ApprovalRow): ApprovalRecord {
     effect: row.effect,
     fields: row.fields as ApprovalField[],
     body: row.body,
+    commit: row.commitSha,
     calls: row.calls,
     uses: row.uses,
     state: row.state as ApprovalState,
@@ -188,6 +198,7 @@ export async function openApprovalsIn(
           calls: approval.calls,
           kind: approval.kind ?? "call",
           resumeAt: approval.resumeAt ?? null,
+          commitSha: approval.commit ?? null,
         })
         .returning()
     )
@@ -240,7 +251,10 @@ export async function takeAnswer(
   const [row] = await run(
     db.orm
       .update(approvals)
-      .set({ uses: sql`${approvals.uses} + 1` })
+      .set({
+        uses: sql`${approvals.uses} + 1`,
+        takenBy: sql`array_append(${approvals.takenBy}, ${call.toolUseId})`,
+      })
       .where(
         and(
           eq(approvals.id, next),
@@ -250,6 +264,36 @@ export async function takeAnswer(
         )
       )
       .returning()
+  )
+  return row ? toApproval(row) : null
+}
+
+/**
+ * The answer that a call took already, for a read that runs again after a
+ * stop. It gives no new use. Only a call that took a use counts, so a forged
+ * call with another id gets nothing.
+ */
+export async function takenAnswer(
+  db: Db,
+  runId: string,
+  call: { toolName: string; matchKey: string; toolUseId: string }
+): Promise<ApprovalRecord | null> {
+  const [row] = await run(
+    db.orm
+      .select()
+      .from(approvals)
+      .where(
+        and(
+          eq(approvals.runId, runId),
+          eq(approvals.toolName, call.toolName),
+          eq(approvals.matchKey, call.matchKey),
+          sql`${call.toolUseId} = ANY(${approvals.takenBy})`,
+          eq(approvals.kind, "call"),
+          inArray(approvals.state, ["approved", "denied"])
+        )
+      )
+      .orderBy(desc(approvals.wait), desc(approvals.position))
+      .limit(1)
   )
   return row ? toApproval(row) : null
 }
