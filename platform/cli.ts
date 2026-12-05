@@ -148,7 +148,16 @@ async function sandboxBuild(flags: readonly string[]): Promise<number> {
 async function sandboxEnsure(): Promise<number> {
   const { ensureSandbox, podmanEnsureDeps } =
     await import("./sandbox/podman-ensure")
-  return ensureSandbox(podmanEnsureDeps())
+  const { loadRegistry } = await import("./registry")
+  const { defaultImage } = await import("./define/agent")
+  // The custom images of the agents go stale with the sandbox image.
+  const agents = (await loadRegistry(agentsDirOf(process.cwd()))).agents()
+  const customImages = agents.flatMap((agent) =>
+    agent.workspace === undefined || agent.workspace.image === defaultImage
+      ? []
+      : [agent.workspace.image]
+  )
+  return ensureSandbox(podmanEnsureDeps(), { customImages })
 }
 
 // The fake service of the UI work. Optional variables change what a run of
