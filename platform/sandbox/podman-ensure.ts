@@ -9,7 +9,9 @@
 // the old image in place, which the running version may still need.
 //
 // Two runs at one time are safe: each builds to its own tag, and Podman
-// locks its storage. A build while the service runs is safe: the tag moves
+// locks its storage. The tag holds the process id of its run, so a run that
+// was killed before it removed its tag leaves a tag that the next run
+// removes, and a run never removes the tag of a run that still goes on. A build while the service runs is safe: the tag moves
 // to the new image, and each running container keeps the image that it was
 // made from.
 
@@ -42,6 +44,10 @@ export type EnsureDeps = {
    * not there is no error.
    */
   removeTag(image: string): Promise<void>
+  /** The tags of the images of a repository, without the repository. */
+  listTags(repository: string): Promise<string[]>
+  /** Whether a process with this id runs on this machine. */
+  alive(pid: number): boolean
   imageExists(image: string): Promise<boolean>
   /** Pulls an image. Returns the exit code of the pull. */
   pull(image: string): Promise<number>
@@ -71,6 +77,7 @@ export async function ensureSandbox(
 ): Promise<number> {
   const image = options.image ?? defaultImage
   let worked = false
+  await removeLeftovers(deps)
 
   // A failure names the step, and the command to run by hand.
   const failed = (step: string, why: string, command: string) => {
@@ -201,7 +208,7 @@ async function buildAndTag(
     )
     return 1
   }
-  const candidate = `${CANDIDATE_REPOSITORY}:${randomBytes(6).toString("hex")}`
+  const candidate = `${CANDIDATE_REPOSITORY}:${process.pid}-${randomBytes(6).toString("hex")}`
   // The new image goes with its tag when it does not fit. A removal that
   // fails leaves only a tag of no use, so it is a warning.
   const removeCandidate = async () => {
@@ -248,6 +255,39 @@ async function buildAndTag(
 /** The repository of the tag that a build of `ensure` goes to first. */
 export const CANDIDATE_REPOSITORY = "localhost/agents-sandbox-ensure"
 
+/**
+ * Removes each tag of an earlier run that no longer runs: a kill, or a
+ * build that went on after its run was killed, leaves one. A tag of the
+ * format before the process id has no owner to check, so it goes too. A
+ * removal that fails leaves only a tag of no use, so it is a warning.
+ */
+async function removeLeftovers(deps: EnsureDeps): Promise<void> {
+  const warn = (what: string, error: unknown, command: string) => {
+    deps.printError(
+      `Warning: ${what} failed: ${message(error)}. Remove it by hand: ${command}`
+    )
+  }
+  let tags: string[]
+  try {
+    tags = await deps.listTags(CANDIDATE_REPOSITORY)
+  } catch (error) {
+    warn(
+      "the list of the tags of earlier runs",
+      error,
+      `podman images ${CANDIDATE_REPOSITORY}, then podman rmi each one`
+    )
+    return
+  }
+  for (const tag of tags) {
+    const owner = /^(\d+)-[0-9a-f]+$/.exec(tag)?.[1]
+    if (owner !== undefined && deps.alive(Number(owner))) continue
+    const image = `${CANDIDATE_REPOSITORY}:${tag}`
+    await deps.removeTag(image).catch((error: unknown) => {
+      warn(`the removal of the tag ${image}`, error, `podman rmi ${image}`)
+    })
+  }
+}
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -287,6 +327,35 @@ export function podmanEnsureDeps(): EnsureDeps {
         !/image not known|no such image/i.test(result.stderr)
       ) {
         throw new Error(result.stderr.trim() || `exit ${result.exitCode}`)
+      }
+    },
+    async listTags(repository) {
+      // The filter also lists each other tag of a matched image, so the
+      // lines of other repositories go.
+      const result = await podman([
+        "images",
+        "--format",
+        "{{.Repository}} {{.Tag}}",
+        "--filter",
+        `reference=${repository}`,
+      ])
+      if (result.exitCode !== 0) {
+        throw new Error(result.stderr.trim() || `exit ${result.exitCode}`)
+      }
+      return new TextDecoder()
+        .decode(result.stdout)
+        .split("\n")
+        .map((line) => line.trim().split(" "))
+        .filter(([name, tag]) => name === repository && tag !== undefined)
+        .map(([, tag]) => tag as string)
+    },
+    alive(pid) {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch (error) {
+        // EPERM: it runs, as another account.
+        return (error as { code?: unknown }).code === "EPERM"
       }
     },
     async imageExists(image) {
