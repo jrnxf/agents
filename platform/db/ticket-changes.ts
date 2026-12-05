@@ -5,9 +5,12 @@
 // would never reach the service. The service listens on one connection and
 // hands each note to the live stream of /api/events.
 
+import { sql } from "drizzle-orm"
 import { Client, type PoolClient } from "pg"
 
 import type { TicketChangeKind } from "../tickets/changes"
+import { run } from "./pool"
+import { ormOf } from "./runs"
 
 const CHANNEL = "agents_ticket_changes"
 const kinds: readonly TicketChangeKind[] = ["list", "claim", "card"]
@@ -17,7 +20,7 @@ export async function notifyTicketChangeIn(
   client: PoolClient,
   kind: TicketChangeKind
 ): Promise<void> {
-  await client.query("SELECT pg_notify($1, $2)", [CHANNEL, kind])
+  await run(ormOf(client).execute(sql`SELECT pg_notify(${CHANNEL}, ${kind})`))
 }
 
 export type TicketChangeListener = {
