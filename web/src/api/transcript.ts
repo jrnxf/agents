@@ -563,9 +563,13 @@ export function liveTotals(
   const stepTokens = view.steps.reduce((sum, s) => sum + tokenSum(s.tokens), 0)
   return {
     tokens: Math.max(tokenSum(run.tokens), stepTokens),
-    // A sandbox run gets its live cost from the model proxy, not from its
-    // stream (M4 6.11), so the higher figure is right for every run.
-    costUsd: Math.max(run.costUsd, view.totalCostUsd),
+    // While the run is live, the higher figure is right: a sandbox run gets
+    // its live cost from the model proxy, with the worst cost of its open
+    // requests (M4 6.11). After the end, the run row holds the final cost.
+    costUsd:
+      run.endedAt === null
+        ? Math.max(run.costUsd, view.totalCostUsd)
+        : run.costUsd,
   }
 }
 

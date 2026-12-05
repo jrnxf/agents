@@ -746,4 +746,18 @@ describe("header numbers", () => {
     )
     expect(totals).toEqual({ tokens: 1_000, costUsd: 0.02 })
   })
+
+  // Bug: a sandbox run that is cancelled with a request open shows the worst
+  // cost of that request for good, as its last live figure.
+  test("an ended run shows its stored cost", () => {
+    const totals = liveTotals(
+      apiRun({
+        state: "cancelled",
+        endedAt: "2026-11-27T15:00:00.000Z",
+        costUsd: 0.5,
+      }),
+      view({ totalCostUsd: 0.52 })
+    )
+    expect(totals.costUsd).toBe(0.5)
+  })
 })
