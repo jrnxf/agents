@@ -6,12 +6,21 @@
 // running for the test to end later with `finish`, or mark it lost, as after
 // a stop of the host. A command writes no file: a test that needs one writes
 // it with writeFile.
+//
+// An attach (M4 6.3) gives a fake process with open streams, which the test
+// drives, or the process that the `attach` option makes. A kill of the run
+// ends each attached process that still runs, as the wrapper does.
+
+import { EventEmitter } from "node:events"
+import { PassThrough } from "node:stream"
 
 import { inVolume } from "./paths"
 import {
   badPath,
   tooLarge,
   SandboxError,
+  type AttachedProcess,
+  type AttachOptions,
   type CommandStatus,
   type ExecLimits,
   type Sandbox,
@@ -34,7 +43,81 @@ export type FakeScript = (call: {
   limits: ExecLimits
 }) => FakeCommandResult
 
+/** One attach, as the fake saw it. */
+export type FakeAttach = {
+  runId: string
+  command: readonly string[]
+  options: AttachOptions
+  process: FakeProcess
+}
+
+/**
+ * A process with the shape of a Node `ChildProcess`, for the SDK. The test
+ * reads its stdin, writes its stdout and ends it with `exit`.
+ */
+export type FakeProcess = AttachedProcess & {
+  /** Ends the process with a code or a signal, one time. */
+  exit(code: number | null, signal?: NodeJS.Signals | null): void
+}
+
+type Listener = Parameters<EventEmitter["on"]>[1]
+
+export function createFakeProcess(): FakeProcess {
+  const events = new EventEmitter()
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  let exitCode: number | null = null
+  let signalCode: NodeJS.Signals | null = null
+  let killed = false
+  let ended = false
+  const exit = (code: number | null, signal: NodeJS.Signals | null = null) => {
+    if (ended) return
+    ended = true
+    exitCode = code
+    signalCode = signal
+    stdout.end()
+    events.emit("exit", code, signal)
+  }
+  return {
+    stdin,
+    stdout,
+    get killed() {
+      return killed
+    },
+    get exitCode() {
+      return exitCode
+    },
+    get signalCode() {
+      return signalCode
+    },
+    kill(signal) {
+      if (ended) return false
+      killed = true
+      // As in Node: the exit comes after the call returns.
+      queueMicrotask(() => exit(null, signal))
+      return true
+    },
+    on(event: string, listener: Listener) {
+      events.on(event, listener)
+    },
+    once(event: string, listener: Listener) {
+      events.once(event, listener)
+    },
+    off(event: string, listener: Listener) {
+      events.off(event, listener)
+    },
+    exit,
+  } as FakeProcess
+}
+
 export type FakeSandbox = Sandbox & {
+  /** Every attach of a run, in order. */
+  attaches(runId: string): FakeAttach[]
+  /**
+   * Builds the image again with this label. A container made after it has
+   * the label, and a container made before keeps its own, as in Podman.
+   */
+  setClaudeVersion(version: string | null): void
   /** Ends a running command with an exit code and more output. */
   finish(
     runId: string,
@@ -57,10 +140,13 @@ export type FakeSandbox = Sandbox & {
 
 type FakeRun = {
   spec: SandboxSpec
+  /** The label `claudeVersion` of the image that the container was made from. */
+  claude: string | null
   createdAt: Date
   container: "running" | "stopped" | "removed"
   files: Map<string, Uint8Array>
   calls: Map<string, { command: string; status: CommandStatus }>
+  attaches: FakeAttach[]
   /** The bytes of the volume that no file in `files` holds. */
   grown: number
 }
@@ -79,11 +165,16 @@ export function createFakeSandbox(
   options: {
     script?: FakeScript
     now?: () => Date
+    /** The process of an attach. Default: a fake process that waits. */
+    attach?: (call: Omit<FakeAttach, "process">) => FakeProcess
+    /** The label of the image. Default: null, an image with no `claude`. */
+    claudeVersion?: string | null
     /** The tools of each image that has the tools label. */
     imageTools?: Record<string, string[]>
   } = {}
 ): FakeSandbox {
   const script = options.script ?? endAtOnce
+  let claudeVersion = options.claudeVersion ?? null
   const now = options.now ?? (() => new Date())
   const runs = new Map<string, FakeRun>()
   let freeDisk = Number.MAX_SAFE_INTEGER
@@ -115,9 +206,14 @@ export function createFakeSandbox(
     return run
   }
 
+  function endAttached(run: FakeRun) {
+    for (const { process } of run.attaches) process.exit(null, "SIGKILL")
+  }
+
   // A stop of the container ends every process in it, so a command that ran
   // has no exit code: the same record as after a stop of the host.
   function loseRunning(run: FakeRun) {
+    endAttached(run)
     for (const call of run.calls.values()) {
       if (call.status.state === "running") {
         call.status = { state: "lost", output: call.status.output }
@@ -134,21 +230,33 @@ export function createFakeSandbox(
         throw new SandboxError("exists", `Run ${runId} has a sandbox.`)
       }
       if (run) {
-        Object.assign(run, { spec, container: "running" })
+        Object.assign(run, {
+          spec,
+          claude: claudeVersion,
+          container: "running",
+        })
         return
       }
       runs.set(runId, {
         spec,
+        claude: claudeVersion,
         createdAt: now(),
         container: "running",
         files: new Map(),
         calls: new Map(),
+        attaches: [],
         grown: 0,
       })
     },
 
     async start(runId) {
       container(runId).container = "running"
+    },
+
+    async fits(runId, spec) {
+      const run = runs.get(runId)
+      if (run === undefined || run.container === "removed") return false
+      return run.spec.model?.socketDir === spec.model?.socketDir
     },
 
     async stop(runId) {
@@ -174,12 +282,33 @@ export function createFakeSandbox(
 
     async kill(runId, callId) {
       const run = running(runId)
+      if (callId === undefined) endAttached(run)
       for (const [id, call] of run.calls) {
         if (callId !== undefined && id !== callId) continue
         if (call.status.state !== "running") continue
         // The wrapper writes the exit code of a killed command: 128 + SIGKILL.
         call.status = ended(137, call.status.output)
       }
+    },
+
+    attach(runId, command, attachOptions) {
+      const run = running(runId)
+      const call = { runId, command: [...command], options: attachOptions }
+      const process = options.attach?.(call) ?? createFakeProcess()
+      run.attaches.push({ ...call, process })
+      return process
+    },
+
+    async claudeVersion(runId) {
+      return container(runId).claude
+    },
+
+    attaches(runId) {
+      return [...volume(runId).attaches]
+    },
+
+    setClaudeVersion(version) {
+      claudeVersion = version
     },
 
     // Files by their absolute path, as Podman resolves them.
@@ -227,10 +356,12 @@ export function createFakeSandbox(
       }
       runs.set(toRunId, {
         spec: { ...from.spec, image },
+        claude: claudeVersion,
         createdAt: now(),
         container: "removed",
         files,
         calls,
+        attaches: [],
         grown: from.grown,
       })
     },

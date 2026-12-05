@@ -58,7 +58,7 @@ import {
   fromSdkName,
   type Agent,
   type ApprovalView,
-  type ToolContext,
+  type ApprovedCall,
   type ToolSandbox,
 } from "../define"
 import {
@@ -92,6 +92,7 @@ import {
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
+import { openedPullRequest } from "../db/ledger"
 import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
 import type { GitHubClient } from "../github/app"
@@ -121,6 +122,7 @@ import { createAdmission } from "./admission"
 import {
   answeredPrompt,
   approvalDecider,
+  callApprovals,
   newApprovals,
   savedMapperState,
 } from "./approvals"
@@ -133,6 +135,12 @@ import {
 import type { FailureKind } from "./lifecycle"
 import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
+import type { ModelProxy } from "../sandbox/model-proxy-contract"
+import {
+  sandboxRecoveryPrompt,
+  sandboxSessionLostMessage,
+  type RunContainer,
+} from "../runtime/sandboxed"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
@@ -395,6 +403,12 @@ export type ExecutorDeps = {
   /** The egress proxies of those sandboxes (M4 6.8). */
   egress?: Egress
   /**
+   * The model proxy of the runs whose `claude` runs in their sandbox (M4
+   * 6.11). With none, an agent with a workspace keeps its `claude` on the
+   * host.
+   */
+  modelProxy?: ModelProxy
+  /**
    * The mirrors that those sandboxes get their repository from (M4 6.7). With
    * none, such a run fails at its start.
    */
@@ -528,6 +542,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     now: clock,
     log,
     keepDays: limits.keepDays,
+    modelProxy: deps.modelProxy,
   })
   // Counts the times that room or a group key became free. A claim that held its
   // run while this changed checks the run again.
@@ -951,10 +966,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     switch (outcome.status) {
       case "finished": {
+        // A run with a workspace links only the pull request that the
+        // service opened. The model writes its result in the sandbox, so its
+        // URL is not trusted (M4 6.7).
+        const opened =
+          agent.workspace === undefined
+            ? undefined
+            : await openedPullRequest(db, run.id)
         const result = await storeRunResult(db, run.id, {
           structuredOutput: outcome.result.structuredOutput,
           text: outcome.result.text,
           schema: agent.result,
+          ...(opened === undefined ? {} : { url: opened }),
         })
         const ended = await endRun(
           db,
@@ -990,6 +1013,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           return
         }
         const { failure } = outcome
+        // A cancel or a limit kills the commands of the run before it
+        // interrupts the stream. When `claude` runs in the sandbox, that
+        // kill ends `claude` too, so its stream ends as a failed process.
+        // The stop wins.
+        if (
+          failure.kind === "process" &&
+          (stopRequested.has(run.id) || breached.has(run.id))
+        ) {
+          await endStopped(run, stream, false)
+          return
+        }
         // A run with no valid result shows the last words of the model, and
         // the error of the SDK moves to the detail (decision D). A failed
         // child keeps its full error and start facts in the detail.
@@ -1445,6 +1479,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // Before the calls settle: the reconcile and the rerun of a call of a
       // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
+      let container: RunContainer | undefined
+      let kept: string | null = null
       let fresh = false
       const cancel = new AbortController()
       if (stopRequested.has(runId)) cancel.abort()
@@ -1459,7 +1495,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           signal: AbortSignal.any([cancel.signal, suspended.signal]),
         })
         sandbox = opened?.sandbox
+        container = opened?.container
         fresh = opened?.fresh ?? false
+        // The session files are in the volume, and its row keeps the id of
+        // the last system:init (M4 6.5). A fork names its source session.
+        kept = opened?.sessionId ?? null
+        if (resume !== null && resume.forkSession !== true && kept) {
+          resume = { ...resume, sessionId: kept }
+        }
       } catch (error) {
         // A cancel stopped the open, so no stream ends the run. A cancel
         // wins over a stop for a deploy.
@@ -1481,6 +1524,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         opening.delete(runId)
       }
       if (sandbox !== undefined) sandboxed.add(runId)
+      // The session files of a `claude` in the sandbox are in the volume,
+      // and its row names them. A new volume has none, and a session that
+      // `claude` made on the host is not there, so that session cannot go on.
+      if (container !== undefined && resume !== null && kept === null) {
+        await fail(run, sandboxSessionLostMessage, null, { kind: "start" })
+        return
+      }
       // The timer starts before the settle and the reruns of a resume, so a
       // command that the recovery waits for cannot pass the limit.
       timeLimit = setTimeout(
@@ -1563,7 +1613,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             : fresh
               ? lostWorkspaceLine
               : recovered
-                ? workspaceLine
+                ? container === undefined
+                  ? workspaceLine
+                  : sandboxRecoveryPrompt
                 : ""
         const prompt = [notes.text, resume.prompt ?? "", line]
           .filter((part) => part !== "")
@@ -1579,10 +1631,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       const views = new Map<string, ApprovalView>()
-      const approvedCalls = new Map<
-        string,
-        NonNullable<ToolContext["approvedCall"]>
-      >()
+      const approvedCalls = new Map<string, ApprovedCall>()
       const decide = approvalDecider(
         db,
         entry,
@@ -1606,10 +1655,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run: { id: run.id, number: run.number },
           context: { now: clock(), input: run.input, runNumber: run.number },
           decide: budget?.decide ?? decide,
-          approvedCalls,
+          approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
           store: createAgentStore(db, entry.id),
           ...(sandbox === undefined ? {} : { sandbox }),
+          ...(container === undefined ? {} : { container }),
         }
         handle =
           resume === null

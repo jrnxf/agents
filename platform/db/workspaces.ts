@@ -18,6 +18,11 @@ export type RunWorkspace = {
   keepUntil: Date | null
   /** True while the volume is a copy for a retry that has not ended. */
   copyPending: boolean
+  /**
+   * The session of `claude` in the volume (M4 6.5): the id of its last
+   * system:init. Null before the first one.
+   */
+  sessionId: string | null
 }
 
 type WorkspaceRow = {
@@ -28,10 +33,11 @@ type WorkspaceRow = {
   branch: string
   keep_until: Date | null
   copy_pending: boolean
+  session_id: string | null
 }
 
 const columns =
-  "run_id, state, volume, base_commit, branch, keep_until, copy_pending"
+  "run_id, state, volume, base_commit, branch, keep_until, copy_pending, session_id"
 
 function toWorkspace(row: WorkspaceRow): RunWorkspace {
   return {
@@ -42,6 +48,7 @@ function toWorkspace(row: WorkspaceRow): RunWorkspace {
     branch: row.branch,
     keepUntil: row.keep_until,
     copyPending: row.copy_pending,
+    sessionId: row.session_id,
   }
 }
 
@@ -55,11 +62,14 @@ export async function insertWorkspace(
     baseCommit?: string
     /** True when the volume will be a copy for a retry. */
     copyPending?: boolean
+    /** The session in the copied volume of a retry. */
+    sessionId?: string
   }
 ): Promise<RunWorkspace> {
   const rows = await db.query<WorkspaceRow>(
-    `INSERT INTO workspaces (run_id, volume, branch, base_commit, copy_pending)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO workspaces
+       (run_id, volume, branch, base_commit, copy_pending, session_id)
+     VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING ${columns}`,
     [
       workspace.runId,
@@ -67,6 +77,7 @@ export async function insertWorkspace(
       workspace.branch,
       workspace.baseCommit ?? null,
       workspace.copyPending ?? false,
+      workspace.sessionId ?? null,
     ]
   )
   return toWorkspace(rows[0] as WorkspaceRow)
@@ -106,6 +117,18 @@ export async function setBaseCommit(
   await db.query("UPDATE workspaces SET base_commit = $2 WHERE run_id = $1", [
     runId,
     baseCommit,
+  ])
+}
+
+/** Stores the session of `claude` in the volume of a run (M4 6.5). */
+export async function setWorkspaceSession(
+  db: Db,
+  runId: string,
+  sessionId: string
+): Promise<void> {
+  await db.query("UPDATE workspaces SET session_id = $2 WHERE run_id = $1", [
+    runId,
+    sessionId,
   ])
 }
 
