@@ -93,6 +93,12 @@ export type ReceiveKey = {
   callId: string
   /** The base commit of the run. */
   base: string
+  /**
+   * The commit that the diff starts from, when it is not the base: the
+   * pushed commit of the chat in the update mode of pr.open (interactive
+   * session 5.8). The work must still descend from the base.
+   */
+  from?: string
 }
 
 export type Mirrors = {
@@ -106,9 +112,12 @@ export type Mirrors = {
    * and fetches it when the mirror lost it. A run that copies the workspace
    * of another run calls it, because the sweeper removes the refs of that
    * other run with its workspace, and git then prunes the base commit.
+   * With `pushedCommit`, it also keeps that imported commit under an import
+   * ref of the run (interactive session 5.8). It throws when the mirror lost
+   * that commit, because GitHub does not have it.
    */
   pin(
-    run: CloneRun & { baseCommit: string },
+    run: CloneRun & { baseCommit: string; pushedCommit?: string | null },
     signal?: AbortSignal
   ): Promise<void>
   /**
@@ -741,6 +750,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     const git = inMirrorOf(key.repository, signal)
     const textOf = (args: string[], input?: string) => text(git, args, input)
     const { base } = key
+    const from = key.from ?? base
     const descends = await git([
       "merge-base",
       "--is-ancestor",
@@ -761,7 +771,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       )
     }
     const [baseTree, headTree] = (
-      await textOf(["rev-parse", `${base}^{tree}`, `${head}^{tree}`])
+      await textOf(["rev-parse", `${from}^{tree}`, `${head}^{tree}`])
     )
       .trim()
       .split("\n")
@@ -772,7 +782,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         "-z",
         "--no-renames",
         "--no-abbrev",
-        base,
+        from,
         head,
       ])
     )
@@ -796,7 +806,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       }
     }
     const lines = parseNumstat(
-      await textOf(["diff", "--numstat", "-z", "--no-renames", base, head])
+      await textOf(["diff", "--numstat", "-z", "--no-renames", from, head])
     )
     for (const file of files) {
       const counted = lines.get(file.path)
@@ -804,7 +814,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       file.removed = counted?.removed ?? null
     }
     return {
-      base,
+      base: from,
       head,
       baseTree: baseTree ?? "",
       headTree: headTree ?? "",
@@ -1066,7 +1076,14 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     pin: (run, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, run.repository), async () => {
-          await place(run, signal)
+          const { inMirror } = await place(run, signal)
+          const pushed = run.pushedCommit
+          if (pushed !== undefined && pushed !== null) {
+            if (!/^[0-9a-f]{40}$/.test(pushed)) {
+              throw new Error(`"${pushed}" is not a commit id.`)
+            }
+            await inMirror(["update-ref", importRef(run.runId, pushed), pushed])
+          }
         }),
         signal
       ),

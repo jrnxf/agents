@@ -543,7 +543,7 @@ describe("SdkRunner", () => {
         context: {
           run: { id: "run-0002" },
           agent: { id: "demo-agent" },
-          toolCall: { id: "toolu_fixture_01" },
+          toolCall: { id: "toolu_fixture_01", attempt: 1 },
           store: expect.anything(),
         },
       },
