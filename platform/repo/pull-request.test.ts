@@ -1,11 +1,23 @@
 import { createHash, generateKeyPairSync } from "node:crypto"
+import { realpathSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { makeBareRepository } from "@/tests/live/sandbox-harness"
 import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
-import { ToolError, type Received } from "../define"
-import { createGitHubClient } from "../github/app"
-import { createRunRepository } from "./pull-request"
+import { addGitRoutes } from "@/tests/support/git-github"
+import {
+  ReconcileError,
+  ToolError,
+  type GitHubRecord,
+  type Received,
+} from "../define"
+import type { GitHubWrite } from "../db/github-writes"
+import { createGitHubClient, type GitHubClient } from "../github/app"
+import { createRunRepository, type GitHubRecords } from "./pull-request"
 
 const repository = "example/repo"
 const branch = "agent/coder/issue-12-1"
@@ -34,14 +46,53 @@ const work: Received = {
   ],
 }
 
+const call = { toolUseId: "toolu_1", attempt: 1 }
+
 let github: FakeGitHub | undefined
+let root: string | undefined
 afterEach(async () => {
   await github?.stop()
+  if (root !== undefined) await rm(root, { recursive: true, force: true })
+  root = undefined
 })
+
+// The GitHub record of the workspace row and the write records, in memory.
+function memoryRecords(start: GitHubRecord) {
+  const record = { ...start }
+  const writes: GitHubWrite[] = []
+  const same = (a: GitHubWrite, b: { toolUseId: string; attempt: number }) =>
+    a.toolUseId === b.toolUseId && a.attempt === b.attempt
+  const records: GitHubRecords = {
+    read: async () => ({ ...record }),
+    writing: async (write) => {
+      writes.push({ ...write, done: false })
+    },
+    write: async (key) => writes.find((write) => same(write, key)) ?? null,
+    late: async (after) =>
+      writes.findLast((write) => !write.done && write.afterOid === after) ??
+      null,
+    landed: async (landed) => {
+      const write = writes.find((one) => same(one, landed))
+      if (write !== undefined) write.done = true
+      record.branchHead = landed.afterOid
+      record.pushedCommit = landed.importCommit
+    },
+    pullRequest: async (number) => {
+      record.pullRequest = number
+    },
+  }
+  return { records, record, writes }
+}
+
+const appKey = () =>
+  generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
 
 // A GitHub where the branch exists already, on a commit with this tree and
 // these parents.
-function setup(existing: { tree: string; parents: string[] }) {
+function setup(
+  existing: { tree: string; parents: string[] },
+  options: { inherited?: boolean } = {}
+) {
   github = startFakeGitHub({ installed: [repository] })
   github.route(
     "git/blobs",
@@ -81,16 +132,22 @@ function setup(existing: { tree: string; parents: string[] }) {
     "pulls",
     () =>
       Response.json(
-        { html_url: "https://github.com/example/repo/pull/5" },
+        { number: 5, html_url: "https://github.com/example/repo/pull/5" },
         { status: 201 }
       ),
     "POST"
   )
-  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
   const client = createGitHubClient(
-    { appId: 1, privateKey },
+    { appId: 1, privateKey: appKey() },
     { apiUrl: github.url }
   )
+  const { records } = memoryRecords({
+    repository,
+    branch,
+    pullRequest: null,
+    branchHead: null,
+    pushedCommit: null,
+  })
   return {
     github,
     repo: createRunRepository({
@@ -99,12 +156,16 @@ function setup(existing: { tree: string; parents: string[] }) {
         receive: () => Promise.reject(new Error("not used")),
         imported: () => Promise.reject(new Error("not used")),
         blob: () => Promise.resolve(content),
+        pin: () => Promise.reject(new Error("not used")),
       },
+      records,
+      agentId: "coder",
       name: repository,
       runId: "run-1",
       branch,
       baseCommit: base,
-      ticket: { issue: 12, attempt: 1 },
+      ticket: options.inherited ? null : { issue: 12, attempt: 1 },
+      inherited: options.inherited ?? false,
     }),
   }
 }
@@ -118,7 +179,7 @@ describe("the branch of pr.open", () => {
       parents: [base],
     })
     await expect(
-      repo.openPullRequest(work, { title: "Add the answer", body: "" })
+      repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
     ).rejects.toBeInstanceOf(ToolError)
 
     const calls = github.requests
@@ -145,10 +206,11 @@ describe("the branch of pr.open", () => {
   test("takes a branch with the same tree and parent as its own, and opens the pull request", async () => {
     const { github, repo } = setup({ tree: work.headTree, parents: [base] })
     expect(
-      await repo.openPullRequest(work, {
-        title: "Add the answer",
-        body: "Adds it.",
-      })
+      await repo.openPullRequest(
+        work,
+        { title: "Add the answer", body: "Adds it." },
+        call
+      )
     ).toEqual({ url: "https://github.com/example/repo/pull/5" })
     const pull = github.requests.find(
       (request) => request.method === "POST" && request.path.endsWith("/pulls")
@@ -160,6 +222,27 @@ describe("the branch of pr.open", () => {
       base: "main",
     })
   })
+})
+
+// Bug (interactive session 5.8): a follow-up of a chat whose pull request
+// opened before migration 0048 has no record of its head, and moves a branch
+// that no record covers.
+test("a run that took its branch from its chat, with no record of the head, writes nothing and says why", async () => {
+  const { github, repo } = setup(
+    { tree: "0".repeat(40), parents: ["9".repeat(40)] },
+    { inherited: true }
+  )
+  await expect(
+    repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
+  ).rejects.toThrow(
+    "The pull request of this chat opened before the service could update it. Start a new run for more changes."
+  )
+  expect(
+    github.requests.filter(
+      ({ method, path }) =>
+        method === "POST" && /\/(git\/refs|pulls)$|graphql/.test(path)
+    ).length
+  ).toBe(1)
 })
 
 describe("a stop during the GitHub writes of pr.open", () => {
@@ -175,7 +258,7 @@ describe("a stop during the GitHub writes of pr.open", () => {
       ).length
 
     await expect(
-      repo.openPullRequest(work, text, AbortSignal.abort())
+      repo.openPullRequest(work, text, call, AbortSignal.abort())
     ).rejects.toThrow()
     expect(writes()).toBe(0)
 
@@ -188,7 +271,7 @@ describe("a stop during the GitHub writes of pr.open", () => {
       },
       "POST"
     )
-    expect(await repo.openPullRequest(work, text, stop.signal)).toEqual({
+    expect(await repo.openPullRequest(work, text, call, stop.signal)).toEqual({
       url: "https://github.com/example/repo/pull/5",
     })
   })
@@ -199,7 +282,11 @@ describe("the commit of pr.open", () => {
   // owner in its commit, and the pull request shows the owner as its author.
   test("names no author and no committer, so GitHub writes the App", async () => {
     const { github, repo } = setup({ tree: work.headTree, parents: [base] })
-    await repo.openPullRequest(work, { title: "Add the answer", body: "" })
+    await repo.openPullRequest(
+      work,
+      { title: "Add the answer", body: "" },
+      call
+    )
     const made = github.requests.find(
       (request) =>
         request.method === "POST" && request.path.endsWith("/git/commits")
@@ -234,7 +321,7 @@ describe("a refusal of GitHub in pr.open", () => {
       "POST"
     )
     const error = await repo
-      .openPullRequest(work, { title: "Add the answer", body: "" })
+      .openPullRequest(work, { title: "Add the answer", body: "" }, call)
       .catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(ToolError)
     expect((error as Error).message).toContain(reason)
@@ -259,7 +346,7 @@ test("reports why GitHub refused to create a branch when no branch exists", asyn
   )
 
   await expect(
-    repo.openPullRequest(work, { title: "Add the answer", body: "" })
+    repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
   ).rejects.toThrow("Repository rules rejected the branch")
 })
 
@@ -279,11 +366,306 @@ test("returns the run's earlier pull request when it has already closed", async 
   )
 
   expect(
-    await repo.openPullRequest(work, { title: "Add the answer", body: "" })
+    await repo.openPullRequest(
+      work,
+      { title: "Add the answer", body: "" },
+      call
+    )
   ).toEqual({ url: "https://github.com/example/repo/pull/4" })
   expect(
     github.requests.some(
       ({ method, path }) => method === "POST" && path.endsWith("/pulls")
     )
   ).toBe(false)
+})
+
+// A chat whose first call opened the pull request #1 from its branch: the
+// branch holds one commit of the service on `main`, and the workspace row
+// records it (interactive session 5.8). The follow-up adds `two.txt`.
+async function updateSetup(
+  wrap: (client: GitHubClient) => Partial<GitHubClient> = () => ({})
+) {
+  root = realpathSync(await mkdtemp(join(tmpdir(), "pr-update-")))
+  const bare = makeBareRepository(root, { "README.md": "# Repo\n" })
+  github = startFakeGitHub({ installed: [repository] })
+  const remote = addGitRoutes(github, bare, repository)
+  const git = remote.git
+  const author = {
+    GIT_AUTHOR_NAME: "Owner",
+    GIT_AUTHOR_EMAIL: "owner@example.com",
+    GIT_COMMITTER_NAME: "Owner",
+    GIT_COMMITTER_EMAIL: "owner@example.com",
+  }
+  const texts = new Map<string, string>()
+  // A tree with one more file than the tree of `parent`.
+  const treeWith = (parent: string, path: string, text: string) => {
+    const sha = git(["hash-object", "-w", "--stdin"], text)
+    texts.set(sha, text)
+    const entries = git(["ls-tree", parent]).split("\n")
+    const tree = git(
+      ["mktree"],
+      `${[...entries, `100644 blob ${sha}\t${path}`].join("\n")}\n`
+    )
+    return { blob: sha, tree }
+  }
+  const commitOn = (parent: string, path: string) =>
+    git(
+      [
+        "commit-tree",
+        treeWith(parent, path, `${path}\n`).tree,
+        "-p",
+        parent,
+        "-m",
+        path,
+      ],
+      undefined,
+      author
+    )
+  const ref = `refs/heads/${branch}`
+  const head = () => git(["rev-parse", ref])
+  const main = git(["rev-parse", "refs/heads/main"])
+  const first = commitOn(main, "one.txt")
+  git(["update-ref", ref, first])
+  remote.pulls.push({
+    title: "Add one",
+    body: "",
+    head: branch,
+    base: "main",
+    state: "open",
+  })
+  const recorded = {
+    repository,
+    branch,
+    pullRequest: 1,
+    branchHead: first,
+    pushedCommit: "a".repeat(40),
+  }
+  const { records, record, writes } = memoryRecords(recorded)
+  const added = treeWith(first, "two.txt", "two\n")
+  const followUp: Received = {
+    base: recorded.pushedCommit,
+    head: "d".repeat(40),
+    baseTree: git(["rev-parse", `${first}^{tree}`]),
+    headTree: added.tree,
+    files: [
+      {
+        path: "two.txt",
+        status: "added",
+        mode: "100644",
+        blob: added.blob,
+        added: 1,
+        removed: 0,
+      },
+    ],
+  }
+  const client = createGitHubClient(
+    { appId: 1, privateKey: appKey() },
+    { apiUrl: github.url }
+  )
+  const repo = createRunRepository({
+    github: { ...client, ...wrap(client) },
+    mirrors: {
+      receive: () => Promise.reject(new Error("not used")),
+      imported: () => Promise.reject(new Error("not used")),
+      blob: async (_name, sha) => new TextEncoder().encode(texts.get(sha)),
+      pin: () => Promise.reject(new Error("not used")),
+    },
+    records,
+    agentId: "coder",
+    name: repository,
+    runId: "run-2",
+    branch,
+    baseCommit: main,
+    ticket: null,
+    inherited: true,
+  })
+  const target = {
+    mode: "update" as const,
+    repository,
+    branch,
+    branchHead: first,
+    pullRequest: 1,
+  }
+  const text = { title: "Add two", body: "The follow-up." }
+  const update = (key = call) =>
+    repo.updatePullRequest(followUp, text, key, target)
+  // The writes on GitHub: objects, refs, pull requests and moves.
+  const writesOnGitHub = () =>
+    github!.requests.filter(
+      ({ method, path }) =>
+        method === "POST" && !path.endsWith("/access_tokens")
+    ).length
+  return {
+    git,
+    remote,
+    repo,
+    record,
+    writes,
+    first,
+    main,
+    ref,
+    head,
+    commitOn,
+    update,
+    writesOnGitHub,
+  }
+}
+
+describe("the update of the pull request of a chat", () => {
+  // Bug: a follow-up overwrites a commit that the owner pushed to the pull
+  // request, or adds a commit to a pull request that merged.
+  test("writes nothing when the branch has a commit that this chat did not make, or when its pull request is merged or closed", async () => {
+    const chat = await updateSetup()
+    const owner = chat.commitOn(chat.first, "owner.txt")
+    chat.git(["update-ref", chat.ref, owner])
+    await expect(chat.update()).rejects.toThrow(
+      "The branch has a commit that this chat did not make. Tell the owner."
+    )
+    expect(chat.head()).toBe(owner)
+
+    chat.git(["update-ref", chat.ref, chat.first])
+    for (const state of ["merged", "closed"] as const) {
+      chat.remote.pulls[0]!.state = state
+      await expect(chat.update()).rejects.toThrow(
+        `The pull request #1 is ${state}. Start a new run for more changes.`
+      )
+    }
+    expect(chat.head()).toBe(chat.first)
+    expect(chat.writesOnGitHub()).toBe(0)
+    expect(chat.writes).toEqual([])
+  })
+
+  // Bug: the branch moves between the read of its head and the move, and the
+  // update throws that commit away (the GitHub write guarantee, 4.2).
+  test("GitHub refuses the move when the branch went back to an earlier commit after the read", async () => {
+    const chat = await updateSetup((client) => ({
+      moveBranch: async (repo, move) => {
+        chat.git(["update-ref", chat.ref, chat.main])
+        return client.moveBranch(repo, move)
+      },
+    }))
+    await expect(chat.update()).rejects.toThrow(
+      "now holds a commit that this chat did not make"
+    )
+    expect(chat.head()).toBe(chat.main)
+    expect(chat.record.branchHead).toBe(chat.first)
+    expect(chat.writes.map(({ done }) => done)).toEqual([false])
+  })
+
+  // Bug: the pull request closes between its check and the move, and the
+  // call tells the model that the update is in an open pull request.
+  test("a pull request that closes before the move gets the commit, and the call says so", async () => {
+    const chat = await updateSetup((client) => ({
+      moveBranch: async (repo, move) => {
+        chat.remote.pulls[0]!.state = "closed"
+        return client.moveBranch(repo, move)
+      },
+    }))
+    expect(await chat.update()).toEqual({
+      url: "https://github.com/example/repo/pull/1",
+      note: "The commit is on the branch, but the pull request #1 closed before it. Nothing merged.",
+    })
+    // One commit on the recorded head, with the title and the body.
+    const head = chat.head()
+    expect(chat.git(["rev-parse", `${head}^`])).toBe(chat.first)
+    expect(chat.git(["log", "-1", "--format=%B", head])).toBe(
+      "Add two\n\nThe follow-up."
+    )
+    expect(chat.record).toMatchObject({
+      branchHead: head,
+      pushedCommit: "d".repeat(40),
+    })
+    expect(chat.remote.pulls).toHaveLength(1)
+  })
+})
+
+describe("the recovery of an update after a crash", () => {
+  // Bug: a deploy during an update pushes the work two times, or loses it.
+  test("ends at one exact head after a kill at each write", async () => {
+    const chat = await updateSetup()
+    const moved = chat.commitOn(chat.first, "two.txt")
+    chat.writes.push({
+      ...call,
+      runId: "run-2",
+      repository,
+      branch,
+      importCommit: "d".repeat(40),
+      beforeOid: chat.first,
+      afterOid: moved,
+      done: false,
+    })
+    // A kill after the write record, before the move: the owner gets a
+    // rerun card, so the error is not a ReconcileError.
+    const before = await chat.repo
+      .reconcile(call)
+      .catch((error: unknown) => error)
+    expect(before).toBeInstanceOf(Error)
+    expect(before).not.toBeInstanceOf(ReconcileError)
+    expect(chat.head()).toBe(chat.first)
+
+    // A kill after the move, before its record: the call took effect.
+    chat.git(["update-ref", chat.ref, moved])
+    const url = { url: "https://github.com/example/repo/pull/1" }
+    expect(await chat.repo.reconcile(call)).toEqual(url)
+    expect(chat.record.branchHead).toBe(moved)
+    // A kill after the record.
+    expect(await chat.repo.reconcile(call)).toEqual(url)
+
+    // A head that no write of the call names.
+    const other = chat.commitOn(moved, "owner.txt")
+    chat.git(["update-ref", chat.ref, other])
+    const next = { toolUseId: "toolu_2", attempt: 1 }
+    chat.writes.push({
+      ...chat.writes[0]!,
+      ...next,
+      beforeOid: moved,
+      afterOid: chat.commitOn(moved, "three.txt"),
+      done: false,
+    })
+    await expect(chat.repo.reconcile(next)).rejects.toBeInstanceOf(
+      ReconcileError
+    )
+    expect(chat.head()).toBe(other)
+  })
+
+  // Bug: GitHub moves the branch and its answer is lost, and the call takes
+  // the new head for a commit of someone else.
+  test("a lost answer of a move that happened ends with the move recorded", async () => {
+    const chat = await updateSetup((client) => ({
+      moveBranch: async (repo, move) => {
+        await client.moveBranch(repo, move)
+        throw new Error("The connection closed.")
+      },
+    }))
+    expect(await chat.update()).toEqual({
+      url: "https://github.com/example/repo/pull/1",
+    })
+    const landed = chat.head()
+    expect(chat.git(["rev-parse", `${landed}^`])).toBe(chat.first)
+    expect(chat.record.branchHead).toBe(landed)
+  })
+
+  // Bug: a move lands after its lost answer, and the next call moves the
+  // branch again or stops the chat for good.
+  test("a move that lands after its lost answer is finished by the next call, which moves nothing", async () => {
+    const chat = await updateSetup(() => ({
+      moveBranch: () => Promise.reject(new Error("The connection closed.")),
+    }))
+    await expect(chat.update()).rejects.toThrow(
+      "was lost, and the branch did not move. Call pr.open again."
+    )
+    expect(chat.head()).toBe(chat.first)
+    const after = chat.writes[0]!.afterOid
+    chat.git(["update-ref", chat.ref, after])
+    const writes = chat.writesOnGitHub()
+    await expect(
+      chat.update({ toolUseId: "toolu_2", attempt: 1 })
+    ).rejects.toThrow(
+      "An earlier update of this chat landed late. Call pr.open again."
+    )
+    expect(chat.head()).toBe(after)
+    expect(chat.record.branchHead).toBe(after)
+    expect(chat.writes.map(({ done }) => done)).toEqual([true])
+    expect(chat.writesOnGitHub()).toBe(writes)
+  })
 })

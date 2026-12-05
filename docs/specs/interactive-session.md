@@ -1,6 +1,6 @@
 # Spec: the interactive session
 
-Status: draft. Only the Send now task (5.3), the model and effort task and the follow-up run task are built. Until the PR update task lands, a retry from the failed step keeps its own branch, not the branch of the chat (5.2, `branchOfCopy` in `platform/runs/workspace.ts`). The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
+Status: draft. Only the Send now task (5.3), the model and effort task, the follow-up run task and the PR update task (5.8) are built. The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
 Date: 2026-12-05.
 
 This is a delta spec on [the M4 spec](m4-coding-agent.md). It changes only what it names. Where it is silent, the M4 spec holds. "M4 6.7" means section 6.7 of the M4 spec. Section 13 lists the edits that this spec makes to the M4 spec.
@@ -301,13 +301,13 @@ The mode. A ticket run never takes the update mode. Each call of a ticket run ta
 The update mode, inside `pr.open`:
 
 1. Steps 1 to 3 of M4 6.7 run as today: the bundle, the intake into the mirror, the check that the head descends from the base commit. The list of changed files comes from `git diff` of `pushed_commit` and the new head in the mirror.
-2. When the trees are the same and the row has a pull request, the call returns its URL, with no card and no write. Every other case asks the owner. With a pull request, the card asks "Update pull request #128?" with the effect "Adds 1 commit to the branch `agent/coding-agent/42` of `owner/repo`. Nothing merges." With none, the card asks "Open a pull request from `agent/coding-agent/42`?", and its effect also names the new commit when the trees differ. The fields are those of M4 6.7. The approval binds to the imported commit (the approval guarantee), to the mode and to the target: the repository, the branch, `branch_head`, and the pull request number or none. The approval row keeps them.
+2. When the trees are the same and the row has a pull request, the call returns its URL, with no card and no write. Every other case asks the owner. With a pull request, the card asks "Update pull request #128?" with the effect "Adds 1 commit to the branch `agent/coding-agent/42` of `owner/repo`. Nothing merges." With none, the card asks "Open a pull request from `agent/coding-agent/42`?", and its effect also names the new commit when the trees differ. The fields are those of M4 6.7. The approval binds to the imported commit (the approval guarantee), to the mode and to the target: the repository, the branch, `branch_head`, and the pull request number or none. The approval row keeps them (its `target` column). The approval hook cannot end a call with a result, so for the same trees it refuses the call with a reason that holds the URL, and no card shows.
 3. After the approval, the handler reads the workspace row again. Each value of the target must be the value of the card. Else the call fails with no write: "The pull request of this chat changed after the approval. Call pr.open again."
 4. It reads the head of the branch on GitHub. It must be `branch_head`. When it is the head after of a write record of this chat that is not done, an earlier move landed after its answer was lost (step 8). The handler finishes that record as in step 9, and the call fails with no write: "An earlier update of this chat landed late. Call pr.open again." The next call starts from that head. Any other head fails the call with no write: "The branch has a commit that this chat did not make. Tell the owner."
 5. When the row has a pull request, the handler reads it. It must be open, with the branch of the row as its head. Else the call fails with the reason, for example "The pull request #128 is merged. Start a new run for more changes." When the row has none (a cut after the reference), the handler opens the pull request from the branch, whose head step 4 checked, and records its number. When GitHub answers that a pull request of the branch exists, the handler finds it by its head branch and records it. When the trees are the same, the call ends here, with the URL.
-6. It makes one blob for each changed file, one tree on the tree of `branch_head`, and checks that the tree is the tree of the imported commit, as today. It makes one commit with `branch_head` as its one parent, no author and no committer. The message is the title and the body of the call.
-7. It stores the write record, a row of `github_writes` (migration 0042). The row names the call and its attempt, the repository, the branch and the imported commit. It holds `branch_head` as the head before, and the new commit as the head after.
-8. It moves the branch with `updateRefs`: `beforeOid` is `branch_head`, `afterOid` is the new commit, and `force` is false (4.2). A refusal of GitHub fails the call, because someone moved the branch after step 4. When the answer of GitHub is lost (a network error, a time limit or a 5xx), the handler reads the head of the branch. The head after means done. The head before means not written so far, and the call fails with the reason, so the model can call again. The record stays not done, so a move that lands later is still known as this chat's (step 4). Any other head fails the call with the reason.
+6. It makes one blob for each changed file, one tree on the tree of `branch_head`, and checks that the tree is the tree of the imported commit, as today. It makes one commit with `branch_head` as its one parent, no author and no committer. The message is the title and the body of the call. No ref names these objects, so the handler makes them before the pull request of step 5, and a stop before the pull request writes nothing that anyone sees.
+7. It stores the write record, a row of `github_writes` (migration 0048). The row names the call and its attempt, the repository, the branch and the imported commit. It holds `branch_head` as the head before, and the new commit as the head after.
+8. It moves the branch with `updateRefs`: `beforeOid` is `branch_head`, `afterOid` is the new commit, and `force` is false (4.2). A refusal of GitHub fails the call, because someone moved the branch after step 4. The handler reads the head after a refusal too: an error of GitHub can come after the move, and GitHub answers a stale `beforeOid` with a general error ("Something went wrong while executing your query"), not with a clear refusal. A check on a test repository with a user token showed this on 2026-12-05. The branch did not move. When the answer of GitHub is lost (a network error, a time limit or a 5xx), the handler reads the head of the branch. The head after means done. The head before means not written so far, and the call fails with the reason, so the model can call again. The record stays not done, so a move that lands later is still known as this chat's (step 4). Any other head fails the call with the reason.
 9. In one transaction, it marks the write record done and records the new `branch_head` and `pushed_commit`. The pull request title and body do not change. The new commit tells the reviewer what changed.
 10. It reads the pull request again. When the pull request closed or merged after step 5, the call still succeeds, and its result says "The commit is on the branch, but the pull request #128 closed before it. Nothing merged." GitHub cannot tie a reference update to the state of a pull request (4.2).
 
@@ -319,7 +319,7 @@ A stop during the GitHub writes follows M4 6.7: the writes take no stop signal. 
 
 The reconcile compares exact commits. It never takes a head for its own by its tree and its parent, so it never adopts a commit that the service did not write. The create mode stores a write record too, with no head before (section 13).
 
-Chats from before migration 0042. No record of the service names the commit that a past run wrote on GitHub, so migration 0042 fills nothing. A later run of such a chat has no `branch_head`, so `pr.open` takes the create mode, and the create of the reference meets the branch of the chat with another tree. For a run that took its branch from an earlier run of its chat, the reason is "The pull request of this chat opened before the service could update it. Start a new run for more changes." The branch does not move. The same holds for a chat that opened its pull request between the deploys of wave 1 and wave 2. A test holds it (section 9).
+Chats from before migration 0048. No record of the service names the commit that a past run wrote on GitHub, so migration 0048 fills nothing. A later run of such a chat has no `branch_head`, so `pr.open` takes the create mode, and the create of the reference meets the branch of the chat with another tree. For a run that took its branch from an earlier run of its chat, the reason is "The pull request of this chat opened before the service could update it. Start a new run for more changes." The branch does not move. The same holds for a chat that opened its pull request between the deploys of wave 1 and wave 2. A test holds it (section 9).
 
 The mirror refs. The sweeper removes the refs of a run when its workspace goes. So every run that copies the GitHub record pins `pushed_commit` under its own run id (`refs/imports/<run id>/<commit>`) at its start. These runs are a follow-up, a retry from the step and a retry from the start of a follow-up. It pins the commit while the source lease holds the workspace of the run that it copies (5.2).
 
@@ -581,21 +581,24 @@ ALTER TABLE runs
     CHECK (effort IN ('low', 'medium', 'high', 'xhigh', 'max'));
 ```
 
-`0042_pull_request_update.sql`, the PR update task:
+`0048_pull_request_update.sql`, the PR update task. It took `0048` at its build: `main` had the migrations up to `0045`, and open branches held `0046` and `0047`. It also adds the `target` column of the approval row (5.8 step 2):
 
 ```sql
 -- Up Migration
--- What the service wrote on GitHub for the chat of a run (interactive
--- session spec 5.8). A follow-up and a retry in the chat copy them from the
--- run that they continue or retry.
+-- The PR update task (docs/specs/interactive-session.md 5.8, 6.3). The
+-- workspace row keeps the GitHub record of its chat: the number of the pull
+-- request, the commit on GitHub that the service wrote last (branch_head), and
+-- the imported commit of the mirror whose tree that head holds
+-- (pushed_commit). A copy for a follow-up or a step retry copies the three.
 ALTER TABLE workspaces
   ADD COLUMN pull_request integer CHECK (pull_request > 0),
   ADD COLUMN branch_head text,
   ADD COLUMN pushed_commit text,
   ADD CONSTRAINT workspaces_pushed_check
     CHECK ((branch_head IS NULL) = (pushed_commit IS NULL));
--- One move of a branch on GitHub, stored before the write. The reconcile of
--- a cut call compares the head of the branch with these exact commits.
+
+-- One row before each move of a branch on GitHub. Recovery after a crash
+-- compares the head of the branch with exact commits, never with a tree.
 CREATE TABLE github_writes (
   run_id uuid NOT NULL,
   tool_use_id text NOT NULL,
@@ -611,6 +614,11 @@ CREATE TABLE github_writes (
   FOREIGN KEY (run_id, tool_use_id)
     REFERENCES tool_calls (run_id, tool_use_id) ON DELETE CASCADE
 );
+
+-- The target that the card of pr.open showed: the repository, the branch,
+-- the recorded head and the pull request. The handler refuses a call when the
+-- workspace row no longer holds it.
+ALTER TABLE approvals ADD COLUMN target json;
 ```
 
 The PR update task owns these columns, their copy in the follow-up and retry paths, and the pins of 5.8. The follow-up task copies only the branch, the base commit and the repository.
@@ -695,7 +703,7 @@ Each test names the bug that it catches, per `docs/testing.md`. Each one sits at
 | Integration, git and fake GitHub | The update fails with no write when the head is not the recorded head, when the row changed after the approval, when the pull request is closed or merged, or when the tree differs from the approved commit. A branch that someone moves back to an earlier commit after the read makes `updateRefs` refuse. A pull request that closes between its check and the move gets the commit, and the call says so | "A follow-up overwrites a commit that the owner pushed to the pull request" | PR update |
 | Unit | The GitHub client sends `updateRefs` only for a reference under `refs/heads/agent/`, only with a `beforeOid`, and only with `force: false`. It replaces the test that no update path exists | "A bug of the service moves the default branch" | PR update |
 | Integration | After a kill at each write of the update (the write record, the move, the record of the head), the recovery ends with one exact head of the branch. It is the head after when the move happened. Else it is the head before, and the owner gets a rerun card. A lost answer of GitHub ends the same way. A move that lands after its lost answer is finished by the next call, which then fails with "landed late" and moves nothing | "A deploy during an update pushes the work two times, or loses it" | PR update |
-| Integration | A second `pr.open` of a ticket run with another tree fails as on `main`. A follow-up of a chat whose pull request opened before migration 0042 fails with its reason, and the branch does not move | "A ticket run or an old chat moves a branch that no record covers" | PR update |
+| Integration | A second `pr.open` of a ticket run with another tree fails as on `main`. A follow-up of a chat whose pull request opened before migration 0048 fails with its reason, and the branch does not move | "A ticket run or an old chat moves a branch that no record covers" | PR update |
 | Integration | A commit that the sandbox makes after the card of an update is not in the update | "The pull request gets a commit that the owner did not approve" | PR update |
 | Integration, fake sandbox | The service writes `sandbox` events at the open, the attach, a wait and the start after it. A run whose only events are `sandbox` events starts again at a restart | "The chip says running while the container is stopped, or a restart fails a run that never started" | Sandbox state events |
 | Unit, web view model | The runs of a chat become one transcript in order, with a marker at each follow-up and each retry | "The chat shows a follow-up above the run that it continues" | Conversation view |
@@ -798,7 +806,7 @@ The follow-up, Send now and attachments tasks all touch `executor.ts` or `sdk-ru
 
 | Task | Files it owns | Depends on | Model, effort | Time | Change from the plan |
 |---|---|---|---|---|---|
-| PR update | `platform/repo/pull-request.ts` (the update mode, the write record in both modes), `platform/tools/pr.ts` (the bound card, the mode, the ticket rule, the reconcile), `platform/github/app.ts` (the one update path, `updateRefs`), `platform/repo/mirror.ts` (the pin of `pushed_commit`), the copy of the GitHub record in `platform/controls/follow-up.ts` and `retry.ts`, migration `0042` | Follow-up run | Opus 5.5, xhigh. Review: Codex gpt-6.2-sol, high | 4h30m | The PR body does not change: the commit message holds the title and the body of the call. Changed by the second read: `updateRefs` and one call to it on real GitHub, the write record and the exact reconcile, the bound card, the ticket rule, the old chats, and the copy and pins of the record (+1h30m) |
+| PR update | `platform/repo/pull-request.ts` (the update mode, the write record in both modes), `platform/tools/pr.ts` (the bound card, the mode, the ticket rule, the reconcile), `platform/github/app.ts` (the one update path, `updateRefs`), `platform/repo/mirror.ts` (the pin of `pushed_commit`), the copy of the GitHub record in `platform/controls/follow-up.ts` and `retry.ts`, migration `0048` | Follow-up run | Opus 5.5, xhigh. Review: Codex gpt-6.2-sol, high | 4h30m | The PR body does not change: the commit message holds the title and the body of the call. Changed by the second read: `updateRefs` and one call to it on real GitHub, the write record and the exact reconcile, the bound card, the ticket rule, the old chats, and the copy and pins of the record (+1h30m) |
 | Sandbox state events | `platform/runs/workspace.ts` (the event writes), the start-again rule in `platform/runs/recovery.ts`, the `container` and `removedReason` fields of `ApiRunWorkspace`, the fake sandbox in tests | Follow-up run | Opus 5.5, high | 1h45m | Changed by the second read: the start-again rule (+15m) |
 | Composer | `web/src/components/run/composer.tsx`: the prompt input, the queue with Send now and the held steers, uploads with chips, the image shrink, a follow-up after the end and a steer while live | Attachments, model and effort, skill list, Send now, chat primitives | Opus 5.5, high | 3h30m | Changed by the attachment question: the image shrink (+30m) |
 | Composer menus | New `model-menu.tsx` and `skill-menu.tsx`, standalone with props. The composer mounts them | Model and effort, skill list, chat primitives | Opus 5.5, high | 2h | None |

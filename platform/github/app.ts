@@ -35,9 +35,9 @@ export type Access =
   | "write"
 
 /**
- * The only writes of the client (M4 spec 6.7, step 4 and 5): a blob, a tree,
- * a commit, a new reference, and a pull request. Each one creates. There is
- * no path to update a reference, so a bug cannot move a branch that exists.
+ * The writes of the client that create (M4 spec 6.7, step 4 and 5): a blob, a
+ * tree, a commit, a new reference, and a pull request. The one write that
+ * changes a reference that exists is `moveBranch`.
  */
 export type CreatePath =
   "git/blobs" | "git/trees" | "git/commits" | "git/refs" | "pulls"
@@ -82,6 +82,20 @@ export type GitHubClient = {
    */
   create: (repo: string, path: CreatePath, body: unknown) => Promise<Response>
   /**
+   * The one update path of the client (interactive session 5.8, 4.2). It
+   * moves one branch under `agent/` of `repo` from the commit `before` to
+   * the commit `after`, with the GraphQL mutation `updateRefs` and `force:
+   * false`, so GitHub moves it only when `after` descends from the head and
+   * the head is still `before`. It takes the node id of the repository from
+   * the REST answer for the repository. Any other branch, or a value that is
+   * not a full commit id, throws before a request leaves.
+   *
+   * It returns `refused` with the reason of GitHub when GitHub answers that
+   * it did not move the branch. It throws when the answer is lost (a network
+   * error, the time limit, a 5xx or no JSON): the branch may have moved.
+   */
+  moveBranch: (repo: string, move: BranchMove) => Promise<MoveResult>
+  /**
    * A token for one repository, for a git process of the service (the fetch
    * into the mirror). It throws as `request` does.
    */
@@ -96,6 +110,52 @@ export type GitHubClient = {
    * it starts (M4 spec 6.7). Throws when GitHub gives another answer.
    */
   installed: (repo: string, signal?: AbortSignal) => Promise<boolean>
+}
+
+/** One move of `moveBranch`: a branch name without `refs/heads/`. */
+export type BranchMove = { branch: string; before: string; after: string }
+
+export type MoveResult = { moved: true } | { refused: string }
+
+const commitId = /^[0-9a-f]{40}$/
+
+// The mutation of `moveBranch`. The input holds one RefUpdate.
+const updateRefs = `mutation ($input: UpdateRefsInput!) {
+  updateRefs(input: $input) { clientMutationId }
+}`
+
+/**
+ * The input of `updateRefs` for one move. It throws for a branch outside
+ * `agent/`, a name that git would not take, or an id that is not a full
+ * commit id, so no request leaves for them.
+ */
+export function refUpdateInput(repositoryId: string, move: BranchMove) {
+  const { branch, before, after } = move
+  if (
+    !/^agent\/[\w./-]+$/.test(branch) ||
+    branch.includes("..") ||
+    branch.includes("//") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".lock")
+  ) {
+    throw new Error(
+      `The GitHub client moves only a branch under agent/, not "${branch}".`
+    )
+  }
+  if (!commitId.test(before) || !commitId.test(after)) {
+    throw new Error("A move of a branch needs two full commit ids.")
+  }
+  return {
+    repositoryId,
+    refUpdates: [
+      {
+        name: `refs/heads/${branch}`,
+        beforeOid: before,
+        afterOid: after,
+        force: false,
+      },
+    ],
+  }
 }
 
 // The permissions of the token request. Metadata: read comes with each one.
@@ -380,6 +440,75 @@ export function createGitHubClient(
           signal,
         })
       )
+    },
+
+    async moveBranch(repo, move) {
+      checkRepo(repo)
+      // The check of the input comes before any request.
+      refUpdateInput("", move)
+      const signal = AbortSignal.timeout(timeLimitMs)
+      const found = await withToken(repo, "write", signal, (token) =>
+        fetch(readUrl(apiUrl, repo, ""), {
+          method: "GET",
+          headers: headers(token),
+          redirect: "manual",
+          signal,
+        })
+      )
+      const nodeId = await field(found, "node_id")
+      if (!found.ok || typeof nodeId !== "string") {
+        throw new GitHubError(
+          found.status,
+          `GitHub answered ${found.status} to the read of ${repo}, so the branch did not move.`
+        )
+      }
+      const response = await withToken(repo, "write", signal, (token) =>
+        fetch(`${apiUrl}/graphql`, {
+          method: "POST",
+          headers: headers(token),
+          body: JSON.stringify({
+            query: updateRefs,
+            variables: { input: refUpdateInput(nodeId, move) },
+          }),
+          redirect: "manual",
+          signal,
+        })
+      )
+      if (response.status >= 500) {
+        await response.body?.cancel()
+        throw new GitHubError(
+          response.status,
+          `GitHub answered ${response.status} to the move of ${move.branch}.`
+        )
+      }
+      const body = (await githubErrorBody(response)) as {
+        data?: { updateRefs?: unknown } | null
+        errors?: { message?: unknown }[]
+        message?: unknown
+      } | null
+      if (body === null || typeof body !== "object") {
+        throw new Error(
+          `GitHub sent no JSON to the move of ${move.branch}, so it is not known if the branch moved.`
+        )
+      }
+      const reasons = [
+        ...(Array.isArray(body.errors) ? body.errors : []).map((error) =>
+          String(error.message)
+        ),
+        ...(typeof body.message === "string" ? [body.message] : []),
+      ]
+      if (response.status >= 400 || reasons.length > 0) {
+        return {
+          refused:
+            reasons.join(" ") || `GitHub answered ${response.status}.`,
+        }
+      }
+      if (body.data?.updateRefs == null) {
+        throw new Error(
+          `GitHub sent no result for the move of ${move.branch}, so it is not known if the branch moved.`
+        )
+      }
+      return { moved: true }
     },
 
     async token(repo, access, signal) {
