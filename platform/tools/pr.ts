@@ -195,7 +195,10 @@ function approvedWork(
   }
   const target = targetShape.safeParse(approval.target)
   if (!target.success) {
-    refuseCall("The approval of this call names no branch and no mode.")
+    // Only a card from before the PR update task has no target.
+    refuseCall(
+      "The approval of this call names no branch and no mode, because the card is from before an update of the service. Call pr.open again."
+    )
   }
   const card = input.safeParse(approval.input)
   if (
@@ -350,8 +353,14 @@ export function createPrOpenTool() {
         work.files.length === 0 &&
         target.pullRequest !== null
       ) {
+        const pull = await repositoryOf(context).pullRequest(target.pullRequest)
+        if (pull.state !== "open") {
+          throw new ToolError(
+            `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`
+          )
+        }
         throw new KnownResult(
-          `The pull request #${target.pullRequest} of this chat holds these commits already, so nothing was written: ${await pullRequestUrl(context, target.pullRequest)}`
+          `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`
         )
       }
       return {
@@ -427,11 +436,4 @@ export function createPrOpenTool() {
 }
 
 // The URL of the pull request of the chat, for the answer with no card.
-async function pullRequestUrl(
-  context: ToolContext,
-  number: number
-): Promise<string> {
-  return (await repositoryOf(context).pullRequest(number)).url
-}
-
 export const prOpen = createPrOpenTool()
