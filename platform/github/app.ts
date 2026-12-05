@@ -499,8 +499,7 @@ export function createGitHubClient(
       ]
       if (response.status >= 400 || reasons.length > 0) {
         return {
-          refused:
-            reasons.join(" ") || `GitHub answered ${response.status}.`,
+          refused: reasons.join(" ") || `GitHub answered ${response.status}.`,
         }
       }
       if (body.data?.updateRefs == null) {

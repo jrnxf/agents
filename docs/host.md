@@ -482,7 +482,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 11. Add `WEBHOOK_SECRET_CI_TRIAGE` and the two App keys to the env of the service, and deploy again.
 
-One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write, and it only creates: a blob, a tree, a commit, a new branch and a pull request. It never moves a branch that exists. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
+One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write. It creates a blob, a tree, a commit, a branch under `agent/` and a pull request. It moves only the branch of a chat, by a fast-forward from the head that the service wrote last (GraphQL `updateRefs` with `force: false`). It never deletes a branch. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
 
 ### Check the path
 
