@@ -90,6 +90,14 @@ export function buildPayload(notification: Notification): string {
   return payload
 }
 
+function hostOf(endpoint: string): string {
+  try {
+    return new URL(endpoint).host
+  } catch {
+    return "unknown host"
+  }
+}
+
 export function createWebPushChannel(options: {
   db: Db
   vapid: VapidDetails
@@ -104,6 +112,14 @@ export function createWebPushChannel(options: {
     async send(notification) {
       const payload = buildPayload(notification)
       const subscriptions = await listPushSubscriptions(db)
+      // With no subscription the push reaches nobody. Without this line the
+      // alert is gone with no trace (host test, 2026-12-04).
+      if (subscriptions.length === 0) {
+        log(
+          `A Web Push send reached no device: no device has notifications on. Lost: ${notification.title}`
+        )
+        return
+      }
       await Promise.all(
         subscriptions.map(async (subscription) => {
           try {
@@ -120,7 +136,20 @@ export function createWebPushChannel(options: {
               error instanceof webpush.WebPushError &&
               (error.statusCode === 404 || error.statusCode === 410)
             ) {
-              await removePushSubscription(db, subscription.endpoint)
+              // A failed delete must not fail the other sends of this push.
+              try {
+                await removePushSubscription(db, subscription.endpoint)
+              } catch (removeError) {
+                log(
+                  `A Web Push subscription could not be removed after a ${error.statusCode} (${hostOf(subscription.endpoint)}): ${removeError instanceof Error ? removeError.message : "unknown error"}`
+                )
+                return
+              }
+              // The host of the push service only: the path of the endpoint
+              // is the address of the device.
+              log(
+                `A Web Push subscription was removed: the push service answered ${error.statusCode} (${hostOf(subscription.endpoint)}). That device gets no alert until notifications are turned on there again.`
+              )
               return
             }
             // The endpoint and the keys stay out of the log.

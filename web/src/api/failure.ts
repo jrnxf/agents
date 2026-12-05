@@ -101,6 +101,32 @@ function keptShort(step: number): string {
     : "A retry starts it again."
 }
 
+// The label and the heading of a failure that a retry from its step can
+// pass. An error of the model API names the API, as its text is the cause.
+function stopWords(
+  kind: FailureKind,
+  step: number | null
+): { label: string; heading: string } {
+  if (kind === "model_api") {
+    return {
+      label: "Model API error",
+      heading:
+        step === null
+          ? "The model API returned an error"
+          : `The model API returned an error at step ${step}`,
+    }
+  }
+  return {
+    label: kind === "tool" ? "Tool failed" : "Failed",
+    heading:
+      step === null
+        ? "The run failed"
+        : kind === "tool"
+          ? `A tool call failed at step ${step}`
+          : `The run stopped at step ${step}`,
+  }
+}
+
 export function failureView(failure: RunFailure): FailureView {
   const { kind, message, step } = failure
   if (kind === "result") {
@@ -163,11 +189,7 @@ export function failureView(failure: RunFailure): FailureView {
   ) {
     const gone = failure.copy === "gone"
     return {
-      label: kind === "tool" ? "Tool failed" : "Failed",
-      heading:
-        kind === "tool"
-          ? `A tool call failed at step ${step}`
-          : `The run stopped at step ${step}`,
+      ...stopWords(kind, step),
       said: null,
       command: null,
       storeTarget: null,
@@ -183,13 +205,7 @@ export function failureView(failure: RunFailure): FailureView {
   }
   const fromStep = step !== null
   return {
-    label: kind === "tool" ? "Tool failed" : "Failed",
-    heading:
-      step === null
-        ? "The run failed"
-        : kind === "tool"
-          ? `A tool call failed at step ${step}`
-          : `The run stopped at step ${step}`,
+    ...stopWords(kind, step),
     said: null,
     command: null,
     storeTarget: null,

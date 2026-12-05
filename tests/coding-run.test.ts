@@ -99,7 +99,7 @@ beforeAll(async () => {
   await writeRecordings()
   const bare = makeBareRepository(root, files)
   github = startFakeGitHub({ installed: [REPOSITORY] })
-  repo = addGitRoutes(github, bare)
+  repo = addGitRoutes(github, bare, "example/coding")
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
   // The stock load of a folder of agents: the fixture is one file there.
   const registry = await loadRegistry(
@@ -317,7 +317,7 @@ describe("a whole run of the coding agent", () => {
 
     expect(run.failureMessage ?? null).toBeNull()
     expect(run.state).toBe("succeeded")
-    expect(run.resultUrl).toBe("https://github.com/example/live/pull/1")
+    expect(run.resultUrl).toBe("https://github.com/example/coding/pull/1")
     // One pull request on a branch of the run. It holds the fix, and not the
     // commit that the sandbox made after the card.
     expect(repo.pulls.map((pull) => pull.title)).toEqual([prInput.title])

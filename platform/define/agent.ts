@@ -62,7 +62,8 @@ export type WorkspaceDefinition = {
   limits?: Partial<WorkspaceLimits>
   /**
    * More models that the model proxy allows beside the model of the agent,
-   * for the subagents of the repository (M4 7). Ids or aliases.
+   * for the subagents of the repository (M4 7). The owner can also pick one
+   * as the model of a run (`runModels`). Ids or aliases.
    */
   models?: readonly string[]
 }
