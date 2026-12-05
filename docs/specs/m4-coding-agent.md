@@ -225,7 +225,7 @@ Each one must hold when the model obeys X1 and when X2 runs. With design B the `
 | G1 | No process in the sandbox reads A1 or A2 | Nothing of the host is mounted but the workspace volume and the folder with the two proxy sockets. The container has no network. The service stays outside. The `claude` child is inside, and its env holds no secret: the model credential there is a placeholder (6.11) |
 | G2 | No process in the sandbox reaches A3 | `--network none`. The only ways out are the egress proxy, which refuses private, loopback and link-local addresses (6.8), and the model proxy, which sends only to the model API (6.11) |
 | G3 | A4, each token made from it, and the model credential never enter the sandbox | The service clones and pushes from its own bare repository. Commits cross as a bundle file (6.7, C7). The model proxy on the host adds the model credential to each request (6.11) |
-| G4 | A run can change one thing on GitHub: it can create one new branch under `agent/` in the one repository of the run, and open one pull request from it. It cannot update or delete a branch that exists | The token of each call names that one repository, lives one hour and has no Workflows and no Administration permission. The service makes the branch with "Create a reference" and never calls "Update a reference" (F27). The service has no code that updates or deletes a reference, and a test holds that. `pr.open` is the only tool that uses a write token, and the service makes the branch name (6.7) |
+| G4 | A run can change one thing on GitHub: the branch of its chat, under `agent/`, in the one repository of the run. A run whose chat has no branch yet can create that branch and open one pull request from it. A run whose chat has a pull request can move that branch forward by one commit whose parent is the head that the service last wrote, while the pull request is open. No run can update or delete another branch, move the branch of its chat backward, or replace a commit on it. Changed by the [interactive session spec](interactive-session.md) (its 4.2). Before, a run could only create a branch | The token of each call names that one repository, lives one hour and has no Workflows and no Administration permission. The service makes the branch name, and a follow-up copies it from the run that it continues. The GitHub client has one update path: it takes only a branch under `agent/` and always sends `force: false`, so GitHub refuses a move that is not a fast-forward. The handler updates only when the head on GitHub is the commit that the service recorded after its last write. The service has no code that deletes a reference. Tests hold each rule. `pr.open` is the only tool that uses a write token (6.7) |
 | G5 | No process in the sandbox can make the service act on GitHub without the owner's approval of the exact commit | The service takes each message of the `claude` child as a request, never as a decision. The handler of `pr.open` runs in the service. The service imports the commits itself, and the handler runs only with an approval that names the imported commit SHA (6.4, 6.7). The built-in tools pass no policy and no ledger: their effects end at the border |
 | G6 | A run cannot take more than its share of A7 | cgroup limits on memory, processors and processes, a disk limit, and a time limit for the run (6.9). The `claude` process counts in them |
 | G7 | Nothing in the sandbox outlives its run by more than the keep time | The sweeper (6.6) |
@@ -502,7 +502,7 @@ Retry (V1 5.8):
 | The run starts | The service fetches the repository into its mirror (6.7), makes the volume and the container, and clones the base commit into `/work/repo` from a bundle. A failure here fails the run with kind `start` |
 | The run waits (approval, budget) | The container stops. The volume stays. A wait has no time limit and uses no memory. Background processes of the agent do not survive a wait |
 | The run goes on | The container starts again |
-| The run succeeds | The container and the volume go at once. The branch on GitHub holds the work |
+| The run succeeds | The container goes at once. The volume stays for the keep time, for a follow-up (interactive session spec 5.2). The branch on GitHub holds the work. Before that spec, the volume went at once |
 | The run fails or is cancelled | The container goes at once. The volume stays for the keep time, for a retry from the failed step and for a look by the owner |
 | The keep time passes | The sweeper removes the volume |
 
@@ -512,7 +512,7 @@ The sweeper runs at the start of the service and once each hour. It removes:
 - The volume of a run that ended and is past the keep time.
 - Every container and volume with the prefix `agents-run-` and the `agents.instance` label of this service that has no run row, or whose run ended. These are orphans of a crash. An object with another label or with no label belongs to another service, and the sweeper leaves it.
 
-The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7.
+The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7. It applies to succeeded runs too. When a run waits for disk, the sweeper removes kept volumes before their keep time: those of succeeded runs first, the oldest first (interactive session spec 5.2). A follow-up removes the volume of the run that it continues after its copy.
 
 The sweeper also stops the start of a new run with a workspace when the free disk of the container storage is below a config value. The run stays `queued` with that reason (V1 5.3).
 
@@ -576,7 +576,7 @@ What the App must be:
 
 - Repository permissions: Contents read and write, Pull requests read and write, Issues read, Checks read, Metadata read. Nothing else. No Workflows permission, so GitHub refuses a commit that changes a workflow file (F23). C9 tests it.
 - Installed on the repositories that agents use. The ticket loop spec asks for the repositories of a trigger only. A coding agent run also needs the repository that the owner types at the start (D19). The owner installed the App on all repositories on 2026-12-02, which covers both.
-- No ruleset is needed. The service only creates references (F27), so a bug of the service cannot move a branch that exists. C9 records the error that GitHub gives for a create of a branch that exists. A ruleset on a public repository, such as the one of this repository (`docs/host.md`, Update), is one more guard where it is free.
+- No ruleset is needed for the default branch. The service creates references (F27), and updates only the branch of a chat under `agent/`, by a fast-forward with `force: false` (G4, changed by the interactive session spec). So a bug of the service cannot move the default branch. C9 records the error that GitHub gives for a create of a branch that exists. A ruleset on a public repository, such as the one of this repository (`docs/host.md`, Update), is one more guard where it is free.
 
 `docs/host.md` gets these steps. The owner makes the App and puts its key in the host vault. The service checks at start that the App settings are there when an agent has a workspace, as it checks the Claude credential.
 
@@ -894,8 +894,8 @@ Restart:
 Credentials and GitHub:
 
 40. The App key, each GitHub token and the model credential are in no env and in no file of the sandbox, and in no event of the run.
-41. A run ends with one branch under `agent/` and one pull request. A second `pr.open` for the same run opens no second pull request.
-42. The service only creates references: no code path updates or deletes one, and a test holds that. A write token names one repository and cannot commit a workflow file.
+41. A chat ends with one branch under `agent/` and one pull request. A second `pr.open` in the same run or in a follow-up opens no second pull request: it adds a commit to the first one (interactive session spec 5.8).
+42. The service creates references, and updates one only by a fast-forward of the branch of a chat under `agent/`, with `force: false`. No code path deletes one. Tests hold both. A write token names one repository and cannot commit a workflow file.
 43. No git command of the service runs in a workspace. A hostile git config in the workspace runs no program outside the sandbox.
 43a. A run on a repository where the App is not installed does not start, and says why.
 43b. A pull request holds no run number and no run link. A ticket run's pull request starts with `Closes #<n>`, on the branch `agent/<agent id>/issue-<n>-<attempt>`.
@@ -904,7 +904,7 @@ Credentials and GitHub:
 Lifecycle:
 
 44. A waiting run has no running container and no open socket of the model proxy.
-45. After a succeeded run, no container and no volume of it is left. After the keep time, none of a failed run is left. A container with the prefix and no run row is gone one hour after the start of the service at the latest.
+45. After a run ends, no container of it is left. After the keep time, no volume of it is left, for a succeeded run and for a failed run. A container with the prefix and no run row is gone one hour after the start of the service at the latest.
 46. A run whose sandbox does not fit under the memory total stays `queued` with that reason.
 
 Agent:
@@ -983,7 +983,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | B2 | The coding agent uses the plan pool with a mid-size model. The tool bench ran on Sonnet 5.5 and gives no pick between models |
 | B3 | Its budget is in dollars for each 7-day window, with `ask` at the budget |
 | B4 | The first repository for the live tests is a scratch repository. The host checks of criterion 48 use this repository |
-| B5 | One run makes one pull request and ends. A later run does not go on with an open pull request |
+| B5 | One chat makes one pull request. A follow-up goes on with the open pull request of its chat (interactive session spec). Before that spec, a later run did not go on with an open pull request |
 | B6 | The task is plain text from the manual start. No issue is read in M4 |
 | B7 | The pull request is opened ready for review, not as a draft |
 | B8 | The agent commits with a fixed name and address from the config, not with the name of the owner |
@@ -1029,7 +1029,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 
 - M2 and M3.
 - A run that starts from a GitHub issue or a review comment. It needs M2.
-- A second run that goes on with an open pull request, reads its review, or reads its CI log.
+- A run that reads the review or the CI log of a pull request. A second run that goes on with an open pull request is now in scope, in the [interactive session spec](interactive-session.md).
 - Merge of a pull request by the agent. The owner merges.
 - Work across repositories in one run.
 - A second runner. `claude` in the sandbox uses the SDK runner (section 5).
