@@ -251,6 +251,7 @@ const TRIGGER_NAMES: Record<ApiRun["trigger"]["kind"], string> = {
   webhook: "webhook",
   retry: "retry",
   ticket: "ticket",
+  followup: "follow-up",
 }
 
 function leadWords(state: ApiRunState, cancelledAtStep: number | null): string {

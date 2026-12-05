@@ -14,18 +14,22 @@
 // A run with a workspace (M4 6.5): the retry from the failed step starts on
 // a copy of the volume of the failed run. The executor makes the copy at the
 // first start of the new run, so its run row is there first and the sweeper
-// leaves the copy. This module only checks that the copy can work:
+// leaves the copy. This module only checks that the copy can work
+// (workspace-copy.ts). When it cannot, only the retry from the start can run,
+// and that one makes a new workspace.
 //
-// - The volume must be there. After the keep time it is gone, and only the
-//   retry from the start can run. That one makes a new workspace.
-// - The volume must fit the disk limit of the agent now. A copy over the
-//   limit fails at the first measure of its run (M4 6.9), so it would fail
-//   again at once. A raise of `workspace.limits.diskGb` lets it pass.
-//
-// The owner waits for the check, so each Podman command of it has a time
-// limit. A command that passes it is killed, and the retry fails with no run.
+// A run of a chat (interactive session 5.2): the retry takes the lock of the
+// chat and checks that the failed run is its tip, as a follow-up does, so a
+// follow-up and a retry never work from the same run. A retry from the step
+// copies the workspace, so its row must be there and name the repository of
+// the agent, and it holds that workspace until its copy is done. It stays in
+// the chat of the failed run. A retry from the start of a run that continues
+// another is a new follow-up of that other run (follow-up.ts). A retry from
+// the start of any other run starts a new chat.
 
+import { chainTip, holdWorkspaceIn, lockWorkspaceIn } from "../db/chains"
 import {
+  getRun,
   getRunWithSteps,
   readEventsAfter,
   type RunFork,
@@ -34,23 +38,35 @@ import {
   type StepWrite,
 } from "../db/runs"
 import type { Db } from "../db/pool"
-import { getWorkspace } from "../db/workspaces"
 import { pickRunModel, RunModelError, type Effort } from "../define"
 import type { Registry } from "../registry"
 import { savedMapperState } from "../runs/approvals"
-import { RunRejectedError, type Executor } from "../runs/executor"
+import {
+  RunRejectedError,
+  type Executor,
+  type SubmitInput,
+  type SubmitLock,
+} from "../runs/executor"
 import type { Json, StoredEvent } from "../runtime/events"
-import { LIST_LIMIT_MS, MEASURE_LIMIT_MS, type Sandbox } from "../sandbox"
+import type { Sandbox } from "../sandbox"
+import {
+  ChatRefusedError,
+  checkRepository,
+  checkTip,
+  checkTipIn,
+  lockChainIn,
+  notNewest,
+  precheckFollowUp,
+  submitFollowUp,
+} from "./follow-up"
+import {
+  CopyCheckError,
+  createCopyCheck,
+  gigabytes,
+  type CopyRefusal,
+} from "./workspace-copy"
 
-const GIB = 1024 ** 3
-
-/**
- * True for a volume over the disk limit of its agent. Its copy would fail at
- * the first measure of the new run (M4 6.9).
- */
-export function overDiskLimit(bytes: number, diskGb: number): boolean {
-  return bytes > diskGb * GIB
-}
+export { overDiskLimit } from "./workspace-copy"
 
 export type RetryFrom = "step" | "start"
 
@@ -180,50 +196,41 @@ export type RetrierDeps = {
 }
 
 export function createRetrier(deps: RetrierDeps): Retrier {
-  const { db, executor, registry, sandbox } = deps
-  const limits = deps.limits ?? {
-    listMs: LIST_LIMIT_MS,
-    measureMs: MEASURE_LIMIT_MS,
+  const { db, executor, registry } = deps
+  const copyCheck = createCopyCheck(deps)
+
+  const gone = () =>
+    new ChatRefusedError(
+      "workspace_gone",
+      "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace."
+    )
+
+  // The refusal of a copy in the words of a retry from the step.
+  function retryRefusal(refusal: CopyRefusal): Error {
+    switch (refusal.reason) {
+      case "gone":
+        return gone()
+      case "over_limit":
+        return new RetryError(
+          "conflict",
+          `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`
+        )
+      case "unavailable":
+        return new RetryError(
+          "unavailable",
+          `The workspace of the failed run could not be checked: ${refusal.detail}`
+        )
+    }
   }
 
   // Throws when the workspace of a failed run cannot be copied for a retry
   // from its failed step. A run with no workspace passes.
   async function checkCopy(failed: RunRecord): Promise<void> {
-    const row = await getWorkspace(db, failed.id)
-    if (row === null) return
-    const gone = new RetryError(
-      "conflict",
-      "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace."
-    )
-    if (row.state === "removed" || sandbox === undefined) throw gone
-    const from = sandbox
-    // A Podman error, or no answer in time, says nothing about the volume.
-    async function podman<T>(work: () => Promise<T>): Promise<T> {
-      try {
-        return await work()
-      } catch (error) {
-        const text = error instanceof Error ? error.message : String(error)
-        throw new RetryError(
-          "unavailable",
-          `The workspace of the failed run could not be checked: ${text.split("\n")[0]}`
-        )
-      }
-    }
-    const list = await podman(() => from.list({ timeLimitMs: limits.listMs }))
-    const found = list.some(
-      (entry) => entry.kind === "volume" && entry.runId === failed.id
-    )
-    if (!found) throw gone
-    const diskGb = registry.getAgent(failed.agentId)?.workspace?.limits.diskGb
-    if (diskGb === undefined) return
-    const bytes = await podman(() =>
-      from.volumeBytes(failed.id, { timeLimitMs: limits.measureMs })
-    )
-    if (overDiskLimit(bytes, diskGb)) {
-      throw new RetryError(
-        "conflict",
-        `The workspace of the run holds ${(bytes / GIB).toFixed(1)} GB, over the disk limit of ${diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`
-      )
+    try {
+      await copyCheck(failed)
+    } catch (error) {
+      if (error instanceof CopyCheckError) throw retryRefusal(error.refusal)
+      throw error
     }
   }
 
@@ -240,25 +247,40 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     }
   }
 
+  // The run passed the checks outside the lock. `chat` is the lock of the
+  // chat and the checks in it, and what the new run takes of the chat.
   async function submit(
     failed: RunRecord,
     choice: { model: string | null; effort?: Effort },
     detail: RetryDetail,
+    chat: SubmitLock & Pick<SubmitInput, "continues" | "chain">,
     fork?: RunFork
   ): Promise<RunRecord> {
+    const { continues, chain, ...lock } = chat
     const { model } = choice
     const effort = choice.effort ?? failed.effort ?? undefined
+    return rejected(() =>
+      executor.submit(
+        {
+          agentId: failed.agentId,
+          trigger: { kind: "retry", detail: detail satisfies Json },
+          input: failed.input,
+          groupKey: failed.groupKey ?? undefined,
+          retryOf: failed.id,
+          fork,
+          ...(model === null ? {} : { model }),
+          ...(effort === undefined ? {} : { effort }),
+          continues,
+          chain,
+        },
+        lock
+      )
+    )
+  }
+
+  async function rejected(work: () => Promise<RunRecord>): Promise<RunRecord> {
     try {
-      return await executor.submit({
-        agentId: failed.agentId,
-        trigger: { kind: "retry", detail: detail satisfies Json },
-        input: failed.input,
-        groupKey: failed.groupKey ?? undefined,
-        retryOf: failed.id,
-        fork,
-        ...(model === null ? {} : { model }),
-        ...(effort === undefined ? {} : { effort }),
-      })
+      return await work()
     } catch (error) {
       // The agent changed after the check of modelOf.
       if (error instanceof RunModelError) {
@@ -272,6 +294,66 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         error.reason !== "unavailable"
       ) {
         throw new RetryError("conflict", error.message)
+      }
+      throw error
+    }
+  }
+
+  // A retry from the start of a run that continues another (5.2): the same
+  // message again, as a follow-up of that other run. Its checks are the
+  // checks of a follow-up there.
+  async function retryFollowUp(
+    failed: RunRecord & { continues: string },
+    choice: { model: string | null; effort?: Effort },
+    detail: RetryDetail
+  ): Promise<RunRecord> {
+    const goneSource = () =>
+      new ChatRefusedError(
+        "workspace_gone",
+        "The workspace that this follow-up continued is gone, as the follow-up made a step. Retry it from the failed step."
+      )
+    const source = await getRun(db, failed.continues)
+    if (source === null) throw goneSource()
+    precheckFollowUp(source)
+    const tip = await chainTip(db, source.chain)
+    if (tip !== source.id && tip !== failed.id) throw notNewest()
+    try {
+      await copyCheck(source)
+    } catch (error) {
+      if (!(error instanceof CopyCheckError)) throw error
+      const { refusal } = error
+      switch (refusal.reason) {
+        case "gone":
+          throw goneSource()
+        case "over_limit":
+          throw new RetryError(
+            "conflict",
+            `The workspace that this follow-up continued holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Raise workspace.limits.diskGb.`
+          )
+        case "unavailable":
+          throw new RetryError(
+            "unavailable",
+            `The workspace that this follow-up continued could not be checked: ${refusal.detail}`
+          )
+      }
+    }
+    const effort = choice.effort ?? failed.effort ?? undefined
+    try {
+      return await rejected(() =>
+        submitFollowUp({ executor, registry }, source, {
+          trigger: { kind: "retry", detail: detail satisfies Json },
+          input: failed.input,
+          retryOf: failed.id,
+          ...(choice.model === null ? {} : { model: choice.model }),
+          ...(effort === undefined ? {} : { effort }),
+        })
+      )
+    } catch (error) {
+      if (
+        error instanceof ChatRefusedError &&
+        error.code === "workspace_gone"
+      ) {
+        throw goneSource()
       }
       throw error
     }
@@ -305,11 +387,24 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       // its own answer at once.
       const picked = { ...choice, model: modelOf(failed, choice) }
       if (from === "start") {
-        return submit(failed, picked, {
+        const detail: RetryDetail = {
           from,
           retryOfNumber: failed.number,
           step: null,
           reusedSteps: [],
+        }
+        if (failed.continues !== null) {
+          return retryFollowUp(
+            { ...failed, continues: failed.continues },
+            picked,
+            detail
+          )
+        }
+        // A new chat: the failed run stays the tip of its own.
+        return submit(failed, picked, detail, {
+          async before(client) {
+            await checkTipIn(client, await lockChainIn(client, failed))
+          },
         })
       }
 
@@ -325,12 +420,14 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           "The run failed before a step it can go on from. Retry it from the start."
         )
       }
+      await checkTip(db, failed)
       await checkCopy(failed)
       const events = reusedEvents(
         await readEventsAfter(db, failed.id, 0),
         failedStep
       )
       const rows = reusedStepRows(steps, failedStep)
+      let held: string | null = null
       return submit(
         failed,
         picked,
@@ -339,6 +436,27 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           retryOfNumber: failed.number,
           step: failedStep,
           reusedSteps: rows.map((row) => row.step),
+        },
+        {
+          async before(client) {
+            const current = await lockChainIn(client, failed)
+            await checkTipIn(client, current)
+            const row = await lockWorkspaceIn(client, current.id)
+            if (row?.state === "removed") throw gone()
+            checkRepository(
+              registry,
+              current,
+              row,
+              "Retry it from the start, which makes a new workspace."
+            )
+            held = row === null ? null : current.id
+          },
+          // The copy of the workspace keeps it until the copy is done.
+          async after(client, created) {
+            if (held !== null) await holdWorkspaceIn(client, held, created.id)
+          },
+          continues: failed.continues ?? undefined,
+          chain: failed.chain,
         },
         {
           sessionId: failed.sessionId,

@@ -30,6 +30,7 @@ import {
   fixedContainerEnv,
   isBuiltinCall,
   REPO_DIR,
+  runKindLines,
   sandboxPromptLines,
   type RunContainer,
 } from "./sandboxed"
@@ -79,6 +80,8 @@ export type QueryOptionsInput = {
   onToolFailure: (failure: ToolFailure) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
+  /** True for a run that a person started (interactive session 5.1). */
+  interactive?: boolean
 }
 
 function decision(
@@ -174,10 +177,10 @@ export function policyHooks(
 }
 
 // No line limits the calls of a turn (spec 5.7).
-export function systemPrompt(agent: Agent): string {
+export function systemPrompt(agent: Agent, interactive = false): string {
   return [
     `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
-    "You run unattended. No person reads your replies while you work.",
+    ...runKindLines(interactive),
     "Use only the tools you have. Some tools ask the owner first, so a call can wait for an answer.",
   ].join("\n")
 }
@@ -222,7 +225,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     }),
     hooks: input.hooks ?? policyHooks(agent),
     abortController: input.abortController,
-    systemPrompt: systemPrompt(agent),
+    systemPrompt: systemPrompt(agent, input.interactive),
     title: agent.title(input.context),
     // The store needs the local transcript, so persistence stays on.
     persistSession: true,
@@ -294,7 +297,7 @@ export function buildSandboxQueryOptions(
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
-      append: sandboxPromptLines(agent, container.branch),
+      append: sandboxPromptLines(agent, container.branch, input.interactive),
     },
     title: agent.title(input.context),
     persistSession: true,
