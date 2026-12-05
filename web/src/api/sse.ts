@@ -803,7 +803,14 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
       : { ...view, clockOffsetMs: data.now - frame.at }
   }
   if (data.type === "end") {
-    return { ...view, state: data.state, ended: true, openStep: null }
+    // An ended run has no live step. The service stops each open step at the
+    // end, but the log of a run that ended before that rule has none.
+    const steps = view.steps.some((s) => s.status === "running")
+      ? view.steps.map((s) =>
+          s.status === "running" ? { ...s, status: "stopped" as const } : s
+        )
+      : view.steps
+    return { ...view, steps, state: data.state, ended: true, openStep: null }
   }
   if (data.type === "tool.output") return applyToolOutput(view, data)
   if (isDelta(data)) return applyDelta(view, data)

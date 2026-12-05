@@ -13,7 +13,9 @@ import {
   inArray,
   isNotNull,
   lt,
+  max,
   ne,
+  notExists,
   sql,
   type SQL,
 } from "drizzle-orm"
@@ -46,6 +48,7 @@ import type {
   RunCancelEvent,
   SandboxEvent,
   StepKind,
+  StepEndEvent,
   StepStatus,
   SteerDropEvent,
   StoredEvent,
@@ -762,6 +765,91 @@ export async function appendStepEnd(
   })
 }
 
+/**
+ * Ends each open step of a run as `stopped`, in the log and in its row, in
+ * the transaction of `client`. A run that ends gets no more events, so a
+ * step that its end cut off would look live for good: the call of a child
+ * that died, or a call that waited for an answer. The log is the truth, as
+ * in recovery: a step is open when it has a start and no end there, and it
+ * counts from its start, or from the last start of the stream, to the last
+ * event. So a wait for the owner or a stop of the service is not part of it.
+ */
+export async function stopOpenStepsIn(
+  client: PoolClient,
+  runId: string
+): Promise<StoredEvent[]> {
+  const tx = ormOf(client)
+  const ended = alias(runEvents, "ended")
+  const starts = await run(
+    tx
+      .select({
+        step: sql<number>`(${runEvents.event}->>'step')::int`,
+        kind: sql<StepKind>`${runEvents.event}->>'kind'`,
+        at: runEvents.createdAt,
+      })
+      .from(runEvents)
+      .where(
+        and(
+          eq(runEvents.runId, runId),
+          eq(runEvents.type, "step.start"),
+          notExists(
+            tx
+              .select({ one: sql`1` })
+              .from(ended)
+              .where(
+                and(
+                  eq(ended.runId, runId),
+                  eq(ended.type, "step.end"),
+                  sql`${ended.event}->>'step' = ${runEvents.event}->>'step'`
+                )
+              )
+          )
+        )
+      )
+      .orderBy(runEvents.seq)
+  )
+  if (starts.length === 0) return []
+  const [bounds] = await run(
+    tx
+      .select({
+        lastAt: max(runEvents.createdAt),
+        streamAt:
+          sql`max(${runEvents.createdAt}) FILTER (WHERE ${runEvents.type} = 'run.start')`.mapWith(
+            runEvents.createdAt
+          ),
+      })
+      .from(runEvents)
+      .where(eq(runEvents.runId, runId))
+  )
+  const lastMs = bounds?.lastAt?.getTime() ?? 0
+  const streamMs = bounds?.streamAt?.getTime() ?? 0
+  // A fork copies the start of a step, so one step can have two.
+  const open = new Map(starts.map((start) => [start.step, start]))
+  const ends: StepEndEvent[] = [...open.values()].map(({ step, kind, at }) => ({
+    type: "step.end",
+    step,
+    kind,
+    status: "stopped",
+    durationMs: Math.min(
+      MAX_INTEGER,
+      Math.max(0, lastMs - Math.max(at.getTime(), streamMs))
+    ),
+  }))
+  const events = await appendServiceEventsIn(client, runId, ends)
+  for (const end of ends) {
+    await upsertStepWith(tx, runId, {
+      step: end.step,
+      kind: end.kind,
+      status: end.status,
+      durationMs: end.durationMs,
+    })
+  }
+  return events
+}
+
+// The largest value of a Postgres integer column.
+const MAX_INTEGER = 2 ** 31 - 1
+
 // The given value, or the stored one when the value is null.
 function givenOrKept(value: number | undefined, column: PgColumn): SQL {
   return sql`COALESCE(${value ?? null}, ${column})`
@@ -1037,6 +1125,7 @@ export type ServiceEventBody =
   | ApprovalUpdateEvent
   | ModelSpendEvent
   | SandboxEvent
+  | StepEndEvent
 
 /**
  * Appends events of the service after the last event of the run. The seq

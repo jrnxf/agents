@@ -174,6 +174,12 @@ export function createEventMapper(options: {
     ])
   )
 
+  // A waiting tool of a resume gets its result before the first model call
+  // of the stream, as the call that the owner answered runs first. A call
+  // that a stop of the service cut off gets no result, so it stops at that
+  // model call.
+  const waitsForResult = new Set(tools.keys())
+
   // The ids of the tool calls of this mapper, open or ended. Only a frame
   // whose parent is one of them maps to a step of a subagent.
   const savedBackground = saved.backgroundAgents ?? []
@@ -273,6 +279,11 @@ export function createEventMapper(options: {
           return
         }
         call = { start: event.message.usage, steps: [] }
+        for (const id of waitsForResult) {
+          const step = tools.get(id)
+          if (step) endStep(step, "stopped")
+        }
+        waitsForResult.clear()
         return
       case "content_block_start": {
         if (sealed) return
