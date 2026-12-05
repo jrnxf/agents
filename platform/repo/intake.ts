@@ -60,7 +60,8 @@ export function checkBundle(
   const pack = end + 2
   if (bytes.byteLength < pack + 12) refuse("it has no pack.")
   const view = new DataView(bytes.buffer, bytes.byteOffset + pack, 12)
-  if (head.slice(pack, pack + 4) !== "PACK") refuse("it has no pack.")
+  // "PACK" from the bytes, as the header text can end before the pack.
+  if (view.getUint32(0) !== 0x5041434b) refuse("it has no pack.")
   const version = view.getUint32(4)
   if (version !== 2 && version !== 3) {
     refuse(`its pack has the unknown version ${version}.`)

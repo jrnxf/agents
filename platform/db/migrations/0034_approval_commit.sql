@@ -10,3 +10,7 @@ ALTER TABLE approvals ADD COLUMN commit_sha text
 -- again after a stop finds the answer that its first attempt took, also when
 -- the card has the id of another call (a repeat call with a new id).
 ALTER TABLE approvals ADD COLUMN taken_by text[] NOT NULL DEFAULT '{}';
+-- An answer taken before this column went to the call of the card, as the
+-- older lookup assumed.
+UPDATE approvals SET taken_by = ARRAY[tool_use_id]
+  WHERE kind = 'call' AND uses > 0;
