@@ -269,17 +269,21 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     },
 
     async forStream(run, start) {
-      let records: AttachmentRecord[]
       if (start === "fork") return undefined
+      let records: AttachmentRecord[] = []
       if (start === "start" || start === "follow-up") {
         const found = await firstMessageAttachments(db, [run.id])
         records = found.get(run.id) ?? []
-      } else {
+      }
+      if (start === "resume" || start === "follow-up") {
         const refs = await unreadNoteRefs(db, run.id)
-        records = await listAttachments(
-          db,
-          refs.map((ref) => ref.id)
-        )
+        records = [
+          ...records,
+          ...(await listAttachments(
+            db,
+            refs.map((ref) => ref.id)
+          )),
+        ]
       }
       if (records.length === 0) return undefined
       return deliver(run, records)

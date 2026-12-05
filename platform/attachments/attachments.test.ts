@@ -16,12 +16,13 @@ import {
 } from "@/platform/testing/postgres"
 import { wrappedDb } from "@/tests/support/faulty-db"
 
-import { getAttachment, unsentBytes } from "../db/attachments"
+import { getAttachment, toRef, unsentBytes } from "../db/attachments"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { createRun, moveRun } from "../db/runs"
+import { appendEvents, createRun, moveRun, setRunSession } from "../db/runs"
 import { insertWorkspace, markWorkspaceRemoved } from "../db/workspaces"
 import type { Registry } from "../registry"
+import { recoverRun } from "../runs/recovery"
 import { createFakeSandbox } from "../sandbox"
 import { AttachmentError, createAttachments } from "./service"
 import {
@@ -325,6 +326,51 @@ describe("the delivery", () => {
     ).toEqual(mine)
     // A retry from the step has the message in its copied session.
     expect(await service.forStream(run, "fork")).toBeUndefined()
+  })
+
+  test("a follow-up that a restart cut before its first step still gets the image of its open steer", async () => {
+    // Bug: the note of the steer kept only its text, so the image was lost.
+    const service = createAttachments({ db, store, registry })
+    const source = await newRun("imager")
+    await setRunSession(db, source.id, {
+      sessionId: randomUUID(),
+      mapperState: null,
+    })
+    const followUp = await createRun(db, {
+      agentId: "imager",
+      trigger: { kind: "followup" },
+      title: "Attachments",
+      pool: "api",
+      continues: source.id,
+      chain: source.id,
+    })
+    await moveRun(db, followUp.id, "running")
+    const picture = png(4, 4)
+    const steerId = randomUUID()
+    const [image] = await service.claim(
+      [(await upload(picture, "map.png")).id],
+      {
+        run: followUp,
+        steerId,
+      }
+    )
+    await appendEvents(db, followUp.id, [
+      {
+        type: "steer",
+        id: steerId,
+        text: "Read the map.",
+        attachments: [toRef(image!)],
+        seq: 1,
+      },
+    ])
+
+    const plan = await recoverRun(db, followUp)
+    const message = await service.forStream(followUp, "follow-up")
+
+    expect(plan.kind).toBe("refork")
+    expect(message?.images.map((block) => block.source.data)).toEqual([
+      base64(picture),
+    ])
   })
 })
 
