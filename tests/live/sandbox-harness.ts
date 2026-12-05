@@ -22,7 +22,10 @@ import type { Registry } from "@/platform/registry"
 import { createMirrors } from "@/platform/repo/mirror"
 import { createExecutor, type Executor } from "@/platform/runs/executor"
 import type { Runner } from "@/platform/runtime/runner"
-import { createSdkRunner } from "@/platform/runtime/sdk-runner"
+import {
+  createSdkRunner,
+  type SdkRunnerDeps,
+} from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
 import {
   createEgress,
@@ -110,6 +113,8 @@ export type HarnessOptions = {
   before?: (step: SandboxStep, runId: string) => Promise<void>
   /** Hears each step of `order` as it happens. */
   onOrder?: (step: string) => void
+  /** The query function of the SDK, to record the raw messages. */
+  query?: SdkRunnerDeps["query"]
 }
 
 export type SandboxStep = "kill" | "stop" | "remove" | "removeContainer"
@@ -182,6 +187,7 @@ export function startHarness(options: HarnessOptions): Harness {
     // The env of the service, with no credential: the runner of the
     // sandbox path passes none of it to `claude`.
     sourceEnv: { PATH: process.env.PATH, HOME: process.env.HOME },
+    ...(options.query === undefined ? {} : { query: options.query }),
   })
   const executor: Executor = createExecutor({
     db,

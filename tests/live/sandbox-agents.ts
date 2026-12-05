@@ -102,3 +102,55 @@ export const babelAgent = defineAgent({
   prompt: () =>
     "Run `cd /work/repo && yarn jest packages/babel-traverse packages/babel-types packages/babel-generator` with Bash, with a timeout of 600000 ms. Reply with the line of jest that counts the tests.",
 })
+
+/**
+ * M4 8: one call of each built-in tool that the transcript shows, for the
+ * recording of scripts/record-sandbox.ts. The slow command gives
+ * tool_progress frames and the live output of the wrapper.
+ */
+export const builtinsAgent = defineAgent({
+  ...base,
+  id: "live-sandbox-builtins",
+  description: "Calls each built-in tool once",
+  limits: { maxTurns: 16, maxMinutes: 6, maxUsd: 0.8 },
+  prompt: () =>
+    [
+      "Do these steps in order, one tool call each, and do not run steps in parallel.",
+      "1. Glob for `src/**/*.ts`.",
+      "2. Grep for `export function` in src.",
+      "3. Read src/sum.ts.",
+      "4. Edit src/sum.ts to return a + b instead of a - b.",
+      "5. Write a new file NOTES.md with two short lines about the fix.",
+      "6. Use the note-skill skill.",
+      "7. Ask the file-counter subagent how many files are in src.",
+      "8. Run `bun -e 'for (let i = 1; i <= 12; i++) { console.log(\"tick \" + i); await Bun.sleep(1000) }'` with Bash in the foreground, with a timeout of 60000 ms.",
+      "9. Run `bun test` with Bash.",
+      "Then reply with one short sentence.",
+    ].join("\n"),
+})
+
+/** The repository of builtinsAgent. */
+export const builtinsFiles: Record<string, string> = {
+  "CLAUDE.md": "# Rules\n\nKeep replies short.\n",
+  ".claude/agents/file-counter.md": `---
+name: file-counter
+description: Counts the files of a folder. Use it when someone asks how many files a folder holds.
+model: inherit
+tools: [Glob, Bash]
+---
+
+Count the files with one Glob call, then check the count with \`ls -1 <folder> | wc -l\` in Bash. Reply with the number only.
+`,
+  ".claude/skills/note-skill/SKILL.md": `---
+name: note-skill
+description: Gives the rule for notes.
+---
+
+A note has at most two lines.
+`,
+  "package.json": '{ "name": "live", "private": true }\n',
+  "src/sum.ts":
+    "export function sum(a: number, b: number): number {\n  return a - b\n}\n",
+  "src/sum.test.ts":
+    'import { expect, test } from "bun:test"\n\nimport { sum } from "./sum"\n\ntest("adds", () => {\n  expect(sum(2, 3)).toBe(5)\n})\n',
+}
