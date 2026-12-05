@@ -36,9 +36,10 @@ export type SkillLists = {
   /**
    * Reads the list of a run that starts a stream, after the open of its
    * workspace, and keeps it until `close`. Returns the names, or null when
-   * the list could not be read in time. Never throws. Until `close`, a run
-   * whose list could not be read has no names, so the slash rule escapes
-   * every `/`.
+   * the list could not be read in time. Never throws. A run whose list
+   * could not be read has no names, so the slash rule escapes every `/`,
+   * until `ofRun` reads its list. From then on the rule uses that list, so
+   * the menu never shows a skill that the rule sends as text.
    */
   open(runId: string, agent: Agent): Promise<ReadonlySet<string> | null>
   /** The names of the list of a live run. Empty for any other run. */
@@ -70,6 +71,8 @@ export function createSkillLists(deps: {
 }): SkillLists {
   const { db, registry, mirrors, log = () => undefined } = deps
   const live = new Map<string, SkillList>()
+  // The live runs whose list `open` could not read.
+  const unread = new Set<string>()
 
   const atCommit = remember(async (key: string) => {
     const at = key.lastIndexOf("@")
@@ -141,19 +144,26 @@ export function createSkillLists(deps: {
       if (commit === null) {
         throw new SkillListError("no_commit", "The run has no base commit yet.")
       }
-      return forRoute(async () => ({
+      const list = await forRoute(async () => ({
         commit,
         skills: await atCommit(`${repository}@${commit}`),
       }))
+      // The open of the run could not read the list, and the read works now.
+      if (unread.delete(runId)) live.set(runId, list)
+      return list
     },
 
     async open(runId, agent) {
       live.delete(runId)
+      unread.delete(runId)
       const repository = agent.workspace?.repository
       if (repository === undefined || mirrors === undefined) return none
       try {
         const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
-        if (commit === null) return null
+        if (commit === null) {
+          unread.add(runId)
+          return null
+        }
         const skills = await within(
           atCommit(`${repository}@${commit}`),
           OPEN_WAIT_MS,
@@ -165,6 +175,7 @@ export function createSkillLists(deps: {
         log(
           `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`
         )
+        unread.add(runId)
         return null
       }
     },
@@ -178,6 +189,7 @@ export function createSkillLists(deps: {
 
     close(runId) {
       live.delete(runId)
+      unread.delete(runId)
     },
   }
 }
