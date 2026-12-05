@@ -4,10 +4,8 @@ import {
   BrainIcon,
   CheckIcon,
   ChevronRightIcon,
-  CircleCheckIcon,
   CircleXIcon,
   CopyIcon,
-  CornerDownLeftIcon,
   DatabaseIcon,
   ExternalLinkIcon,
   FilePenLineIcon,
@@ -15,14 +13,12 @@ import {
   GlobeIcon,
   LoaderCircleIcon,
   MailIcon,
-  PenLineIcon,
   RotateCcwIcon,
   SearchIcon,
   ShieldCheckIcon,
   ShieldQuestionIcon,
   ShieldXIcon,
   SquareTerminalIcon,
-  UnfoldVerticalIcon,
   WorkflowIcon,
   WrenchIcon,
 } from "lucide-react"
@@ -41,8 +37,6 @@ import {
   toolArgument,
   toolResultLine,
   type ApprovalCardState,
-  type GroupLine,
-  type StepGroup,
 } from "@/api/transcript"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -85,7 +79,7 @@ import { DiffBlock, DiffCounts } from "./diff-block"
 import type { AnchorRef } from "./pinned-bar"
 import { TerminalBlock, TerminalEndNote } from "./terminal-block"
 
-function toolIcon(tool: string) {
+export function toolIcon(tool: string) {
   if (tool.includes("search")) return <SearchIcon />
   if (tool.startsWith("fetch") || tool.startsWith("rss")) return <GlobeIcon />
   if (tool.startsWith("memory") || tool.startsWith("kv"))
@@ -98,14 +92,14 @@ function toolIcon(tool: string) {
 
 // A step with a block has the icon of its block. The format of the tool
 // picks it, as it picks the block (M4 8, E1).
-function stepIcon(step: StreamStep) {
+export function stepIcon(step: StreamStep) {
   if (step.format === "terminal") return <SquareTerminalIcon />
   if (step.format === "diff") return <FilePenLineIcon />
   return toolIcon(step.toolName ?? "tool")
 }
 
 /** The clock of a step that runs now. */
-function LiveDuration({ startedAt }: { startedAt: number | null }) {
+export function LiveDuration({ startedAt }: { startedAt: number | null }) {
   const elapsed = useElapsedMs(startedAt)
   return elapsed === null ? null : formatStepDuration(elapsed)
 }
@@ -274,7 +268,7 @@ function TokenCounts({ step }: { step: StreamStep }) {
   )
 }
 
-function CopyAction({
+export function CopyAction({
   text,
   label = "Copy text",
 }: {
@@ -307,7 +301,7 @@ function CopyAction({
    Step kinds
 ------------------------------------------------------------------ */
 
-function IoBlock({
+export function IoBlock({
   label,
   value,
   destructive,
@@ -335,7 +329,7 @@ function IoBlock({
   )
 }
 
-function inputText(step: StreamStep): string | null {
+export function inputText(step: StreamStep): string | null {
   return step.input === null ? null : JSON.stringify(step.input, null, 2)
 }
 
@@ -555,7 +549,7 @@ function ApprovalCard({
 }
 
 /** Why the last answer of this approval did not count. It stays at the step. */
-function AnswerError({ approvalId }: { approvalId: string }) {
+export function AnswerError({ approvalId }: { approvalId: string }) {
   const { answerError } = useRunControls()
   if (answerError?.approvalId !== approvalId) return null
   return (
@@ -759,11 +753,11 @@ const STOPPED_VERB: Partial<Record<StreamStep["status"], string>> = {
   stopped: "Stopped",
 }
 
-function showsError(step: StreamStep): boolean {
+export function showsError(step: StreamStep): boolean {
   return step.kind === "tool" && (step.status === "error" || step.isError)
 }
 
-function ToolStep({
+export function ToolStep({
   step,
   card,
   failureMessage,
@@ -1129,108 +1123,6 @@ export const StepRow = React.memo(function StepRow({
   )
 })
 
-const plural = (count: number, one: string, many: string) =>
-  count === 1 ? one : many
-
-function GroupLineRow({ line }: { line: GroupLine }) {
-  if (line.kind === "tool") {
-    return (
-      <TraceLine>
-        <TraceIcon>{toolIcon(line.toolName)}</TraceIcon>
-        <TraceTitle>
-          Called{" "}
-          <span className="font-mono text-[0.8125rem]">{line.toolName}</span>{" "}
-          {line.count} {plural(line.count, "time", "times")}
-        </TraceTitle>
-        <TraceDescription>
-          {formatStepDuration(line.durationMs)}
-        </TraceDescription>
-      </TraceLine>
-    )
-  }
-  if (line.kind === "steer") {
-    return (
-      <TraceLine>
-        <TraceIcon>
-          <CornerDownLeftIcon />
-        </TraceIcon>
-        <TraceTitle>
-          You sent {line.count} {plural(line.count, "message", "messages")}
-        </TraceTitle>
-      </TraceLine>
-    )
-  }
-  return (
-    <TraceLine>
-      <TraceIcon>
-        {line.kind === "thinking" ? <BrainIcon /> : <PenLineIcon />}
-      </TraceIcon>
-      <TraceTitle>
-        {line.kind === "thinking"
-          ? `Thought ${line.count} ${plural(line.count, "time", "times")}`
-          : `Wrote ${line.count} ${plural(line.count, "model turn", "model turns")}`}
-      </TraceTitle>
-      <TraceDescription>{formatStepDuration(line.durationMs)}</TraceDescription>
-    </TraceLine>
-  )
-}
-
-/**
- * AI Elements: Chain of Thought. The earlier steps of a long run as one
- * line. It opens into a summary, and from there into the steps themselves.
- */
-export function GroupRow({
-  group,
-  onUnfold,
-}: {
-  group: StepGroup
-  onUnfold: () => void
-}) {
-  const meta: Meta = {
-    duration: formatStepDuration(group.durationMs),
-    cost: formatStepCost(group.costUsd),
-    tokens: group.tokens > 0 ? `${formatCount(group.tokens)} tokens` : "",
-  }
-  return (
-    <StepShell meta={meta}>
-      <Trace>
-        <TraceCollapsible>
-          <TraceCollapsibleTrigger>
-            <TraceLine>
-              <TraceIcon>
-                <CircleCheckIcon />
-              </TraceIcon>
-              <TraceTitle>
-                <span className="font-medium text-foreground">
-                  Steps {group.first} to {group.last}
-                </span>
-              </TraceTitle>
-            </TraceLine>
-          </TraceCollapsibleTrigger>
-          <TraceCollapsibleContent keepMounted>
-            <Trace>
-              {group.lines.map((line) => (
-                <GroupLineRow
-                  key={line.kind === "tool" ? line.toolName : line.kind}
-                  line={line}
-                />
-              ))}
-              <button type="button" onClick={onUnfold}>
-                <TraceLine>
-                  <TraceIcon>
-                    <UnfoldVerticalIcon />
-                  </TraceIcon>
-                  <TraceTitle>Show each step</TraceTitle>
-                </TraceLine>
-              </button>
-            </Trace>
-          </TraceCollapsibleContent>
-        </TraceCollapsible>
-      </Trace>
-    </StepShell>
-  )
-}
-
 /** AI Elements: Marker. A line that says where the run started or ended. */
 export function MarkerRow({ text }: { text: string }) {
   return (
@@ -1241,47 +1133,33 @@ export function MarkerRow({ text }: { text: string }) {
 }
 
 /**
- * Custom: the end card of a run whose result has a link (M4 8, E4). The
- * link opens in a new tab, so the run stays open.
+ * The link of the result of a run (M4 8, E4), such as its pull request. It
+ * opens in a new tab, so the run stays open.
  */
-export function ResultCard({
-  sentence,
-  meta,
+export function ResultLinkButton({
   link,
+  className,
 }: {
-  sentence: string
-  meta: string
   link: ResultLink
+  className?: string
 }) {
+  // Not a Button: Base UI would give the link the role of a button.
   return (
-    <div
-      data-slot="result-card"
-      className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-xl border bg-card px-3.5 py-3"
+    <a
+      href={link.url}
+      target="_blank"
+      rel="noreferrer"
+      data-result-link
+      className={cn(
+        buttonVariants({ variant: "outline", size: "sm" }),
+        "gap-2 px-3",
+        className
+      )}
     >
-      <span className="min-w-48 flex-1">
-        <span className="block text-[0.8125rem] leading-5 font-medium wrap-break-word text-foreground">
-          <CodeSpans text={sentence} />
-        </span>
-        <span className="block text-xs leading-5 text-muted-foreground num">
-          {meta}
-        </span>
-      </span>
-      {/* Not a Button: Base UI would give the link the role of a button. */}
-      <a
-        href={link.url}
-        target="_blank"
-        rel="noreferrer"
-        data-result-link
-        className={cn(
-          buttonVariants({ variant: "outline", size: "sm" }),
-          "gap-2 px-3"
-        )}
-      >
-        {link.open}
-        <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
-        <span className="sr-only">, opens in a new tab</span>
-      </a>
-    </div>
+      {link.open}
+      <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
+      <span className="sr-only">, opens in a new tab</span>
+    </a>
   )
 }
 
