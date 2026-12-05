@@ -28,7 +28,7 @@ import type {
   StoredEvent,
 } from "../runtime/events"
 import { run, type Db } from "./pool"
-import { approvals, runs, runSteps } from "./schema"
+import { approvals, runs, runSteps, toolCalls } from "./schema"
 import { settleTicketClaimIn, type TicketClaim } from "./tickets"
 import {
   appendServiceEventsIn,
@@ -296,6 +296,51 @@ export async function takenAnswer(
       .limit(1)
   )
   return row ? toApproval(row) : null
+}
+
+/**
+ * Gives back each approved use that a call took and never started: the
+ * ledger has no row for its id. The decider takes the use before the call
+ * reaches the ledger, so a stop for a deploy or a crash between the two
+ * leaves the use spent on nothing. The call then comes again at the resume,
+ * and finds its answer, with no second card for the owner.
+ *
+ * Only an approved use goes back. A denied call never reaches the ledger,
+ * so a denied use stays spent. Call it only when no stream of the run is
+ * live: a live stream can still start a call that took its use. Returns the
+ * number of approvals that got a use back.
+ */
+export async function releaseCutAnswers(
+  db: Db,
+  runId: string
+): Promise<number> {
+  // The ids that a call took and that the ledger knows, in their order. The
+  // plain names in the subquery are the columns of tool_calls, so the outer
+  // row is named in full.
+  const started = sql`array(SELECT taken.call
+    FROM unnest(approvals.taken_by) WITH ORDINALITY AS taken(call, n)
+    WHERE EXISTS (SELECT 1 FROM ${toolCalls}
+      WHERE ${toolCalls.runId} = approvals.run_id
+        AND ${toolCalls.toolUseId} = taken.call)
+    ORDER BY taken.n)`
+  const rows = await run(
+    db.orm
+      .update(approvals)
+      .set({
+        uses: sql`${approvals.uses} - (cardinality(${approvals.takenBy}) - cardinality(${started}))`,
+        takenBy: started,
+      })
+      .where(
+        and(
+          eq(approvals.runId, runId),
+          eq(approvals.kind, "call"),
+          eq(approvals.state, "approved"),
+          sql`cardinality(${started}) < cardinality(${approvals.takenBy})`
+        )
+      )
+      .returning({ id: approvals.id })
+  )
+  return rows.length
 }
 
 export type AnswerResult =
