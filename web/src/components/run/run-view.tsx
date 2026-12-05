@@ -286,6 +286,14 @@ function PhoneHero({
         </h1>
       </div>
       <p className="mt-1 pl-[1.875rem] text-xs text-muted-foreground num">
+        {/* The icon is hidden from a screen reader, so a run that did not
+            pass says its state in words. */}
+        {state !== "succeeded" && (
+          <span className="font-semibold text-foreground">
+            {headLine({ run, view, model, now }).lead}
+            {" · "}
+          </span>
+        )}
         {metaLine({ run, model, now }).join(" · ")}
       </p>
       <div className="mt-3 grid grid-cols-4 gap-2">
