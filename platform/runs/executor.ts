@@ -499,7 +499,13 @@ function platformToolName(sdkName: string): string {
 type StreamState = {
   /** The step of each tool call, to find the failed step of a tool error. */
   stepOfTool: Map<string, number>
+  /**
+   * The last step of the main loop. A step of a subagent counts as its
+   * Agent call, so a failure inside a subagent fails the Agent call.
+   */
   lastStep: number | null
+  /** The steps of subagents in this stream. */
+  subagentSteps: Set<number>
   /**
    * The last text of the model in this stream. A run with no valid result
    * shows it as its reason, as the model often says there why it stopped.
@@ -820,9 +826,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     await appendEvents(db, run.id, [event])
     switch (event.type) {
       case "step.start":
-        stream.lastStep = event.step
-        if (event.kind === "tool") {
-          stream.stepOfTool.set(event.toolUseId, event.step)
+        if (event.parentToolUseId === undefined) {
+          stream.lastStep = event.step
+          if (event.kind === "tool") {
+            stream.stepOfTool.set(event.toolUseId, event.step)
+          }
+        } else {
+          stream.subagentSteps.add(event.step)
+          // A call of a subagent fails as the main step above it.
+          const root = stream.stepOfTool.get(event.parentToolUseId)
+          if (event.kind === "tool" && root !== undefined) {
+            stream.stepOfTool.set(event.toolUseId, root)
+          }
         }
         await upsertStep(db, run.id, {
           step: event.step,
@@ -834,7 +849,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         })
         break
       case "step.end":
-        if (event.kind === "text" && event.text?.trim()) {
+        // The text of a subagent is not the reason of the main model.
+        if (
+          event.kind === "text" &&
+          event.text?.trim() &&
+          !stream.subagentSteps.has(event.step)
+        ) {
           stream.lastText = event.text.trim()
         }
         await upsertStep(db, run.id, {
@@ -1754,6 +1774,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
+        subagentSteps: new Set(),
         lastText: null,
         budget,
         views,

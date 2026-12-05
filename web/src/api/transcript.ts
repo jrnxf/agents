@@ -58,47 +58,78 @@ export function foldedCount(
 }
 
 /**
- * The steps of the main loop. A step of a subagent shows under the Agent
- * call that started it (M4 8, E6).
- */
-export function mainSteps(steps: StreamStep[]): StreamStep[] {
-  return steps.every((s) => s.parentToolUseId === null)
-    ? steps
-    : steps.filter((s) => s.parentToolUseId === null)
-}
-
-/**
  * A step of a subagent, with the steps of the subagent that it starts when
  * it is an Agent call too.
  */
 export type SubagentStep = { step: StreamStep; subagent: SubagentStep[] }
 
+/** The one empty list, so a row with no subagent keeps its props. */
+const NO_STEPS: SubagentStep[] = []
+
 /**
- * The steps of the subagent of each Agent call, as a tree: a subagent can
- * start a subagent (M4 8, E6).
+ * Where each step shows. A step of a subagent shows on the rail of the Agent
+ * call that started it (M4 8, E6), and a subagent of a subagent is one more
+ * rail. A step of a subagent that has an approval shows in the main list,
+ * where its card can show. So does a step whose parent is no step of the run.
  */
-export function subagentSteps(
-  steps: StreamStep[]
-): (step: StreamStep) => SubagentStep[] {
+export function placeSteps(steps: StreamStep[]): {
+  main: StreamStep[]
+  subagentOf: (step: StreamStep) => SubagentStep[]
+} {
+  if (steps.every((s) => s.parentToolUseId === null)) {
+    return { main: steps, subagentOf: () => NO_STEPS }
+  }
+  const byCall = new Map<string, StreamStep>()
+  for (const step of steps) {
+    if (step.toolUseId !== null) byCall.set(step.toolUseId, step)
+  }
+  // False when a parent above the step is no step of the run, or when the
+  // parents make a loop.
+  const reachesMain = (step: StreamStep): boolean => {
+    const visited = new Set<StreamStep>()
+    let at = step
+    while (at.parentToolUseId !== null) {
+      const parent = byCall.get(at.parentToolUseId)
+      if (parent === undefined || visited.has(parent)) return false
+      visited.add(parent)
+      at = parent
+    }
+    return true
+  }
+  const main: StreamStep[] = []
   const byParent = new Map<string, StreamStep[]>()
   for (const step of steps) {
-    if (step.parentToolUseId === null) continue
-    const list = byParent.get(step.parentToolUseId) ?? []
+    const parent = step.parentToolUseId
+    if (parent === null || step.approval !== null || !reachesMain(step)) {
+      main.push(step)
+      continue
+    }
+    const list = byParent.get(parent) ?? []
     list.push(step)
-    byParent.set(step.parentToolUseId, list)
+    byParent.set(parent, list)
   }
-  // Each call shows its steps once, so a bad id cannot make a loop.
-  const seen = new Set<string>()
-  const of = (step: StreamStep): SubagentStep[] => {
+  // One list for each call, so a row keeps its props from one build to the
+  // next call of subagentOf.
+  const tree = new Map<string, SubagentStep[]>()
+  const subagentOf = (step: StreamStep): SubagentStep[] => {
     const id = step.toolUseId
-    if (id === null || seen.has(id)) return []
-    seen.add(id)
-    return (byParent.get(id) ?? []).map((child) => ({
+    const children = id === null ? undefined : byParent.get(id)
+    if (id === null || children === undefined) return NO_STEPS
+    const known = tree.get(id)
+    if (known !== undefined) return known
+    const list = children.map((child) => ({
       step: child,
-      subagent: of(child),
+      subagent: subagentOf(child),
     }))
+    tree.set(id, list)
+    return list
   }
-  return of
+  return { main, subagentOf }
+}
+
+/** The steps that show in the main list (placeSteps). */
+export function mainSteps(steps: StreamStep[]): StreamStep[] {
+  return placeSteps(steps).main
 }
 
 /** How many steps of this run fold when nothing holds the fold back. */
@@ -462,8 +493,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     items.push({ type: "user", id: "task", text: run.input })
   }
 
-  const steps = mainSteps(view.steps)
-  const subagentOf = subagentSteps(view.steps)
+  const { main: steps, subagentOf } = placeSteps(view.steps)
   const folded = Math.min(Math.max(0, input.folded), steps.length)
   const lastFolded = folded > 0 ? (steps[folded - 1]?.step ?? null) : null
   const inFold = (afterStep: number | null) =>

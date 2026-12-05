@@ -53,6 +53,7 @@ import {
   CLAUDE_LABEL,
   hasInstance,
   INSTANCE_LABEL,
+  LIVE_OUTPUT_LABEL,
   MODEL_PORT,
   MODEL_SOCKET,
   SANDBOX_PREFIX,
@@ -672,11 +673,15 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         "image",
         "inspect",
         "--format",
-        `{{index .Labels "${CLAUDE_LABEL}"}}`,
+        `{{index .Labels "${CLAUDE_LABEL}"}}|{{index .Labels "${LIVE_OUTPUT_LABEL}"}}`,
         container.image,
       ])
-      const version = new TextDecoder().decode(result.stdout).trim()
-      return version === "" || version === "<no value>" ? null : version
+      const [version = "", live = ""] = new TextDecoder()
+        .decode(result.stdout)
+        .trim()
+        .split("|")
+      if (version === "" || version === "<no value>") return null
+      return live === "1" ? version : `${version} without live-output`
     },
 
     async readFile(runId, path, maxBytes) {
