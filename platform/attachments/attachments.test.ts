@@ -14,6 +14,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { wrappedDb } from "@/tests/support/faulty-db"
 
 import { getAttachment, unsentBytes } from "../db/attachments"
 import { migrate } from "../db/migrate"
@@ -159,6 +160,49 @@ describe("the store", () => {
       open()
       expect((await first).bytes).toBe(100)
     }
+  })
+
+  test("a check that read the unsent total before an upload landed still counts that upload", async () => {
+    // Bug: the check reads the total before the row of the first upload,
+    // and its reservation after the first upload freed it, so it counts
+    // the first upload nowhere.
+    const unsent = await unsentBytes(db)
+    const { promise: held, resolve: hold } = Promise.withResolvers<void>()
+    const { promise: release, resolve: letGo } = Promise.withResolvers<void>()
+    const { promise: inserted, resolve: landed } = Promise.withResolvers<void>()
+    let totals = 0
+    const slow = wrappedDb(db, async (text, _values, send) => {
+      const result = await send()
+      if (/^insert into "attachments"/i.test(text)) landed()
+      if (
+        /^select sum\("bytes"\) from "attachments"/i.test(text) &&
+        ++totals === 2
+      ) {
+        hold()
+        await release
+      }
+      return result
+    })
+    const one = createAttachmentStore({
+      db: slow,
+      dataDir,
+      minFreeDiskGb: 0,
+      pendingBytes: unsent + 150,
+    })
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>()
+    const first = one.upload({
+      name: "first.txt",
+      length: 100,
+      body: gated(new Uint8Array(100), gate),
+    })
+    const second = refusal(upload(new Uint8Array(100), "second.txt", one))
+    await held
+    open()
+    await inserted
+    letGo()
+
+    expect((await second) as UploadError).toBeInstanceOf(UploadError)
+    expect((await first).bytes).toBe(100)
   })
 })
 
