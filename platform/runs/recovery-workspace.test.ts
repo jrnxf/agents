@@ -29,6 +29,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
+  nextEventSeq,
   createRun,
   getRun,
   getRunningMs,
@@ -187,6 +188,8 @@ async function crashedRun(
   const opened = await workspaces.open(run, coder)
   if (opened === undefined) throw new Error("The agent has no workspace.")
   const bound = opened.sandbox
+  // After the sandbox event of the open.
+  const first = await nextEventSeq(db, run.id)
   const events: StoredEvent[] = [
     {
       type: "run.start",
@@ -194,7 +197,7 @@ async function crashedRun(
       tools: [],
       sessionId,
       resumed: false,
-      seq: 1,
+      seq: first,
     },
     {
       type: "step.start",
@@ -202,7 +205,7 @@ async function crashedRun(
       kind: "tool",
       toolName: toSdkName(toolName),
       toolUseId,
-      seq: 2,
+      seq: first + 1,
     },
   ]
   for (const event of events) {

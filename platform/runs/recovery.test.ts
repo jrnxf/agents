@@ -337,7 +337,12 @@ function scriptedRunner(
         starts.push(input)
         return handle(
           "00000000-0000-4000-8000-0000000000f1",
-          { nextSeq: 1, nextStep: 1, costBaselineUsd: 0, waitingTools: [] },
+          {
+            nextSeq: input.firstSeq ?? 1,
+            nextStep: 1,
+            costBaselineUsd: 0,
+            waitingTools: [],
+          },
           false
         )
       },
@@ -761,6 +766,32 @@ describe("recovery at start", () => {
     expect(events.map((event) => event.seq)).toEqual(
       events.map((_, index) => index + 1)
     )
+  })
+
+  // Bug: a restart fails a run that never started its stream, because the
+  // open of its sandbox wrote an event, or the new stream takes the seq of
+  // that event and its own events are lost.
+  test("a run whose only events are sandbox events starts again after them", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    await logged(runId, [
+      { type: "sandbox", state: "starting" },
+      { type: "sandbox", state: "running" },
+    ])
+    const script = scriptedRunner()
+
+    const { report } = await recovered(script.runner)
+
+    expect(report.recovered).toEqual([runId])
+    expect(script.starts).toHaveLength(1)
+    expect((await getRun(db, runId))?.state).toBe("succeeded")
+    const events = await readEventsAfter(db, runId, 0)
+    expect(events.map((event) => event.type)).toEqual([
+      "sandbox",
+      "sandbox",
+      "run.start",
+      "result",
+    ])
   })
 
   test("a recorded failure of a tool that returns no errors fails the recovered run", async () => {

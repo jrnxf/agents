@@ -248,6 +248,7 @@ test("a failed run says if a retry from its step can copy its workspace", async 
     state: "kept",
     keepUntil: "2030-01-01T00:00:00.000Z",
     removedReason: null,
+    container: null,
     copy: "ok",
   })
   // A run with no workspace has none.

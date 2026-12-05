@@ -10,6 +10,7 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNotNull,
   lt,
   ne,
@@ -43,6 +44,7 @@ import type {
   ModelSpendEvent,
   NoteEvent,
   RunCancelEvent,
+  SandboxEvent,
   StepKind,
   StepStatus,
   SteerDropEvent,
@@ -890,6 +892,49 @@ export async function appendEvent(
   return row.at
 }
 
+/**
+ * One past the last seq in the log of the run: 1 for a run with no event.
+ * A stream starts there, after the events that the service wrote before it.
+ */
+export async function nextEventSeq(db: Db, runId: string): Promise<number> {
+  const [last] = await run(
+    db.orm
+      .select({ seq: sql<number>`COALESCE(MAX(${runEvents.seq}), 0)` })
+      .from(runEvents)
+      .where(eq(runEvents.runId, runId))
+  )
+  return Number(last?.seq ?? 0) + 1
+}
+
+/**
+ * The state of the last `sandbox` event of each run (interactive session
+ * 5.7). A run with no such event is not in the map.
+ */
+export async function lastSandboxStates(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, SandboxEvent["state"]>> {
+  if (runIds.length === 0) return new Map()
+  const rows = await run(
+    db.orm
+      .selectDistinctOn([runEvents.runId], {
+        runId: runEvents.runId,
+        event: runEvents.event,
+      })
+      .from(runEvents)
+      .where(
+        and(
+          inArray(runEvents.runId, [...runIds]),
+          eq(runEvents.type, "sandbox")
+        )
+      )
+      .orderBy(runEvents.runId, desc(runEvents.seq))
+  )
+  return new Map(
+    rows.map((row) => [row.runId, (row.event as SandboxEvent).state])
+  )
+}
+
 // The time of each new row by its seq.
 async function appendEventsWith(
   orm: Orm,
@@ -991,6 +1036,7 @@ export type ServiceEventBody =
   | ApprovalEvent
   | ApprovalUpdateEvent
   | ModelSpendEvent
+  | SandboxEvent
 
 /**
  * Appends events of the service after the last event of the run. The seq

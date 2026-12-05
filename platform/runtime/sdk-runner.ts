@@ -231,6 +231,7 @@ function launch(
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
     trusted: input.container === undefined,
+    ...(input.firstSeq === undefined ? {} : { firstSeq: input.firstSeq }),
   })
 
   let inputOpen = true
