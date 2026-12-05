@@ -24,6 +24,12 @@ function bracketed(host: string): string {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
 }
 
+// The cap on a declared body of any route but the upload of a file, before
+// the route reads it. Bun.serve takes the upload (MAX_UPLOAD_REQUEST_BYTES),
+// so the other routes keep the old cap of the server here, and their own
+// smaller cap inside (interactive session spec 8).
+const MAX_OTHER_BODY_BYTES = 1024 * 1024
+
 export function guardPolicy(config: Config, boundPort: number): GuardPolicy {
   const publicUrl = new URL(config.publicOrigin)
   const local = new Set<string>()
@@ -72,7 +78,10 @@ function isJson(contentType: string | null): boolean {
 export function checkRequest(
   request: Request,
   policy: GuardPolicy,
-  route: Pick<Route, "exemptOrigin" | "acceptsTicketToken"> | null
+  route: Pick<
+    Route,
+    "exemptOrigin" | "acceptsTicketToken" | "acceptsBytes"
+  > | null
 ): HttpError | null {
   const host = request.headers.get("host")?.toLowerCase()
   if (host === undefined || !policy.hosts.has(host)) {
@@ -110,9 +119,25 @@ export function checkRequest(
       return new HttpError(403, "forbidden", "This Origin is not allowed.")
     }
   }
+  if (
+    route?.acceptsBytes !== true &&
+    Number(request.headers.get("content-length") ?? 0) > MAX_OTHER_BODY_BYTES
+  ) {
+    return new HttpError(
+      413,
+      "payload_too_large",
+      `The body is larger than ${MAX_OTHER_BODY_BYTES} bytes.`
+    )
+  }
   // A body of any other type is how a cross-site form would arrive. A request
-  // with no body, such as a cancel, has no type to check.
-  if (request.body !== null && !isJson(request.headers.get("content-type"))) {
+  // with no body, such as a cancel, has no type to check. The upload route
+  // takes the bytes of a file, so only it skips this rule. The Origin check
+  // above stays its first guard (interactive session spec 4.3).
+  if (
+    request.body !== null &&
+    route?.acceptsBytes !== true &&
+    !isJson(request.headers.get("content-type"))
+  ) {
     return new HttpError(
       415,
       "unsupported_media_type",

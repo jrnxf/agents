@@ -11,10 +11,14 @@ import type { Sandbox } from "../sandbox"
 import type { TicketReader } from "../tickets/github"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
+import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
+import { createAttachments, type Attachments } from "../attachments/service"
+import { createAttachmentStore } from "../attachments/store"
 import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
 import { remember } from "../remember"
 import { agentRoutes } from "./routes/agents"
+import { attachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
@@ -54,6 +58,10 @@ export type ServerDeps = {
   ticketReader?: TicketReader
   // The push of a proposed ticket list. With none, push is off.
   channel?: NotificationChannel
+  // The uploads of the owner and their claim by a send (interactive session
+  // spec 5.5). The service passes the one that its executor and its sweep
+  // use. With none, the routes make one in the data folder.
+  attachments?: Attachments
 }
 
 export type ServerOptions = {
@@ -108,6 +116,19 @@ export function defaultRoutes(
     if (sandbox === undefined) throw new Error("The service has no sandbox.")
     return sandbox.storage()
   }, PODMAN_READ_MS)
+  const attachments =
+    deps.attachments ??
+    createAttachments({
+      db: deps.db,
+      registry: deps.registry,
+      ...(sandbox === undefined ? {} : { sandbox }),
+      store: createAttachmentStore({
+        db: deps.db,
+        dataDir: resolve(config.dataDir),
+        minFreeDiskGb: config.sandbox.minFreeDiskGb,
+      }),
+    })
+  const withAttachments = { ...deps, attachments }
   return [
     ...agentRoutes({
       ...deps,
@@ -117,8 +138,9 @@ export function defaultRoutes(
         tools: (image) => imageTools(image).catch(() => null),
       },
     }),
-    ...runRoutes({ ...deps, runExtras: createRunExtras(deps) }),
-    ...controlRoutes(deps),
+    ...runRoutes({ ...withAttachments, runExtras: createRunExtras(deps) }),
+    ...controlRoutes(withAttachments),
+    ...attachmentRoutes({ db: deps.db, store: attachments.store }),
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
@@ -196,6 +218,9 @@ function withSecurityHeaders(response: Response): Response {
   // A response from Bun.file can have immutable headers, so build a new one.
   const headers = new Headers(response.headers)
   for (const [name, value] of Object.entries(securityHeaders)) {
+    // A route may set a stricter policy of its own, as the read of an upload
+    // does (interactive session spec 4.3).
+    if (name === "Content-Security-Policy" && headers.has(name)) continue
     headers.set(name, value)
   }
   return new Response(response.body, {
@@ -327,9 +352,11 @@ export function startServer(options: ServerOptions): HttpServer {
   const server = Bun.serve<undefined>({
     port: options.port ?? config.listenPort,
     hostname: options.hostname ?? config.listenHost,
-    // A hard cap for every route, before a handler reads the body. The run
-    // routes and the webhook route set 64 KiB inside.
-    maxRequestBodySize: 1024 * 1024,
+    // A hard cap for every route, before a handler reads the body: the upload
+    // route takes a file of 25 MiB and its headers. Every other route keeps
+    // its own cap inside: 64 KiB through readBody, and 68 KiB for the set
+    // route of the agent store (interactive session spec 8).
+    maxRequestBodySize: MAX_UPLOAD_REQUEST_BYTES,
     // The seconds that a quiet request stays open. A route can wait 15 s for
     // Podman (the storage read of the Machine screen), and the default of 10 s
     // cuts that request before its answer.

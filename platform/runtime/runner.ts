@@ -3,6 +3,8 @@
 // file imports no SDK type. The SDK runner in sdk-runner.ts is the one that
 // talks to the Agent SDK.
 
+import type { UUID } from "node:crypto"
+
 import type {
   Agent,
   PromptContext,
@@ -11,6 +13,7 @@ import type {
   ToolStore,
 } from "../define"
 import type {
+  AttachmentRef,
   JsonObject,
   ServiceLineEvent,
   PlatformEvent,
@@ -42,6 +45,31 @@ export type ToolDecider = (
   call: ToolCall
 ) => ToolDecision | Promise<ToolDecision>
 
+/**
+ * An image of the owner, as a base64 block of the Messages API (interactive
+ * session spec 5.5). The block goes before the text block of its message.
+ */
+export type ImageBlock = {
+  type: "image"
+  source: {
+    type: "base64"
+    media_type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    data: string
+  }
+}
+
+/**
+ * What a message of the owner sends besides its text: its images, and one
+ * `Attached:` line for each file that the service wrote into the sandbox.
+ */
+export type MessageAttachments = { images: ImageBlock[]; lines: string[] }
+
+/** A steer with its attachments. The service claimed them under `id`. */
+export type SteerMessage = MessageAttachments & {
+  id: UUID
+  refs: AttachmentRef[]
+}
+
 export type StartRunInput = {
   agent: Agent
   run: { id: string; number?: number }
@@ -67,6 +95,11 @@ export type StartRunInput = {
    * With it, the child runs there with its built-in tools.
    */
   container?: RunContainer
+  /**
+   * The attachments of the first user message of the stream: of the first
+   * message of the run, or of the notes that a resume carries.
+   */
+  attachments?: MessageAttachments
 }
 
 /** A new stream of a run after a defer, from the state that the last one saved. */
@@ -101,7 +134,11 @@ export type RunFailure =
   | { kind: "process"; message: string; detail?: string | null }
 
 /** A steer that got an id and never entered the context of the model. */
-export type UndeliveredSteer = { id: string; text: string }
+export type UndeliveredSteer = {
+  id: string
+  text: string
+  attachments?: AttachmentRef[]
+}
 
 /**
  * The answer of removeSteer. "removed": the CLI dropped it from its queue,
@@ -155,9 +192,10 @@ export type RunHandle = {
    * RunNotLiveError when the run takes no more input. The steer event comes
    * at once, and steer.read comes when the model gets the message, before
    * the step.start of that call. A steer that the model never reads is in
-   * the undeliveredSteers of the outcome.
+   * the undeliveredSteers of the outcome. A steer with attachments has the
+   * id under which the service claimed them.
    */
-  steer(text: string): { id: string }
+  steer(text: string, message?: SteerMessage): { id: string }
   /**
    * Takes a steer back before the model reads it. A removed steer gets a
    * steer.remove event.

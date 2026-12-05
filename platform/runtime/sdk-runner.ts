@@ -34,10 +34,11 @@ import {
 } from "@anthropic-ai/claude-agent-sdk"
 
 import type { Credentials } from "./env"
-import type { PlatformEvent, ResultEvent } from "./events"
+import type { AttachmentRef, PlatformEvent, ResultEvent } from "./events"
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
 import { createLiveOutputFollower } from "./live-output"
+import { messageContent, type UserContent } from "./message"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
 import {
@@ -125,7 +126,14 @@ type SteerState =
   | "removed"
   | "dropped"
 
-type Steer = { id: string; text: string; state: SteerState }
+type Steer = {
+  id: string
+  text: string
+  state: SteerState
+  /** The files of the steer, and the `Attached:` lines of its text. */
+  attachments?: AttachmentRef[]
+  lines?: string[]
+}
 
 // The steers that the CLI may still take into a model call.
 const openStates: ReadonlySet<SteerState> = new Set([
@@ -190,12 +198,12 @@ function backgroundAgentTasks(message: object): Set<string> {
 }
 
 function userMessage(
-  text: string,
+  content: UserContent,
   extra: Partial<SDKUserMessage> = {}
 ): SDKUserMessage {
   return {
     type: "user",
-    message: { role: "user", content: [{ type: "text", text }] },
+    message: { role: "user", content },
     parent_tool_use_id: null,
     ...extra,
   }
@@ -358,7 +366,11 @@ function launch(
   const undelivered = (): UndeliveredSteer[] =>
     [...steers.values()]
       .filter((steer) => steer.state !== "read" && steer.state !== "removed")
-      .map(({ id, text }) => ({ id, text }))
+      .map(({ id, text, attachments }) => ({
+        id,
+        text,
+        ...(attachments === undefined ? {} : { attachments }),
+      }))
 
   const outcomeBase = () => ({
     sessionId,
@@ -426,7 +438,12 @@ function launch(
     // A resume sends what a string prompt of "" sends, as in the
     // recordings of scripts/record-sdk.ts.
     prompt.push(
-      userMessage(resume ? (resume.prompt ?? "") : agent.prompt(input.context))
+      userMessage(
+        messageContent(
+          resume ? (resume.prompt ?? "") : agent.prompt(input.context),
+          input.attachments
+        )
+      )
     )
     run = (deps.query ?? query)({ prompt: prompt.iterable, options })
   } catch (error) {
@@ -654,14 +671,33 @@ function launch(
       if (ended) return
       channel.push(mapper.record(body))
     },
-    steer(text) {
+    steer(text, message) {
       if (!inputOpen) throw new RunNotLiveError(input.run.id)
-      const id = randomUUID()
+      const id = message?.id ?? randomUUID()
       // "next" lets the current tool calls end, and the message starts the
       // next model call (spec 5.8).
-      prompt.push(userMessage(text, { priority: "next", uuid: id }))
-      steers.set(id, { id, text, state: "sent" })
-      channel.push(mapper.record({ type: "steer", id, text }))
+      prompt.push(
+        userMessage(messageContent(text, message), {
+          priority: "next",
+          uuid: id,
+        })
+      )
+      // The event keeps the references of the files, never their bytes.
+      const attachments =
+        message !== undefined && message.refs.length > 0
+          ? { attachments: message.refs, lines: message.lines }
+          : {}
+      steers.set(id, { id, text, state: "sent", ...attachments })
+      channel.push(
+        mapper.record({
+          type: "steer",
+          id,
+          text,
+          ...(attachments.attachments === undefined
+            ? {}
+            : { attachments: attachments.attachments }),
+        })
+      )
       // A steer that reaches the CLI after it wrote its last result, and
       // before the pump reads that result, would start an extra turn. The
       // pump takes it back at that result (withdrawOpen), so it ends as

@@ -19,6 +19,16 @@ export type ApiErrorCode =
   | "unsupported_media_type"
   | "unavailable"
   | "internal"
+  // An upload with no Content-Length (interactive session spec 4.3).
+  | "length_required"
+  // An image over 8000 px on a side (spec 8).
+  | "unprocessable_entity"
+  // The pending uploads or the free disk of the service (spec 4.3).
+  | "insufficient_storage"
+  // A send names an attachment that is gone or that another send took.
+  | "attachment_taken"
+  // A send would pass a limit of a message or of a chat (spec 8).
+  | "attachment_limit"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -185,6 +195,10 @@ export type ApiRun = {
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
+  // The attachments of the first message (interactive session spec 5.5). A
+  // retry from the start has those of the run that it retries. A list and a
+  // detail of runs give them. The answer of a control has an empty list.
+  attachments: ApiAttachment[]
   // The failed step of a failed run, or null when it failed before step 1.
   failedStep: number | null
   failureMessage: string | null
@@ -235,7 +249,12 @@ export type ApiStep = {
 }
 
 // POST /api/runs. `input` is the text of the input of the manual trigger.
-export type StartRunRequest = { agentId: string; input?: string }
+// `attachments` names uploads for the first message (spec 5.5).
+export type StartRunRequest = {
+  agentId: string
+  input?: string
+  attachments?: string[]
+}
 export type RunResponse = { run: ApiRun }
 // POST /hooks/:agent answers with a RunResponse, or with this when the filter
 // of the agent has no interest in the event. Then no run starts.
@@ -245,7 +264,9 @@ export type CancelRunResponse = { run: ApiRun }
 // POST /api/runs/:id/steer. A running run gets a steer for the running query.
 // A waiting run gets a note for the coming answer of the owner. `id` is the id
 // of the steer or note event in the event stream.
-export type SteerRunRequest = { text: string }
+// `attachments` names uploads for the message. The text can be empty when
+// it names one.
+export type SteerRunRequest = { text: string; attachments?: string[] }
 export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
 // reads it. A 409 after the read, or after the run gave its last answer.
@@ -945,3 +966,22 @@ export type AnswerTicketCardRequest = {
   note?: string
 }
 export type AnswerTicketCardResponse = { card: ApiTicketCard }
+
+// POST /api/attachments?name=<file name>, with the bytes of the file as the
+// body and a Content-Length (interactive session spec 4.3). GET
+// /api/attachments/:id gives the bytes back: an image with its type, every
+// other file as a download. 404 when removed.
+export type ApiAttachment = {
+  id: string
+  // The name from the browser. Show it as text only.
+  name: string
+  kind: "image" | "file"
+  // The type that the service found in the first bytes. Null for a file.
+  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null
+  bytes: number
+  width: number | null
+  height: number | null
+  // The sweep removed the bytes (spec 8).
+  removed: boolean
+}
+export type UploadAttachmentResponse = { attachment: ApiAttachment }

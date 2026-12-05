@@ -1,0 +1,274 @@
+// The attachments of the messages of a run (interactive session spec 5.5):
+// the claim of the uploads by a send, the limits of a chat (spec 8), the
+// release of a steer that no message sent, and the delivery to a stream.
+// Images go as base64 blocks. Other files go into the sandbox, and the text
+// of the message gets one `Attached:` line for each.
+
+import type { UUID } from "node:crypto"
+import type { PoolClient } from "pg"
+
+import {
+  chatTotalsIn,
+  claimAttachmentsIn,
+  firstMessageAttachments,
+  listAttachments,
+  lockChatIn,
+  releaseAttachments,
+  toRef,
+  unreadNoteRefs,
+  type AttachmentRecord,
+} from "../db/attachments"
+import type { Db } from "../db/pool"
+import { inTransaction } from "../db/runs"
+import type { Registry } from "../registry"
+import type {
+  ImageBlock,
+  MessageAttachments,
+  SteerMessage,
+} from "../runtime/runner"
+import { SandboxError, type Sandbox } from "../sandbox"
+import { attachmentLimits, formatBytes } from "./limits"
+import { ATTACHMENTS_DIR, cleanName, suffixed } from "./name"
+import type { AttachmentStore } from "./store"
+
+export type AttachmentFailure =
+  /** A duplicate id, or ids that are not a list of uuids. */
+  | "bad_request"
+  /** An id is unknown, removed, or claimed by another send. */
+  | "attachment_taken"
+  /** A limit of spec 8 for one message or for the chat. */
+  | "attachment_limit"
+
+export class AttachmentError extends Error {
+  constructor(
+    readonly reason: AttachmentFailure,
+    message: string
+  ) {
+    super(message)
+    this.name = "AttachmentError"
+  }
+}
+
+/** The run of a message. Its agent says if it has a workspace. */
+export type MessageRun = { id: string; agentId: string }
+
+/** The message that claims attachments. */
+export type ClaimingMessage = {
+  run: MessageRun
+  /** The steer that sends them, or null for the first message of the run. */
+  steerId: string | null
+}
+
+/** Which first message a stream sends. */
+export type StreamStart =
+  /** A new stream of a run: its first message, or the one that it retries. */
+  | "start"
+  /** A retry from the step: the copied session has every message. */
+  | "fork"
+  /** A resume: the notes that no stream has read. */
+  | "resume"
+
+export type Attachments = {
+  store: AttachmentStore
+  /**
+   * Claims the uploads for one message in the transaction of its send, and
+   * checks the limits of spec 8 after the lock of the chat. Throws
+   * AttachmentError, and the caller rolls back.
+   */
+  claimIn(
+    client: PoolClient,
+    ids: readonly string[],
+    message: ClaimingMessage
+  ): Promise<AttachmentRecord[]>
+  /** claimIn in a transaction of its own, for a steer. */
+  claim(
+    ids: readonly string[],
+    message: ClaimingMessage
+  ): Promise<AttachmentRecord[]>
+  /** Gives back the attachments of steers that no message sent. */
+  release(runId: string, steerIds: readonly string[]): Promise<void>
+  /**
+   * What the first message of a stream carries. Writes its files into the
+   * sandbox of the run. Undefined when it carries no attachment.
+   */
+  forStream(
+    run: MessageRun,
+    start: StreamStart
+  ): Promise<MessageAttachments | undefined>
+  /** The message of a steer that claimed `records`. Writes its files. */
+  forSteer(
+    run: MessageRun,
+    steerId: UUID,
+    records: readonly AttachmentRecord[]
+  ): Promise<SteerMessage>
+}
+
+export type AttachmentsDeps = {
+  db: Db
+  store: AttachmentStore
+  registry: Pick<Registry, "getAgent">
+  /** The sandboxes of the runs. With none, a file reaches no run. */
+  sandbox?: Pick<Sandbox, "writeNewFile">
+}
+
+// The names that a file tries in /work/attachments before it gives up.
+const MAX_NAME_TRIES = 20
+
+export function createAttachments(deps: AttachmentsDeps): Attachments {
+  const { db, store, registry } = deps
+
+  async function claimIn(
+    client: PoolClient,
+    ids: readonly string[],
+    message: ClaimingMessage
+  ): Promise<AttachmentRecord[]> {
+    if (ids.length === 0) return []
+    if (new Set(ids).size !== ids.length) {
+      throw new AttachmentError(
+        "bad_request",
+        "The message names an attachment twice."
+      )
+    }
+    if (ids.length > attachmentLimits.messageFiles) {
+      throw new AttachmentError(
+        "attachment_limit",
+        `A message can carry at most ${attachmentLimits.messageFiles} attachments.`
+      )
+    }
+    const chat = await lockChatIn(client, message.run.id)
+    const claimed = await claimAttachmentsIn(client, ids, {
+      runId: message.run.id,
+      steerId: message.steerId,
+    })
+    if (claimed.length < ids.length) {
+      throw new AttachmentError(
+        "attachment_taken",
+        "An attachment is gone or went with another message. Upload it again."
+      )
+    }
+    const workspace = registry.getAgent(message.run.agentId)?.workspace
+    if (workspace === undefined && claimed.some((a) => a.kind === "file")) {
+      throw new AttachmentError(
+        "attachment_limit",
+        "This agent has no workspace, so it takes images only."
+      )
+    }
+    // The totals hold the rows that this send claimed.
+    const totals = await chatTotalsIn(client, chat)
+    const limits = attachmentLimits
+    if (totals.images > limits.chatImages) {
+      throw new AttachmentError(
+        "attachment_limit",
+        `A chat can hold at most ${limits.chatImages} images.`
+      )
+    }
+    if (totals.imageBytes > limits.chatImageBytes) {
+      throw new AttachmentError(
+        "attachment_limit",
+        `The images of a chat can be at most ${formatBytes(limits.chatImageBytes)} in all.`
+      )
+    }
+    if (totals.fileBytes > limits.chatFileBytes) {
+      throw new AttachmentError(
+        "attachment_limit",
+        `The files of a chat can be at most ${formatBytes(limits.chatFileBytes)} in all.`
+      )
+    }
+    return claimed
+  }
+
+  // The images as blocks, and a line for each file. A file that is gone or
+  // that cannot reach the run gets a line that says so.
+  async function deliver(
+    run: MessageRun,
+    records: readonly AttachmentRecord[]
+  ): Promise<MessageAttachments> {
+    const images: ImageBlock[] = []
+    const lines: string[] = []
+    for (const record of records) {
+      const bytes =
+        record.removedAt === null ? await store.read(record.id) : null
+      if (bytes === null) {
+        lines.push(
+          `Attached: ${cleanName(record.name)} was removed, so this run does not have it.`
+        )
+      } else if (record.kind === "image" && record.mediaType !== null) {
+        images.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: record.mediaType,
+            data: Buffer.from(bytes).toString("base64"),
+          },
+        })
+      } else {
+        lines.push(await writeFile(run, record, bytes))
+      }
+    }
+    return { images, lines }
+  }
+
+  async function writeFile(
+    run: MessageRun,
+    record: AttachmentRecord,
+    bytes: Uint8Array
+  ): Promise<string> {
+    const name = cleanName(record.name)
+    const size = formatBytes(record.bytes)
+    const { sandbox } = deps
+    const workspace = registry.getAgent(run.agentId)?.workspace
+    if (sandbox === undefined || workspace === undefined) {
+      return `Attached: ${name} (${size}) did not reach this run, which has no workspace.`
+    }
+    try {
+      for (let n = 1; n <= MAX_NAME_TRIES; n++) {
+        const tried = suffixed(name, n)
+        if (await sandbox.writeNewFile(run.id, ATTACHMENTS_DIR, tried, bytes)) {
+          return `Attached: ${ATTACHMENTS_DIR}/${tried} (${size})`
+        }
+      }
+      return `Attached: ${name} (${size}) did not reach this run: ${MAX_NAME_TRIES} names for it in ${ATTACHMENTS_DIR} are taken.`
+    } catch (error) {
+      if (error instanceof SandboxError && error.code === "bad_path") {
+        return `Attached: ${name} (${size}) did not reach this run: ${ATTACHMENTS_DIR} is not a plain folder.`
+      }
+      throw error
+    }
+  }
+
+  return {
+    store,
+    claimIn,
+
+    claim(ids, message) {
+      if (ids.length === 0) return Promise.resolve([])
+      return inTransaction(db, (client) => claimIn(client, ids, message))
+    },
+
+    async release(runId, steerIds) {
+      await releaseAttachments(db, runId, steerIds)
+    },
+
+    async forStream(run, start) {
+      let records: AttachmentRecord[]
+      if (start === "fork") return undefined
+      if (start === "start") {
+        const found = await firstMessageAttachments(db, [run.id])
+        records = found.get(run.id) ?? []
+      } else {
+        const refs = await unreadNoteRefs(db, run.id)
+        records = await listAttachments(
+          db,
+          refs.map((ref) => ref.id)
+        )
+      }
+      if (records.length === 0) return undefined
+      return deliver(run, records)
+    },
+
+    async forSteer(run, steerId, records) {
+      const message = await deliver(run, records)
+      return { ...message, id: steerId, refs: records.map(toRef) }
+    },
+  }
+}

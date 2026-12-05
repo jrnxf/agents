@@ -1,0 +1,472 @@
+// The upload and read routes of the attachments, and the way of an image
+// from the upload to the model (interactive session spec 4.3, 5.5, 6.1, 8,
+// 9). The runs play recordings on the fake runner, which records what each
+// stream and each steer carries.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { z } from "zod"
+
+import { loadConfig } from "@/platform/config"
+import { defineAgent, defineTool, manual, type Agent } from "@/platform/define"
+import echo from "@/tests/fixtures/agents/echo"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+
+import { createAttachments } from "../attachments/service"
+import { createAttachmentStore } from "../attachments/store"
+import { createApprovals } from "../controls/approvals"
+import { listApprovals } from "../db/approvals"
+import { getAttachment } from "../db/attachments"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import {
+  createRun,
+  getRun,
+  moveRun,
+  readEventsAfter,
+  setRunSession,
+} from "../db/runs"
+import type { Registry } from "../registry"
+import { createExecutor, type Executor } from "../runs/executor"
+import type { RunState } from "../runs/lifecycle"
+import type { PlatformEvent } from "../runtime/events"
+import { createFakeRunner } from "../runtime/fake-runner"
+import type {
+  ImageBlock,
+  ResumeRunInput,
+  RunHandle,
+  Runner,
+  StartRunInput,
+  SteerMessage,
+} from "../runtime/runner"
+import type {
+  ApiAttachment,
+  ApiError,
+  RunResponse,
+  SteerRunResponse,
+  UploadAttachmentResponse,
+} from "./api-types"
+import { startServer, type HttpServer } from "./server"
+
+const origin = "https://agents.example.com"
+const config = loadConfig({
+  DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
+  PUBLIC_ORIGIN: origin,
+})
+const MIB = 1024 * 1024
+
+// defer-allow.start asks for an approval of demo.save_note and lists these
+// four tools.
+const demoTool = (name: string) =>
+  defineTool({
+    name,
+    description: `The ${name} tool.`,
+    effect: "write",
+    input: z.object({ name: z.string() }),
+    handler: async () => "done",
+  })
+const waiter = defineAgent({
+  id: "waiter",
+  description: "An agent that waits for an approval.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [manual()],
+  tools: [
+    demoTool("demo.add_event"),
+    demoTool("demo.read_note"),
+    demoTool("demo.save_note"),
+    demoTool("demo.send_mail"),
+  ],
+  limits: { maxTurns: 6 },
+  title: () => "Waiter",
+  prompt: () => "Do the work.",
+})
+const agents: Agent[] = [echo, waiter]
+const registry: Registry = {
+  list: () => agents,
+  agents: () => agents,
+  get: (id) => agents.find((agent) => agent.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
+}
+
+// What each run got from the executor, by run id.
+const starts = new Map<string, StartRunInput>()
+const resumes = new Map<string, ResumeRunInput>()
+const steers = new Map<string, (SteerMessage | undefined)[]>()
+const events: { runId: string; event: PlatformEvent }[] = []
+
+function recording(inner: Runner): Runner {
+  const watch = (runId: string, handle: RunHandle): RunHandle => {
+    const steer = handle.steer.bind(handle)
+    handle.steer = (text, message) => {
+      steers.set(runId, [...(steers.get(runId) ?? []), message])
+      return steer(text, message)
+    }
+    return handle
+  }
+  return {
+    start(input) {
+      starts.set(input.run.id, input)
+      return watch(input.run.id, inner.start(input))
+    },
+    resume(input) {
+      resumes.set(input.run.id, input)
+      return watch(input.run.id, inner.resume(input))
+    },
+  }
+}
+
+let postgres: TestPostgres
+let db: Db
+let dataDir: string
+let executor: Executor
+let server: HttpServer
+let base: string
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  dataDir = await mkdtemp(join(tmpdir(), "attachments-http-"))
+  const attachments = createAttachments({
+    db,
+    registry,
+    store: createAttachmentStore({ db, dataDir, minFreeDiskGb: 0 }),
+  })
+  executor = createExecutor({
+    db,
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    attachments,
+    runner: recording(
+      createFakeRunner({
+        recordings: (agent) =>
+          agent.id === waiter.id
+            ? { start: "defer-allow.start", resumes: ["defer-allow.resume"] }
+            : { start: "echo-read" },
+        delayMs: 40,
+        deltaDelayMs: 20,
+      })
+    ),
+  })
+  executor.subscribeAll((notice) => {
+    if (notice.type === "event") {
+      events.push({ runId: notice.runId, event: notice.event })
+    }
+  })
+  server = startServer({
+    config,
+    deps: { registry, db, executor, attachments },
+    staticDir: "/nonexistent",
+    port: 0,
+  })
+  base = `http://127.0.0.1:${server.port}`
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
+  if (dataDir !== undefined) await rm(dataDir, { recursive: true, force: true })
+})
+
+/** A PNG that the sniff reads, with random bytes up to `size`. */
+function png(width: number, height: number, size = 64): Uint8Array {
+  const bytes = new Uint8Array(size)
+  crypto.getRandomValues(bytes.subarray(24))
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const view = new DataView(bytes.buffer)
+  view.setUint32(8, 13)
+  bytes.set(new TextEncoder().encode("IHDR"), 12)
+  view.setUint32(16, width)
+  view.setUint32(20, height)
+  return bytes
+}
+
+const block = (bytes: Uint8Array): ImageBlock => ({
+  type: "image",
+  source: {
+    type: "base64",
+    media_type: "image/png",
+    data: Buffer.from(bytes).toString("base64"),
+  },
+})
+
+function post(
+  path: string,
+  body: RequestInit["body"],
+  headers: Record<string, string> = {}
+): Promise<Response> {
+  return fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { origin, ...headers },
+    body,
+  })
+}
+
+const postJson = (path: string, body: unknown) =>
+  post(path, JSON.stringify(body), { "content-type": "application/json" })
+
+const uploadPath = (name: string) =>
+  `/api/attachments?name=${encodeURIComponent(name)}`
+
+async function upload(
+  bytes: Uint8Array,
+  name = "shot.png"
+): Promise<ApiAttachment> {
+  const response = await post(uploadPath(name), bytes)
+  expect(response.status).toBe(201)
+  return ((await response.json()) as UploadAttachmentResponse).attachment
+}
+
+async function errorOf(response: Response): Promise<[number, string]> {
+  return [response.status, ((await response.json()) as ApiError).error.code]
+}
+
+/**
+ * An upload of `length` bytes that sends only `head`, on a raw socket, so
+ * the test never builds the large body. Returns the status of the answer.
+ */
+async function headOnly(name: string, length: number, head: Uint8Array) {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  let answer = ""
+  const socket = await Bun.connect({
+    hostname: "127.0.0.1",
+    port: server.port,
+    socket: {
+      data(_socket, data) {
+        answer += new TextDecoder().decode(data)
+        if (answer.includes("\r\n")) resolve(answer)
+      },
+      close: () => resolve(answer),
+      error: (_socket, error) => reject(error),
+    },
+  })
+  socket.write(
+    `POST ${uploadPath(name)} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${origin}\r\nContent-Length: ${length}\r\n\r\n`
+  )
+  socket.write(head)
+  const status = Number((await promise).split(" ")[1])
+  socket.end()
+  return status
+}
+
+// A waiting run has no process, so a message to it becomes a note.
+async function waitingRun() {
+  const run = await createRun(db, {
+    agentId: "echo",
+    trigger: { kind: "manual" },
+    title: "Waiting",
+    pool: "api",
+  })
+  await moveRun(db, run.id, "running")
+  await moveRun(db, run.id, "waiting")
+  await setRunSession(db, run.id, {
+    sessionId: "00000000-0000-4000-8000-000000000001",
+    mapperState: {
+      nextSeq: 1,
+      nextStep: 1,
+      costBaselineUsd: 0,
+      waitingTools: [],
+    },
+  })
+  return run
+}
+
+const steer = (runId: string, text: string, attachments: string[]) =>
+  postJson(`/api/runs/${runId}/steer`, { text, attachments })
+
+async function waitFor(check: () => boolean | Promise<boolean>, what: string) {
+  const start = Date.now()
+  while (!(await check())) {
+    if (Date.now() - start > 10_000) throw new Error(`Timed out: ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+const reachState = (runId: string, state: RunState) =>
+  waitFor(async () => (await getRun(db, runId))?.state === state, state)
+
+async function unsent(ids: readonly string[]): Promise<boolean> {
+  for (const id of ids) {
+    if ((await getAttachment(db, id))?.runId !== null) return false
+  }
+  return true
+}
+
+describe("POST /api/attachments", () => {
+  test("refuses an upload past a limit of one file", async () => {
+    // Bug: an upload past a limit fills the disk of the host.
+    expect(
+      await errorOf(await post(uploadPath("empty.txt"), new Uint8Array(0)))
+    ).toEqual([400, "bad_request"])
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("no length"))
+        controller.close()
+      },
+    })
+    expect(await errorOf(await post(uploadPath("stream.txt"), stream))).toEqual(
+      [411, "length_required"]
+    )
+    // The first bytes show an image, so the image limit holds.
+    expect(await headOnly("big.png", 5 * MIB + 1, png(4, 4, 24))).toBe(413)
+    expect(
+      await headOnly("big.bin", 25 * MIB + 1, new TextEncoder().encode("plain"))
+    ).toBe(413)
+    expect(
+      await errorOf(await post(uploadPath("wide.png"), png(8001, 10)))
+    ).toEqual([422, "unprocessable_entity"])
+  }, 20_000)
+
+  test("refuses a sixth attachment of a message, an eleventh image and more than 16 MiB of images in a chat, and claims none", async () => {
+    // Bug: a chat grows past the 32 MiB cap of the model proxy, so its next
+    // model request fails.
+    const six = await Promise.all(
+      Array.from({ length: 6 }, () => upload(png(4, 4)))
+    )
+    const sixIds = six.map((attachment) => attachment.id)
+    expect(
+      await errorOf(
+        await postJson("/api/runs", {
+          agentId: "echo",
+          input: "plan",
+          attachments: sixIds,
+        })
+      )
+    ).toEqual([409, "attachment_limit"])
+    expect(await unsent(sixIds)).toBe(true)
+
+    // Ten images over two messages, then one more.
+    const chat = await waitingRun()
+    for (const message of [sixIds.slice(0, 5), [sixIds[5] ?? ""]]) {
+      expect((await steer(chat.id, "Look.", message)).status).toBe(200)
+    }
+    const four = await Promise.all(
+      Array.from({ length: 4 }, () => upload(png(4, 4)))
+    )
+    const fourIds = four.map((attachment) => attachment.id)
+    expect((await steer(chat.id, "Look.", fourIds)).status).toBe(200)
+    const eleventh = await upload(png(4, 4))
+    expect(await errorOf(await steer(chat.id, "Look.", [eleventh.id]))).toEqual(
+      [409, "attachment_limit"]
+    )
+    expect(await unsent([eleventh.id])).toBe(true)
+
+    // Four images of 4.1 MiB in one message of a new chat.
+    const big = await Promise.all(
+      Array.from({ length: 4 }, () => upload(png(4, 4, Math.ceil(4.1 * MIB))))
+    )
+    const bigIds = big.map((attachment) => attachment.id)
+    const other = await waitingRun()
+    expect(await errorOf(await steer(other.id, "Look.", bigIds))).toEqual([
+      409,
+      "attachment_limit",
+    ])
+    expect(await unsent(bigIds)).toBe(true)
+  }, 30_000)
+})
+
+describe("GET /api/attachments/:id", () => {
+  test("sends a file as a download that cannot run, and an image inline", async () => {
+    // Bug: an uploaded HTML file runs a script on the origin of the app.
+    const page = "<html><script>alert(1)</script></html>"
+    const file = await upload(new TextEncoder().encode(page), "page.png")
+    expect(file).toMatchObject({ kind: "file", mediaType: null })
+    const read = await fetch(`${base}/api/attachments/${file.id}`)
+    expect(read.status).toBe(200)
+    expect(read.headers.get("content-type")).toBe("application/octet-stream")
+    expect(read.headers.get("content-disposition")).toStartWith("attachment;")
+    expect(read.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(read.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox"
+    )
+    expect(await read.text()).toBe(page)
+
+    const image = await upload(png(4, 4))
+    const shown = await fetch(`${base}/api/attachments/${image.id}`)
+    expect(shown.headers.get("content-type")).toBe("image/png")
+    expect(shown.headers.get("content-disposition")).toStartWith("inline;")
+    expect(shown.headers.get("x-content-type-options")).toBe("nosniff")
+  })
+})
+
+describe("the image of a message", () => {
+  test("the first message and a steer carry their images to the model, and the event log keeps only references", async () => {
+    // Bug: the image never reaches the model, or each image adds megabytes
+    // to the event log.
+    const first = png(10, 10, 4096)
+    const second = png(10, 10, 4096)
+    const [one, two] = await Promise.all([upload(first), upload(second)])
+    const started = await postJson("/api/runs", {
+      agentId: "echo",
+      input: "plan",
+      attachments: [one.id],
+    })
+    expect(started.status).toBe(201)
+    const { run } = (await started.json()) as RunResponse
+    expect(run.attachments.map((attachment) => attachment.id)).toEqual([one.id])
+    await waitFor(
+      () =>
+        events.some((e) => e.runId === run.id && e.event.type === "tool.input"),
+      "the tool call"
+    )
+    const steered = await steer(run.id, "Also this one.", [two.id])
+    const accepted = (await steered.json()) as SteerRunResponse
+    expect(accepted.kind).toBe("steer")
+    await reachState(run.id, "succeeded")
+
+    expect(starts.get(run.id)?.attachments).toEqual({
+      images: [block(first)],
+      lines: [],
+    })
+    const [message] = steers.get(run.id) ?? []
+    expect(message).toMatchObject({ id: accepted.id, images: [block(second)] })
+    const stored = await readEventsAfter(db, run.id, 0)
+    const steerEvent = stored.find((event) => event.type === "steer")
+    expect(steerEvent).toMatchObject({
+      id: accepted.id,
+      attachments: [{ id: two.id }],
+    })
+    expect(stored.some((event) => event.type === "steer.read")).toBe(true)
+    const log = JSON.stringify(stored)
+    expect(log).not.toContain(block(first).source.data)
+    expect(log).not.toContain(block(second).source.data)
+  }, 20_000)
+
+  test("a message to a run that waits for an approval keeps its image for the resume", async () => {
+    // Bug: a message of the owner loses its image when the run waits for an
+    // approval.
+    const started = await postJson("/api/runs", { agentId: "waiter" })
+    expect(started.status).toBe(201)
+    const { run } = (await started.json()) as RunResponse
+    await reachState(run.id, "waiting")
+    const picture = png(10, 10, 4096)
+    const attachment = await upload(picture)
+    const noted = await steer(run.id, "See this.", [attachment.id])
+    expect(((await noted.json()) as SteerRunResponse).kind).toBe("note")
+    const stored = await readEventsAfter(db, run.id, 0)
+    expect(stored.find((event) => event.type === "note")).toMatchObject({
+      text: "See this.",
+      attachments: [{ id: attachment.id }],
+    })
+
+    const [approval] = await listApprovals(db, run.id)
+    await createApprovals({ db, executor }).answer(approval?.id ?? "", {
+      decision: "approve",
+    })
+    await reachState(run.id, "succeeded")
+
+    expect(resumes.get(run.id)?.attachments?.images).toEqual([block(picture)])
+  }, 20_000)
+})

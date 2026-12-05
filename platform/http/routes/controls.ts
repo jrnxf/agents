@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { AttachmentError, type Attachments } from "../../attachments/service"
 import { ApprovalError, createApprovals } from "../../controls/approvals"
 import { createCanceller, CancelError } from "../../controls/cancel"
 import { createRetrier, RetryError } from "../../controls/retry"
@@ -18,9 +19,14 @@ import type {
   SteerRunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
+import { attachmentHttpError } from "./attachments"
 import { parseBody, readBody, toApiRun, uuidPattern } from "./runs"
 
-const steerBody = z.strictObject({ text: z.string() })
+const steerBody = z.strictObject({
+  text: z.string(),
+  // Uploads for the message (interactive session spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
+})
 const retryBody = z.strictObject({ from: z.enum(["step", "start"]) })
 const answerBody = z.strictObject({
   decision: z.enum(["approve", "deny"]),
@@ -80,6 +86,7 @@ export function controlRoutes(deps: {
   executor: Executor
   registry: Registry
   sandbox?: Sandbox
+  attachments?: Attachments
 }): Route[] {
   const canceller = createCanceller(deps)
   const steerer = createSteerer(deps)
@@ -162,12 +169,20 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/steer",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { text } = parseBody(steerBody, await readBody(request))
+        const { text, attachments } = parseBody(
+          steerBody,
+          await readBody(request)
+        )
         try {
-          const body: SteerRunResponse = await steerer.steer(id, text)
+          const body: SteerRunResponse = await steerer.steer(
+            id,
+            text,
+            attachments
+          )
           return json(body)
         } catch (error) {
           if (error instanceof SteerError) throw steerHttpError(error)
+          if (error instanceof AttachmentError) throw attachmentHttpError(error)
           throw error
         }
       },
