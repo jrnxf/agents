@@ -612,14 +612,16 @@ const STOPPED_VERB: Partial<Record<StreamStep["status"], string>> = {
 }
 
 export function showsError(step: StreamStep): boolean {
-  // A failed command of `claude` is a result with an exit code: its terminal
-  // block shows it.
+  // A failed command of `claude` is a result with an exit code, or a
+  // command that it stopped or moved to the background: its terminal block
+  // shows it. A call that `claude` refused, as `<tool_use_error>`, has no
+  // such end, so it shows as an error.
   if (
     isBuiltinStep(step) &&
     step.format === "terminal" &&
     step.output !== null
   ) {
-    return false
+    return step.isError && bashView(step).end.kind === "unknown"
   }
   return step.kind === "tool" && (step.status === "error" || step.isError)
 }

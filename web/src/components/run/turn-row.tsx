@@ -19,8 +19,8 @@ import {
   type ApprovalCardState,
 } from "@/api/transcript"
 import {
+  callArgument,
   callSummary,
-  toolArgument,
   toolResultLine,
   type CallGroup,
   type SubagentEntry,
@@ -134,12 +134,16 @@ function opensInPlace(group: CallGroup): boolean {
   return group.toolName === "Agent" && group.steps.length === 1
 }
 
-/** The diff of a call with the diff format: from its result, or from the input of an Edit or Write of `claude`. */
+/**
+ * The diff of a call with the diff format: from its result, or from the
+ * input of an Edit or Write of `claude`. A failed Edit or Write changed
+ * nothing, so it has no diff and shows its error.
+ */
 function callDiff(
   step: StreamStep
 ): { view: DiffView; text: string | null } | null {
   if (step.format !== "diff") return null
-  if (isBuiltinStep(step)) return builtinDiff(step)
+  if (isBuiltinStep(step)) return showsError(step) ? null : builtinDiff(step)
   const view = diffView(step)
   return view === null ? null : { view, text: step.output }
 }
@@ -365,7 +369,7 @@ function CallChip({ group }: { group: CallGroup }) {
   const open = React.useContext(OpenCallContext)
   const [first] = group.steps
   const many = group.steps.length > 1
-  const arg = many ? "" : toolArgument(first?.input ?? null)
+  const arg = many || first === undefined ? "" : callArgument(first)
   return (
     <button
       type="button"
@@ -683,7 +687,7 @@ export function CallSheetProvider({
                 <SheetTitle className="pr-8 font-mono text-sm">
                   {call.step.toolName}
                   <span className="block truncate font-normal text-muted-foreground">
-                    {toolArgument(call.step.input)}
+                    {callArgument(call.step)}
                   </span>
                 </SheetTitle>
                 <SheetDescription className="text-xs num">

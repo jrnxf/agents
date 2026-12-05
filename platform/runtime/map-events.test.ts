@@ -650,6 +650,7 @@ describe("a subagent in the sandbox", () => {
     const renamed = (parent: string) =>
       ({
         ...child,
+        uuid: `${child.uuid}-${parent}`,
         parent_tool_use_id: parent,
         message: {
           ...child.message,
@@ -660,6 +661,14 @@ describe("a subagent in the sandbox", () => {
       }) as SDKMessage
     expect(fresh.map(renamed("toolu_not_of_run"))).toEqual([])
     expect(starts(fresh.map(renamed(agentCall))).length).toBeGreaterThan(0)
+    // A text frame of a subagent has no call id, so it comes again by uuid.
+    const said = {
+      ...child,
+      uuid: `${child.uuid}-text`,
+      message: { ...child.message, content: [{ type: "text", text: "Done." }] },
+    } as SDKMessage
+    expect(starts(fresh.map(said)).length).toBe(1)
+    expect(starts(fresh.map(said))).toEqual([])
   })
 
   test("the steps of the main loop have no parent, and each step ends", () => {

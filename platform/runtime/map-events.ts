@@ -133,6 +133,8 @@ export function createEventMapper(options: {
   // The ids of the tool calls of this mapper, open or ended. Only a frame
   // whose parent is one of them maps to a step of a subagent.
   const seen = new Set(tools.keys())
+  // The messages of subagents that this mapper mapped, by uuid.
+  const subagentMessages = new Set<string>()
 
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
@@ -291,6 +293,12 @@ export function createEventMapper(options: {
     parentToolUseId: string
   ): void {
     if (sealed) return
+    // A message that comes again, as in a replay, maps to no second step.
+    const id: unknown = message.uuid
+    if (typeof id === "string" && id !== "") {
+      if (subagentMessages.has(id)) return
+      subagentMessages.add(id)
+    }
     for (const content of message.message.content) {
       if (content.type === "text" || content.type === "thinking") {
         const step = openStep(content.type, "", "", parentToolUseId)
