@@ -94,7 +94,8 @@ export type ApiWorkspace = {
   // The hosts that the sandbox can reach. Empty: no outbound connection.
   egress: string[]
   // The tools in the image, from the label that the image build writes.
-  // Null when the image is not on the machine or has no label.
+  // Null when the image is not on the machine, has no label, or Podman does
+  // not answer.
   tools: string[] | null
   limits: {
     memoryMb: number
