@@ -55,6 +55,7 @@ import {
   type ModelRequestRecord,
 } from "../db/model-requests"
 import type { Db } from "../db/pool"
+import { MODEL_API_HOST } from "../sandbox/hosts"
 import type { Agent, Pool } from "../define"
 import { MissingCredentialError, type Credentials } from "../runtime/env"
 import type { RateLimitSampleEvent, ServiceLineEvent } from "../runtime/events"
@@ -77,7 +78,7 @@ export const MAX_IN_FLIGHT = 4
 /** The beta header that a plan token needs (M4 3.1). */
 export const OAUTH_BETA = "oauth-2025-04-20"
 
-const UPSTREAM = "https://api.anthropic.com"
+const UPSTREAM = `https://${MODEL_API_HOST}`
 
 /** The folder of a run in `dir`, as the egress proxy names it. */
 const SOCKET_DIR = "socket"
