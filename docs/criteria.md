@@ -27,7 +27,7 @@ Each criterion of spec section 15, and each criterion of the [event watcher spec
 | 21 | Global ceiling | `enforce.test.ts` "C21: ..." | unit |
 | 22 | Phone approval | Phone check in `docs/release.md`, step 3 (the 10 s limit, the tap, Approve). Parts: `platform/notify/notifier.test.ts`, `web-push.test.ts`, `web/src/sw.test.ts`, `e2e/phone-approval.spec.ts` "the screen shows the call at 390 px, and Approve changes it to the run view" | manual, unit, e2e |
 | 23 | Screens match the prototype | Owner compares each screen with the UI rules of `SPEC.md` section 7. | manual |
-| 24 | No blue | The owner checks each screen in light and dark before a release | manual |
+| 24 | Blue only for running | The owner checks each screen in light and dark before a release: blue marks only a running state | manual |
 | 25 | Keyboard and accessibility scan | The owner runs an axe scan and a keyboard walk of each screen before a release | manual |
 | 26 | Digest mail | `examples/daily-digest/agents/daily-digest.test.ts` (scripted model, feed server and mail server on the test machine). The pack check runs it against the packed app | unit |
 | 27 | Digest for 7 days | The owner's project runs the digest on the host for 7 days. "The 7-day digest check" in `docs/release.md` lists the steps | manual |

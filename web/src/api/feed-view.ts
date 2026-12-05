@@ -183,10 +183,10 @@ export function feedDays(items: readonly FeedItem[], today: string): FeedDay[] {
 export type FeedChip = { filter: ApiFeedFilter; count: number; label: string }
 
 const CHIPS: [ApiFeedFilter, string][] = [
-  ["succeeded", "done"],
-  ["failed", "failed"],
+  ["succeeded", "success"],
+  ["failed", "fail"],
   ["waiting", "waiting"],
-  ["running", "live"],
+  ["running", "running"],
   ["queued", "queued"],
   ["cancelled", "cancelled"],
   ["missed", "missed"],
