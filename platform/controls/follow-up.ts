@@ -105,7 +105,7 @@ function copyable(row: RunWorkspace | null): boolean {
   return row === null || row.state !== "removed"
 }
 
-function notNewest(): ChatRefusedError {
+export function notNewest(): ChatRefusedError {
   return new ChatRefusedError(
     "not_newest",
     "A later run of this chat goes on from it. Send the message to the newest run of the chat."
