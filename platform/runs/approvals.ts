@@ -380,6 +380,45 @@ export async function answeredPrompt(db: Db, runId: string): Promise<string> {
   )
 }
 
+// A tool_use id of the API. The stream comes from the sandbox, so an id
+// with another shape goes into no prompt.
+const toolUseIdPattern = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * The part of the first message of a resume about the background subagents
+ * that the stop ended (spec M4 4.4). The session still shows their Agent
+ * calls with no report, and no report comes. Empty with no such subagent.
+ */
+export function stoppedSubagentsPrompt(state: MapperState): string {
+  const ids = state.backgroundAgents ?? []
+  if (ids.length === 0) return ""
+  const named = ids.filter((id) => toolUseIdPattern.test(id))
+  const unnamed = ids.length - named.length
+  const lines = named.map(
+    (id) =>
+      `The run stopped the background subagent of your Agent call ${id}. It sent no report, and it will send none.`
+  )
+  if (unnamed > 0) {
+    lines.push(
+      `The run stopped ${unnamed === 1 ? "one more background subagent" : `${unnamed} more background subagents`}. ${unnamed === 1 ? "It" : "They"} sent no report.`
+    )
+  }
+  lines.push(
+    "Do not wait for a report from a stopped subagent. If you still need its work, start it again."
+  )
+  return lines.join("\n")
+}
+
+/**
+ * The mapper state for a resume. The stop ended each background subagent,
+ * so no frame of the next stream belongs to one, and the list starts empty.
+ */
+export function resumedMapperState(state: MapperState): MapperState {
+  const rest = { ...state }
+  delete rest.backgroundAgents
+  return rest
+}
+
 const mapperStateSchema = z.object({
   nextSeq: z.number().int().min(1),
   nextStep: z.number().int().min(1),

@@ -126,7 +126,9 @@ import {
   approvalDecider,
   callApprovals,
   newApprovals,
+  resumedMapperState,
   savedMapperState,
+  stoppedSubagentsPrompt,
 } from "./approvals"
 import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
@@ -1336,10 +1338,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (run.sessionId === null) return "The run has no session to resume."
     const mapperState = savedMapperState(run.mapperState)
     if (mapperState === null) return "The run has no valid saved stream state."
+    const prompt = [
+      await answeredPrompt(db, run.id),
+      stoppedSubagentsPrompt(mapperState),
+    ]
+      .filter((part) => part !== "")
+      .join("\n\n")
     return {
       sessionId: run.sessionId,
-      mapperState,
-      prompt: await answeredPrompt(db, run.id),
+      mapperState: resumedMapperState(mapperState),
+      prompt,
     }
   }
 
