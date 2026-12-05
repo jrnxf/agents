@@ -199,10 +199,8 @@ export function createRunRepository(
     )
   }
 
-  // Null when no branch exists. Otherwise checks its tree and parent.
-  async function existingBranchMatches(
-    work: Received
-  ): Promise<boolean | null> {
+  // The commit of the branch, or null when no branch exists.
+  async function branchHead(): Promise<string | null> {
     const found = await github.request(name, `git/ref/heads/${branch}`)
     if (found.status === 404) {
       await found.body?.cancel()
@@ -217,6 +215,15 @@ export function createRunRepository(
         `The answer of GitHub to the read of ${branch} has no commit id.`
       )
     }
+    return sha
+  }
+
+  // Null when no branch exists. Otherwise checks its tree and parent.
+  async function existingBranchMatches(
+    work: Received
+  ): Promise<boolean | null> {
+    const sha = await branchHead()
+    if (sha === null) return null
     const read = await github.request(name, `git/commits/${sha}`)
     if (!read.ok) throw await refusal(read, "the read of the branch commit")
     const head = (await read.json()) as {
@@ -303,5 +310,6 @@ export function createRunRepository(
     openPullRequest: (work, text, signal) =>
       openPullRequest(work, text, signal),
     findPullRequest: () => findPullRequest(),
+    hasBranch: async () => (await branchHead()) !== null,
   }
 }

@@ -190,18 +190,25 @@ function approvedWork(
   return { commit: approval.commit }
 }
 
-// The keyword check, then steps 1 to 3.
+// The keyword check, then steps 1 to 3. The card of a rerun after a crash
+// has the approval of its call: it reads that commit in the mirror, and
+// never the workspace, so a commit after the first card changes nothing.
 async function prepare(
   text: { title: string; body: string },
   context: ToolContext
 ): Promise<{ repository: ToolRepository; work: Received }> {
+  const approved =
+    context.approvedCall === undefined ? null : approvedWork(text, context)
   const repository = repositoryOf(context)
   refuseClosingKeywords(text)
-  const work = await repository.receive(
-    context.toolCall.id,
-    await bundleOf(context, repository.baseCommit),
-    context.signal
-  )
+  const work =
+    approved === null
+      ? await repository.receive(
+          context.toolCall.id,
+          await bundleOf(context, repository.baseCommit),
+          context.signal
+        )
+      : await repository.imported(approved.commit, context.signal)
   if (work.files.length === 0) {
     throw new ToolError(
       "The commits of the workspace change no file, so there is nothing to open a pull request for."
@@ -260,9 +267,22 @@ export function createPrOpenTool() {
         commit: work.head,
       }
     },
-    // A pull request from the branch means that the call took effect. With
-    // none, the call runs again: it finds its own branch if it made one.
-    reconcile: async (context) => repositoryOf(context).findPullRequest(),
+    // A pull request from the branch means that the call took effect. A
+    // branch with no pull request means that the call stopped after the
+    // branch: the result is not known, so the owner decides on a rerun, and
+    // the rerun takes that branch (M4 6.5). With neither, nothing was
+    // written that anyone sees.
+    reconcile: async (context) => {
+      const repository = repositoryOf(context)
+      const found = await repository.findPullRequest()
+      if (found !== null) return found
+      if (await repository.hasBranch()) {
+        throw new Error(
+          `The branch ${repository.branch} exists with no pull request.`
+        )
+      }
+      return null
+    },
     // Step 4 and 5 read only the approved commit in the mirror. The
     // workspace is never read again, so a commit after the card changes
     // nothing (M4 6.7).

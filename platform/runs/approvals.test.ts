@@ -12,8 +12,11 @@ import {
   defineAgent,
   defineTool,
   manual,
+  ToolError,
   type Agent,
+  type Received,
   type ToolContext,
+  type ToolSandbox,
 } from "@/platform/define"
 import { fakeMirrors } from "@/tests/support/mirrors"
 import {
@@ -23,7 +26,12 @@ import {
 } from "@/platform/testing/postgres"
 
 import { createApprovals } from "../controls/approvals"
-import { answerApproval, listApprovals, openApprovals } from "../db/approvals"
+import {
+  answerApproval,
+  listApprovals,
+  openApprovals,
+  takeAnswer,
+} from "../db/approvals"
 import { beginToolCall, getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -32,9 +40,10 @@ import type { Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { unapprovedText } from "../runtime/ledger"
 import { createFakeSandbox, type Egress } from "../sandbox"
+import { createPrOpenTool } from "../tools/pr"
 import { approvalDecider, callApprovals, matchKey } from "./approvals"
 import { createExecutor } from "./executor"
-import { settleInterruptedCalls } from "./interrupted"
+import { runReruns, settleInterruptedCalls } from "./interrupted"
 
 let postgres: TestPostgres
 let db: Db
@@ -481,5 +490,128 @@ describe("the check of the service before an ask call", () => {
     expect(
       await approvals({ ...call, toolUseId: "toolu_card", restart: true })
     ).toBeNull()
+  })
+})
+
+describe("a rerun of pr.open after a crash", () => {
+  // Bug: the service crashed after it made the branch and before the pull
+  // request. The sandbox committed again, the rerun card read the workspace,
+  // and the rerun met its own branch with another tree, so the approved work
+  // never got its pull request.
+  test("publishes the approved commit on its branch, not a later commit of the workspace", async () => {
+    const prOpen = createPrOpenTool()
+    const agent = defineAgent({ ...base, id: "pr-rerun", tools: [prOpen] })
+    const approvedHead = "2".repeat(40)
+    const work = (head: string): Received => ({
+      base: "1".repeat(40),
+      head,
+      baseTree: "3".repeat(40),
+      headTree: `4${head.slice(1)}`,
+      files: [
+        {
+          path: "a.txt",
+          status: "added",
+          mode: "100644",
+          blob: "5".repeat(40),
+          added: 1,
+          removed: 0,
+        },
+      ],
+    })
+    const mirror = new Map([[approvedHead, work(approvedHead)]])
+    const state = { received: 0, published: [] as string[] }
+    const sandbox: ToolSandbox = {
+      commandSec: 60,
+      exec: async () => {},
+      status: async () => ({
+        state: "ended",
+        timedOut: false,
+        exitCode: 0,
+        output: "",
+        durationMs: 1,
+      }),
+      readFile: async () => new Uint8Array(),
+      writeFile: async () => {},
+      repository: {
+        name: "example/repo",
+        branch: "agent/pr-rerun/1",
+        baseCommit: "1".repeat(40),
+        ticket: null,
+        // The sandbox committed again after the crash.
+        receive: async () => {
+          state.received += 1
+          const head = "6".repeat(40)
+          mirror.set(head, work(head))
+          return work(head)
+        },
+        imported: async (commit) => {
+          const found = mirror.get(commit)
+          if (found === undefined) throw new ToolError("not imported")
+          return found
+        },
+        openPullRequest: async (published) => {
+          state.published.push(published.head)
+          return { url: "https://github.com/example/repo/pull/1" }
+        },
+        findPullRequest: async () => null,
+        // The crash came after the branch and before the pull request.
+        hasBranch: async () => true,
+      },
+    }
+    const run = await createRun(db, {
+      agentId: agent.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const input = { title: "Add a file", body: "Adds it." }
+    const key = { toolName: prOpen.name, matchKey: matchKey(input) }
+    await openApprovals(db, run.id, [
+      {
+        ...key,
+        toolUseId: "toolu_pr",
+        input,
+        reason: null,
+        question: "Open this pull request?",
+        effect: "",
+        fields: [],
+        body: null,
+        commit: approvedHead,
+        calls: 1,
+      },
+    ])
+    const [card] = await listApprovals(db, run.id)
+    await answerApproval(db, card!.id, { state: "approved", note: null })
+    await takeAnswer(db, run.id, { ...key, toolUseId: "toolu_pr" })
+    await moveRun(db, run.id, "running")
+    await beginToolCall(db, {
+      runId: run.id,
+      toolUseId: "toolu_pr",
+      toolName: prOpen.name,
+      effect: "write",
+      input,
+    })
+
+    const settled = await settleInterruptedCalls(db, agent, run.id, {
+      sandbox,
+    })
+    expect(settled.next).toBe("waiting")
+    const rerun = (await listApprovals(db, run.id)).find(
+      (approval) => approval.kind === "rerun"
+    )
+    expect(rerun?.commit).toBe(approvedHead)
+    await answerApproval(db, rerun!.id, { state: "approved", note: null })
+    await moveRun(db, run.id, "running")
+    expect(await runReruns(db, agent, run, () => false, { sandbox })).toEqual({
+      failure: null,
+    })
+
+    expect(state.received).toBe(0)
+    expect(state.published).toEqual([approvedHead])
+    expect(await getToolCall(db, run.id, "toolu_pr")).toMatchObject({
+      state: "done",
+      isError: false,
+    })
   })
 })

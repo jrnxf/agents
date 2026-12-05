@@ -14,7 +14,7 @@ import {
   type ApprovalView,
   type ToolContext,
 } from "../define"
-import type { NewApproval } from "../db/approvals"
+import { takenAnswer, type NewApproval } from "../db/approvals"
 import {
   abandonToolCall,
   askToRerun,
@@ -39,14 +39,22 @@ import {
   shortMessage,
 } from "../runtime/ledger"
 import type { StoredEvent } from "../runtime/events"
-import { approvalView, callContext, type CallScope } from "./approvals"
+import {
+  approvalView,
+  approvedOf,
+  callContext,
+  matchKey,
+  type CallScope,
+} from "./approvals"
 
 function toolOf(agent: Agent, call: ToolCallRecord): AnyTool | undefined {
   return agent.tools.find((tool) => tool.name === call.toolName)
 }
 
 // The rerun card: the view of the tool, with the question and the effect of
-// a rerun first. Rejects when the view of the tool throws.
+// a rerun first. Rejects when the view of the tool throws. A call that ran
+// on an approval of the owner keeps it: its view gets that approval, and the
+// rerun binds to its commit, not to a new state of the workspace (M4 6.7).
 async function rerunApproval(
   db: Db,
   agent: Agent,
@@ -54,6 +62,12 @@ async function rerunApproval(
   scope: CallScope
 ): Promise<Omit<NewApproval, "kind">> {
   const tool = toolOf(agent, call)
+  const answer = await takenAnswer(db, call.runId, {
+    toolName: call.toolName,
+    matchKey: matchKey(call.input),
+    toolUseId: call.toolUseId,
+  })
+  const approved = answer?.state === "approved" ? approvedOf(answer) : undefined
   const view: ApprovalView =
     tool === undefined
       ? {
@@ -71,7 +85,10 @@ async function rerunApproval(
             toolUseId: call.toolUseId,
             input: call.input,
           },
-          callContext(db, agent, call, scope)
+          {
+            ...callContext(db, agent, call, scope),
+            ...(approved === undefined ? {} : { approvedCall: approved }),
+          }
         )
   return {
     toolName: call.toolName,
@@ -85,7 +102,7 @@ async function rerunApproval(
       `The service stopped during this call, so its result is not known. Approve runs it one more time. Deny does not run it. ${view.effect}`.trim(),
     fields: [...view.fields],
     body: view.body ?? null,
-    commit: view.commit ?? null,
+    commit: approved === undefined ? (view.commit ?? null) : approved.commit,
     calls: 1,
   }
 }

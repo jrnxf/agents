@@ -103,6 +103,8 @@ export type ToolRepository = {
   ): Promise<{ url: string }>
   /** The pull request from the branch, or null when there is none. */
   findPullRequest(signal?: AbortSignal): Promise<{ url: string } | null>
+  /** True when the branch of the run exists on GitHub. */
+  hasBranch(): Promise<boolean>
 }
 
 /** The limits of the workspace that a tool can read with no sandbox. */
