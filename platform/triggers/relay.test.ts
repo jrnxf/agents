@@ -8,6 +8,7 @@ import { createHmac, randomUUID } from "node:crypto"
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
+import { hookedDb } from "@/tests/support/faulty-db"
 import type { Agent } from "@/platform/define"
 import type { RelayMessage } from "@/relay/src/index"
 import selectAgent from "@/tests/fixtures/agents/select-agent"
@@ -399,13 +400,9 @@ describe("the puller", () => {
     // Bug: the puller pulls on through an outage, each pull uses an attempt,
     // and the queue deletes the message (criterion 57).
     let down = true
-    const flaky: Db = {
-      ...db,
-      query: (text, values) =>
-        down
-          ? Promise.reject(new Error("connect ECONNREFUSED 192.0.2.10:5432"))
-          : db.query(text, values),
-    }
+    const flaky = hookedDb(db, () => {
+      if (down) throw new Error("connect ECONNREFUSED 192.0.2.10:5432")
+    })
     const messages = Array.from({ length: 3 }, () => relayMessage())
     const harness = startHarness(
       (queue) => {

@@ -15,26 +15,33 @@
 // cannot be without its run, and with no approved list the loop starts no
 // ticket until the owner approves a new list.
 
+import { count, inArray, isNotNull, sql } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/node-postgres"
+import type { PgTable } from "drizzle-orm/pg-core"
+
 import { migrate } from "./migrate"
-import type { Db } from "./pool"
+import { run, type Db } from "./pool"
+import * as schema from "./schema"
 
 export const resetUsage = `Usage:
   agents reset [--all] [--yes]`
 
 /** The tables that a history reset empties, in the order of the report. */
-export const historyTables = [
-  "runs",
-  "run_steps",
-  "run_events",
-  "approvals",
-  "tool_calls",
-  "session_entries",
-  "agent_run_counters",
-  "missed_slots",
-  "machine_samples",
-  "ticket_lists",
-  "ticket_claims",
-] as const
+const history = {
+  runs: schema.runs,
+  run_steps: schema.runSteps,
+  run_events: schema.runEvents,
+  approvals: schema.approvals,
+  tool_calls: schema.toolCalls,
+  session_entries: schema.sessionEntries,
+  agent_run_counters: schema.agentRunCounters,
+  missed_slots: schema.missedSlots,
+  machine_samples: schema.machineSamples,
+  ticket_lists: schema.ticketLists,
+  ticket_claims: schema.ticketClaims,
+} satisfies Record<string, PgTable>
+
+export const historyTables = Object.keys(history) as (keyof typeof history)[]
 
 /** The states of a run that a process can still change. */
 const liveStates = ["queued", "running", "waiting"]
@@ -44,10 +51,10 @@ export type ResetResult = { output: string; code: 0 | 1 }
 async function countRows(db: Db): Promise<Map<string, number>> {
   const counts = new Map<string, number>()
   for (const table of historyTables) {
-    const [row] = await db.query<{ count: string }>(
-      `SELECT count(*) FROM ${table}`
+    const [row] = await run(
+      db.orm.select({ count: count() }).from(history[table] as PgTable)
     )
-    counts.set(table, Number(row?.count ?? 0))
+    counts.set(table, row?.count ?? 0)
   }
   return counts
 }
@@ -59,39 +66,49 @@ function report(counts: Map<string, number>): string {
 }
 
 async function liveRuns(db: Db): Promise<number> {
-  const [row] = await db.query<{ count: string }>(
-    "SELECT count(*) FROM runs WHERE state = ANY($1)",
-    [liveStates]
+  const [row] = await run(
+    db.orm
+      .select({ count: count() })
+      .from(schema.runs)
+      .where(inArray(schema.runs.state, liveStates))
   )
-  return Number(row?.count ?? 0)
+  return row?.count ?? 0
 }
 
 async function resetHistory(db: Db): Promise<void> {
   const client = await db.pool.connect()
   try {
     await client.query("BEGIN")
+    const tx = drizzle({ client, schema })
     // The slot and delivery rows stay, so a reset never fires them again.
     // Their foreign keys are ON DELETE RESTRICT, so the links go first. A slot
     // with no run and no matching run can be claimed again after 5 minutes,
     // so each slot gets the `infinity` time that markSlotMissed uses.
-    await client.query(
-      `UPDATE schedule_slots SET run_id = NULL, claimed_at = 'infinity'
-       WHERE run_id IS NOT NULL`
+    await run(
+      tx
+        .update(schema.scheduleSlots)
+        .set({ runId: null, claimedAt: "infinity" })
+        .where(isNotNull(schema.scheduleSlots.runId))
     )
-    await client.query(
-      "UPDATE webhook_deliveries SET run_id = NULL WHERE run_id IS NOT NULL"
+    await run(
+      tx
+        .update(schema.webhookDeliveries)
+        .set({ runId: null })
+        .where(isNotNull(schema.webhookDeliveries.runId))
     )
     // A claim always has its run (ON DELETE RESTRICT). The tickets and the
     // blocker cards of a list go with the list (ON DELETE CASCADE).
-    await client.query("DELETE FROM ticket_claims")
-    await client.query("DELETE FROM ticket_lists")
+    await run(tx.delete(schema.ticketClaims))
+    await run(tx.delete(schema.ticketLists))
     // TRUNCATE refuses a table that another table references, even with no
     // linked rows, so the runs go by DELETE. The steps, events, approvals and
     // tool calls of a run go with it (ON DELETE CASCADE).
-    await client.query("DELETE FROM runs")
-    await client.query(
-      `TRUNCATE session_entries, agent_run_counters, missed_slots,
-         machine_samples RESTART IDENTITY`
+    await run(tx.delete(schema.runs))
+    await run(
+      tx.execute(
+        sql`TRUNCATE ${schema.sessionEntries}, ${schema.agentRunCounters},
+          ${schema.missedSlots}, ${schema.machineSamples} RESTART IDENTITY`
+      )
     )
     await client.query("COMMIT")
   } catch (error) {
@@ -104,8 +121,12 @@ async function resetHistory(db: Db): Promise<void> {
 
 /** The service writes its heartbeat each 15 s while it runs. */
 async function serviceIsUp(db: Db): Promise<boolean> {
-  const [row] = await db.query<{ up: boolean }>(
-    `SELECT beat_at > now() - interval '1 minute' AS up FROM service_heartbeat`
+  const [row] = await run(
+    db.orm
+      .select({
+        up: sql<boolean>`${schema.serviceHeartbeat.beatAt} > now() - interval '1 minute'`,
+      })
+      .from(schema.serviceHeartbeat)
   )
   return row?.up === true
 }
@@ -114,9 +135,9 @@ async function resetAll(db: Db, databaseUrl: string): Promise<string[]> {
   // The role of the service owns the database, so it owns the public schema
   // (PostgreSQL 15 and later). V1 uses no extension that a drop would lose.
   // The queue makes its own schema again at the next start of the service.
-  await db.query("DROP SCHEMA IF EXISTS graphile_worker CASCADE")
-  await db.query("DROP SCHEMA public CASCADE")
-  await db.query("CREATE SCHEMA public")
+  await run(db.orm.execute(sql`DROP SCHEMA IF EXISTS graphile_worker CASCADE`))
+  await run(db.orm.execute(sql`DROP SCHEMA public CASCADE`))
+  await run(db.orm.execute(sql`CREATE SCHEMA public`))
   return migrate(databaseUrl)
 }
 

@@ -10,7 +10,8 @@ export type Db = {
   pool: Pool
   /**
    * The Drizzle query builder on the same pool. Await a query with `run`. A
-   * test double that wraps `query` or `pool` does not reach it.
+   * test double that wraps `query` or `pool` does not reach it: use hookedDb
+   * in tests/support/faulty-db.ts.
    */
   orm: Orm
   /** Runs one statement with positional parameters and returns the rows. */
