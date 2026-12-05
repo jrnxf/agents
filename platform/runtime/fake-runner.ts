@@ -214,6 +214,7 @@ function play(
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
     trusted: input.container === undefined,
+    ...(input.firstSeq === undefined ? {} : { firstSeq: input.firstSeq }),
   })
   const decide: ToolDecider =
     input.decide ?? ((call) => policyDecision(agent, call.toolName))

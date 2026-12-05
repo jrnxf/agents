@@ -334,6 +334,11 @@ export async function recoverRun(
   const saved = savedMapperState(run.mapperState)
   const rebuilt = rebuildStream(log, saved)
   const maxSeq = log.at(-1)?.event.seq ?? 0
+  // The last event of a stream. The service writes a `sandbox` event at the
+  // open of the workspace (interactive session 5.7), before any stream, so
+  // a run whose only events are `sandbox` events never started its stream.
+  const streamSeq =
+    log.findLast(({ event }) => event.type !== "sandbox")?.event.seq ?? 0
 
   if (
     run.continues !== null &&
@@ -358,7 +363,7 @@ export async function recoverRun(
     // No run.start, so the session of the stream is not known. With no
     // tool call, nothing took effect, and the run can start again.
     const calls = await listToolCalls(db, run.id)
-    if (calls.length === 0 && run.sessionId === null && maxSeq === 0) {
+    if (calls.length === 0 && run.sessionId === null && streamSeq === 0) {
       return { kind: "start" }
     }
     // A fork has the copied steps in its log, below the saved nextSeq.
@@ -366,7 +371,7 @@ export async function recoverRun(
       calls.length === 0 &&
       run.sessionId !== null &&
       saved !== null &&
-      maxSeq < saved.nextSeq
+      streamSeq < saved.nextSeq
     ) {
       return { kind: "fork" }
     }

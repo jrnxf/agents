@@ -205,6 +205,12 @@ export type RunView = {
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
   cancelledAtStep: number | null
+  /**
+   * The state of the container from the last `sandbox` event (interactive
+   * session 5.7). Null before the first one. After the end of the run,
+   * `ApiRun.workspace` gives the state.
+   */
+  container: "starting" | "running" | "stopped" | null
   /** True after the `end` frame. The stream is closed and stays closed. */
   ended: boolean
   /** When the first query began, on the clock of the service. */
@@ -258,6 +264,7 @@ export function initialRunView(): RunView {
     refusals: [],
     notes: [],
     cancelledAtStep: null,
+    container: null,
     ended: false,
     startedAt: null,
     endedAt: null,
@@ -727,6 +734,8 @@ function applyStored(
       return { ...view, totalCostUsd: event.usd }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
+    case "sandbox":
+      return { ...view, container: event.state }
     case "rate_limit.sample":
     case "mirror_error":
       // Not part of the transcript. Only the seq moves.

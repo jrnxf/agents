@@ -100,6 +100,7 @@ import {
   storeRunResult,
   upsertStep,
   appendEvent,
+  nextEventSeq,
   loggedAt,
   type NewRun,
   type RunFork,
@@ -706,6 +707,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     log,
     keepDays: limits.keepDays,
     modelProxy: deps.modelProxy,
+    onEvent: (run, event) => notifyEvent(run, event),
+    streamLine: (runId, line) => {
+      const handle = handles.get(runId)
+      if (handle !== undefined) {
+        handle.serviceLine?.(line)
+        return
+      }
+      // `claude` attaches while the runner makes the handle.
+      void startGate
+        .get(runId)
+        ?.then(() => handles.get(runId)?.serviceLine?.(line))
+    },
   })
   // Counts the times that room or a group key became free. A claim that held its
   // run while this changed checks the run again.
@@ -2090,6 +2103,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       streamState = stream
       const interactive = await isInteractive(run, (id) => getRun(db, id))
+      // After the events that the service wrote since the saved state, as
+      // the `sandbox` event of the open.
+      const firstSeq = await nextEventSeq(db, runId)
       let handle: RunHandle
       try {
         const input = {
@@ -2106,13 +2122,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           ledger,
           store: createAgentStore(db, entry.id),
           interactive,
+          firstSeq,
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(container === undefined ? {} : { container }),
         }
         handle =
           resume === null
             ? runner.start(input)
-            : runner.resume({ ...input, ...resume })
+            : runner.resume({
+                ...input,
+                ...resume,
+                // The saved state was read before the open wrote its events.
+                mapperState: {
+                  ...resume.mapperState,
+                  nextSeq: Math.max(resume.mapperState.nextSeq, firstSeq),
+                },
+              })
       } catch (error) {
         if (proxiedStream) await closeModelProxy(run.id)
         await fail(
