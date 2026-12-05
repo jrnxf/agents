@@ -996,8 +996,9 @@ export async function nextEventSeq(db: Db, runId: string): Promise<number> {
 /**
  * The state of the last `sandbox` event of each run (interactive session
  * 5.7). A run with no such event is not in the map. One query per run: the
- * primary key reads the log from its end and stops at the first match, so a
- * long log is not read in full. The callers pass the live runs only.
+ * primary key reads the log back from its end to the last `sandbox` event.
+ * The `running` event comes at the attach, so the read covers about the
+ * current stream, not the whole log. The callers pass the live runs only.
  */
 export async function lastSandboxStates(
   db: Db,
