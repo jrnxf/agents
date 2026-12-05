@@ -671,6 +671,86 @@ describe("a subagent in the sandbox", () => {
     expect(starts(fresh.map(said))).toEqual([])
   })
 
+  // Maps the fixture up to the first result of a call of the subagent, then
+  // the result of the Agent call. Gives the status of the open child call.
+  function cutChild(opts: { resume?: boolean; background?: boolean }) {
+    let frames = load("sandbox-builtins")
+    if (opts.background === true) {
+      frames = frames.map((m) =>
+        m.type === "assistant" && m.parent_tool_use_id === null
+          ? {
+              ...m,
+              message: {
+                ...m.message,
+                content: m.message.content.map((c) =>
+                  c.type === "tool_use" && c.id === agentCall
+                    ? {
+                        ...c,
+                        input: {
+                          ...(c.input as Record<string, unknown>),
+                          run_in_background: true,
+                        },
+                      }
+                    : c
+                ),
+              },
+            }
+          : m
+      )
+    }
+    const childResult = frames.findIndex(
+      (m) =>
+        m.type === "user" &&
+        m.parent_tool_use_id === agentCall &&
+        Array.isArray(m.message.content) &&
+        m.message.content.some((c) => c.type === "tool_result")
+    )
+    const agentResult = frames.find(
+      (m) =>
+        m.type === "user" &&
+        Array.isArray(m.message.content) &&
+        m.message.content.some(
+          (c) => c.type === "tool_result" && c.tool_use_id === agentCall
+        )
+    )
+    if (childResult < 0 || agentResult === undefined) {
+      throw new Error("no subagent result in fixture")
+    }
+    let fresh = createEventMapper({ now: () => 0, trusted: false })
+    const mapped = frames
+      .slice(0, childResult)
+      .flatMap((message) => fresh.map(message))
+    const child = starts(mapped).find((e) => e.parentToolUseId === agentCall)
+    expect(child).toBeDefined()
+    if (opts.resume === true) {
+      fresh = createEventMapper({
+        now: () => 0,
+        trusted: false,
+        state: fresh.state(),
+      })
+    }
+    return ends(fresh.map(agentResult)).find((e) => e.step === child?.step)
+      ?.status
+  }
+
+  // Bug: an Agent call that ended before a call of its subagent had its
+  // result left that call running under it, and at a pause it waited.
+  test("an Agent call that ends stops the open calls of its subagent", () => {
+    expect(cutChild({})).toBe("stopped")
+  })
+
+  // Bug: the saved state of a pause lost the parent of a call, so after the
+  // resume the end of the Agent call left that call open.
+  test("an Agent call that ends after a resume stops the open calls of its subagent", () => {
+    expect(cutChild({ resume: true })).toBe("stopped")
+  })
+
+  // Bug: a background Agent call gives its result at the start, while its
+  // subagent still runs, so its result must not stop the calls under it.
+  test("the result of a background Agent call stops no call of its subagent", () => {
+    expect(cutChild({ background: true })).toBeUndefined()
+  })
+
   test("the steps of the main loop have no parent, and each step ends", () => {
     const top = starts(events).filter((e) => e.parentToolUseId === undefined)
     expect(top.map((e) => e.toolName).filter(Boolean)).toEqual([

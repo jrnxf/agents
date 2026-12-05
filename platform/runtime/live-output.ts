@@ -296,7 +296,9 @@ export function createLiveOutputFollower(deps: {
   async function loop(): Promise<void> {
     while (!closed && (calls.size > 0 || toRemove.size > 0)) {
       await poll()
-      if (closed || calls.size === 0) continue
+      // A poll can drop files again, so a loop with no open call also waits:
+      // else the sandbox could make it read the folder with no pause.
+      if (closed || (calls.size === 0 && toRemove.size === 0)) continue
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, intervalMs)
         wake = () => {
