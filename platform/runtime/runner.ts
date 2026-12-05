@@ -14,6 +14,7 @@ import type {
 import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
 import type { ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
+import type { RunContainer } from "./sandboxed"
 
 /** One call of an agent tool, as the policy hook sees it. */
 export type ToolCall = {
@@ -56,6 +57,11 @@ export type StartRunInput = {
    * an agent with a workspace, and the tools get it as `context.sandbox`.
    */
   sandbox?: ToolSandbox
+  /**
+   * The container in which `claude` runs, for an agent of design B (M4 6.3).
+   * With it, the child runs there with its built-in tools.
+   */
+  container?: RunContainer
 }
 
 /** A new stream of a run after a defer, from the state that the last one saved. */

@@ -5,22 +5,29 @@
 
 import { toSdkName, type Agent } from "../define"
 import { structuredOutputTool } from "./policy"
+import { BUILTIN_INIT_NAMES } from "./sandboxed"
 
 export type InitCheck =
   | { ok: true }
   | { ok: false; missing: string[]; extra: string[]; message: string }
 
-export function expectedSdkTools(agent: Agent): string[] {
+/**
+ * With `builtins`, the child runs in the sandbox, and its built-in tools
+ * are on too (M4 6.3).
+ */
+export function expectedSdkTools(agent: Agent, builtins = false): string[] {
   const names = agent.tools.map((tool) => toSdkName(tool.name))
+  if (builtins) names.push(...BUILTIN_INIT_NAMES)
   if (agent.result) names.push(structuredOutputTool)
   return [...new Set(names)].sort()
 }
 
 export function checkInitTools(
   agent: Agent,
-  tools: readonly string[]
+  tools: readonly string[],
+  builtins = false
 ): InitCheck {
-  const expected = new Set(expectedSdkTools(agent))
+  const expected = new Set(expectedSdkTools(agent, builtins))
   const actual = new Set(tools)
   const missing = [...expected].filter((name) => !actual.has(name)).sort()
   const extra = [...actual].filter((name) => !expected.has(name)).sort()

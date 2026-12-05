@@ -1,14 +1,73 @@
-// The build of the sandbox image (M4 6.2), for `agents sandbox build`. The
-// files of the image ship with the app, so the paths resolve from this file,
-// not from the working folder.
+// The build of the sandbox image (M4 6.2, 6.12), for `agents sandbox build`.
+// The files of the image ship with the app, so the paths resolve from this
+// file, not from the working folder.
 
-import { resolve } from "node:path"
+import { readFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
+import { fileURLToPath } from "node:url"
 
 import { defaultImage } from "../define/agent"
 
 /** The folder that holds the Containerfile and the files that it copies. */
 export const sandboxContextDir = resolve(import.meta.dir, "../../sandbox")
+
+/** The `claude` binary that the image gets, from the installed Agent SDK. */
+export type ClaudeBinary = {
+  /** The folder of the platform package, which holds the file `claude`. */
+  dir: string
+  version: string
+  sha256: string
+}
+
+// The host is Linux on x86_64 with glibc (docs/host.md), as is the image.
+const PLATFORM = "linux-x64"
+
+type Manifest = {
+  version?: unknown
+  platforms?: Record<string, { binary?: unknown; checksum?: unknown }>
+}
+
+/**
+ * Finds the binary of the image in the platform package of the SDK, and
+ * checks it against the checksum of the SDK manifest. Throws with the reason
+ * when it is missing or does not match.
+ */
+export async function findClaudeBinary(): Promise<ClaudeBinary> {
+  const sdkDir = dirname(
+    fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk"))
+  )
+  const manifest = JSON.parse(
+    readFileSync(join(sdkDir, "manifest.json"), "utf8")
+  ) as Manifest
+  const entry = manifest.platforms?.[PLATFORM]
+  if (
+    typeof manifest.version !== "string" ||
+    entry?.binary !== "claude" ||
+    typeof entry.checksum !== "string"
+  ) {
+    throw new Error(
+      `The manifest of the Agent SDK names no claude binary for ${PLATFORM}.`
+    )
+  }
+  const dir = dirname(
+    Bun.resolveSync(
+      `@anthropic-ai/claude-agent-sdk-${PLATFORM}/package.json`,
+      sdkDir
+    )
+  )
+  const hasher = new Bun.CryptoHasher("sha256")
+  for await (const chunk of Bun.file(join(dir, "claude")).stream()) {
+    hasher.update(chunk)
+  }
+  const sha256 = hasher.digest("hex")
+  if (sha256 !== entry.checksum) {
+    throw new Error(
+      `The claude binary in ${dir} does not match the checksum of the Agent SDK manifest. Install the packages again with: bun install`
+    )
+  }
+  return { dir, version: manifest.version, sha256 }
+}
 
 /**
  * Builds the image that a workspace agent uses by default, with the output
@@ -18,6 +77,13 @@ export const sandboxContextDir = resolve(import.meta.dir, "../../sandbox")
 export async function buildSandboxImage(
   flags: readonly string[] = []
 ): Promise<number> {
+  let claude: ClaudeBinary
+  try {
+    claude = await findClaudeBinary()
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    return 1
+  }
   const build = Bun.spawn(
     [
       "podman",
@@ -28,6 +94,9 @@ export async function buildSandboxImage(
       defaultImage,
       "--file",
       resolve(sandboxContextDir, "Containerfile"),
+      `--build-context=claude=${claude.dir}`,
+      `--build-arg=CLAUDE_VERSION=${claude.version}`,
+      `--build-arg=CLAUDE_SHA256=${claude.sha256}`,
       ...flags,
       sandboxContextDir,
     ],
