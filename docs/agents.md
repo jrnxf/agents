@@ -78,7 +78,7 @@ workspace: {
 }
 ```
 
-With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:2`, which `./node_modules/.bin/agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. The tools `fs` and `shellRun` need a workspace. [Run it on your own server](host.md) lists what the machine must have for sandboxes.
+With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:2`, which `./node_modules/.bin/agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. [Run it on your own server](host.md) lists what the machine must have for sandboxes.
 
 ## defineTool
 
@@ -127,7 +127,6 @@ A handler throws `ToolError` for a failure that the model can fix, such as a bad
 
 - `fetchPage` (`web.fetch`): reads one public web page. It never reaches a private, loopback or link-local address. `createFetchTool` makes one with other limits. `createGuardedFetch` gives the same address guard to a tool of your own.
 - `kv.get` and `kv.set`: read and write the store of the agent.
-- `fs` (`fs.read`, `fs.search`, `fs.write`, `fs.edit`) and `shellRun` (`shell.run`): work in the sandbox of the run. They need a `workspace`.
 - `prOpen` (`pr.open`): opens a pull request with the commits of the workspace. The model gives the title and the body. The service makes the branch, with one commit of all the changes, through the GitHub App. It never pushes with git and never moves a branch that exists. It needs a `workspace` and the GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`). It refuses a closing keyword (such as `fixes #12`) in the title or the body. The one commit has the title as its message, so the messages of the workspace commits never reach GitHub.
 
 ## The store

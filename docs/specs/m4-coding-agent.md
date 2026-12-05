@@ -401,7 +401,7 @@ Rules:
 - A host tool is a door out of the sandbox. Its handler treats its input as hostile, and does not assume that the hook ran (6.4). A new host tool for an agent with a workspace is an "ask first" item (section 9).
 - The coding agent gets no `web.fetch` (D16). It reads docs through a command and the egress allowlist, or not at all.
 - The policy of a workspace agent is decision D3 in section 12: the built-in tools run with no question, and `pr.open` asks.
-- `shell.run`, `fs.read`, `fs.search`, `fs.write` and `fs.edit` go, with their tests, when the new path works (16.1, the removal task). Until then they stay in the code and no agent uses them with a workspace of design B.
+- `shell.run`, `fs.read`, `fs.search`, `fs.write` and `fs.edit` are removed, with their tests (16.1, the removal task).
 
 ### 6.4 How a call passes policy, approvals and the ledger
 
@@ -854,8 +854,8 @@ Changes to `SPEC.md` when the new path works, not before:
 Rules:
 
 - The fake runner plays a recorded stream. A built-in call in a recording has no handler in the service, so the fake plays its recorded result. A host tool still runs its real handler through the ledger (K10).
-- New recordings of SDK streams with built-in calls join `tests/fixtures/sdk/`. The recordings of `shell.run` and the `fs` tools go with the removal task.
-- One fixture agent, `tests/fixtures/agents/workspace-agent.ts`, covers the workspace. Adding it changes no file in `platform/` or `web/` (V1 criterion 1).
+- New recordings of SDK streams with built-in calls join `tests/fixtures/sdk/`. The removal task deleted the recordings of `shell.run` and the `fs` tools.
+- The removal task also deleted the fixture agent of design A, `tests/fixtures/agents/workspace-agent.ts`. No fixture agent has a workspace until the browser flow above adds one. Adding it changes no file in `platform/` or `web/` (V1 criterion 1). Until then, the agents of `tests/live/sandbox-agents.ts` and the test agents of the recovery tests cover the workspace.
 - `test:sandbox` is not part of `bun run check`, because the development machine and the CI runner may have no Podman. It is a step before a release in `docs/release.md`, like `test:live`.
 - Each test meets `docs/testing.md`. The bug that the sandbox tests catch: "a command of an agent reads a secret of the service". The bug that the approval tests catch: "a process in the sandbox opens a pull request that the owner did not approve".
 

@@ -23,9 +23,8 @@ export type OpenToolOutput = {
 }
 
 /**
- * The cap of the output kept for one call. It is the cap of the shell output
- * that the model gets (outputLimits.maxChars), so a client sees no more than
- * the model.
+ * The cap of the output kept for one call. The built-in Bash tool cuts the
+ * output that the model gets at the same size (M4 2.2, F14).
  */
 export const toolOutputChars = 30_000
 
