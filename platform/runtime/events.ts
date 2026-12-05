@@ -361,7 +361,7 @@ export type ThinkingDeltaEvent = {
 }
 
 /**
- * Output that a tool sends while its call runs (M4 6.4, `ToolContext.emit`).
+ * Output of a tool call while it runs (M4 8, E2). No runner sends it now.
  * The result of the call holds what the model got, so the log needs no
  * copy of it.
  */

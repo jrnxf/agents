@@ -224,8 +224,8 @@ export function sandboxContract(target: ContractTarget) {
       timeoutMs
     )
 
-    // The file tools keep a huge file out of the memory of the service with
-    // this limit, so both sandboxes must hold it.
+    // The limit keeps a huge file out of the memory of the service, so both
+    // sandboxes must hold it.
     test(
       "a read with a size limit gives a file up to that size, and fails with too_large above it",
       async () => {
