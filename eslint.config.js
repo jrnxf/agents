@@ -34,7 +34,7 @@ const noRawSql = {
   },
   create(context) {
     return {
-      "CallExpression[callee.type='MemberExpression'][callee.property.name='query']"(
+      "CallExpression[callee.type='MemberExpression']:matches([callee.property.name='query'], [callee.property.value='query'])"(
         node
       ) {
         if (node.callee.object.name === "graphql") return
@@ -99,7 +99,8 @@ export default tseslint.config(
     },
   },
   {
-    // The service code. A test reads and sets rows with plain SQL.
+    // The service code. A test (*.test.ts, and the Podman tests in
+    // *.sandbox.ts) reads and sets rows with plain SQL.
     files: ["platform/**/*.ts", "scripts/**/*.ts"],
     ignores: ["**/*.test.ts", "**/*.sandbox.ts", "platform/testing/**"],
     plugins: { agents: { rules: { "no-raw-sql": noRawSql } } },
