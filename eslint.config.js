@@ -47,6 +47,19 @@ export default tseslint.config(
           selector: "TemplateElement[value.raw=/^podman(\\s|$)/]",
           message: "Start Podman only in platform/sandbox/podman*.",
         },
+        // A failed Drizzle query throws an error whose message holds every
+        // parameter, and a route logs it. `run` throws the driver error.
+        {
+          selector:
+            "AwaitExpression > CallExpression[callee.name!='run'] MemberExpression[property.name='orm']",
+          message: "Await a Drizzle query with run() from platform/db/pool.",
+        },
+        {
+          selector:
+            "ReturnStatement > CallExpression[callee.name!='run'] MemberExpression[property.name='orm']",
+          message:
+            "Return a Drizzle query through run() from platform/db/pool.",
+        },
       ],
     },
   },

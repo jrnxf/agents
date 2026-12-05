@@ -93,17 +93,20 @@ export async function latestWindowSamples(
  * to its end. The period has no upper bound: a run can end in the same
  * millisecond as the clock of the service, and Postgres keeps microseconds.
  * The cost is an estimate (risk R8). An agent with no run is not in the map.
+ *
+ * The cost of a sandbox run is the sum of the records of its model proxy
+ * (M4 6.11): the insert of each record adds its cost to `runs.cost_usd`.
  */
 export async function sumCostByAgent(
   db: Db,
   range: { pool: RunPool; since: Date }
 ): Promise<Map<string, number>> {
   const rows = await db.query<{ agent_id: string; cost_usd: string }>(
-    `SELECT agent_id, sum(cost_usd) AS cost_usd
-     FROM runs
-     WHERE pool = $1
-       AND (ended_at IS NULL OR ended_at >= $2)
-     GROUP BY agent_id`,
+    `SELECT r.agent_id, sum(r.cost_usd) AS cost_usd
+     FROM runs r
+     WHERE r.pool = $1
+       AND (r.ended_at IS NULL OR r.ended_at >= $2)
+     GROUP BY r.agent_id`,
     [range.pool, range.since]
   )
   return new Map(rows.map((row) => [row.agent_id, Number(row.cost_usd)]))

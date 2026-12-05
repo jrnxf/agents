@@ -9,7 +9,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import type { ToolSandbox } from "../define"
+import { ToolError, type ToolSandbox } from "../define"
 import type { CommandStatus } from "../sandbox"
 import { createMirrors, hasClone, type Mirrors } from "./mirror"
 
@@ -421,4 +421,164 @@ describe("the token of the mirror", () => {
       silent.stop(true)
     }
   }, 10_000)
+})
+
+// True when this machine can start a scope of the user manager, as the host
+// does for the intake of a bundle.
+const hasUserScope =
+  process.platform === "linux" &&
+  Bun.spawnSync(
+    ["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"],
+    {
+      env: {
+        PATH: process.env.PATH ?? "",
+        XDG_RUNTIME_DIR:
+          process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`,
+      },
+      stdout: "ignore",
+      stderr: "ignore",
+    }
+  ).success
+
+describe("the intake of a bundle", () => {
+  // A clone of a run, and a function that commits a file in its workspace
+  // and returns the bundle of the work after the base, as pr.open makes it.
+  async function workspace(mirrors: Mirrors) {
+    const { commit } = github()
+    await commit("base")
+    const clone = await cloneRun(mirrors, "run-1")
+    const key = (callId: string) => ({
+      repository,
+      runId: "run-1",
+      callId,
+      base: clone.baseCommit,
+    })
+    async function work(file: string, bytes: Uint8Array | string) {
+      await Bun.write(join(clone.repo, file), bytes)
+      git(clone.repo, "add", file)
+      git(clone.repo, "commit", "--quiet", "-m", file)
+      git(
+        clone.repo,
+        "bundle",
+        "create",
+        "--quiet",
+        join(clone.dir, "work.bundle"),
+        `${clone.baseCommit}..HEAD`
+      )
+      return Bun.file(join(clone.dir, "work.bundle")).bytes()
+    }
+    return { clone, key, work }
+  }
+
+  // Bug: the sandbox commits again after the card, and the pull request
+  // holds work that the owner never reviewed.
+  test("keeps each imported commit, and reads only a commit that the run imported", async () => {
+    const mirrors = localMirrors()
+    const { clone, key, work } = await workspace(mirrors)
+    const first = await mirrors.receive(key("call-1"), await work("a.txt", "a"))
+    // A later call of the same run, from a workspace that committed again.
+    const later = await mirrors.receive(key("call-2"), await work("b.txt", "b"))
+    const base = { repository, runId: "run-1", base: clone.baseCommit }
+
+    const approved = await mirrors.imported(base, first.head)
+    expect(approved).toEqual(first)
+    expect(approved.files.map((file) => file.path)).toEqual(["a.txt"])
+    expect(later.head).not.toBe(first.head)
+    // The base is in the mirror, but no receive of the run imported it.
+    expect(await failureOf(mirrors.imported(base, clone.baseCommit))).toContain(
+      "imported no commit"
+    )
+    expect(
+      await failureOf(mirrors.imported({ ...base, runId: "run-2" }, first.head))
+    ).toContain("imported no commit")
+  })
+
+  // Bug: a hostile sandbox sends a huge bundle, or one with millions of small
+  // objects, and git in the service spends the disk, the memory and the
+  // time of the host on it.
+  test("refuses a bundle over the size or the object count before git reads it", async () => {
+    const mirrors = localMirrors()
+    const { key, work } = await workspace(mirrors)
+    const bundle = await work("a.txt", "a")
+
+    const large = new Uint8Array(16 * 1024 * 1024 + 1)
+    large.set(bundle)
+    expect(await failureOf(mirrors.receive(key("large"), large))).toContain(
+      "over the limit of 16777216"
+    )
+
+    // The same bundle, with a pack header that counts 20 001 objects.
+    const many = bundle.slice()
+    const pack = Buffer.from(many).indexOf("\n\nPACK") + 2
+    new DataView(many.buffer).setUint32(pack + 8, 20_001)
+    expect(await failureOf(mirrors.receive(key("many"), many))).toContain(
+      "20001 objects, over the limit of 20000"
+    )
+
+    const mirror = join(root, "mirrors", "example", "repo.git")
+    expect(git(root, `--git-dir=${mirror}`, "for-each-ref", "refs/calls")).toBe(
+      ""
+    )
+  })
+
+  // Bug: a bundle of a few hundred KiB holds a blob of zeros that grows to
+  // hundreds of MiB when git unpacks it, and the service runs out of memory.
+  test.skipIf(!hasUserScope)(
+    "stops git at the memory limit of its scope, with a message for the model",
+    async () => {
+      const mirrors = createMirrors({
+        dir: join(root, "mirrors"),
+        remoteUrl: (name) => join(root, "github", `${name}.git`),
+        gitScope: "systemd",
+        // The host gives 1G. A smaller limit keeps the test fast.
+        gitMemory: "64M",
+      })
+      const { key, work } = await workspace(mirrors)
+      const bundle = await work("zeros.bin", new Uint8Array(200_000_000))
+      expect(bundle.byteLength).toBeLessThan(1024 * 1024)
+      expect(await failureOf(mirrors.receive(key("zeros"), bundle))).toContain(
+        "memory over its limit of 64M"
+      )
+    },
+    30_000
+  )
+})
+
+describe("the work of a run", () => {
+  // Bug: "a small bundle with one very large file takes all the memory of
+  // the service", as a pack holds a file of zeros in a thousandth of its
+  // size, and the service reads each file whole to send it to GitHub.
+  test("a file over the size limit fails the receive, before a card", async () => {
+    const hub = github()
+    const base = await hub.commit("one")
+    const mirrors = createMirrors({
+      dir: join(root, "mirrors"),
+      remoteUrl: (name) => join(root, "github", `${name}.git`),
+      maxFileBytes: 1024,
+    })
+    await mirrors.prepare(run("1"))
+
+    const work = join(root, "agent")
+    git(root, "clone", "--quiet", hub.bare, work)
+    const receive = async (callId: string, name: string, bytes: number) => {
+      await Bun.write(join(work, name), new Uint8Array(bytes))
+      git(work, "add", name)
+      git(work, "commit", "--quiet", "-m", name)
+      const file = join(root, `${callId}.bundle`)
+      git(work, "bundle", "create", "--quiet", file, `${base}..HEAD`)
+      return mirrors.receive(
+        { repository, runId: "1", callId, base },
+        await Bun.file(file).bytes()
+      )
+    }
+
+    const fits = await receive("call-1", "small.bin", 1024)
+    expect(fits.files.map((file) => file.path)).toEqual(["small.bin"])
+    const error = await receive("call-2", "large.bin", 1025).then(
+      () => undefined,
+      (caught: unknown) => caught
+    )
+    expect(error).toBeInstanceOf(ToolError)
+    expect((error as Error).message).toContain("large.bin")
+  })
 })

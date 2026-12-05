@@ -27,6 +27,7 @@ import {
 
 import { listApprovals, openApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
+import { insertModelRequest } from "../db/model-requests"
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
@@ -1400,6 +1401,101 @@ describe("review findings of the budget", () => {
     expect(await s2.decide(call("a"))).toEqual({ decision: "defer" })
     s2.close()
     first.enforcer.close()
+  })
+
+  // A model request of a sandbox run, as its proxy writes it.
+  function proxyRecord(runId: string, costUsd: number) {
+    return {
+      requestId: crypto.randomUUID(),
+      runId,
+      path: "/v1/messages",
+      model: planAsk.model,
+      status: 200,
+      refusal: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd,
+      durationMs: 1,
+      error: null,
+    }
+  }
+
+  // Bug: a run whose claude runs in the sandbox counts each model request
+  // two times, once from the proxy records and once from its stream, so the
+  // agent stops at half its budget.
+  test("a sandbox run counts the proxy records, not its stream", async () => {
+    const db = await freshDb()
+    const { enforcer } = enforcerOf(db)
+    const run = await liveRun(db, planAsk)
+    const stream = enforcer.openStream(run, planAsk, allow, {
+      costFromProxy: true,
+    })
+    await insertModelRequest(db, proxyRecord(run.id, 3))
+    stream.observe(costEvent(3))
+    // 3 USD of a 5 USD budget. Counted two times, it would be 6.
+    expect(await stream.decide(call("a"))).toEqual({ decision: "allow" })
+    stream.close()
+    enforcer.close()
+  })
+
+  // Bug: the budget of a sandbox run sees only the records of the proxy, so
+  // a request that is still open, or a record that waits for its write,
+  // passes the weekly budget unseen.
+  test("a sandbox run counts the cost that the proxy holds", async () => {
+    const db = await freshDb()
+    let held = 0
+    const { enforcer } = enforcerOf(db, {
+      proxySpend: { agent: () => held, pool: () => held },
+    })
+    const run = await liveRun(db, planAsk)
+    const stream = enforcer.openStream(run, planAsk, allow, {
+      costFromProxy: true,
+    })
+    await insertModelRequest(db, proxyRecord(run.id, 3))
+    expect(await stream.decide(call("a"))).toEqual({ decision: "allow" })
+    // 3 USD of records and 2.5 USD held: past the 5 USD budget.
+    held = 2.5
+    expect(await stream.decide(call("b"))).toEqual({ decision: "defer" })
+    stream.close()
+    enforcer.close()
+  })
+
+  // Bug: a record is written after the read of the stored sums and before
+  // the read of the held cost, so its cost is in neither figure.
+  test("a record that is written during a read still counts", async () => {
+    const db = await freshDb()
+    let held = 0
+    let runId = ""
+    let writeDuringRead = false
+    const racing: Db = {
+      ...db,
+      query: async (text, values) => {
+        const rows = await db.query(text, values)
+        if (writeDuringRead && text.includes("sum(r.cost_usd)")) {
+          writeDuringRead = false
+          await insertModelRequest(db, proxyRecord(runId, 2.5))
+          held = 0
+        }
+        return rows as never
+      },
+    }
+    const { enforcer } = enforcerOf(racing, {
+      proxySpend: { agent: () => held, pool: () => held },
+    })
+    const run = await liveRun(db, planAsk)
+    runId = run.id
+    const stream = enforcer.openStream(run, planAsk, allow, {
+      costFromProxy: true,
+    })
+    await insertModelRequest(db, proxyRecord(run.id, 3))
+    // 3 USD of records and a 2.5 USD record that waits: past 5 USD.
+    held = 2.5
+    writeDuringRead = true
+    expect(await stream.decide(call("a"))).toEqual({ decision: "defer" })
+    stream.close()
+    enforcer.close()
   })
 
   test("a second close of an old stream keeps the pool meters of a newer stream", async () => {

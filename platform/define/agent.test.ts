@@ -205,8 +205,9 @@ describe("defineAgent workspace", () => {
     // The defaults of M4 6.8 and 6.9.
     expect(agent.workspace).toEqual({
       repository: "example/project",
-      image: "agents-sandbox:1",
+      image: "agents-sandbox:2",
       egress: [],
+      models: [],
       limits: {
         memoryMb: 4096,
         cpus: 2,
@@ -215,7 +216,7 @@ describe("defineAgent workspace", () => {
         commandSec: 120,
       },
     })
-    expect(agent.limits).toEqual({ maxTurns: 40, maxMinutes: 60 })
+    expect(agent.limits).toEqual({ maxTurns: 40, maxMinutes: 60, maxUsd: 5 })
   })
 
   // Bug: an agent file asks for more than the host has, so each run of the

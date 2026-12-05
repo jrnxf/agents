@@ -3,19 +3,29 @@
 import { githubAppVariables, loadConfig } from "../../config"
 import { createGitHubClient, type GitHubClient } from "../../github/app"
 
-let client: GitHubClient | undefined
+/**
+ * What a GitHub read tool may do with the App: read, with a token that has one
+ * read permission. The one App can also write, and an agent such as the event
+ * watcher reads text from outside. So a read tool gets no call that makes an
+ * object or gives out a token.
+ */
+export type GitHubReader = Pick<GitHubClient, "request">
+
+let reader: GitHubReader | undefined
 
 /**
- * The client of the GitHub App of the settings, or undefined when the App is not
- * set up. All default tools use it, because its token cache is inside. The first
- * call makes it, so the settings are read and the key is parsed one time.
+ * The reads of the GitHub App of the settings, or undefined when the App is not
+ * set up. All default tools use them, because the token cache is inside. The
+ * first call makes the client, so the settings are read and the key is parsed
+ * one time.
  */
-export function configClient(): GitHubClient | undefined {
-  if (!client) {
+export function configClient(): GitHubReader | undefined {
+  if (!reader) {
     const app = loadConfig(process.env).githubApp
-    client = app && createGitHubClient(app)
+    // Not the client itself: a type does not hold a caller that casts.
+    reader = app && { request: createGitHubClient(app).request }
   }
-  return client
+  return reader
 }
 
 /**
