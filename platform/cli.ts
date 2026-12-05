@@ -21,7 +21,7 @@ Commands:
   store list|get|set     Read or write the store of an agent
   tickets propose|list   Propose a ticket list, or show the ticket lists
   reset [--all] [--yes]  Delete the run history, or every table with --all
-  sandbox build [flags]  Build the sandbox image agents-sandbox:1. Flags go to podman build
+  sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
   dev                    Play recorded runs with the fake service. No key is needed`
 
 /** The agents folder of a working folder. */

@@ -21,6 +21,11 @@ export type RunWorkspace = {
   keepUntil: Date | null
   /** True while the volume is a copy for a retry that has not ended. */
   copyPending: boolean
+  /**
+   * The session of `claude` in the volume (M4 6.5): the id of its last
+   * system:init. Null before the first one.
+   */
+  sessionId: string | null
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect
@@ -34,6 +39,7 @@ function toWorkspace(row: WorkspaceRow): RunWorkspace {
     branch: row.branch,
     keepUntil: row.keepUntil,
     copyPending: row.copyPending,
+    sessionId: row.sessionId,
   }
 }
 
@@ -47,6 +53,8 @@ export async function insertWorkspace(
     baseCommit?: string
     /** True when the volume will be a copy for a retry. */
     copyPending?: boolean
+    /** The session in the copied volume of a retry. */
+    sessionId?: string
   }
 ): Promise<RunWorkspace> {
   const rows = await run(
@@ -58,6 +66,7 @@ export async function insertWorkspace(
         branch: workspace.branch,
         baseCommit: workspace.baseCommit ?? null,
         copyPending: workspace.copyPending ?? false,
+        sessionId: workspace.sessionId ?? null,
       })
       .returning()
   )
@@ -100,6 +109,20 @@ export async function setBaseCommit(
     db.orm
       .update(workspaces)
       .set({ baseCommit })
+      .where(eq(workspaces.runId, runId))
+  )
+}
+
+/** Stores the session of `claude` in the volume of a run (M4 6.5). */
+export async function setWorkspaceSession(
+  db: Db,
+  runId: string,
+  sessionId: string
+): Promise<void> {
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({ sessionId })
       .where(eq(workspaces.runId, runId))
   )
 }

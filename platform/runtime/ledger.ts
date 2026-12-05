@@ -13,6 +13,7 @@ import {
   ToolError,
   type Agent,
   type AnyTool,
+  type ApprovedCall,
   type ToolContext,
   type ToolSandbox,
   type ToolStore,
@@ -282,7 +283,44 @@ export type ToolCallerInput = {
    * runner turns them into live events. With none, a chunk goes nowhere.
    */
   onOutput?: (toolUseId: string, chunk: string) => void
-  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
+  /**
+   * The answers of the owner, as the service keeps them (M4 6.4). With it,
+   * each call of an `ask` tool runs only with an approved answer, also when
+   * no hook asked about the call first. The executor always passes it. A
+   * test of a tool alone can leave it out.
+   */
+  approvals?: CallApprovals
+}
+
+/**
+ * The answer of the service for one call: `auto` for a tool that needs no
+ * approval, the approved card, a denial, or null when the run has no answer
+ * left for the call.
+ */
+export type CallAnswer =
+  | { state: "auto" }
+  | { state: "approved"; approved: ApprovedCall }
+  | { state: "denied"; note: string | null }
+  | null
+
+export type CallApprovals = (call: {
+  toolName: string
+  toolUseId: string
+  /** The input without `reason`. */
+  input: JsonObject
+  /** True for a read that runs again after a stop. Its answer is used. */
+  restart: boolean
+}) => Promise<CallAnswer>
+
+/** The text of an `ask` call that has no approved answer. */
+export function unapprovedText(toolName: string, answer: CallAnswer): string {
+  if (answer?.state === "denied") {
+    const text = `The owner denied this call of ${toolName}, so it did not run.`
+    return answer.note === null
+      ? text
+      : `${text} Note from the owner: ${answer.note}`
+  }
+  return `${toolName} needs the approval of the owner, and the service has no approved answer for this call, so it did not run and nothing was written.`
 }
 
 export type ToolCallInput = {
@@ -360,9 +398,43 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
 
   async function attempt(
     call: ToolCallInput,
-    attemptNumber: number
+    attemptNumber: number,
+    restart = false
   ): Promise<ToolResult> {
-    const approvedCall = input.approvedCalls?.get(call.toolUseId)
+    let approvedCall: ApprovedCall | undefined
+    // The check of the service, after the start record (M4 6.4 step 4).
+    // The hook can be skipped by a process in the sandbox, so its allow
+    // counts for nothing here.
+    if (input.approvals !== undefined) {
+      let answer: CallAnswer
+      try {
+        answer = await input.approvals({
+          toolName: call.tool.name,
+          toolUseId: call.toolUseId,
+          input: call.input,
+          restart,
+        })
+      } catch (error) {
+        const end: ToolCallEnd = {
+          state: "failed",
+          source: "handler",
+          output: failedText,
+          isError: true,
+          error: `The approval of ${call.tool.name} could not be read: ${shortMessage(error)}`,
+        }
+        return finishWith(call, attemptNumber, end)
+      }
+      if (answer?.state === "approved") approvedCall = answer.approved
+      else if (answer?.state !== "auto") {
+        return finishWith(call, attemptNumber, {
+          state: "done",
+          source: "handler",
+          output: unapprovedText(call.tool.name, answer),
+          isError: true,
+          error: null,
+        })
+      }
+    }
     // A handler may keep the function. A chunk after its end is lost: the
     // result holds the output.
     let live = true
@@ -382,6 +454,14 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
         live = false
       }
     )
+    return finishWith(call, attemptNumber, end)
+  }
+
+  async function finishWith(
+    call: ToolCallInput,
+    attemptNumber: number,
+    end: ToolCallEnd
+  ): Promise<ToolResult> {
     let finished: ToolCallRecord | null
     try {
       finished = await ledger.finish(run.id, call.toolUseId, attemptNumber, end)
@@ -434,7 +514,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
           `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
         )
       }
-      if (restarted !== null) return attempt(call, restarted.attempt)
+      if (restarted !== null) return attempt(call, restarted.attempt, true)
     }
     return failed(
       `The call ${call.toolUseId} of ${call.tool.name} has a start record and no result, so it does not run again.`
