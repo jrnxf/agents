@@ -266,7 +266,14 @@ function count(value: unknown): number {
  * stream are running totals, so the largest value of each field wins. A
  * cache write with no split counts as a 1-hour write, the dearer kind.
  */
-function takeUsage(tokens: ReplyTokens, usage: unknown): void {
+/** The largest cache-write counts that the usage of one reply gave. */
+type CacheWrites = { total: number; fiveMinutes: number; oneHour: number }
+
+function takeUsage(
+  tokens: ReplyTokens,
+  writes: CacheWrites,
+  usage: unknown
+): void {
   if (typeof usage !== "object" || usage === null) return
   const u = usage as Record<string, unknown>
   const max = (key: keyof ReplyTokens, value: number) => {
@@ -276,17 +283,22 @@ function takeUsage(tokens: ReplyTokens, usage: unknown): void {
   max("outputTokens", count(u.output_tokens))
   max("cacheReadTokens", count(u.cache_read_input_tokens))
   const split = u.cache_creation as Record<string, unknown> | null | undefined
-  const fiveMinutes = count(split?.ephemeral_5m_input_tokens)
-  const oneHour = count(split?.ephemeral_1h_input_tokens)
-  const total = count(u.cache_creation_input_tokens)
-  if (fiveMinutes + oneHour > 0) {
-    max("cacheWrite5mTokens", fiveMinutes)
-    max("cacheWrite1hTokens", Math.max(oneHour, total - fiveMinutes))
-  } else {
-    // A total with no split after a split counts only what the split did
-    // not hold.
-    max("cacheWrite1hTokens", total - tokens.cacheWrite5mTokens)
-  }
+  writes.total = Math.max(writes.total, count(u.cache_creation_input_tokens))
+  writes.fiveMinutes = Math.max(
+    writes.fiveMinutes,
+    count(split?.ephemeral_5m_input_tokens)
+  )
+  writes.oneHour = Math.max(
+    writes.oneHour,
+    count(split?.ephemeral_1h_input_tokens)
+  )
+  // From the largest counts, in any order of the events: the part of the
+  // total that no split names counts at the 1-hour rate, so it errs high.
+  tokens.cacheWrite5mTokens = writes.fiveMinutes
+  tokens.cacheWrite1hTokens = Math.max(
+    writes.oneHour,
+    writes.total - writes.fiveMinutes
+  )
 }
 
 /**
@@ -295,6 +307,11 @@ function takeUsage(tokens: ReplyTokens, usage: unknown): void {
  */
 class UsageMeter {
   readonly tokens = zeroTokens()
+  private readonly writes: CacheWrites = {
+    total: 0,
+    fiveMinutes: 0,
+    oneHour: 0,
+  }
   found = false
   /** True when the stream gave message_start, with the usage of the input. */
   started = false
@@ -337,7 +354,7 @@ class UsageMeter {
     try {
       const body = JSON.parse(this.text) as { usage?: unknown }
       if (body.usage !== undefined) {
-        takeUsage(this.tokens, body.usage)
+        takeUsage(this.tokens, this.writes, body.usage)
         this.found = true
         this.started = true
         this.ended = true
@@ -362,11 +379,11 @@ class UsageMeter {
       return
     }
     if (event.type === "message_start") {
-      takeUsage(this.tokens, event.message?.usage)
+      takeUsage(this.tokens, this.writes, event.message?.usage)
       this.found = true
       this.started = true
     } else if (event.type === "message_delta") {
-      takeUsage(this.tokens, event.usage)
+      takeUsage(this.tokens, this.writes, event.usage)
       this.found = true
       this.ended = true
     } else if (event.type === "content_block_delta") {
@@ -401,6 +418,15 @@ const BLOCKED_BETAS = ["context-1m", "fast-mode", "mcp-client"]
  * reach the network for the sandbox, or that bill a reply at a rate that
  * the price table does not hold.
  */
+/**
+ * The query of a request to the model API. Only `beta`, which `claude`
+ * sends, passes. The rules check no other key.
+ */
+function query(url: URL): string {
+  const beta = url.searchParams.get("beta")
+  return beta === null ? "" : `?${new URLSearchParams({ beta })}`
+}
+
 function blockedFeature(
   body: Record<string, unknown>,
   betas: readonly string[]
@@ -778,7 +804,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const closedBefore = run.abort.signal.aborted
     let reply: Response
     try {
-      reply = await fetch(`${upstream}${path}${url.search}`, {
+      reply = await fetch(`${upstream}${path}${query(url)}`, {
         method: "POST",
         headers,
         body: sent,
