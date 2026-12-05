@@ -55,7 +55,7 @@ import { ResultIcon } from "./status"
 import type { FailureContext } from "./retry-card"
 import { ResultLinkButton } from "./steps"
 import { Transcript } from "./transcript"
-import { CallSheetProvider } from "./turn-row"
+import { CallSheetProvider } from "./call-sheet"
 
 export type RunViewProps = {
   run: ApiRun
@@ -454,10 +454,7 @@ function RunViewInner({
   const docked =
     !live && state !== "queued" && (start !== null || link !== null)
   // The line that says the agent works, between two steps of a live run.
-  const thinking =
-    state === "running" && view.openStep === null && !view.ended
-      ? turns.length + 1
-      : null
+  const thinking = state === "running" && view.openStep === null && !view.ended
 
   return (
     <div
