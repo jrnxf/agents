@@ -13,6 +13,7 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
+  appendEvent,
   createRun,
   getRun,
   moveRun,
@@ -499,5 +500,91 @@ describe("the steer routes", () => {
     expect(
       (await send("DELETE", `/api/runs/${waiting.id}/steer/not-an-id`)).status
     ).toBe(404)
+  })
+})
+
+describe("Send now", () => {
+  // The bug: after a defer or a restart, the new stream does not know a
+  // steer that a Send now held, so "Send again" answered 404.
+  test("finds a held steer of an earlier stream in the log, and not after its read", async () => {
+    const run = await createRun(db, {
+      agentId: "echo",
+      trigger: manual,
+      title: "Held",
+      pool: "api",
+    })
+    await moveRun(db, run.id, "running")
+    const steerId = randomUUID()
+    await appendEvent(db, run.id, {
+      type: "steer",
+      id: steerId,
+      text: "Held.",
+      seq: 1,
+    })
+    await appendEvent(db, run.id, {
+      type: "steer.now",
+      id: steerId,
+      cut: "steer",
+      resent: [],
+      held: [steerId],
+      seq: 2,
+    })
+    // A stream that does not know the steer answers not_found, unless the
+    // steerer gives it the text.
+    const calls: unknown[] = []
+    const executor = {
+      sendNow: async (_run: string, _id: string, held?: { text: string }) => {
+        calls.push(held)
+        return held === undefined ? "not_found" : "sending"
+      },
+    } as unknown as Executor
+    const steerer = createSteerer({ db, executor })
+
+    await steerer.sendNow(run.id, steerId)
+    expect(calls).toEqual([undefined, { text: "Held." }])
+
+    await appendEvent(db, run.id, { type: "steer.read", id: steerId, seq: 3 })
+    expect(await reason(steerer.sendNow(run.id, steerId))).toBe("not_found")
+  })
+
+  test("the route answers 409 with the reason, and 404 for no run or no steer", async () => {
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      runner: createFakeRunner({ recordings: { start: "echo-read" } }),
+    })
+    const server = startServer({
+      config,
+      deps: { registry, db, executor },
+      staticDir: "/nonexistent",
+      port: 0,
+    })
+    const post = (path: string) =>
+      fetch(`http://127.0.0.1:${server.port}${path}`, {
+        method: "POST",
+        headers: { host: new URL(origin).host, origin },
+      })
+    try {
+      const run = await executor.submit({
+        agentId: "echo",
+        trigger: manual,
+        input: "plan",
+      })
+      await executor.idle()
+      const ended = await post(`/api/runs/${run.id}/steer/${randomUUID()}/now`)
+      expect(ended.status).toBe(409)
+      expect(((await ended.json()) as ApiError).error.code).toBe("not_live")
+      expect(
+        (await post(`/api/runs/${unknownRun}/steer/${randomUUID()}/now`)).status
+      ).toBe(404)
+      expect(
+        (await post(`/api/runs/${run.id}/steer/not-an-id/now`)).status
+      ).toBe(404)
+    } finally {
+      await executor.close()
+      await server.stop()
+    }
   })
 })

@@ -447,6 +447,54 @@ describe("the rebuild of a stream from its log", () => {
     ])
   })
 
+  // Bug: a restart after a Send now ran a cut tool turn two times, or lost a
+  // message that the runner had pushed again (interactive session spec 5.3).
+  test("after a Send now, a steer pushed again is open until its next read, and a held steer stays read", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 } as StoredEvent,
+      { type: "steer", id: "steer-a", text: "Read the map.", seq: 2 },
+      { type: "steer.read", id: "steer-a", seq: 3 },
+      { type: "steer", id: "steer-b", text: "Hurry.", seq: 4 },
+      { type: "steer.read", id: "steer-b", seq: 5 },
+      { type: "steer", id: "steer-c", text: "Go on.", seq: 6 },
+      {
+        type: "steer.now",
+        id: "steer-c",
+        cut: "steer",
+        resent: ["steer-a"],
+        held: [],
+        seq: 7,
+      },
+      {
+        type: "steer.now",
+        id: "steer-c",
+        cut: "steer",
+        resent: ["steer-b"],
+        held: [],
+        seq: 8,
+      },
+      { type: "steer.read", id: "steer-b", seq: 9 },
+      { type: "steer", id: "steer-d", text: "Stop.", seq: 10 },
+      { type: "steer.read", id: "steer-d", seq: 11 },
+      {
+        type: "steer.now",
+        id: "steer-c",
+        cut: "steer",
+        resent: [],
+        held: ["steer-d"],
+        seq: 12,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    const rebuilt = rebuildStream(log, null)
+
+    expect(rebuilt.openSteers).toEqual([
+      { id: "steer-a", text: "Read the map." },
+      { id: "steer-c", text: "Go on." },
+    ])
+  })
+
   test("carries a note since the last run.start, and no steer or note twice", () => {
     const events: StoredEvent[] = [
       { ...runStart(), seq: 1 } as StoredEvent,

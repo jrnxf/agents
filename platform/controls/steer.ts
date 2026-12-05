@@ -11,13 +11,20 @@ import {
   type RunRecord,
 } from "../db/runs"
 import type { Db } from "../db/pool"
+import { readHeldSteer } from "../db/steers"
 import type { Executor } from "../runs/executor"
 import { isTerminalState } from "../runs/lifecycle"
 import type { NoteEvent } from "../runtime/events"
 import { RunNotLiveError } from "../runtime/runner"
 
 export type SteerFailure =
-  "bad_request" | "not_found" | "not_live" | "read" | "dropped"
+  | "bad_request"
+  | "not_found"
+  | "not_live"
+  | "read"
+  | "removed"
+  | "dropped"
+  | "in_flight"
 
 export class SteerError extends Error {
   readonly reason: SteerFailure
@@ -49,6 +56,15 @@ export type Steerer = {
    * steer that the end of the stream left undelivered.
    */
   remove(runId: string, steerId: string): Promise<void>
+  /**
+   * Stops the turn in flight, and the queued steers run next (interactive
+   * session spec 5.3). A held steer goes to the queue again with no
+   * interrupt. Throws SteerError: not_found for an unknown run or steer,
+   * not_live for a run that takes no message, read, removed or dropped for
+   * a steer that is no longer queued, and in_flight while another Send now
+   * waits for its interrupt result.
+   */
+  sendNow(runId: string, steerId: string): Promise<void>
   /** The notes for the coming answer of a waiting run, in order. */
   pendingNotes(runId: string): Promise<(NoteEvent & { seq: number })[]>
 }
@@ -136,6 +152,39 @@ export function createSteerer(deps: { db: Db; executor: Executor }): Steerer {
             "dropped",
             "The run gave its last answer before the model read the message."
           )
+        case "not_found":
+          throw new SteerError("not_found", `No steer with id "${steerId}".`)
+      }
+    },
+
+    async sendNow(runId, steerId) {
+      let answer = await executor.sendNow(runId, steerId)
+      // A held steer of an earlier stream: a defer or a restart started the
+      // stream again, and the session holds the cut turn.
+      if (answer === "not_found") {
+        const held = await readHeldSteer(db, runId, steerId)
+        if (held !== null) answer = await executor.sendNow(runId, steerId, held)
+      }
+      if (answer === null) throw notLive(await readRun(runId))
+      switch (answer) {
+        case "sending":
+          return
+        case "read":
+          throw new SteerError("read", "The model has read the message.")
+        case "removed":
+          throw new SteerError("removed", "The owner took the message back.")
+        case "dropped":
+          throw new SteerError(
+            "dropped",
+            "The run gave its last answer before the model read the message."
+          )
+        case "in_flight":
+          throw new SteerError(
+            "in_flight",
+            "Another Send now waits for the turn in flight to stop."
+          )
+        case "not_live":
+          throw new SteerError("not_live", "The run takes no more messages.")
         case "not_found":
           throw new SteerError("not_found", `No steer with id "${steerId}".`)
       }
