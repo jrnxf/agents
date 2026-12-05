@@ -9,9 +9,13 @@
 // sandbox of the run starts again, because the reconcile of a sandbox tool
 // reads the record of its call there and can wait for a command (M4 6.5).
 //
+// A follow-up that stopped before its checkpoint starts again from a new copy
+// (interactive session 5.2): its stream made no step, so nothing is lost.
+//
 // Each write here is safe to do two times, so a second crash during the
 // recovery leaves a run that the next start recovers.
 
+import { passedCheckpoint } from "../db/chains"
 import { listToolCalls } from "../db/ledger"
 import type { Db } from "../db/pool"
 import {
@@ -27,6 +31,7 @@ import {
 } from "../db/runs"
 import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
 import { isAgentTool, type MapperState } from "../runtime/map-events"
+import { markWorkspaceCopyPending } from "../db/workspaces"
 import {
   answeredPrompt,
   resumedMapperState,
@@ -34,6 +39,7 @@ import {
   savedMapperState,
   stoppedSubagentsPrompt,
 } from "./approvals"
+import { followUpMapperState, isFollowUpKind } from "./chain"
 
 /**
  * The first message of a recovered stream, after the notes of the
@@ -292,6 +298,17 @@ export type RecoveryPlan =
   | { kind: "start" }
   /** A retry from the failed step died before its fork began: it forks again. */
   | { kind: "fork" }
+  /**
+   * A follow-up died before its checkpoint: it copies the workspace that it
+   * continues again, and forks that session again with the same message.
+   */
+  | {
+      kind: "refork"
+      run: RunRecord
+      /** The lines after the message: the steers of the owner, in order. */
+      carried: string
+      events: StoredEvent[]
+    }
   | {
       kind: "resume"
       run: RunRecord
@@ -317,6 +334,25 @@ export async function recoverRun(
   const saved = savedMapperState(run.mapperState)
   const rebuilt = rebuildStream(log, saved)
   const maxSeq = log.at(-1)?.event.seq ?? 0
+
+  if (
+    run.continues !== null &&
+    isFollowUpKind(run) &&
+    !(await passedCheckpoint(db, run.id))
+  ) {
+    // A platform tool can write its call before the stream stores its step.
+    // That call took effect, so the same message must not run again by
+    // itself, as for a start (below).
+    if ((await listToolCalls(db, run.id)).length > 0) {
+      return {
+        kind: "fail",
+        message:
+          "The service stopped in the first turn of the follow-up, after a tool call took effect, so the follow-up cannot start again by itself. Retry it from the start.",
+        events: [],
+      }
+    }
+    return await refork(db, run, run.continues, log, maxSeq)
+  }
 
   if (rebuilt.sessionId === null) {
     // No run.start, so the session of the stream is not known. With no
@@ -406,4 +442,79 @@ async function promptOf(
   return [notes, stoppedSubagentsPrompt(mapperState), recoveryPrompt]
     .filter((part) => part !== "")
     .join("\n\n")
+}
+
+// A follow-up before its checkpoint (interactive session 5.2). A command of
+// `claude` in the sandbox can run before the service stores its step, so the
+// volume goes and the copy starts again. The new fork of the session reads no
+// steer of the cut stream, so every steer that the owner did not remove goes
+// after the message, also one that the cut stream read.
+async function refork(
+  db: Db,
+  run: RunRecord,
+  continues: string,
+  log: readonly LoggedEvent[],
+  maxSeq: number
+): Promise<RecoveryPlan> {
+  const source = await getRun(db, continues)
+  if (source?.sessionId == null) {
+    return {
+      kind: "fail",
+      message:
+        "The service stopped before the follow-up passed its first step, and the run that it continues has no session now. Send the message again.",
+      events: [],
+    }
+  }
+  const texts = new Map<string, string>()
+  const closed = new Set<string>()
+  const gone = new Set<string>()
+  for (const { event } of log) {
+    switch (event.type) {
+      case "steer":
+        texts.set(event.id, event.text)
+        break
+      case "note":
+        texts.set(event.id, event.text)
+        closed.add(event.id)
+        break
+      case "steer.read":
+        closed.add(event.id)
+        break
+      case "steer.remove":
+      case "steer.drop":
+        gone.add(event.id)
+        break
+      default:
+        break
+    }
+  }
+  const kept = [...texts].filter(([id]) => !gone.has(id))
+  // A steer that no stream read becomes a note with the same id, as at a
+  // resume, so no later recovery reads it as open.
+  const open = kept.filter(([id]) => !closed.has(id))
+  if (open.length > 0) {
+    await appendServiceEvents(
+      db,
+      run.id,
+      open.map(([id, text]) => ({ type: "note" as const, id, text }))
+    )
+  }
+  const events = await readEventsAfter(db, run.id, maxSeq)
+  const lastSeq = events.at(-1)?.seq ?? maxSeq
+  await setRunSession(db, run.id, {
+    sessionId: source.sessionId,
+    mapperState: { ...followUpMapperState(source), nextSeq: lastSeq + 1 },
+  })
+  await markWorkspaceCopyPending(db, run.id)
+  const current = await getRun(db, run.id)
+  if (current === null) throw new Error(`The run ${run.id} is gone.`)
+  return {
+    kind: "refork",
+    run: current,
+    carried: resumePrompt(
+      [],
+      kept.map(([, text]) => text)
+    ),
+    events,
+  }
 }

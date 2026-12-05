@@ -2,6 +2,8 @@
 // machine is in platform/runs/lifecycle.ts. The functions here call it, so no
 // caller moves a run in a way that spec 5.3 forbids.
 
+import { randomUUID } from "node:crypto"
+
 import {
   and,
   count,
@@ -51,7 +53,8 @@ import { run, type Db, type Orm } from "./pool"
 import * as schema from "./schema"
 import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
 
-export type TriggerKind = "schedule" | "webhook" | "manual" | "retry" | "ticket"
+export type TriggerKind =
+  "schedule" | "webhook" | "manual" | "retry" | "ticket" | "followup"
 export type RunTrigger = { kind: TriggerKind; detail?: Json }
 export type RunPool = "plan" | "api"
 
@@ -73,6 +76,10 @@ export type NewRun = {
   model?: string
   /** The effort of the run. None: `claude` picks its default. */
   effort?: Effort
+  /** The ended run that a follow-up goes on from (interactive session 5.2). */
+  continues?: string
+  /** The first run of the chat. With none, the new run starts a chat. */
+  chain?: string
 }
 
 /**
@@ -107,6 +114,10 @@ export type RunRecord = {
   state: RunState
   trigger: { kind: TriggerKind; detail: Json | null }
   retryOf: string | null
+  /** The ended run that this follow-up goes on from. */
+  continues: string | null
+  /** The first run of the chat of this run. The first run names itself. */
+  chain: string
   input: Json | null
   title: string
   pool: RunPool
@@ -195,6 +206,8 @@ function toRun(row: RunRow): RunRecord {
       detail: row.triggerDetail as Json | null,
     },
     retryOf: row.retryOf,
+    continues: row.continues,
+    chain: row.chain,
     input: row.input as Json | null,
     title: row.title,
     pool: row.pool as RunPool,
@@ -324,10 +337,15 @@ export async function createRunIn(
       .returning({ lastNumber: agentRunCounters.lastNumber })
   )
   if (!counter) throw new Error("The run counter returned no row.")
+  // The id is made here, so the first run of a chat can name itself.
+  const id = randomUUID()
   const [row] = await run(
     tx
       .insert(runs)
       .values({
+        id,
+        chain: newRun.chain ?? id,
+        continues: newRun.continues ?? null,
         agentId: newRun.agentId,
         number: counter.lastNumber,
         triggerKind: newRun.trigger.kind,

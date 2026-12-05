@@ -300,8 +300,9 @@ const methods = (calls: Call[], runId: string) =>
 
 describe("the workspace of a run", () => {
   // Bug: a tool of a workspace agent gets no sandbox, or runs in the sandbox
-  // of another run, or the sandbox outlives a run that succeeded.
-  test("is made at the start, holds the commands of its tools, and goes at a success", async () => {
+  // of another run, or the container outlives a run that succeeded, or its
+  // volume goes before a follow-up can copy it.
+  test("is made at the start, holds the commands of its tools, and keeps only its volume at a success", async () => {
     const commands: { runId: string; command: string; sec: number }[] = []
     const { executor, fake, calls, egressCalls } = setup({
       script: ({ runId, command, limits }) => {
@@ -316,15 +317,15 @@ describe("the workspace of a run", () => {
     expect(commands).toEqual([
       { runId: run.id, command: "cat groceries", sec: 90 },
     ])
-    expect(methods(calls, run.id)).toEqual(["create", "remove"])
+    expect(methods(calls, run.id)).toEqual(["create", "removeContainer"])
     // The proxy starts before the sandbox and goes after it.
     expect(egressCalls.filter(own(run.id))).toEqual([
       { method: "start", runId: run.id, hosts: ["registry.npmjs.org"] },
       { method: "remove", runId: run.id },
     ])
-    expect(await fake.list()).toEqual([])
+    expect((await fake.list()).map((entry) => entry.kind)).toEqual(["volume"])
     expect(await getWorkspace(db, run.id)).toMatchObject({
-      state: "removed",
+      state: "kept",
       branch: `agent/ws-reader/${run.number}`,
     })
   })
@@ -356,7 +357,7 @@ describe("the workspace of a run", () => {
       "create",
       "stop",
       "start",
-      "remove",
+      "removeContainer",
     ])
     expect(methods(egressCalls, submitted.id)).toEqual([
       "start",
@@ -587,7 +588,7 @@ describe("the repository of a run", () => {
       "create",
       "start",
       "kill",
-      "remove",
+      "removeContainer",
     ])
   }, 10_000)
 

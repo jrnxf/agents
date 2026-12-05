@@ -27,6 +27,7 @@ const triggers = [
   { value: "manual", label: "Manual" },
   { value: "retry", label: "Retry" },
   { value: "ticket", label: "Ticket" },
+  { value: "followup", label: "Follow-up" },
 ] as const
 
 /** A menu in the row of the counts, with the look of a count. */
