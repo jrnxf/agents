@@ -433,10 +433,22 @@ function launch(
               message: "The session id of the child is not a UUID.",
             })
             abortController.abort()
+            // No event carries the id that the check refused.
+            continue
           } else if (check.ok) {
             // Before any call: the hook waits for the verdict, so a session
             // with a call has its id in the workspace row.
-            await container?.onSession?.(message.session_id)
+            try {
+              await container?.onSession?.(message.session_id)
+            } catch (error) {
+              // The fault is the service's, not the child's.
+              fail({
+                kind: "start",
+                message: `The service could not save the session id of the child: ${firstLine(error)}`,
+              })
+              abortController.abort()
+              continue
+            }
             settleInit(true)
           } else {
             fail({
