@@ -3,7 +3,7 @@
 // the end of that command.
 
 import type { ToolContext, ToolSandbox } from "../define"
-import type { CommandOutput, CommandStatus } from "../sandbox/types"
+import type { CommandStatus } from "../sandbox/types"
 
 /** Where the clone of the repository is in the sandbox (M4 6.6). */
 export const REPO = "/work/repo"
@@ -13,17 +13,16 @@ export const REPO = "/work/repo"
  * fails. The wrapper kills it at the limit, so only a broken wrapper or a
  * very slow status reaches it. No data supports the value.
  */
-export const GRACE_MS = 30_000
+const GRACE_MS = 30_000
 
-export type FollowOptions = {
-  /** The longest wait between two looks at the record. Tests set 1. */
-  pollMs?: number
+/** The longest wait between two looks at the record. */
+const MAX_WAIT_MS = 1000
+
+type FollowOptions = {
   /** The clock in milliseconds. Tests inject one. */
   now?: () => number
   /** Stops the wait: follow then throws the reason of the abort. */
   signal?: AbortSignal
-  /** Gets the output so far of each status of the running command. */
-  onOutput?: (status: CommandOutput) => void
 }
 
 export type Ended = Extract<CommandStatus, { state: "ended" | "lost" }>
@@ -40,11 +39,6 @@ export function logFolder(callId: string): string {
   return `/work/logs/${callId}`
 }
 
-/** The log of the command of a call. */
-export function logOf(callId: string): string {
-  return `${logFolder(callId)}/output`
-}
-
 /**
  * Reads the record of a command until it ends. A status that throws is a
  * failure of the sandbox, and so is a command that outlives its limit.
@@ -53,12 +47,12 @@ export async function follow(
   sandbox: ToolSandbox,
   callId: string,
   limitSec: number,
-  { pollMs = 1000, now = Date.now, signal, onOutput }: FollowOptions = {}
+  { now = Date.now, signal }: FollowOptions = {}
 ): Promise<Ended> {
   const deadline = now() + limitSec * 1000 + GRACE_MS
   // Short at first, so a quick command returns at once, then longer, so a
   // long one costs few looks.
-  let wait = Math.min(50, pollMs)
+  let wait = 50
   for (;;) {
     signal?.throwIfAborted()
     const status = await sandbox.status(callId)
@@ -66,14 +60,13 @@ export async function follow(
     if (status.state === "none") {
       throw new Error(`The sandbox has no record of the command ${callId}.`)
     }
-    onOutput?.(status)
     if (now() > deadline) {
       throw new Error(
         `The command still runs ${GRACE_MS / 1000} s past its time limit of ${limitSec} s.`
       )
     }
     await pause(wait, signal)
-    wait = Math.min(wait * 2, pollMs)
+    wait = Math.min(wait * 2, MAX_WAIT_MS)
   }
 }
 

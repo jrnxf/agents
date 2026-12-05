@@ -31,7 +31,7 @@ The loop gives the platform one new capability: a trigger that starts runs from 
 | Part | What the loop needs from it | State on 2026-12-03 |
 |---|---|---|
 | V1 | The runner, the ledger, approvals, recovery, the budget, Web Push, the UI | Built, on `main` |
-| The coding agent spec | The sandbox, the workspace, the file and shell tools | Sandbox and tools are on `main` (`platform/sandbox/`, `platform/tools/shell.ts`, `platform/tools/fs.ts`) |
+| The coding agent spec | The sandbox, the workspace, the file and shell tools | The sandbox is on `main` (`platform/sandbox/`). The file and shell tools were removed later: `claude` uses its built-in tools in the sandbox |
 | The clone of a repository | The mirror and the bundle clone | On branch `build/m4-repo`, not merged |
 | `pr.open` | The tool that opens the pull request | Not built. Pull request 39 changes its spec |
 | Pull request 39 | The GitHub App with a token for one repository per call, and a branch made with "Create a reference" | Open, not merged |

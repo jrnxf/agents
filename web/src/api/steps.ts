@@ -70,15 +70,15 @@ export function commandLine(command: string): string {
   return more.length > 0 ? `${first} …` : first
 }
 
-// The first sentence of the result of a command, as platform/tools/shell.ts
-// writes it. A text that fits none of them shows whole, with no pill.
+// The first sentence of the result of a command, as the `shell.run` tool wrote
+// it. A text that fits none of them shows whole, with no pill.
 const exitHead = /^Exit code (-?\d+) after [\d.]+ s\./
 const timeoutHead =
   /^The command was killed after (\d+) s, at its time limit\. Its output so far:/
 const lostHead =
   /^The command was killed when the host or its container stopped\.[^\n]* Its output so far:/
 const noOutput = " It wrote no output."
-// The line of cutOutput in platform/tools/output.ts.
+// The line where the middle of a long output was cut.
 const cutLine =
   /\n\[The middle of the output is cut here\. The full output is in ([^\]\n]+)\]\n/
 
