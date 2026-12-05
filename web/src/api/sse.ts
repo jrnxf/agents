@@ -63,6 +63,8 @@ export type StreamStep = {
    * after the result, which holds the output.
    */
   liveOutput: string | null
+  /** True once the live output went over the cap: its start is gone. */
+  liveCut: boolean
   /** The time limit of the call in seconds. Null when its tool states none. */
   limitSec: number | null
   isError: boolean
@@ -72,6 +74,13 @@ export type StreamStep = {
    * gives. Null when the frame had no time.
    */
   startedAt: number | null
+  /**
+   * When the call can start to run, on the browser clock: the time of its
+   * tool.input frame, or of a resume after it. The model writes the input
+   * after the step starts, so the time bar of a command counts from here.
+   * Null until the input comes.
+   */
+  callStartedAt: number | null
   durationMs: number | null
   tokens: ApiTokens | null
   /** An estimate (spec risk R8). */
@@ -268,9 +277,11 @@ function newStep(
     output: null,
     format: null,
     liveOutput: null,
+    liveCut: false,
     limitSec: null,
     isError: false,
     startedAt,
+    callStartedAt: null,
     durationMs: null,
     tokens: null,
     costUsd: null,
@@ -336,10 +347,17 @@ function applyStored(
   switch (event.type) {
     case "run.start": {
       // step.end counts a step that waited for the owner from the resume, so
-      // the clock of a step that is still open starts again here.
+      // the clock of a step that is still open starts again here. Its call
+      // runs again from the resume too.
       const steps = event.resumed
         ? view.steps.map((s) =>
-            s.status === "running" ? { ...s, startedAt: at } : s
+            s.status === "running"
+              ? {
+                  ...s,
+                  startedAt: at,
+                  callStartedAt: s.callStartedAt === null ? null : at,
+                }
+              : s
           )
         : view.steps
       return { ...view, steps, state: "running", model: event.model }
@@ -388,6 +406,7 @@ function applyStored(
           ...newStep(event.step, "tool", toolName, event.toolUseId, at),
           input: event.input,
           limitSec,
+          callStartedAt: at,
         }
         return { ...view, steps: [...view.steps, step] }
       }
@@ -396,6 +415,7 @@ function applyStored(
         toolName,
         toolUseId: event.toolUseId,
         limitSec,
+        callStartedAt: at,
       })
     }
     case "tool.result":
@@ -564,7 +584,13 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
   const text = frame.snapshot
     ? frame.text
     : (step.liveOutput ?? "") + frame.text
-  return patchStep(view, index, { liveOutput: text.slice(-LIVE_OUTPUT_CHARS) })
+  const cut = frame.snapshot
+    ? frame.cut === true || text.length > LIVE_OUTPUT_CHARS
+    : step.liveCut || text.length > LIVE_OUTPUT_CHARS
+  return patchStep(view, index, {
+    liveOutput: text.slice(-LIVE_OUTPUT_CHARS),
+    liveCut: cut,
+  })
 }
 
 // A delta has no seq. The type check narrows by literal, which a union of two

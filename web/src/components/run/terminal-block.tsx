@@ -203,7 +203,7 @@ export function TerminalBlock({
   limitSec,
 }: {
   view: TerminalView
-  /** The browser clock at the start of the step, for the time bar. */
+  /** The browser clock when the call could start, for the time bar. */
   startedAt: number | null
   /** The time limit of the command in seconds, when the stream gave it. */
   limitSec: number | null

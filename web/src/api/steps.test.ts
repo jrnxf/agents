@@ -17,9 +17,11 @@ function tool(over: Partial<StreamStep> = {}): StreamStep {
     output: null,
     format: "terminal",
     liveOutput: null,
+    liveCut: false,
     limitSec: null,
     isError: false,
     startedAt: null,
+    callStartedAt: null,
     durationMs: 1_000,
     tokens: null,
     costUsd: null,
@@ -91,7 +93,9 @@ describe("terminalView", () => {
     const capped = `half a line\n${"x".repeat(LIVE_OUTPUT_CHARS)}`.slice(
       -LIVE_OUTPUT_CHARS
     )
-    const view = terminalView(tool({ status: "running", liveOutput: capped }))
+    const view = terminalView(
+      tool({ status: "running", liveOutput: capped, liveCut: true })
+    )
     expect(view.cut).toEqual({ at: "start" })
     expect(view.head.startsWith("x")).toBe(true)
   })

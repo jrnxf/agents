@@ -23,6 +23,7 @@ import {
   recentQuery,
   useAgents,
   useSuspenseAgent,
+  useSuspenseWorkspaceTools,
   useSuspenseAgentFeed,
   useSuspenseAgentStore,
   useSuspenseSchedule,
@@ -37,6 +38,8 @@ import {
   StoreSkeleton,
   ToolsPanel,
   TriggerPanel,
+  InstalledTools,
+  InstalledToolsSkeleton,
   WorkspacePanel,
 } from "@/components/agent-settings"
 import { AgentSource, SourceSkeleton } from "@/components/agent-source"
@@ -212,6 +215,11 @@ function BudgetCardLoaded({ entry }: { entry: ApiAgent }) {
   )
 }
 
+function WorkspaceToolsLoaded({ agentId }: { agentId: string }) {
+  const { data: tools } = useSuspenseWorkspaceTools(agentId)
+  return <InstalledTools tools={tools} />
+}
+
 function SettingsTab({ entry }: { entry: ApiAgent }) {
   // What the cards show before their data is here: all that the agent gives.
   const pendingTrigger = triggerCard(entry, {
@@ -232,7 +240,16 @@ function SettingsTab({ entry }: { entry: ApiAgent }) {
       >
         <BudgetCardLoaded entry={entry} />
       </React.Suspense>
-      {workspace !== null && <WorkspacePanel card={workspace} />}
+      {workspace !== null && (
+        <WorkspacePanel
+          card={workspace}
+          tools={
+            <React.Suspense fallback={<InstalledToolsSkeleton />}>
+              <WorkspaceToolsLoaded agentId={entry.id} />
+            </React.Suspense>
+          }
+        />
+      )}
       <ToolsPanel servers={toolServers(entry)} />
     </div>
   )

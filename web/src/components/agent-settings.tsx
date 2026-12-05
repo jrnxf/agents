@@ -442,8 +442,45 @@ function WorkspaceLimitTile({ limit }: { limit: WorkspaceLimit }) {
   )
 }
 
-export function WorkspacePanel({ card }: { card: WorkspaceCard }) {
-  const { hosts, tools } = card
+/** The Installed tools row of the Workspace card, once the list is here. */
+export function InstalledTools({ tools }: { tools: string[] | null }) {
+  if (tools === null) {
+    return (
+      <span className="text-muted-foreground">
+        Not known: the service could not read the tool list of the sandbox
+        image.
+      </span>
+    )
+  }
+  if (tools.length === 0) {
+    return <span className="text-muted-foreground">None</span>
+  }
+  if (tools.length <= INLINE_NAMES) {
+    return tools.map((tool) => <NameChip key={tool}>{tool}</NameChip>)
+  }
+  return <NameCount {...toolList} items={tools} noun="tools" />
+}
+
+/** The Installed tools row while the service reads the image. */
+export function InstalledToolsSkeleton() {
+  return (
+    <span aria-hidden className="flex h-5 items-center gap-1.5">
+      <Skeleton className="h-5 w-10 rounded-full" />
+      <Skeleton className="h-5 w-14 rounded-full" />
+      <Skeleton className="h-5 w-12 rounded-full" />
+    </span>
+  )
+}
+
+export function WorkspacePanel({
+  card,
+  tools,
+}: {
+  card: WorkspaceCard
+  /** The Installed tools row: `InstalledTools`, or its Suspense boundary. */
+  tools: React.ReactNode
+}) {
+  const { hosts } = card
   return (
     <Panel
       id="workspace"
@@ -505,18 +542,7 @@ export function WorkspacePanel({ card }: { card: WorkspaceCard }) {
           label="Installed tools"
           name="tools"
         >
-          {tools === null ? (
-            <span className="text-muted-foreground">
-              Not known: the service could not read the tool list of the sandbox
-              image.
-            </span>
-          ) : tools.length === 0 ? (
-            <span className="text-muted-foreground">None</span>
-          ) : tools.length <= INLINE_NAMES ? (
-            tools.map((tool) => <NameChip key={tool}>{tool}</NameChip>)
-          ) : (
-            <NameCount {...toolList} items={tools} noun="tools" />
-          )}
+          {tools}
         </WorkspaceRow>
       </dl>
       {/* Five tiles in one row when the card is wide, three and two when it

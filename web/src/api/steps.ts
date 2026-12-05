@@ -3,7 +3,7 @@
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
-import { LIVE_OUTPUT_CHARS, type ApiJsonObject, type StreamStep } from "./sse"
+import type { ApiJsonObject, StreamStep } from "./sse"
 import { toolArgument } from "./transcript"
 
 const pad = (n: number) => String(n).padStart(2, "0")
@@ -109,7 +109,7 @@ export function terminalView(step: StreamStep): TerminalView {
   const command = commandOf(step.input)
   if (step.output === null) {
     const live = step.liveOutput ?? ""
-    const capped = live.length >= LIVE_OUTPUT_CHARS
+    const capped = step.liveCut
     // The cap can fall in the middle of a line. That line is left out.
     const text = capped ? live.slice(live.indexOf("\n") + 1) : live
     return {
