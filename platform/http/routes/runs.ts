@@ -3,6 +3,7 @@ import { z } from "zod"
 import { efforts, pickRunModel, RunModelError, type Agent } from "../../define"
 import type { Registry } from "../../registry"
 
+import { listChain } from "../../db/chains"
 import {
   listAllMissedSlots,
   listMissedSlots,
@@ -99,6 +100,8 @@ export function toApiRun(run: RunRecord): ApiRun {
     state: run.state,
     trigger: run.trigger,
     retryOf: run.retryOf,
+    continues: run.continues,
+    chain: run.chain,
     input: run.input,
     title: run.title,
     pool: run.pool,
@@ -237,6 +240,7 @@ const triggerKinds: readonly TriggerKind[] = [
   "manual",
   "retry",
   "ticket",
+  "followup",
 ]
 
 // The cursor is `<ms>_<run id>`: the time and the id of the last run of the
@@ -424,6 +428,10 @@ export function runRoutes(deps: {
             toApiStep(step, deps.registry.getAgent(found.run.agentId))
           ),
           retries: await listRetries(deps.db, id),
+          chain: (await listChain(deps.db, found.run.chain)).map((entry) => ({
+            ...entry,
+            createdAt: entry.createdAt.toISOString(),
+          })),
         }
         return json(body)
       },

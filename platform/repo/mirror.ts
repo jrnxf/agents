@@ -102,6 +102,16 @@ export type Mirrors = {
    */
   prepare(run: CloneRun, signal?: AbortSignal): Promise<Checkout>
   /**
+   * Keeps the base commit of a run in the mirror under the ref of that run,
+   * and fetches it when the mirror lost it. A run that copies the workspace
+   * of another run calls it, because the sweeper removes the refs of that
+   * other run with its workspace, and git then prunes the base commit.
+   */
+  pin(
+    run: CloneRun & { baseCommit: string },
+    signal?: AbortSignal
+  ): Promise<void>
+  /**
    * Fetches a bundle of the work of a run into the mirror, with a check of each
    * object, under a ref that only the service uses (M4 6.7 steps 2 and 3).
    * Throws a ToolError when the head does not descend from the base, or when
@@ -584,10 +594,9 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
   }
 
-  async function prepare(
-    run: CloneRun,
-    signal: AbortSignal | undefined
-  ): Promise<Checkout> {
+  // Puts the base commit of the run into the mirror under the ref of the run,
+  // and returns that ref with a git of the mirror.
+  async function place(run: CloneRun, signal: AbortSignal | undefined) {
     // A stop can come while the run waits for its turn.
     signal?.throwIfAborted()
     const mirror = mirrorPath(dir, run.repository)
@@ -625,6 +634,14 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
     // The commit of the first clone, also when the default branch moved.
     if (baseCommit !== null) await inMirror(["update-ref", ref, baseCommit])
+    return { ref, inMirror }
+  }
+
+  async function prepare(
+    run: CloneRun,
+    signal: AbortSignal | undefined
+  ): Promise<Checkout> {
+    const { ref, inMirror } = await place(run, signal)
     const commit = new TextDecoder()
       .decode(await inMirror(["rev-parse", "--verify", `${ref}^{commit}`]))
       .trim()
@@ -1044,6 +1061,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     prepare: (run, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, run.repository), () => prepare(run, signal)),
+        signal
+      ),
+    pin: (run, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, run.repository), async () => {
+          await place(run, signal)
+        }),
         signal
       ),
     receive: (key, bundle, signal) =>

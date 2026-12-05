@@ -457,6 +457,7 @@ function launch(
       store: input.store,
       sandbox: input.sandbox,
       approvals: input.approvals,
+      interactive: input.interactive,
       onToolFailure: (toolFailure: ToolFailure) => {
         // The input stays open until stop() sends the interrupt.
         failure ??= { kind: "tool", ...toolFailure }
