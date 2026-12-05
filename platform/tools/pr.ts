@@ -274,9 +274,14 @@ export function createPrOpenTool() {
         const work = await repository.imported(commit, context.signal)
         return await repository.openPullRequest(work, text, context.signal)
       } catch (error) {
-        // A stop acts only before the branch is made (M4 6.7), so nothing
-        // was written. A stop for a deploy then does not fail the run.
-        if (context.signal?.aborted === true && !(error instanceof ToolError)) {
+        // The stop itself is thrown only before the branch is made (M4 6.7),
+        // so nothing was written. A stop for a deploy then does not fail the
+        // run. Any other error keeps its own message: after the branch, a
+        // failure of GitHub can leave a branch with no pull request.
+        if (
+          context.signal?.aborted === true &&
+          error === context.signal.reason
+        ) {
           refuseCall("The service stopped before it made the branch.")
         }
         throw error

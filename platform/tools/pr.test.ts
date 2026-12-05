@@ -221,4 +221,27 @@ describe("the approval check of the pr.open handler", () => {
     await expect(call).rejects.toThrow("stopped before it made the branch")
     expect(state.published).toEqual([])
   })
+
+  // Bug: a stop after the branch, then a failure of GitHub, told the model
+  // that nothing was written, while a branch with no pull request was there.
+  test("a failure after the branch keeps its own message under a stop", async () => {
+    const { context } = fakeContext()
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    const stop = new AbortController()
+    context.sandbox.repository.openPullRequest = async () => {
+      stop.abort()
+      throw new Error("GitHub answered 502 to the pull request.")
+    }
+    const call = tool.handler(text, {
+      ...context,
+      signal: stop.signal,
+      approvedCall: {
+        toolUseId: "original",
+        input: text,
+        commit: card.commit!,
+      },
+    })
+    await expect(call).rejects.toThrow("GitHub answered 502")
+  })
 })
