@@ -11,7 +11,10 @@
 // queries live here because SQL stays in platform/db/ (spec 12), and this
 // module does not import the SDK: the types below are structural copies.
 
-import type { Db } from "./pool"
+import { and, desc, eq, isNotNull, isNull, max, sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
+import { sessionEntries } from "./schema"
 
 export type SessionEntryKey = {
   projectKey: string
@@ -35,7 +38,9 @@ export async function insertSessionEntries(
 ): Promise<void> {
   if (entries.length === 0) return
   // One multi-row INSERT keeps the order of the batch in the identity column.
-  // The key repeats in each row. Only uuid and entry change.
+  // The key repeats in each row. Only uuid and entry change. The statement
+  // stays SQL: the Drizzle insert sends five parameters for each row, not
+  // two, so a batch would reach the limit of 65535 parameters sooner.
   const values: unknown[] = [key.projectKey, key.sessionId, key.subpath ?? null]
   const rows = entries.map((entry) => {
     values.push(typeof entry.uuid === "string" ? entry.uuid : null)
@@ -53,20 +58,28 @@ export async function insertSessionEntries(
   )
 }
 
+function sameKey(key: SessionEntryKey) {
+  // IS NOT DISTINCT FROM matches NULL to NULL, which is the main transcript.
+  return and(
+    eq(sessionEntries.projectKey, key.projectKey),
+    eq(sessionEntries.sessionId, key.sessionId),
+    sql`${sessionEntries.subpath} IS NOT DISTINCT FROM ${key.subpath ?? null}`
+  )
+}
+
 /** Returns the entries of one key in append order, or null if none exist. */
 export async function selectSessionEntries(
   db: Db,
   key: SessionEntryKey
 ): Promise<SessionEntry[] | null> {
-  // IS NOT DISTINCT FROM matches NULL to NULL, which is the main transcript.
-  const rows = await db.query<{ entry: SessionEntry }>(
-    `SELECT entry FROM session_entries
-     WHERE project_key = $1 AND session_id = $2
-       AND subpath IS NOT DISTINCT FROM $3
-     ORDER BY id`,
-    [key.projectKey, key.sessionId, key.subpath ?? null]
+  const rows = await run(
+    db.orm
+      .select({ entry: sessionEntries.entry })
+      .from(sessionEntries)
+      .where(sameKey(key))
+      .orderBy(sessionEntries.id)
   )
-  return rows.length > 0 ? rows.map((row) => row.entry) : null
+  return rows.length > 0 ? rows.map((row) => row.entry as SessionEntry) : null
 }
 
 /** Lists the main transcripts of one project with their last write time. */
@@ -74,18 +87,25 @@ export async function selectSessions(
   db: Db,
   projectKey: string
 ): Promise<{ sessionId: string; mtime: number }[]> {
-  const rows = await db.query<{ session_id: string; mtime: Date }>(
-    `SELECT session_id, max(created_at) AS mtime FROM session_entries
-     WHERE project_key = $1 AND subpath IS NULL
-     GROUP BY session_id
-     ORDER BY mtime DESC`,
-    [projectKey]
+  const mtime = max(sessionEntries.createdAt)
+  const rows = await run(
+    db.orm
+      .select({ sessionId: sessionEntries.sessionId, mtime })
+      .from(sessionEntries)
+      .where(
+        and(
+          eq(sessionEntries.projectKey, projectKey),
+          isNull(sessionEntries.subpath)
+        )
+      )
+      .groupBy(sessionEntries.sessionId)
+      .orderBy(desc(mtime))
   )
-  // pg parses the timestamp to a Date, which drops the microseconds. So the
-  // value is whole milliseconds, as the contract asks.
+  // The timestamp becomes a Date, which drops the microseconds. So the value
+  // is whole milliseconds, as the contract asks.
   return rows.map((row) => ({
-    sessionId: row.session_id,
-    mtime: row.mtime.getTime(),
+    sessionId: row.sessionId,
+    mtime: (row.mtime as Date).getTime(),
   }))
 }
 
@@ -97,18 +117,19 @@ export async function deleteSessionEntries(
   db: Db,
   key: SessionEntryKey
 ): Promise<void> {
-  if (key.subpath === undefined) {
-    await db.query(
-      `DELETE FROM session_entries WHERE project_key = $1 AND session_id = $2`,
-      [key.projectKey, key.sessionId]
-    )
-  } else {
-    await db.query(
-      `DELETE FROM session_entries
-       WHERE project_key = $1 AND session_id = $2 AND subpath = $3`,
-      [key.projectKey, key.sessionId, key.subpath]
-    )
-  }
+  const session = and(
+    eq(sessionEntries.projectKey, key.projectKey),
+    eq(sessionEntries.sessionId, key.sessionId)
+  )
+  await run(
+    db.orm
+      .delete(sessionEntries)
+      .where(
+        key.subpath === undefined
+          ? session
+          : and(session, eq(sessionEntries.subpath, key.subpath))
+      )
+  )
 }
 
 /** Lists the subpaths (subagent transcripts) of one session. */
@@ -116,10 +137,17 @@ export async function selectSessionSubpaths(
   db: Db,
   key: { projectKey: string; sessionId: string }
 ): Promise<string[]> {
-  const rows = await db.query<{ subpath: string }>(
-    `SELECT DISTINCT subpath FROM session_entries
-     WHERE project_key = $1 AND session_id = $2 AND subpath IS NOT NULL`,
-    [key.projectKey, key.sessionId]
+  const rows = await run(
+    db.orm
+      .selectDistinct({ subpath: sessionEntries.subpath })
+      .from(sessionEntries)
+      .where(
+        and(
+          eq(sessionEntries.projectKey, key.projectKey),
+          eq(sessionEntries.sessionId, key.sessionId),
+          isNotNull(sessionEntries.subpath)
+        )
+      )
   )
-  return rows.map((row) => row.subpath)
+  return rows.map((row) => row.subpath as string)
 }
