@@ -135,6 +135,10 @@ export function rebuildStream(
     maxSeq = Math.max(maxSeq, event.seq)
     switch (event.type) {
       case "run.start":
+        // A stream after the saved state is a resume or a fork, and its
+        // first message named the subagents that the stop before it ended.
+        // Its own background calls come after it in the log.
+        if (event.seq >= savedNextSeq) backgroundAgents.clear()
         sessionId = event.sessionId
         lastRunStart = at
         lastRunStartSeq = event.seq
@@ -377,7 +381,11 @@ async function promptOf(
         ]
       )
     : await answeredPrompt(db, runId)
-  return [notes, stoppedSubagentsPrompt(mapperState), recoveryPrompt]
+  return [
+    notes,
+    stoppedSubagentsPrompt(mapperState, { sure: false }),
+    recoveryPrompt,
+  ]
     .filter((part) => part !== "")
     .join("\n\n")
 }

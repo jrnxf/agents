@@ -385,22 +385,35 @@ export async function answeredPrompt(db: Db, runId: string): Promise<string> {
 const toolUseIdPattern = /^[A-Za-z0-9_-]{1,128}$/
 
 /**
- * The part of the first message of a resume about the background subagents
- * that the stop ended (spec M4 4.4). The session still shows their Agent
- * calls with no report, and no report comes. Empty with no such subagent.
+ * The part of the first message of a resume or a fork about the background
+ * subagents that the stop ended (spec M4 4.4). The session still shows their
+ * Agent calls with no report, and no report comes. Empty with no such
+ * subagent. A stream saves the list when it ends, so it is sure. After a
+ * crash, the log does not show the end of a subagent, so `sure: false` says
+ * only that a report that did not come will not come.
  */
-export function stoppedSubagentsPrompt(state: MapperState): string {
+export function stoppedSubagentsPrompt(
+  state: MapperState,
+  { sure }: { sure: boolean }
+): string {
   const ids = state.backgroundAgents ?? []
   if (ids.length === 0) return ""
   const named = ids.filter((id) => toolUseIdPattern.test(id))
   const unnamed = ids.length - named.length
-  const lines = named.map(
-    (id) =>
-      `The run stopped the background subagent of your Agent call ${id}. It sent no report, and it will send none.`
+  const lines = named.map((id) =>
+    sure
+      ? `The run stopped the background subagent of your Agent call ${id}. It sent no report, and it will send none.`
+      : `The run stopped the background subagent of your Agent call ${id} if it still ran. If you got no report from it, none will come.`
   )
   if (unnamed > 0) {
+    const count =
+      unnamed === 1
+        ? "one more background subagent"
+        : `${unnamed} more background subagents`
     lines.push(
-      `The run stopped ${unnamed === 1 ? "one more background subagent" : `${unnamed} more background subagents`}. ${unnamed === 1 ? "It" : "They"} sent no report.`
+      sure
+        ? `The run stopped ${count}. ${unnamed === 1 ? "It" : "They"} sent no report.`
+        : `The run stopped ${count} if ${unnamed === 1 ? "it" : "they"} still ran.`
     )
   }
   lines.push(
