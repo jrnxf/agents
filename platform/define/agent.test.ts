@@ -207,6 +207,7 @@ describe("defineAgent workspace", () => {
       repository: "example/project",
       image: "agents-sandbox:1",
       egress: [],
+      models: [],
       limits: {
         memoryMb: 4096,
         cpus: 2,
@@ -215,7 +216,7 @@ describe("defineAgent workspace", () => {
         commandSec: 120,
       },
     })
-    expect(agent.limits).toEqual({ maxTurns: 40, maxMinutes: 60 })
+    expect(agent.limits).toEqual({ maxTurns: 40, maxMinutes: 60, maxUsd: 5 })
   })
 
   // Bug: an agent file asks for more than the host has, so each run of the
