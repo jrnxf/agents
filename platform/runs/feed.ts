@@ -132,8 +132,9 @@ function fold(entries: ApiFeedEntry[]): ApiFeedEntry[] {
   let index = 0
   while (index < entries.length) {
     const start = entries[index]
-    // The newest entry always stands alone and never starts a fold.
-    const label = start && index > 0 ? foldKey(start) : null
+    // The newest run of a fold leads it, so the feed shows its own time and
+    // cost in the fold header.
+    const label = start ? foldKey(start) : null
     let end = index + 1
     if (label !== null) {
       while (end < entries.length) {
