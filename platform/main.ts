@@ -142,6 +142,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       egress,
       mirrors: createMirrors({
         dir: join(resolve(config.dataDir), "mirrors"),
+        // Each git command that reads a bundle of a workspace runs with a
+        // memory and a processor limit (M4 6.7). The host is Linux.
+        gitScope: process.platform === "linux" ? "systemd" : "none",
         ...(github === undefined
           ? {}
           : {

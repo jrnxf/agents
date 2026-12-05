@@ -482,9 +482,18 @@ export async function storeRunResult(
     structuredOutput: unknown
     text: string | null
     schema?: z.ZodType<AgentResult>
+    /**
+     * The link that the service itself found, in place of the link of the
+     * result. A run with a workspace passes the pull request that `pr.open`
+     * opened, or null (M4 6.7).
+     */
+    url?: string | null
   }
 ): Promise<DerivedResult> {
-  const derived = deriveResult(result)
+  const derived = {
+    ...deriveResult(result),
+    ...(result.url === undefined ? {} : { url: result.url }),
+  }
   await updateRun(db, runId, {
     resultSentence: derived.sentence,
     foldLabel: derived.foldLabel,
