@@ -82,7 +82,7 @@ Read the README of that repository first, then follow its "Install" section step
 Rules:
 - Use Bun 1.4.3 or later and PostgreSQL 17. Check what I have first.
 - Ask me before you install a system package (Bun, PostgreSQL) or run `sudo`.
-- Run `npm view @jrnxf/agents dist-tags`. If the package is on npm, use `bun add --exact @jrnxf/agents@next`. If it is not, use the tarball steps in the README (clone, `bun pm pack`, `bun add` the tarball).
+- Run `npm view @jrnxf/agents dist-tags`. If the package is on npm, use `bun add --exact @jrnxf/agents@next`. If it is not, `bun add` the `.tgz` link of the newest GitHub release, as the README shows.
 - Start my project from `examples/starter`. Ask me where to put it.
 - Run the app only as `./node_modules/.bin/agents`. Never run `bunx agents`, which is a different package.
 - Never print, log or commit a secret. Never ask me for one in chat.
@@ -120,19 +120,16 @@ Your agents live in a project of your own. Start it from [examples/starter](exam
 bun add --exact @jrnxf/agents@next
 ```
 
-Until then, install it from a packed copy of this repository:
+Until then, each [release](https://github.com/jrnxf/agents/releases) carries the packed app as a `.tgz` file. Install it from the link of that file:
 
 ```sh
 git clone https://github.com/jrnxf/agents
 cp -r agents/examples/starter my-agents
-cd agents
-bun install
-bun pm pack            # builds the console and writes jrnxf-agents-<version>.tgz
-cd ../my-agents
-bun add @jrnxf/agents@../agents/jrnxf-agents-0.1.0-pre.1.tgz
+cd my-agents
+bun add https://github.com/jrnxf/agents/releases/download/v<version>/jrnxf-agents-<version>.tgz
 ```
 
-Use the name of the tarball that `bun pm pack` printed. The starter's CI cannot reach a tarball outside the project. Until the package is on npm, copy the tarball into a folder of the project, for example `vendor/`, commit it, and `bun add` it from there. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
+Use the version of the newest release. `bun.lock` keeps the hash of the file, so CI installs the same copy. To update, `bun add` the link of a newer release.
 
 Check the project. The last command prints `hello`, the id of each agent it found.
 

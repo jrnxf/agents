@@ -79,4 +79,32 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A fix that needs a release bumps the version in its own pull request. The tag waits for the owner.
+A release is a version tag on `main` and a GitHub release that carries the packed app as a `.tgz` file. Until the app is on npm, each project installs the app from the link of that file.
+
+1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
+2. Merge it. The tag waits for the owner.
+3. Tag the merge commit and push the tag:
+
+   ```sh
+   git tag -a v0.1.0-pre.7 -m 0.1.0-pre.7 <merge commit>
+   git push origin v0.1.0-pre.7
+   ```
+
+4. Pack the tag in a clean worktree, so no local change goes into the tarball. The pack builds the console and the type declarations:
+
+   ```sh
+   git worktree add ../agents-release v0.1.0-pre.7
+   cd ../agents-release
+   bun install --frozen-lockfile
+   bun pm pack
+   ```
+
+5. Make the release with the tarball, then remove the worktree:
+
+   ```sh
+   gh release create v0.1.0-pre.7 jrnxf-agents-0.1.0-pre.7.tgz --verify-tag --prerelease --title 0.1.0-pre.7 --notes "<what changed for a user>"
+   ```
+
+6. In each project, run `bun add <link of the .tgz>`, run its checks, and commit `package.json` and `bun.lock`.
+
+Never replace the file of a release. A project that installed it keeps its hash in `bun.lock`, so a new file under the same link fails its next install. A fix is a new version.
