@@ -278,12 +278,12 @@ export function useSuspenseAgent(id: string) {
   return useSuspenseQuery(agentQuery(id))
 }
 
-/** A Suspense boundary shows the skeleton of the tool row. */
 /** The skills of a repository, for the skill menu. */
 export function useSuspenseSkills(source: SkillSource) {
   return useSuspenseQuery(skillsQuery(source))
 }
 
+/** A Suspense boundary shows the skeleton of the tool row. */
 export function useSuspenseWorkspaceTools(id: string) {
   return useSuspenseQuery(workspaceToolsQuery(id))
 }
