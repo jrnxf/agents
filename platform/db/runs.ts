@@ -114,7 +114,7 @@ export type RunRecord = {
   ticket: RunTicket | null
   resultSentence: string | null
   label: string | null
-  /** Null on a run from before migration 0041: it used the model of its agent. */
+  /** Null when the run picked no model: it uses the model of its agent. */
   model: string | null
   effort: Effort | null
   /** As stored. The API checks it again before it sends it. */

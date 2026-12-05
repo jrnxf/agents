@@ -41,26 +41,31 @@ export class RunModelError extends Error {
   }
 }
 
+// The entry of `allowed` that names the same model as `name`. An alias and
+// its id match, so "sonnet" and "claude-sonnet-5-5" are one model.
+function allowedEntry(allowed: string[], name: string): string | undefined {
+  const id = resolveModel(name)
+  return allowed.find((entry) => resolveModel(entry) === id)
+}
+
 /**
  * The model of a new run. `requested` comes from the body of the route.
  * `previous` is the model of the run that a follow-up continues or that a
- * retry retries: the default when the body names none. With neither, the
- * run takes the model of the agent. Throws RunModelError for a model that
- * the agent does not allow.
+ * retry retries: the default when the body names none. With neither, it
+ * returns null: the run did not pick a model, so each stream of it uses the
+ * model that its agent has then. Throws RunModelError for a model that the
+ * agent does not allow.
  */
 export function pickRunModel(
   agent: Agent,
   requested: string | undefined,
   previous: string | null = null
-): string {
+): string | null {
   const allowed = runModels(agent)
-  const [fallback] = allowed
-  if (fallback === undefined) throw new Error("An agent has a model.")
   const list = allowed.join(", ")
   if (requested !== undefined) {
-    const model =
-      agent.workspace === undefined ? requested : resolveModel(requested)
-    if (!allowed.includes(model)) {
+    const model = allowedEntry(allowed, requested)
+    if (model === undefined) {
       throw new RunModelError(
         "not_allowed",
         `The agent "${agent.id}" does not allow the model ${JSON.stringify(requested.slice(0, 100))}. It allows: ${list}.`
@@ -68,30 +73,33 @@ export function pickRunModel(
     }
     return model
   }
-  if (previous === null) return fallback
-  if (!allowed.includes(previous)) {
+  if (previous === null) return null
+  const model = allowedEntry(allowed, previous)
+  if (model === undefined) {
     throw new RunModelError(
       "no_longer_allowed",
       `The run before used the model ${previous}, which the agent "${agent.id}" no longer allows. Pick one of: ${list}.`
     )
   }
-  return previous
+  return model
 }
 
 /**
- * Throws when the agent does not allow the stored model of a run. A queued
- * or waiting run keeps its model while the definition of its agent can
- * change, so the start of each stream checks it again. A run from before
- * migration 0041 has no model and takes the model of the agent.
+ * The model of a stream of a run. A run that picked no model (null) uses
+ * the model that its agent has now. A run that picked one keeps it, so the
+ * start of each stream checks it again: the definition of the agent can
+ * change while the run is queued or waits. Throws RunModelError when the
+ * agent no longer allows it.
  */
 export function assertRunModel(agent: Agent, model: string | null): string {
   const allowed = runModels(agent)
   if (model === null) return allowed[0] ?? agent.model
-  if (!allowed.includes(model)) {
+  const entry = allowedEntry(allowed, model)
+  if (entry === undefined) {
     throw new RunModelError(
       "no_longer_allowed",
       `The run uses the model ${model}, which the agent "${agent.id}" no longer allows. It allows: ${allowed.join(", ")}.`
     )
   }
-  return model
+  return entry
 }
