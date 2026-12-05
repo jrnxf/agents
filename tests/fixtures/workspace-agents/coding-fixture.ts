@@ -21,7 +21,11 @@ export default defineAgent({
   tools: [prOpen],
   budget: { usdPerWeek: 5, atBudget: "ask" },
   limits: { maxTurns: 20, maxMinutes: 10, maxUsd: 1 },
-  title: ({ input }) => task(input).split("\n")[0] ?? "Coding task",
+  title: ({ input }) =>
+    task(input)
+      .split("\n")
+      .find((line) => line.trim() !== "")
+      ?.trim() ?? "Coding task",
   prompt: ({ input }) => task(input),
 })
 
