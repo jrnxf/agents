@@ -28,7 +28,7 @@ function EndPill({ end }: { end: TerminalEnd }) {
     case "running":
       return (
         <span className={cn(pill, "bg-live-soft text-live")}>
-          <span className="size-1.5 animate-pulse rounded-full bg-live-dot" />
+          <span className="live-dot" />
           running
         </span>
       )
