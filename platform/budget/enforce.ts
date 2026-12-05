@@ -221,17 +221,18 @@ export type Enforcer = {
   liveSpend: LiveSpend
   checkStart(run: RunRecord, agent: Agent): Promise<StartCheck>
   /**
-   * With `spendFromProxy`, the stream counts no spend of its own: `claude`
-   * runs in the sandbox, so its stream is not trusted, and the records of
-   * the model proxy hold the spend of the run (M4 6.11). Those records are
-   * in the stored sums while the run is live, so a live estimate would count
-   * them twice.
+   * With `proxySpend`, the stream counts no spend of its own: `claude` runs
+   * in the sandbox, so its stream is not trusted, and the records of the
+   * model proxy hold the spend of the run (M4 6.11). Those records are in
+   * the stored sums while the run is live. `proxySpend` gives the spend that
+   * the records do not hold yet, as the worst cost of the open requests, so
+   * the budget sees a request while it is open.
    */
   openStream(
     run: RunRecord,
     agent: Agent,
     inner: ToolDecider,
-    options?: { spendFromProxy?: boolean }
+    options?: { proxySpend?: () => number }
   ): BudgetStream
   /** Sets the timer of a paused run. */
   arm(approval: Pick<ApprovalRecord, "id" | "resumeAt">): void
@@ -634,9 +635,11 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
 
     openStream(run, agent, inner, options = {}) {
       const streamMeter = createMeter(agent.model)
-      const meter: Meter = options.spendFromProxy
-        ? { ...streamMeter, usd: () => 0, settledUsd: () => 0 }
-        : streamMeter
+      const { proxySpend } = options
+      const meter: Meter =
+        proxySpend === undefined
+          ? streamMeter
+          : { ...streamMeter, usd: proxySpend, settledUsd: () => 0 }
       let meters = live.get(agent.id)
       if (meters === undefined) {
         meters = new Set()

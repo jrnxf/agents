@@ -1411,7 +1411,7 @@ describe("review findings of the budget", () => {
     const { enforcer } = enforcerOf(db)
     const run = await liveRun(db, planAsk)
     const stream = enforcer.openStream(run, planAsk, allow, {
-      spendFromProxy: true,
+      proxySpend: () => 0,
     })
     await insertModelRequest(db, {
       runId: run.id,
@@ -1430,6 +1430,38 @@ describe("review findings of the budget", () => {
     stream.observe(costEvent(3))
     // 3 USD of a 5 USD budget. Counted two times, it would be 6.
     expect(await stream.decide(call("a"))).toEqual({ decision: "allow" })
+    stream.close()
+    enforcer.close()
+  })
+
+  // Bug: the budget of a sandbox run sees only the records of the proxy, so
+  // a request that is still open passes the weekly budget unseen.
+  test("a sandbox run counts the cost that the proxy holds for its open requests", async () => {
+    const db = await freshDb()
+    const { enforcer } = enforcerOf(db)
+    const run = await liveRun(db, planAsk)
+    let held = 0
+    const stream = enforcer.openStream(run, planAsk, allow, {
+      proxySpend: () => held,
+    })
+    await insertModelRequest(db, {
+      runId: run.id,
+      path: "/v1/messages",
+      model: planAsk.model,
+      status: 200,
+      refusal: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 3,
+      durationMs: 1,
+      error: null,
+    })
+    expect(await stream.decide(call("a"))).toEqual({ decision: "allow" })
+    // 3 USD of records and 2.5 USD held: past the 5 USD budget.
+    held = 2.5
+    expect(await stream.decide(call("b"))).toEqual({ decision: "defer" })
     stream.close()
     enforcer.close()
   })

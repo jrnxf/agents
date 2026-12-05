@@ -217,6 +217,8 @@ function play(
     input.decide ?? ((call) => policyDecision(agent, call.toolName))
 
   let live = true
+  // False after the pump: the channel takes no more event.
+  let streaming = true
   let interrupted = false
   let sessionId: string | null = resume?.sessionId ?? null
   // The SDK gives a fork a new session id. The recordings all have the one
@@ -475,6 +477,7 @@ function play(
       return text.split("\n")[0] ?? text
     } finally {
       live = false
+      streaming = false
       // The input closes, and `claude` exits.
       if (child !== null && !childGone) child.kill("SIGTERM")
       channel.close()
@@ -498,6 +501,9 @@ function play(
   return {
     events: channel.iterable,
     outcome,
+    serviceLine(body) {
+      if (streaming) push([mapper.record(body)])
+    },
     steer(text) {
       if (!live) throw new RunNotLiveError(input.run.id)
       const id = randomUUID()

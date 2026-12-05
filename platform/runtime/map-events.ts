@@ -22,6 +22,7 @@ import type {
   SteerEvent,
   SteerReadEvent,
   SteerRemoveEvent,
+  ModelRefusalEvent,
   StepKind,
   StepStatus,
   StoredEvent,
@@ -47,8 +48,12 @@ export type EventMapper = {
    * Gives a steer event of the runner its seq number. The SDK stream does
    * not echo a steer, so the runner tells the mapper. JS runs one callback
    * at a time, so a call from steer() outside the pump cannot split a map.
+   * A line of the service, as a refusal of the model proxy, takes a seq in
+   * the same way.
    */
-  record(body: SteerEvent | SteerReadEvent | SteerRemoveEvent): StoredEvent
+  record(
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ModelRefusalEvent
+  ): StoredEvent
   state(): MapperState
   /**
    * Stops new steps. An open step still ends, and a tool result, the usage
@@ -496,7 +501,7 @@ export function createEventMapper(options: {
   }
 
   function record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ModelRefusalEvent
   ): StoredEvent {
     return { ...body, seq: nextSeq++ }
   }

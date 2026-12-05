@@ -95,6 +95,13 @@ const MAX_REFUSAL_RECORDS = 100
 
 // The error text of the model API in a record.
 const MAX_ERROR_CHARS = 2000
+
+// A path or a model name of the sandbox in a refusal record or note. A
+// sandbox can send a model name of megabytes.
+const MAX_NAME_CHARS = 200
+
+// The message of a refusal note, which names the model of the sandbox.
+const MAX_NOTE_CHARS = 1000
 /**
  * The bytes of text in one token, for an estimate when a reply has no
  * usage. The Anthropic docs give about 3.5 characters of English text for
@@ -221,6 +228,14 @@ export interface ModelProxy {
    */
   spend(runId: string): Promise<ModelSpend>
   /**
+   * The spend of a run that its records do not hold yet: the worst cost of
+   * its open requests, and the cost of the records that are not written
+   * yet. The records plus this number bound the spend of the run, so the
+   * weekly and the monthly budget see a request while it is open. 0 for a
+   * run with no socket.
+   */
+  liveUsd(runId: string): number
+  /**
    * Closes the socket of a run. It cuts the replies that are still open,
    * and waits for their records. A run with no socket is a no-op.
    */
@@ -239,6 +254,8 @@ type Live = {
   inFlight: number
   /** The open requests that hold their worst cost against the cap. */
   holders: number
+  /** The cost of the records that are not in the database yet. */
+  unrecordedUsd: number
   /** One promise for each request that holds a place. It ends after the record. */
   replies: Set<Promise<void>>
   /** Cuts the requests of the model API when the proxy of the run closes. */
@@ -538,6 +555,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     run: Live,
     fields: Partial<ModelRequestRecord> & { path: string; status: number }
   ): void {
+    const costUsd = fields.costUsd ?? 0
+    run.unrecordedUsd += costUsd
     const write = insertModelRequest(db, {
       runId: run.runId,
       model: null,
@@ -563,6 +582,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const pending = set
     pending.add(write)
     void write.finally(() => {
+      run.unrecordedUsd = Math.max(0, run.unrecordedUsd - costUsd)
       pending.delete(write)
       if (pending.size === 0 && writes.get(run.runId) === pending) {
         writes.delete(run.runId)
@@ -588,9 +608,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     if (first || run.refusalRecords < MAX_REFUSAL_RECORDS) {
       run.refusalKinds.add(note.reason)
       run.refusalRecords += 1
+      // The path and the model come from the sandbox, so they are cut.
+      const model = note.model?.slice(0, MAX_NAME_CHARS) ?? null
+      const path = note.path.slice(0, MAX_NAME_CHARS)
       record(run, {
-        path: note.path,
-        model: note.model,
+        path,
+        model,
         status: note.status,
         refusal: note.reason,
         durationMs: performance.now() - started,
@@ -599,9 +622,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         onRefusal?.(run.runId, {
           reason: note.reason,
           status: note.status,
-          message,
-          path: note.path,
-          model: note.model,
+          message: message.slice(0, MAX_NOTE_CHARS),
+          path,
+          model,
         })
       } catch (error) {
         log(`The note of a refused model request failed: ${describe(error)}`)
@@ -721,7 +744,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     if (!allowed(run, model)) {
       return refused(
         { reason: "model", status: 402, type: "invalid_request_error", model },
-        `The model ${model ?? "(none)"} is not allowed for this run. It may use: ${run.models.join(", ")}.`
+        `The model ${model?.slice(0, MAX_NAME_CHARS) ?? "(none)"} is not allowed for this run. It may use: ${run.models.join(", ")}.`
       )
     }
 
@@ -1013,6 +1036,11 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       return readModelSpend(db, runId)
     },
 
+    liveUsd(runId) {
+      const run = live.get(runId)
+      return run === undefined ? 0 : run.heldUsd + run.unrecordedUsd
+    },
+
     close: (runId) => inOrder(runId, () => closeNow(runId)),
   }
 
@@ -1077,6 +1105,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       heldUsd: 0,
       inFlight: 0,
       holders: 0,
+      unrecordedUsd: 0,
       replies: new Set(),
       abort: new AbortController(),
       refusalRecords: 0,

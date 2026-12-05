@@ -433,11 +433,28 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
           : {}),
       }))
 
+  // A refused model request shows as one line after its step. A line of a
+  // step in the group line shows after the group line.
+  const refusalsWhere = (at: (afterStep: number | null) => boolean) =>
+    view.refusals.flatMap((r, index): TranscriptItem[] =>
+      at(r.afterStep)
+        ? [
+            {
+              type: "marker",
+              id: `refusal-${index}`,
+              text: `Model request refused · ${r.message}`,
+            },
+          ]
+        : []
+    )
+
   items.push(...steersAfter(null))
+  items.push(...refusalsWhere((after) => after === null))
   if (folded > 0) {
     const steerCount = shown.filter((s) => inFold(s.afterStep)).length
     const group = summarizeGroup(view.steps.slice(0, folded), steerCount)
     items.push({ type: "group", id: "group", group })
+    items.push(...refusalsWhere(inFold))
   }
   let sawFailed = false
   for (const step of view.steps.slice(folded)) {
@@ -445,6 +462,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     sawFailed ||= failed
     items.push({ type: "step", id: `step-${step.step}`, step, failed })
     items.push(...steersAfter(step.step))
+    items.push(...refusalsWhere((after) => after === step.step))
   }
 
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
@@ -545,7 +563,12 @@ export function liveTotals(
   const stepTokens = view.steps.reduce((sum, s) => sum + tokenSum(s.tokens), 0)
   return {
     tokens: Math.max(tokenSum(run.tokens), stepTokens),
-    costUsd: Math.max(run.costUsd, view.totalCostUsd),
+    // The stream of a sandbox run comes from the sandbox, so after the end
+    // the stored cost from the records of the model proxy wins (M4 6.11).
+    costUsd:
+      run.workspace !== null && run.endedAt !== null
+        ? run.costUsd
+        : Math.max(run.costUsd, view.totalCostUsd),
   }
 }
 

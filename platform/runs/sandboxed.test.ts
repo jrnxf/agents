@@ -21,7 +21,13 @@ import {
 import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { appendEvents, createRun, getRun, moveRun } from "../db/runs"
+import {
+  appendEvents,
+  createRun,
+  getRun,
+  moveRun,
+  readEventsAfter,
+} from "../db/runs"
 import { getWorkspace, setWorkspaceSession } from "../db/workspaces"
 import { createApprovals } from "../controls/approvals"
 import { createCanceller } from "../controls/cancel"
@@ -81,6 +87,19 @@ beforeAll(async () => {
         return JSON.stringify(init)
       })
     await writeFile(join(fixtureDir, name), lines.join("\n"))
+    if (name !== "defer-allow.resume.jsonl") continue
+    // The resume of a run whose last request the model proxy refused:
+    // `claude` ends with an error result (M4 3.1).
+    const refused = lines.map((line) => {
+      if (!line.includes('"stop_reason":"end_turn"')) return line
+      const result = JSON.parse(line) as Record<string, unknown>
+      if (result.type !== "result") return line
+      return JSON.stringify({ ...result, is_error: true })
+    })
+    await writeFile(
+      join(fixtureDir, "defer-allow.refused.jsonl"),
+      refused.join("\n")
+    )
   }
 }, POSTGRES_START_TIMEOUT_MS)
 
@@ -164,7 +183,7 @@ function spySandbox(version = bundledCliVersion()) {
   return { fake, sandbox, order, attaches }
 }
 
-function setup(version?: string | null) {
+function setup(version?: string | null, resume = "defer-allow.resume") {
   const spy = spySandbox(version ?? undefined)
   if (version === null) spy.fake.setClaudeVersion(null)
   const proxy = createFakeModelProxy()
@@ -179,7 +198,7 @@ function setup(version?: string | null) {
     runner: createFakeRunner({
       recordings: () => ({
         start: "defer-allow.start",
-        resumes: ["defer-allow.resume"],
+        resumes: [resume],
       }),
       fixtureDir,
       delayMs: 0,
@@ -265,8 +284,8 @@ describe("a run whose claude runs in its sandbox", () => {
 
   // Bug: a run that the model proxy stops at its cap fails with the error
   // text of the refused request, and the owner does not learn why.
-  test("a run that reached its spend cap fails with the cap", async () => {
-    const { executor, proxy } = setup()
+  test("a run that the proxy stopped at its spend cap fails with the cap", async () => {
+    const { executor, proxy } = setup(undefined, "defer-allow.refused")
     const submitted = await executor.submit({ agentId: coder.id, trigger })
     await executor.idle()
     // The resumed stream ends after the proxy refused a request at the cap.
@@ -286,7 +305,31 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(run?.failureMessage).toBe(
       "The run reached its model spend limit of 5 USD."
     )
+    expect(run?.costUsd).toBe(5)
     expect(proxy.openRuns()).toEqual([])
+  })
+
+  // Bug: a run whose last request took it past its cap, and that then
+  // ended with its result, fails, and the owner loses its pull request.
+  test("a run that ended with its result past its spend cap succeeds, and counts the records of the proxy", async () => {
+    const { executor, proxy } = setup()
+    const submitted = await executor.submit({ agentId: coder.id, trigger })
+    await executor.idle()
+    // A side request after the result was refused at the cap.
+    proxy.spends.set(submitted.id, { usd: 5.2, requests: 4, capReached: true })
+    const [approval] = await listApprovals(db, submitted.id)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    await waitFor(
+      async () => (await getRun(db, submitted.id))?.state === "succeeded",
+      "the resumed run to succeed"
+    )
+    await executor.idle()
+
+    // The cost comes from the records, not from the result of the sandbox.
+    expect((await getRun(db, submitted.id))?.costUsd).toBe(5.2)
   })
 
   // Bug: the SDK and a claude of another version speak another protocol.
@@ -305,6 +348,7 @@ describe("a run whose claude runs in its sandbox", () => {
   // Bug: a cancel leaves claude and its commands alive in the container.
   test("a cancel kills claude in the container", async () => {
     const { fake, sandbox, order, attaches } = spySandbox()
+    const proxy = createFakeModelProxy()
     const executor = createExecutor({
       db,
       registry,
@@ -312,7 +356,7 @@ describe("a run whose claude runs in its sandbox", () => {
       log: () => undefined,
       sandbox,
       mirrors: fakeMirrors().mirrors,
-      modelProxy: createFakeModelProxy(),
+      modelProxy: proxy,
       // A stream that never ends, so the run is live at the cancel.
       runner: createFakeRunner({
         recordings: () => ({ start: "defer-allow.start" }),
@@ -326,12 +370,35 @@ describe("a run whose claude runs in its sandbox", () => {
       async () => attaches(submitted.id).length === 1,
       "claude to start"
     )
+    await waitFor(
+      async () => (await readEventsAfter(db, submitted.id, 0)).length > 0,
+      "the stream to start"
+    )
+    // Bug: a refused request leaves no trace in the transcript, or its line
+    // takes the seq of a stream event, and the stream event is lost.
+    executor.modelRefusal(submitted.id, {
+      reason: "busy",
+      status: 429,
+      message: "Too many model requests at once.",
+    })
+    await waitFor(
+      async () =>
+        (await readEventsAfter(db, submitted.id, 0)).some(
+          (event) => event.type === "model.refusal"
+        ),
+      "the refusal line"
+    )
+    // Bug: a run with no result shows the cost that the sandbox gave.
+    proxy.spends.set(submitted.id, { usd: 0.7, requests: 2, capReached: false })
 
     const cancelled = await createCanceller({ db, executor }).cancel(
       submitted.id
     )
 
     expect(cancelled.state).toBe("cancelled")
+    expect((await getRun(db, submitted.id))?.costUsd).toBe(0.7)
+    const seqs = (await readEventsAfter(db, submitted.id, 0)).map((e) => e.seq)
+    expect(new Set(seqs).size).toBe(seqs.length)
     expect(order).toEqual(["attach", "kill"])
     expect(ended(attaches(submitted.id)[0]?.process)).toBe(true)
     expect(fake.state(submitted.id)).toBe("removed")

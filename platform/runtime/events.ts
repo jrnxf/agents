@@ -286,6 +286,20 @@ export type ApprovalUpdateEvent = {
   note: string | null
 }
 
+/**
+ * The model proxy of the run refused a request of `claude` in the sandbox
+ * (M4 6.11, the Log rule). The service writes it from the host, so it is
+ * not a claim of the sandbox. It holds no credential and no request body.
+ */
+export type ModelRefusalEvent = {
+  type: "model.refusal"
+  reason: "endpoint" | "model" | "feature" | "cap" | "busy"
+  /** The HTTP status that the sandbox got. */
+  status: number
+  /** The message that the sandbox got. */
+  message: string
+}
+
 export type StoredEventBody =
   | RunStartEvent
   | StepStartEvent
@@ -306,6 +320,7 @@ export type StoredEventBody =
   | SteerDropEvent
   | NoteEvent
   | RunCancelEvent
+  | ModelRefusalEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }
