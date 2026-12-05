@@ -195,18 +195,24 @@ export async function getToolCall(
 /**
  * The URL of the last pull request that `pr.open` of the run opened, from the
  * result that the service itself recorded, or null (M4 6.7). A retry from
- * the failed step does not call `pr.open` again for a pull request that the
- * failed run opened, so the runs that it retries count too.
+ * the failed step works on a copy of the workspace of the failed run, and does
+ * not call `pr.open` again for a pull request that the failed run opened, so
+ * the run that it retries counts too. A retry from the start makes a new
+ * workspace and a new branch, so the chain stops there.
  */
+/** The run that a retry from the failed step forked, or null. */
+const FORKED_FROM = `CASE WHEN trigger_kind = 'retry'
+  AND trigger_detail->>'from' = 'step' THEN retry_of END`
+
 export async function openedPullRequest(
   db: Db,
   runId: string
 ): Promise<string | null> {
   const rows = await db.query<{ output: string }>(
-    `WITH RECURSIVE chain (id, retry_of) AS (
-       SELECT id, retry_of FROM runs WHERE id = $1
+    `WITH RECURSIVE chain (id, forked_from) AS (
+       SELECT id, ${FORKED_FROM} FROM runs WHERE id = $1
        UNION
-       SELECT r.id, r.retry_of FROM runs r JOIN chain c ON r.id = c.retry_of
+       SELECT r.id, ${FORKED_FROM} FROM runs r JOIN chain c ON r.id = c.forked_from
      )
      SELECT output FROM tool_calls
      WHERE run_id IN (SELECT id FROM chain) AND tool_name = 'pr.open'
