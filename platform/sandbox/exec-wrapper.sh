@@ -110,7 +110,8 @@ stray() {
   case " $spared " in *" $sid "*) return 1 ;; esac
   case " $doomed " in *" $sid "*) return 0 ;; esac
   leader=$sid
-  if look "$leader" && [ "$ppid" = 0 ] && ! attached "$leader"; then
+  if look "$leader" && [ "$ppid" = 0 ] && [ "$state" != Z ] &&
+    ! attached "$leader"; then
     spared="$spared $leader"
     return 1
   fi
@@ -118,9 +119,24 @@ stray() {
 }
 
 # Is process $1 the leader of the attached session? Each env pair ends in a
-# zero byte.
+# zero byte. A process that Podman starts has an env to read only after its
+# exec, so a read that fails is tried again for 1 s. An env that stays closed
+# counts as attached: a failed read kills and never spares.
 attached() {
-  tr '\0' '\n' < "/proc/$1/environ" 2> /dev/null | grep -qx AGENTS_ATTACHED=1
+  reads=0
+  until pairs=$(tr '\0' '\n' < "/proc/$1/environ" 2> /dev/null); do
+    [ "$reads" -lt 100 ] && look "$1" && [ "$state" != Z ] || return 0
+    sleep 0.01
+    reads=$((reads + 1))
+  done
+  case "
+$pairs
+" in
+    *"
+AGENTS_ATTACHED=1
+"*) return 0 ;;
+  esac
+  return 1
 }
 
 # Kills the command of the record in $1 and waits for its wrapper to write the
