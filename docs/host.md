@@ -163,7 +163,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
      sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox build'
    ```
 
-6. Check the image. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the version of the Agent SDK of the service.
+6. Check the image. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
