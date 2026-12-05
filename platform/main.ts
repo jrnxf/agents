@@ -181,7 +181,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       sandboxLimits: config.sandbox,
       // The sweeper starts after the recovery, so the call finds it late.
       // Before it starts, its first pass does the same removal.
-      onDiskHold: () => void sweeper?.freeDisk(),
+      onDiskHold: async () => (await sweeper?.freeDisk()) ?? 0,
       budget: {
         planCeiling: config.planCeiling,
         agentPlanUsdPerWeek: config.agentPlanUsdPerWeek,

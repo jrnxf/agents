@@ -52,6 +52,7 @@ import type { Sandbox } from "../sandbox"
 import {
   ChatRefusedError,
   checkRepository,
+  checkTip,
   checkTipIn,
   lockChainIn,
   precheckFollowUp,
@@ -327,7 +328,10 @@ export function createRetrier(deps: RetrierDeps): Retrier {
             `The workspace that this follow-up continued holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Raise workspace.limits.diskGb.`
           )
         case "unavailable":
-          throw retryRefusal(refusal)
+          throw new RetryError(
+            "unavailable",
+            `The workspace that this follow-up continued could not be checked: ${refusal.detail}`
+          )
       }
     }
     const effort = choice.effort ?? failed.effort ?? undefined
@@ -413,6 +417,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           "The run failed before a step it can go on from. Retry it from the start."
         )
       }
+      await checkTip(db, failed)
       await checkCopy(failed)
       const events = reusedEvents(
         await readEventsAfter(db, failed.id, 0),
@@ -432,10 +437,15 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         {
           async before(client) {
             const current = await lockChainIn(client, failed)
+            await checkTipIn(client, current)
             const row = await lockWorkspaceIn(client, current.id)
             if (row?.state === "removed") throw gone()
-            await checkTipIn(client, current)
-            checkRepository(registry, current, row)
+            checkRepository(
+              registry,
+              current,
+              row,
+              "Retry it from the start, which makes a new workspace."
+            )
             held = row === null ? null : current.id
           },
           // The copy of the workspace keeps it until the copy is done.

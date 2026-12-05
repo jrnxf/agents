@@ -92,13 +92,15 @@ function stepper(deps: SweeperDeps) {
  * Early removal at low disk (interactive session 5.2): removes kept volumes
  * until the free disk is at `minFreeDiskGb` again. The volumes of succeeded
  * runs go first, then those of failed and cancelled runs, the oldest keep
- * time first in each. A live or a held volume never goes.
+ * time first in each. A live or a held volume never goes. Returns the count
+ * of removed volumes.
  */
-export async function freeDisk(deps: SweeperDeps): Promise<void> {
+export async function freeDisk(deps: SweeperDeps): Promise<number> {
   const { db, sandbox, log } = deps
   const { step, removeAll } = stepper(deps)
   const min = (deps.minFreeDiskGb ?? 0) * GIB
-  if (min === 0) return
+  if (min === 0) return 0
+  let removed = 0
   await step("free the disk", async () => {
     let free = await sandbox.freeDiskBytes()
     if (free >= min) return
@@ -108,6 +110,7 @@ export async function freeDisk(deps: SweeperDeps): Promise<void> {
       if (!(await claimKeptRemoval(db, runId, "disk"))) continue
       await step(`remove the volume of the run ${runId}`, async () => {
         await removeAll(runId)
+        removed++
         log(
           `The sweeper removed the kept volume of the run ${runId} for free disk.`
         )
@@ -115,6 +118,7 @@ export async function freeDisk(deps: SweeperDeps): Promise<void> {
       free = await sandbox.freeDiskBytes()
     }
   })
+  return removed
 }
 
 /**
@@ -246,9 +250,10 @@ export type Sweeper = {
   stop(): Promise<void>
   /**
    * Runs early removal at low disk now, after the sweep in flight. A call
-   * while one waits joins it. Never throws.
+   * while one waits joins it. Resolves with the count of removed volumes.
+   * Never throws.
    */
-  freeDisk(): Promise<void>
+  freeDisk(): Promise<number>
 }
 
 /**
@@ -271,7 +276,7 @@ export function startSweeper(
     tail = next
     return next
   }
-  let waitingFree: Promise<void> | null = null
+  let waitingFree: Promise<number> | null = null
   const run = () => {
     void serial(() => sweep(withSignal)).then(() => {
       if (stopped.signal.aborted) return
@@ -287,12 +292,16 @@ export function startSweeper(
       await tail
     },
     freeDisk() {
-      if (stopped.signal.aborted) return Promise.resolve()
-      waitingFree ??= serial(async () => {
-        // A call after this point waits for the next pass.
-        waitingFree = null
-        await freeDisk(withSignal)
-      })
+      if (stopped.signal.aborted) return Promise.resolve(0)
+      waitingFree ??= (async () => {
+        let removed = 0
+        await serial(async () => {
+          // A call after this point waits for the next pass.
+          waitingFree = null
+          removed = await freeDisk(withSignal)
+        })
+        return removed
+      })()
       return waitingFree
     },
   }

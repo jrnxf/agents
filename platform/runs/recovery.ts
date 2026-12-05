@@ -340,6 +340,17 @@ export async function recoverRun(
     isFollowUpKind(run) &&
     !(await passedCheckpoint(db, run.id))
   ) {
+    // A platform tool can write its call before the stream stores its step.
+    // That call took effect, so the same message must not run again by
+    // itself, as for a start (below).
+    if ((await listToolCalls(db, run.id)).length > 0) {
+      return {
+        kind: "fail",
+        message:
+          "The service stopped in the first turn of the follow-up, after a tool call took effect, so the follow-up cannot start again by itself. Retry it from the start.",
+        events: [],
+      }
+    }
     return await refork(db, run, run.continues, log, maxSeq)
   }
 

@@ -519,9 +519,10 @@ export type ExecutorDeps = {
   }
   /**
    * The free disk held a new run: the sweeper removes kept volumes before
-   * their keep time (interactive session 5.2).
+   * their keep time (interactive session 5.2). Resolves with the count of
+   * removed volumes.
    */
-  onDiskHold?: () => void
+  onDiskHold?: () => Promise<number>
   now?: () => Date
   log?: (message: string) => void
 }
@@ -675,14 +676,30 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // run while this changed checks the run again.
   let freed = 0
   const diskRecheck = limits.diskRecheckMs ?? diskRecheckMs
+  // Shorter than the wait for a recheck, so each recheck reads again.
+  const diskKeep = Math.min(freeDiskKeepMs, diskRecheck / 2)
+  const { onDiskHold } = deps
   const admission = createAdmission({
     sandbox: deps.sandbox,
     memoryTotalMb: limits.memoryTotalMb,
     minFreeDiskGb: limits.minFreeDiskGb,
-    // Shorter than the wait for a recheck, so each recheck reads again.
-    freeDiskKeepMs: Math.min(freeDiskKeepMs, diskRecheck / 2),
+    freeDiskKeepMs: diskKeep,
     onRoom: wake,
-    ...(deps.onDiskHold === undefined ? {} : { onDiskHold: deps.onDiskHold }),
+    ...(onDiskHold === undefined
+      ? {}
+      : {
+          onDiskHold: () => {
+            void onDiskHold().then(
+              (removed) => {
+                // The admission keeps its read of the free disk for
+                // `diskKeep`, so the check after that sees the room.
+                if (removed === 0) return
+                scheduleRecheck(new Date(clock().getTime() + diskKeep))
+              },
+              () => undefined
+            )
+          },
+        }),
     log,
   })
   const leases = createSourceLeases({
