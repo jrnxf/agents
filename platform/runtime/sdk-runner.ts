@@ -557,12 +557,21 @@ function launch(
           // input closes, and then runs one more turn on its report, which
           // writes the last result (tests/live/background-subagent.live.ts).
           // A child that dies before that did not end its work.
-          lastSeen = backgroundAgents.size === 0
+          // A defer pauses the run, and a resume goes on from the session.
+          // A background subagent must not run one more turn after the
+          // defer, as that turn would replace the result of the pause. The
+          // runner stops `claude` here, and the subagent ends with it.
+          const pause = lastResult?.status === "deferred"
+          lastSeen = backgroundAgents.size === 0 || pause
           backgroundWork = !lastSeen
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
           inputOpen = false
           void withdrawOpen().then(() => prompt.close())
+          if (pause && backgroundAgents.size > 0) {
+            abortController.abort()
+            break
+          }
         }
       }
       return null
