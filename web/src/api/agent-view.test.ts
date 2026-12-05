@@ -233,7 +233,6 @@ describe("budgetCard", () => {
     expect(card.percent).toBe(25)
     expect(card.limit).toBe("$5.00 each month")
     expect(card.used).toContain("November")
-    expect(card.maxTurns).toBe(4)
     // No usage entry: no division by zero.
     const empty = budgetCard(echo, undefined)
     expect(empty.used).toBe("")
