@@ -250,7 +250,10 @@ function spyDb(
 
 function sseDb(inner: Db): Db {
   return spyDb(inner, async (text, run) => {
-    if (!/from "run_events"/i.test(text)) return run()
+    // The read of the log (readEventLog), not a subquery of a write.
+    if (!/^select "event", "created_at" from "run_events"/.test(text)) {
+      return run()
+    }
     await readHooks.before?.()
     await run()
     await readHooks.after?.()
