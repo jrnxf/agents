@@ -507,7 +507,8 @@ export function WorkspacePanel({ card }: { card: WorkspaceCard }) {
         >
           {tools === null ? (
             <span className="text-muted-foreground">
-              Not known: the image of the sandbox is not on this machine.
+              Not known: the service could not read the tool list of the sandbox
+              image.
             </span>
           ) : tools.length === 0 ? (
             <span className="text-muted-foreground">None</span>
