@@ -56,7 +56,7 @@ import {
   type SandboxSpec,
 } from "../sandbox"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
-import { bundledCliVersion } from "../runtime/child-detail"
+import { bundledCliVersion, cliVersionOnDisk } from "../runtime/child-detail"
 import {
   expectedImage,
   buildFilesHash,
@@ -244,11 +244,13 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     log(describeError(error))
   }
 
-  // The build files on disk now, or undefined when the folder is gone, as
-  // after a deploy to a new folder that removed the old one.
-  function buildFilesOnDisk(): string | undefined {
+  // What a service started now would expect, from the build files and the
+  // SDK on disk now. Undefined when they cannot be read, as after a deploy
+  // to a new folder that removed the old one.
+  function expectedOnDisk(): ExpectedImage | undefined {
     try {
-      return buildFilesHash()
+      const claude = cliVersionOnDisk()
+      return claude === null ? undefined : { claude, build: buildFilesHash() }
     } catch {
       return undefined
     }
@@ -272,13 +274,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     if (why !== undefined) {
       // A deploy in this folder built the image of the next version, and
       // the service has not restarted yet. A new build cannot fix it.
-      if (
-        labels.build !== null &&
-        labels.build !== sandboxBuildHash() &&
-        labels.build === buildFilesOnDisk()
-      ) {
+      const onDisk = expectedOnDisk()
+      if (onDisk !== undefined && imageMismatch(labels, onDisk) === undefined) {
         throw new Error(
-          `The sandbox image ${image} was built for the build files that are now on disk, and this service started with others. Restart the service.`
+          `The sandbox image ${image} was built for the build files and the SDK that are now on disk, and this service started with others. Restart the service.`
         )
       }
       // The labels of a custom image come from the default image it is

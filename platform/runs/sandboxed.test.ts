@@ -653,6 +653,33 @@ describe("a run whose claude runs in its sandbox", () => {
   })
 })
 
+// Bug: a deploy replaced the SDK in place, ensure built the image for its
+// claude, and the old service, not yet restarted, told each run to run
+// `agents sandbox ensure`, which reports that the image is up to date.
+test("a service started with an older SDK than the image says to restart", async () => {
+  const { sandbox } = spySandbox()
+  const run = await createRun(db, {
+    agentId: coder.id,
+    trigger,
+    title: "Sandbox run",
+    pool: "plan",
+  })
+  await moveRun(db, run.id, "running")
+  const workspaces = createWorkspaces({
+    db,
+    sandbox,
+    mirrors: fakeMirrors().mirrors,
+    modelProxy: createFakeModelProxy(),
+    claudeVersion: "0.0.1",
+    now: () => new Date(),
+    log: () => undefined,
+    keepDays: 7,
+  })
+  await expect(workspaces.open(run, coder)).rejects.toThrow(
+    "Restart the service"
+  )
+})
+
 // An executor that recovers a crashed run, and what its resume sees in the
 // sandbox, before the end of the run removes the volume.
 function recoverer(
