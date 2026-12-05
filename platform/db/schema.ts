@@ -222,6 +222,7 @@ export const runs = pgTable("runs", {
 
 export const modelRequests = pgTable("model_requests", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
+  requestId: uuid("request_id").notNull().unique(),
   runId: uuid("run_id").notNull(),
   at: timestamp("at", { withTimezone: true, mode: "date" })
     .defaultNow()
