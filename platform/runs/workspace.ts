@@ -56,6 +56,7 @@ import {
   type SandboxSpec,
 } from "../sandbox"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
+import { bundledCliVersion } from "../runtime/child-detail"
 import {
   expectedImage,
   buildFilesHash,
@@ -229,10 +230,14 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     )
   }
 
-  // The hash of the build files is read now, at the start of the service.
-  // A deploy that pulls new files into this folder before the restart must
-  // not change what this version accepts. A service with no build files
-  // still starts: each run with a sandbox reports the error.
+  // The hash of the build files and the `claude` version of the SDK are
+  // read now, at the start of the service. A deploy that writes new files
+  // into this folder before the restart must not change what this version
+  // accepts: the SDK that this process loaded speaks to the `claude` of its
+  // own version. A service with no build files still starts: each run with
+  // a sandbox reports the error.
+  const claudeVersion =
+    deps.claudeVersion === undefined ? bundledCliVersion() : deps.claudeVersion
   try {
     sandboxBuildHash()
   } catch (error) {
@@ -253,7 +258,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   // and the binary speak one protocol. It must also come from the build
   // files of this service. `agents sandbox ensure` uses the same check.
   function expected(): ExpectedImage {
-    return expectedImage(deps.claudeVersion)
+    return expectedImage(claudeVersion)
   }
 
   async function fitsImage(box: Sandbox, runId: string): Promise<boolean> {
