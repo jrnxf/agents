@@ -181,7 +181,7 @@ export const runs = pgTable("runs", {
   title: text("title").notNull(),
   pool: text("pool").notNull(),
   resultSentence: text("result_sentence"),
-  foldLabel: text("fold_label"),
+  label: text("label"),
   failedStep: integer("failed_step"),
   failureMessage: text("failure_message"),
   sessionId: text("session_id"),

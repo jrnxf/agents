@@ -32,7 +32,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     title: "Echo alpha",
     pool: "api",
     resultSentence: "Read the note alpha",
-    foldLabel: null,
+    label: null,
     resultLevel: null,
     resultUrl: null,
     workspace: null,

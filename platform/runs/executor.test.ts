@@ -92,7 +92,7 @@ const structuredAgent = defineAgent({
   tools: [],
   result: z.object({
     sentence: z.string().min(1),
-    foldLabel: z.string().optional(),
+    label: z.string().optional(),
   }),
 })
 const notifyingAgent = defineAgent({
@@ -279,11 +279,11 @@ describe("a finished run", () => {
     expect(stepCost).toBeCloseTo(run.costUsd, 4)
   })
 
-  test("takes the result sentence and fold label from structured output", async () => {
+  test("takes the result sentence and label from structured output", async () => {
     const executor = makeExecutor(fakeRunner())
     const { run } = await finished(executor, "structured")
     expect(run.state).toBe("succeeded")
-    expect(run.foldLabel).toBe("Sea weather")
+    expect(run.label).toBe("Sea weather")
     expect(run.resultSentence).toContain("sea weather")
   })
 

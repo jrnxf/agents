@@ -27,7 +27,7 @@ let nextNumber = 100
 
 function run(
   state: ApiRun["state"],
-  foldLabel: string | null = null,
+  label: string | null = null,
   createdAt = "2026-06-10T10:00:00.000Z"
 ): ApiRun {
   const number = nextNumber++
@@ -42,7 +42,7 @@ function run(
     title: `Run ${number}`,
     pool: "plan",
     resultSentence: state === "succeeded" ? "Done" : null,
-    foldLabel,
+    label,
     resultLevel: null,
     resultUrl: null,
     workspace: null,

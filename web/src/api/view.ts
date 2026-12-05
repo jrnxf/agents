@@ -248,7 +248,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
         ? Date.parse(run.startedAt)
         : null,
     level: run.resultLevel,
-    ...(run.foldLabel ? { fold: run.foldLabel } : {}),
+    ...(run.label ? { fold: run.label } : {}),
     ...(run.state === "failed"
       ? {
           fail: {

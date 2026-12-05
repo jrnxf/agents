@@ -170,7 +170,7 @@ export type ApiRun = {
   title: string
   pool: "plan" | "api"
   resultSentence: string | null
-  foldLabel: string | null
+  label: string | null
   // What the agent found: "ok", "warn" or "alert". Null when the agent gave
   // no level. The feed icon of a passed run shows it.
   resultLevel: "ok" | "warn" | "alert" | null

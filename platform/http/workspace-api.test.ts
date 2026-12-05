@@ -60,7 +60,7 @@ const coder = defineAgent({
   },
   result: z.object({
     sentence: z.string(),
-    foldLabel: z.string().optional(),
+    label: z.string().optional(),
     url: z.string().optional(),
   }),
   title: () => "Code",
