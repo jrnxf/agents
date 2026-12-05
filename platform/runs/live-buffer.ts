@@ -25,9 +25,8 @@ export type OpenToolOutput = {
 }
 
 /**
- * The cap of the output kept for one call. It is the cap of the shell output
- * that the model gets (outputLimits.maxChars), so a client sees no more than
- * the model.
+ * The cap of the output kept for one call. The built-in Bash tool cuts the
+ * output that the model gets at the same size (M4 2.2, F14).
  */
 export const toolOutputChars = 30_000
 
@@ -64,6 +63,9 @@ export function createLiveBuffer(
     const { runId, event } = notice
     switch (event.type) {
       case "step.start":
+        // A step of a subagent runs inside its Agent call. It is not the
+        // step of the main loop, and the open block goes on.
+        if (event.parentToolUseId !== undefined) break
         steps.set(runId, event.step)
         blocks.delete(runId)
         break

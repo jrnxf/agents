@@ -1,15 +1,18 @@
 // Recovery of a run with a workspace (M4 6.5, criteria 37, 38, 39) on a real
 // Postgres and the fake sandbox. A crash, a reboot or a stop for a deploy
-// cuts a stream off during a call of a sandbox tool. The next start checks
-// the record of each call in the sandbox and resumes the run with no user
-// action: no command runs two times, and no shell command makes the run wait
-// for the owner. The races run on deferred promises, never on sleeps.
+// cuts a stream off during a call of a tool that works in the sandbox. The
+// next start checks the record of the call in the sandbox and resumes the run
+// with no user action: no command runs two times, and no command makes the run
+// wait for the owner. The races run on deferred promises, never on sleeps.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { z } from "zod"
 
 import {
   defineAgent,
+  defineTool,
   manual,
+  ReconcileError,
   toSdkName,
   type ToolSandbox,
 } from "@/platform/define"
@@ -52,8 +55,7 @@ import {
   type FakeCommandResult,
   type Sandbox,
 } from "../sandbox"
-import { createFsTools } from "../tools/fs"
-import { createShellTool } from "../tools/shell"
+import { follow, sandboxOf, type Ended } from "../tools/sandbox"
 import { createExecutor, timeLimitMessage, type Executor } from "./executor"
 import { recoveryPrompt, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
@@ -92,8 +94,45 @@ function deferred<T = void>(): Deferred<T> {
 // A promise that never ends stands for the process that died in the call.
 const never = new Promise<never>(() => undefined)
 
-const shell = createShellTool({ pollMs: 1 })
-const files = createFsTools({ pollMs: 1 })
+const limitSec = 90
+
+function answer(status: Ended): string {
+  const end = status.state === "lost" ? "lost" : `exit ${status.exitCode}`
+  return `${end}\n${status.output}`
+}
+
+// Runs one command in the sandbox of the run, and checks its record after a
+// crash. No tool of the platform runs a command of the model, so the test has
+// its own.
+const command = defineTool({
+  name: "box.run",
+  description: "Runs one command in the sandbox of the run.",
+  effect: "write",
+  needsSandbox: true,
+  input: z.object({ command: z.string() }),
+  reconcile: async (context) => {
+    const sandbox = sandboxOf("box.run", context)
+    const callId = context.toolCall.id
+    try {
+      if ((await sandbox.status(callId)).state === "none") return null
+      return answer(
+        await follow(sandbox, callId, limitSec, { signal: context.signal })
+      )
+    } catch (error) {
+      // A stop for a deploy leaves the call open for the next start.
+      if (context.signal?.aborted) throw error
+      throw new ReconcileError(
+        error instanceof Error ? error.message : String(error)
+      )
+    }
+  },
+  handler: async (input, context) => {
+    const sandbox = sandboxOf("box.run", context)
+    const callId = context.toolCall.id
+    await sandbox.exec(callId, input.command, { timeoutSeconds: limitSec })
+    return answer(await follow(sandbox, callId, limitSec))
+  },
+})
 
 const coder = defineAgent({
   id: "ws-coder",
@@ -107,9 +146,9 @@ const coder = defineAgent({
   workspace: {
     repository: "example/repo",
     egress: [],
-    limits: { commandSec: 90 },
+    limits: { commandSec: limitSec },
   },
-  tools: [shell, files.write, files.edit],
+  tools: [command],
   limits: { maxTurns: 4 },
 })
 
@@ -191,7 +230,7 @@ async function killedCall(
   toolName: string,
   input: JsonObject,
   toolUseId: string,
-  dieAt: "exec" | "status" | "write"
+  dieAt: "exec" | "status"
 ): Promise<void> {
   const tool = coder.tools.find((one) => one.name === toolName)
   if (tool === undefined) throw new Error(`No tool ${toolName}.`)
@@ -211,13 +250,6 @@ async function killedCall(
         return never
       }
       return bound.status(callId)
-    },
-    writeFile: async (path, bytes) => {
-      await bound.writeFile(path, bytes)
-      if (dieAt === "write") {
-        dead.resolve()
-        return never
-      }
     },
   }
   const caller = createToolCaller({
@@ -345,35 +377,31 @@ async function expectResumedAlone(runId: string, prompt: string | undefined) {
   expect(prompt).toContain(recoveryPrompt)
 }
 
-describe("recovery of a shell command (M4 6.5)", () => {
+describe("recovery of a command in the sandbox (M4 6.5)", () => {
   test("a command that ended during the crash gives the model its real result, and does not run again (37)", async () => {
     await freshDb()
     const { sandbox, ran } = fakeSandbox({
       state: "running",
       output: "ok 12 tests\n",
     })
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_test"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_test")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "bun test" },
       "toolu_test",
       "status"
     )
     // The command ends while the service is down.
-    sandbox.finish(runId, "toolu_test", 0, "pass\n", { durationMs: 4200 })
+    sandbox.finish(runId, "toolu_test", 0, "pass\n")
 
     const script = await nextStart(sandbox)
 
     const prompt = script.resumes[0]?.prompt
     await expectResumedAlone(runId, prompt)
     expect(prompt).toContain(
-      "The tool checked. Its result: Exit code 0 after 4.2 s.\nok 12 tests\npass"
+      "The tool checked. Its result: exit 0\nok 12 tests\npass"
     )
     expect(ran).toHaveLength(1)
     expect(await getToolCall(db, runId, "toolu_test")).toMatchObject({
@@ -388,15 +416,11 @@ describe("recovery of a shell command (M4 6.5)", () => {
       state: "running",
       output: "building\n",
     })
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_build"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_build")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "bun run build" },
       "toolu_build",
       "status"
@@ -413,9 +437,7 @@ describe("recovery of a shell command (M4 6.5)", () => {
       },
     }
     void looked.promise.then(() =>
-      sandbox.finish(runId, "toolu_build", 2, "error: no main\n", {
-        durationMs: 61_000,
-      })
+      sandbox.finish(runId, "toolu_build", 2, "error: no main\n")
     )
 
     const script = await nextStart(watched)
@@ -423,7 +445,7 @@ describe("recovery of a shell command (M4 6.5)", () => {
     const prompt = script.resumes[0]?.prompt
     await expectResumedAlone(runId, prompt)
     expect(prompt).toContain(
-      "The tool checked. Its result: Exit code 2 after 61.0 s.\nbuilding\nerror: no main"
+      "The tool checked. Its result: exit 2\nbuilding\nerror: no main"
     )
     expect(ran).toHaveLength(1)
   })
@@ -434,11 +456,11 @@ describe("recovery of a shell command (M4 6.5)", () => {
       state: "running",
       output: "step 1\n",
     })
-    const { runId, bound } = await crashedRun(sandbox, "shell.run", "toolu_gen")
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_gen")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "./gen.sh" },
       "toolu_gen",
       "status"
@@ -462,9 +484,7 @@ describe("recovery of a shell command (M4 6.5)", () => {
 
     const prompt = script.resumes[0]?.prompt
     await expectResumedAlone(runId, prompt)
-    expect(prompt).toContain(
-      "The tool checked. Its result: The command was killed when the host or its container stopped."
-    )
+    expect(prompt).toContain("The tool checked. Its result: lost")
     expect(prompt).toContain("step 1")
     expect(ran).toHaveLength(1)
     expect(new TextDecoder().decode(kept)).toBe("1")
@@ -477,15 +497,11 @@ describe("recovery of a shell command (M4 6.5)", () => {
   test("a command that never started: the model may call it again, and nothing ran", async () => {
     await freshDb()
     const { sandbox, ran } = fakeSandbox()
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_lint"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_lint")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "bun run lint" },
       "toolu_lint",
       "exec"
@@ -505,15 +521,11 @@ describe("recovery of a shell command (M4 6.5)", () => {
   test("a sandbox that fails during the check fails the call and the run, and asks no owner", async () => {
     await freshDb()
     const { sandbox, ran } = fakeSandbox({ state: "running" })
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_down"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_down")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "make" },
       "toolu_down",
       "status"
@@ -543,15 +555,11 @@ describe("recovery of a shell command (M4 6.5)", () => {
   test("a stop for a deploy during the recovery wait leaves the command running, and the next start gets its end (39)", async () => {
     await freshDb()
     const { sandbox, ran } = fakeSandbox({ state: "running", output: "slow\n" })
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_slow"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_slow")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "sleep 100" },
       "toolu_slow",
       "status"
@@ -575,41 +583,13 @@ describe("recovery of a shell command (M4 6.5)", () => {
     expect((await sandbox.status(runId, "toolu_slow")).state).toBe("running")
     expect((await getToolCall(db, runId, "toolu_slow"))?.state).toBe("started")
 
-    sandbox.finish(runId, "toolu_slow", 0, "done\n", { durationMs: 100_000 })
+    sandbox.finish(runId, "toolu_slow", 0, "done\n")
     const script = await nextStart(sandbox)
 
     const prompt = script.resumes[0]?.prompt
     await expectResumedAlone(runId, prompt)
-    expect(prompt).toContain("Exit code 0 after 100.0 s.")
+    expect(prompt).toContain("The tool checked. Its result: exit 0")
     expect(ran).toHaveLength(1)
-  })
-})
-
-describe("recovery of a file change (M4 6.5)", () => {
-  test("a write that took effect before the crash is not written again", async () => {
-    await freshDb()
-    const { sandbox } = fakeSandbox()
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "fs.write",
-      "toolu_write"
-    )
-    await killedCall(
-      runId,
-      bound,
-      "fs.write",
-      { path: "notes.md", content: "new" },
-      "toolu_write",
-      "write"
-    )
-
-    const script = await nextStart(sandbox)
-
-    const prompt = script.resumes[0]?.prompt
-    await expectResumedAlone(runId, prompt)
-    expect(prompt).toContain(
-      "The tool checked. Its result: /work/repo/notes.md has the content of this call"
-    )
   })
 })
 
@@ -617,7 +597,7 @@ describe("the workspace at a recovery", () => {
   test("the running time of a stream that a crash cut off counts toward the time limit", async () => {
     await freshDb()
     const { sandbox } = fakeSandbox()
-    const { runId } = await crashedRun(sandbox, "shell.run", "toolu_none")
+    const { runId } = await crashedRun(sandbox, "box.run", "toolu_none")
     // The cut-off stream began ten minutes before its last event.
     await db.query(
       "UPDATE runs SET running_since = now() - interval '10 minutes' WHERE id = $1",
@@ -632,15 +612,11 @@ describe("the workspace at a recovery", () => {
   test("the time limit stops a recovery that waits for a command, and the run fails with the limit", async () => {
     await freshDb()
     const { sandbox } = fakeSandbox({ state: "running", output: "slow\n" })
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_long"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_long")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "sleep 600" },
       "toolu_long",
       "status"
@@ -673,15 +649,11 @@ describe("the workspace at a recovery", () => {
   test("a resume whose volume is gone tells the model that the workspace is new", async () => {
     await freshDb()
     const { sandbox } = fakeSandbox()
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_lost"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_lost")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "true" },
       "toolu_lost",
       "exec"
@@ -701,15 +673,11 @@ describe("the workspace at a recovery", () => {
   test("a stop during the clone of a new volume: the model still learns that the workspace is new", async () => {
     await freshDb()
     const { sandbox } = fakeSandbox()
-    const { runId, bound } = await crashedRun(
-      sandbox,
-      "shell.run",
-      "toolu_again"
-    )
+    const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_again")
     await killedCall(
       runId,
       bound,
-      "shell.run",
+      "box.run",
       { command: "true" },
       "toolu_again",
       "exec"

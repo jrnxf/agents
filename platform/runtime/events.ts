@@ -56,6 +56,13 @@ export type RunStartEvent = {
 /**
  * `reused` marks a step that a retry from the failed step copied from the
  * failed run (spec 5.8). The mapper never sets it.
+ *
+ * `turn` is the first step of the model call that holds this step, so the
+ * steps of one call share it. The run page groups the steps by it. Events
+ * from before the field have none, and neither has a step of a subagent.
+ *
+ * `parentToolUseId` marks a step of a subagent: it is the id of the Agent
+ * call that started the subagent (M4 8, E6).
  */
 export type StepStartEvent =
   | {
@@ -64,7 +71,9 @@ export type StepStartEvent =
       kind: "text" | "thinking"
       toolName?: undefined
       toolUseId?: undefined
+      turn?: number
       reused?: true
+      parentToolUseId?: string
     }
   | {
       type: "step.start"
@@ -72,7 +81,9 @@ export type StepStartEvent =
       kind: "tool"
       toolName: string
       toolUseId: string
+      turn?: number
       reused?: true
+      parentToolUseId?: string
     }
 
 export type StepEndEvent = {
@@ -157,8 +168,12 @@ export type ResultEvent = {
   subtype: string
   stopReason: string | null
   terminalReason: string | null
-  /** The running total of the session. The run cost is the last value. */
-  totalCostUsd: number
+  /**
+   * The running total of the session, as the SDK reports it. Null for a
+   * stream from the sandbox (M4 6.11): code there can forge it, so the
+   * records of the model proxy give the cost of such a run.
+   */
+  totalCostUsd: number | null
   costIsEstimate: true
   /**
    * The tokens of every model call of the session, side calls of the SDK
@@ -286,6 +301,35 @@ export type ApprovalUpdateEvent = {
   note: string | null
 }
 
+/**
+ * The model proxy of the run refused a request of `claude` in the sandbox
+ * (M4 6.11, the Log rule). The service writes it from the host, so it is
+ * not a claim of the sandbox. It holds no credential and no request body.
+ */
+export type ModelRefusalEvent = {
+  type: "model.refusal"
+  reason: "endpoint" | "model" | "feature" | "cap" | "busy"
+  /** The HTTP status that the sandbox got. */
+  status: number
+  /** The message that the sandbox got. */
+  message: string
+}
+
+/**
+ * The spend of a sandbox run so far, from its model proxy (M4 6.11): the
+ * cost of the replies that ended, and the worst cost of the open requests.
+ * The service writes it from the host each time the figure changes, so the
+ * run page shows it live. The run row holds the cost of the written records.
+ */
+export type ModelSpendEvent = {
+  type: "model.spend"
+  usd: number
+}
+
+/** A line that the service writes into the stream of a live run. */
+export type ServiceLineEvent =
+  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent
+
 export type StoredEventBody =
   | RunStartEvent
   | StepStartEvent
@@ -306,6 +350,8 @@ export type StoredEventBody =
   | SteerDropEvent
   | NoteEvent
   | RunCancelEvent
+  | ModelRefusalEvent
+  | ModelSpendEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }
@@ -326,7 +372,7 @@ export type ThinkingDeltaEvent = {
 }
 
 /**
- * Output that a tool sends while its call runs (M4 6.4, `ToolContext.emit`).
+ * Output of a tool call while it runs (M4 8, E2). No runner sends it now.
  * The result of the call holds what the model got, so the log needs no
  * copy of it.
  */

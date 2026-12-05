@@ -32,6 +32,9 @@ export type ApiTrigger =
     }
   | {
       kind: "webhook"
+      // The webhook that more than one agent reads, or null for the webhook
+      // of this agent alone.
+      source: string | null
       signatureHeader: string
       deliveryIdHeader: string
       // The body schema stays on the server. The UI only needs to know that
@@ -99,6 +102,9 @@ export type ApiWorkspace = {
     diskGb: number
     // The longest time of one command.
     commandSec: number
+    // The spend cap of a run, in USD at API prices (`limits.maxUsd` of the
+    // definition). A run that reaches it fails.
+    maxUsd: number
   }
   // The days that a failed or cancelled run keeps its workspace.
   keepDays: number
@@ -168,7 +174,10 @@ export type ApiRun = {
   title: string
   pool: "plan" | "api"
   resultSentence: string | null
-  foldLabel: string | null
+  label: string | null
+  // What the agent found: "ok", "warn" or "alert". Null when the agent gave
+  // no level. The feed icon of a passed run shows it.
+  resultLevel: "ok" | "warn" | "alert" | null
   // The link of the result, such as a pull request (M4 8, E4). An https URL,
   // or null. A list and a detail of runs give it. The answer of a control
   // has null.
@@ -213,6 +222,9 @@ export type ApiStep = {
   status: "running" | "done" | "error" | "dropped" | "stopped"
   toolName: string | null
   toolUseId: string | null
+  // The Agent call of a step of a subagent (M4 8, E6). Null for a step of
+  // the main loop.
+  parentToolUseId: string | null
   // The format of a tool step, from the current definition of its tool.
   // "text" for a tool that the agent no longer has. Null for a text or
   // thinking step.
@@ -322,7 +334,7 @@ export type ApiMissedSlots = {
 export type ApiFeedFilter = "all" | ApiRunState | "missed"
 
 // Counts over the whole feed of the agent, not over the filtered part. Each
-// run counts once, also inside a fold. `missed` counts missed entries (one for
+// run counts once. `missed` counts missed entries (one for
 // each stop), not slots. `all` is the number of runs.
 export type ApiFeedCounts = Record<ApiFeedFilter, number>
 
@@ -330,13 +342,10 @@ export type ApiFeedCounts = Record<ApiFeedFilter, number>
 // - `run`: one run. A failed or waiting run is open in the UI.
 // - `queued`: a queued run. It looks like a scheduled entry with its reason
 //   (assumption A9).
-// - `fold`: three or more passed runs in a row with the same fold label.
-//   `runs` are newest first. The newest entry of the feed never starts a fold.
 // - `missed`: slots that the service did not run, with the reason.
 export type ApiFeedEntry =
   | { kind: "run"; run: ApiRun }
   | { kind: "queued"; run: ApiRun; reason: string }
-  | { kind: "fold"; label: string; runs: ApiRun[] }
   | { kind: "missed"; missed: ApiMissedSlots; reason: string }
 
 // `nextCursor` is the `before` value of the next page, null on the last page.
@@ -356,7 +365,7 @@ export type RunListResponse = {
 // cursor of its own. The query holds `limit`, `before` (the cursor), `filter`
 // (as above), `agent` (one agent id) and `trigger` (schedule, webhook, manual
 // or retry). The counts cover the runs of the agent and the trigger, with
-// every filter. The runs of two agents never fold together. The missed slots
+// every filter. The missed slots
 // are those of all agents, or of the one `agent`. They show on the first
 // page only, and a `trigger` other than `schedule` hides them.
 export type AllRunsResponse = Omit<RunListResponse, "nextCursor"> & {

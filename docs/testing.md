@@ -35,7 +35,7 @@ Do not add a browser test for:
 
 ## What to test instead of the screen
 
-- A view model that turns API data into what a screen shows: a unit test, for each branch that has real logic (time zones, folding, failure classes, budget states).
+- A view model that turns API data into what a screen shows: a unit test, for each branch that has real logic (time zones, failure classes, budget states).
 - A formatter: one table test, with the edge cases only (zero, a unit boundary, a negative value). Not one test for each input.
 
 ## Copy

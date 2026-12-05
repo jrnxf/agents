@@ -61,7 +61,7 @@ const coder = defineAgent({
   },
   result: z.object({
     sentence: z.string(),
-    foldLabel: z.string().optional(),
+    label: z.string().optional(),
     url: z.string().optional(),
   }),
   title: () => "Code",
@@ -175,7 +175,7 @@ test("GET /api/agents/:id returns the workspace, and the tools of the image load
     branch: "agent/coder/<run>",
     pullRequest: null,
     egress: ["registry.npmjs.org"],
-    limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120 },
+    limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120, maxUsd: 5 },
     keepDays: 3,
   })
   expect(

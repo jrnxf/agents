@@ -2,6 +2,7 @@
 // its built-in tools (M4 6.3, design B). Both runners and the executor use
 // them, so this file imports no SDK: the fake runner must load without it.
 
+import { resolveModel } from "../budget/prices"
 import type { Agent } from "../define"
 import type { AttachedProcess, AttachOptions } from "../sandbox/types"
 
@@ -42,28 +43,6 @@ const builtinCalls: ReadonlySet<string> = new Set([
 /** True for a call of a built-in tool, which the hook allows (M4 6.4). */
 export function isBuiltinCall(toolName: string): boolean {
   return builtinCalls.has(toolName)
-}
-
-// The tools of design A, which run each command and file call in the
-// service (M4 6.3). They go with the removal task.
-const designATools: ReadonlySet<string> = new Set([
-  "shell.run",
-  "fs.read",
-  "fs.search",
-  "fs.write",
-  "fs.edit",
-])
-
-/**
- * True when `claude` runs in the sandbox: the agent has a workspace and none
- * of the tools of design A. An agent of design A keeps its `claude` on the
- * host until the removal task.
- */
-export function runsInSandbox(agent: Agent): boolean {
-  return (
-    agent.workspace !== undefined &&
-    !agent.tools.some((tool) => designATools.has(tool.name))
-  )
 }
 
 /** Where the repository of a run is in its container. */
@@ -160,6 +139,14 @@ export function containerEnv(
   return { ...env, ...fixed, ...proxyEnv }
 }
 
+/** The command prefix of the image (sandbox/live-output). */
+export const LIVE_OUTPUT_PREFIX = "/usr/local/bin/live-output"
+
+/** The time limit of a Bash call with no `timeout`, in seconds (M4 6.9). */
+export function bashDefaultSec(commandSec: number): number {
+  return Math.min(120, commandSec)
+}
+
 /**
  * The fixed env of `claude` in the container (M4 6.3, 6.9). The egress
  * proxy is in the env of the container already, from its start.
@@ -175,14 +162,23 @@ export function fixedContainerEnv(
     CLAUDE_CONFIG_DIR,
     NO_PROXY: "127.0.0.1,localhost",
     no_proxy: "127.0.0.1,localhost",
-    BASH_DEFAULT_TIMEOUT_MS: String(Math.min(120, commandSec) * 1000),
+    BASH_DEFAULT_TIMEOUT_MS: String(bashDefaultSec(commandSec) * 1000),
     BASH_MAX_TIMEOUT_MS: String(commandSec * 1000),
     BASH_MAX_OUTPUT_LENGTH: "30000",
     DISABLE_AUTOUPDATER: "1",
+    // The wrapper of the image links the output file of a running Bash
+    // command into /work/logs/live/, for the transcript (M4 8, E2).
+    CLAUDE_CODE_SHELL_PREFIX: LIVE_OUTPUT_PREFIX,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    // The alias map of the platform (platform/budget/prices.ts), so a
+    // subagent of the repository that names an alias asks the model proxy
+    // for the id that the proxy maps that alias to (M4 6.11).
+    ANTHROPIC_DEFAULT_FABLE_MODEL: resolveModel("fable"),
+    ANTHROPIC_DEFAULT_OPUS_MODEL: resolveModel("opus"),
+    ANTHROPIC_DEFAULT_SONNET_MODEL: resolveModel("sonnet"),
     // The proxy refuses a model that the run does not list (402). The side
     // requests of `claude` use its small model, so it is the model of the
-    // agent. 2.1.332 reads both names.
+    // agent. The binary of 2.1.332 reads both names.
     ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
     ANTHROPIC_SMALL_FAST_MODEL: model,
   }

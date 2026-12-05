@@ -1,7 +1,7 @@
 import {
   BanIcon,
-  CheckIcon,
   CircleAlertIcon,
+  CircleXIcon,
   ClockIcon,
   PlayIcon,
   WebhookIcon,
@@ -15,12 +15,12 @@ const label: Record<RunStatus, string> = {
   running: "Running",
   waiting: "Waiting for approval",
   failed: "Failed",
-  succeeded: "Passed",
+  succeeded: "Done",
   cancelled: "Cancelled",
   scheduled: "Scheduled",
 }
 
-/** The colour of the word. Passed stays grey, so a long list stays calm. */
+/** The colour of the word. Done stays grey, so a long list stays calm. */
 const tone: Record<RunStatus, string> = {
   running: "text-live",
   waiting: "text-attn",
@@ -30,17 +30,18 @@ const tone: Record<RunStatus, string> = {
   scheduled: "text-muted-foreground",
 }
 
-/** The colour of the icon. Each state has its own: green, red, amber or grey. */
-const iconTone: Record<RunStatus, string> = {
-  running: "text-live",
+/** The colour of the icon: red, amber or grey. */
+const iconTone: Record<Exclude<RunStatus, "running" | "succeeded">, string> = {
   waiting: "text-attn",
   failed: "text-destructive",
-  succeeded: "text-pass",
   cancelled: "text-muted-foreground",
   scheduled: "text-muted-foreground",
 }
 
-/** The icon alone. Running is a live pulse. Passed is a green check mark. */
+/**
+ * The icon alone. Running is a live pulse. Done is a small grey dot, so a
+ * long list of runs that worked stays calm and a failed run stands out.
+ */
 export function StatusIcon({
   status,
   className,
@@ -60,10 +61,23 @@ export function StatusIcon({
       </span>
     )
   }
+  if (status === "succeeded") {
+    return (
+      <span
+        aria-hidden
+        data-state-icon={status}
+        className={cn(
+          "flex size-4 shrink-0 items-center justify-center",
+          className
+        )}
+      >
+        <span className="size-[0.4375rem] rounded-full bg-muted-foreground/60" />
+      </span>
+    )
+  }
   const Icon = {
     waiting: CircleAlertIcon,
     failed: XIcon,
-    succeeded: CheckIcon,
     cancelled: BanIcon,
     scheduled: ClockIcon,
   }[status]
@@ -74,6 +88,49 @@ export function StatusIcon({
       className={cn("size-4 shrink-0", iconTone[status], className)}
     />
   )
+}
+
+/** What the agent found, as an agent result can say: "ok", "warn" or "alert". */
+export type ResultLevel = "ok" | "warn" | "alert" | null
+
+/**
+ * The icon of a run with its result. A passed run with a level shows what the
+ * agent found: an amber "!" for warn, a red cross for alert. A run that
+ * failed has the red cross too. Else it is the icon of the state.
+ */
+export function ResultIcon({
+  status,
+  level,
+  className,
+}: {
+  status: RunStatus
+  level: ResultLevel
+  className?: string
+}) {
+  const found = status === "succeeded" ? level : null
+  if (found === "warn" || found === "alert" || status === "failed") {
+    const Icon = found === "warn" ? CircleAlertIcon : CircleXIcon
+    return (
+      <Icon
+        aria-hidden
+        data-state-icon={status}
+        data-level={found ?? undefined}
+        className={cn(
+          "size-4 shrink-0",
+          found === "warn" ? "text-attn-dot" : "text-destructive",
+          className
+        )}
+      />
+    )
+  }
+  return <StatusIcon status={status} className={className} />
+}
+
+/** The words of a result level, for a screen reader. */
+export const levelLabel: Record<"ok" | "warn" | "alert", string> = {
+  ok: "Nothing to act on",
+  warn: "Worth a look",
+  alert: "Needs action",
 }
 
 /** Icon and word, no box. For rows and headers. */
@@ -134,7 +191,7 @@ export function StatusBadge({
 }
 
 const stripLabel: Record<StripState, string> = {
-  ok: "Passed",
+  ok: "Done",
   fail: "Failed",
   cancel: "Cancelled",
   run: "Running",

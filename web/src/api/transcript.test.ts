@@ -4,22 +4,19 @@ import type { ApiRun, ApiTokens } from "@platform/http/api-types"
 
 import { formatCost } from "./view"
 import { initialRunView, type RunView, type StreamStep } from "./sse"
+import type { SubagentEntry } from "./turns"
 import {
-  FOLD_CHUNK,
-  FOLD_KEEP,
   approvalCards,
   buildTranscript,
   contextTokens,
   effectLines,
-  foldTarget,
-  foldedCount,
   formatAmount,
   formatStepCost,
   formatStepDuration,
+  headLine,
   liveTotals,
   runStateOf,
   stepTokenLabel,
-  summarizeGroup,
   type TranscriptItem,
 } from "./transcript"
 
@@ -38,6 +35,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     status: "done",
     toolName: null,
     toolUseId: null,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
@@ -47,7 +45,12 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     limitSec: null,
     isError: false,
     startedAt: null,
+    turn: null,
+    openedAt: null,
+    inputAt: null,
     callStartedAt: null,
+    resultAt: null,
+    usageAt: null,
     durationMs: 1_000,
     tokens: null,
     costUsd: null,
@@ -66,8 +69,9 @@ function tool(n: number, name: string, over: Partial<StreamStep> = {}) {
   })
 }
 
+// Each step is a model turn of its own.
 function steps(count: number): StreamStep[] {
-  return Array.from({ length: count }, (_, i) => step(i + 1))
+  return Array.from({ length: count }, (_, i) => step(i + 1, { turn: i + 1 }))
 }
 
 function apiRun(over: Partial<ApiRun> = {}): ApiRun {
@@ -82,7 +86,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     title: "Echo alpha",
     pool: "api",
     resultSentence: null,
-    foldLabel: null,
+    label: null,
+    resultLevel: null,
     resultUrl: null,
     workspace: null,
     failedStep: null,
@@ -105,66 +110,21 @@ function view(over: Partial<RunView> = {}): RunView {
 // Friday 27 November 2026, 15:00 local time.
 const now = new Date(2026, 10, 27, 15, 0, 0).getTime()
 
-function build(
-  run: ApiRun,
-  runView: RunView,
-  unfolded = false
-): TranscriptItem[] {
-  return buildTranscript({
-    run,
-    view: runView,
-    model: "claude-haiku-5-5",
-    folded: unfolded ? 0 : foldTarget(run, runView),
-    now,
-  })
+function build(run: ApiRun, runView: RunView): TranscriptItem[] {
+  return buildTranscript({ run, view: runView, now })
+}
+
+function head(run: ApiRun, runView: RunView) {
+  return headLine({ run, view: runView, model: "claude-haiku-5-5", now })
 }
 
 function kinds(items: TranscriptItem[]): string[] {
   return items.map((item) =>
-    item.type === "step" ? `step ${item.step.step}` : item.type
+    item.type === "turn"
+      ? `turn ${item.turn.steps.map((s) => s.step).join(",")}`
+      : item.type
   )
 }
-
-describe("foldedCount", () => {
-  test("a long run folds whole chunks and keeps the newest steps", () => {
-    expect(foldedCount(steps(0))).toBe(0)
-    expect(foldedCount(steps(FOLD_KEEP + FOLD_CHUNK - 1))).toBe(0)
-    expect(foldedCount(steps(FOLD_KEEP + FOLD_CHUNK))).toBe(FOLD_CHUNK)
-    // The fold line does not move for each new step, only for each chunk.
-    expect(foldedCount(steps(FOLD_KEEP + 2 * FOLD_CHUNK - 1))).toBe(FOLD_CHUNK)
-    expect(foldedCount(steps(FOLD_KEEP + 2 * FOLD_CHUNK))).toBe(2 * FOLD_CHUNK)
-  })
-
-  test("a step that runs never folds", () => {
-    const all = steps(FOLD_KEEP + 2 * FOLD_CHUNK)
-    all[2] = step(3, { status: "running", durationMs: null })
-    expect(foldedCount(all)).toBe(2)
-  })
-
-  test("a call that waits for the answer of the owner never folds", () => {
-    const all = steps(FOLD_KEEP + 2 * FOLD_CHUNK)
-    // The SDK dropped this call of the turn, so it does not run, but its
-    // approval card still needs its answer.
-    all[1] = tool(2, "demo.save_note", {
-      status: "dropped",
-      approval: {
-        id: "22222222-2222-4222-8222-222222222222",
-        toolName: "demo.save_note",
-        toolUseId: "toolu_2",
-        input: { title: "trip" },
-        state: "pending",
-        question: "Save the note?",
-        effect: "Writes a note.",
-        fields: [],
-        body: null,
-        reason: null,
-        note: null,
-        calls: 1,
-      },
-    })
-    expect(foldedCount(all)).toBe(1)
-  })
-})
 
 function asked(
   n: number,
@@ -275,63 +235,10 @@ describe("approvalCards", () => {
   })
 })
 
-describe("summarizeGroup", () => {
-  test("the totals and one line for each kind of work", () => {
-    const group = summarizeGroup(
-      [
-        step(2, {
-          kind: "thinking",
-          durationMs: 500,
-          costUsd: 0.001,
-          tokens: { ...zeroTokens, inputTokens: 100, outputTokens: 20 },
-        }),
-        tool(3, "demo.read_note", { durationMs: 200, costUsd: 0.002 }),
-        tool(4, "demo.read_note", { durationMs: 300 }),
-        tool(5, "demo.save_note", { durationMs: 100 }),
-        step(6, {
-          durationMs: 2_000,
-          tokens: {
-            ...zeroTokens,
-            inputTokens: 10,
-            outputTokens: 5,
-            cacheReadTokens: 1_000,
-            cacheCreationTokens: 50,
-          },
-        }),
-      ],
-      1
-    )
-    expect(group.first).toBe(2)
-    expect(group.last).toBe(6)
-    expect(group.durationMs).toBe(3_100)
-    expect(group.costUsd).toBeCloseTo(0.003)
-    expect(group.tokens).toBe(1_185)
-    expect(summarizeGroup([step(1), step(2)], 0).costUsd).toBeNull()
-    expect(group.lines).toEqual([
-      { kind: "thinking", count: 1, durationMs: 500 },
-      { kind: "tool", toolName: "demo.read_note", count: 2, durationMs: 500 },
-      { kind: "tool", toolName: "demo.save_note", count: 1, durationMs: 100 },
-      { kind: "text", count: 1, durationMs: 2_000 },
-      { kind: "steer", count: 1 },
-    ])
-  })
-})
-
-describe("buildTranscript", () => {
-  test("the start marker and the task come before the steps", () => {
-    const items = build(apiRun(), view({ steps: steps(2) }))
-    expect(kinds(items)).toEqual(["marker", "user", "step 1", "step 2"])
-    expect(items[0]).toMatchObject({ type: "marker", id: "start" })
-    expect(items[1]).toMatchObject({ text: "alpha" })
-    // A run with no text input has no task message.
-    expect(kinds(build(apiRun({ input: { ref: "main" } }), view()))).toEqual([
-      "marker",
-    ])
-  })
-
+describe("headLine", () => {
   test("a scheduled run shows its slot", () => {
     const slotAt = new Date(2026, 10, 27, 7, 0).toISOString()
-    const items = build(
+    const line = head(
       apiRun({
         trigger: {
           kind: "schedule",
@@ -341,15 +248,17 @@ describe("buildTranscript", () => {
       }),
       view()
     )
-    expect(items[0]).toMatchObject({
-      text: "Started by schedule · slot Fri 07:00 · Haiku on plan limits",
-    })
+    expect(line.lead).toBe("Running")
+    expect(line.parts.slice(1)).toEqual([
+      "Haiku on plan limits",
+      "schedule slot Fri 07:00",
+    ])
   })
 
   test("a late scheduled run says when it started", () => {
     const slotAt = new Date(2026, 10, 27, 7, 0).toISOString()
     const startedAt = new Date(2026, 10, 27, 7, 4).toISOString()
-    const items = build(
+    const line = head(
       apiRun({
         startedAt,
         trigger: {
@@ -360,65 +269,96 @@ describe("buildTranscript", () => {
       }),
       view()
     )
-    expect(items[0]).toMatchObject({
-      text: "Started by schedule · slot Fri 07:00 · started late at 07:04 · Haiku on plan limits",
-    })
-  })
-
-  test("the earlier steps of a long run are one group", () => {
-    const all = steps(FOLD_KEEP + FOLD_CHUNK + 1)
-    const items = build(apiRun(), view({ steps: all }))
-    expect(kinds(items)).toEqual([
-      "marker",
-      "user",
-      "group",
-      ...all.slice(FOLD_CHUNK).map((s) => `step ${s.step}`),
-    ])
-    const group = items[2]
-    expect(group?.type === "group" && group.group.last).toBe(FOLD_CHUNK)
-    // Unfolded, the same run shows every step.
-    const open = build(apiRun(), view({ steps: all }), true)
-    expect(open.some((i) => i.type === "group")).toBe(false)
-    expect(open.filter((i) => i.type === "step")).toHaveLength(all.length)
-  })
-
-  test("a fold that the view holds back keeps the later steps in view", () => {
-    // The owner scrolled up at 8 steps. The run is at 12, and the fold stays.
-    const all = steps(FOLD_KEEP + 2 * FOLD_CHUNK)
-    const items = buildTranscript({
-      run: apiRun(),
-      view: view({ steps: all }),
-      model: null,
-      folded: FOLD_CHUNK,
-      now,
-    })
-    expect(kinds(items).slice(2, 4)).toEqual([
-      "group",
-      `step ${FOLD_CHUNK + 1}`,
+    expect(line.parts.slice(-2)).toEqual([
+      "schedule slot Fri 07:00",
+      "started late at 07:04",
     ])
   })
 
-  test("a steer message sits after the step it followed", () => {
+  test("a run that passed shows its time and cost", () => {
+    const line = head(
+      apiRun({
+        state: "succeeded",
+        costUsd: 0.18,
+        endedAt: new Date(2026, 10, 27, 14, 4, 13).toISOString(),
+      }),
+      view({ steps: steps(1), state: "succeeded", ended: true })
+    )
+    expect(line.lead).toBe("Run finished")
+    // The values are the contract, not the words around them.
+    expect(line.parts).toContain("4m 12s")
+    expect(line.parts).toContain("$0.18")
+  })
+
+  test("the time of a run leaves out its waits for the owner", () => {
+    const line = head(
+      apiRun({ state: "succeeded", endedAt: new Date(now).toISOString() }),
+      view({
+        state: "succeeded",
+        ended: true,
+        startedAt: 0,
+        endedAt: 90_000,
+        waits: [{ from: 10_000, to: 70_000 }],
+      })
+    )
+    expect(line.parts[0]).toBe("0m 30s")
+  })
+
+  test("a run that passed with a tiny cost does not show zero", () => {
+    const line = head(
+      apiRun({
+        state: "succeeded",
+        costUsd: 0.0003,
+        endedAt: new Date(2026, 10, 27, 14, 0, 3).toISOString(),
+      }),
+      view({ steps: steps(1), state: "succeeded", ended: true })
+    )
+    expect(line.parts.slice(0, 2)).toEqual(["0m 02s", "<$0.001"])
+  })
+
+  test("a cancelled run says the step it was cancelled at", () => {
+    const cancelled = apiRun({
+      state: "cancelled",
+      endedAt: new Date(2026, 10, 27, 14, 17, 0).toISOString(),
+    })
+    expect(
+      head(
+        cancelled,
+        view({ state: "cancelled", cancelledAtStep: 2, ended: true })
+      ).lead
+    ).toBe("You cancelled the run at step 2")
+    expect(
+      head(cancelled, view({ state: "cancelled", ended: true })).lead
+    ).toBe("You cancelled the run")
+  })
+})
+
+describe("buildTranscript", () => {
+  test("the task comes before the turns", () => {
+    const items = build(apiRun(), view({ steps: steps(2) }))
+    expect(kinds(items)).toEqual(["user", "turn 1", "turn 2"])
+    expect(items[0]).toMatchObject({ text: "alpha" })
+    // A run with no text input has no task message.
+    expect(kinds(build(apiRun({ input: { ref: "main" } }), view()))).toEqual([])
+  })
+
+  test("a steer message sits after the turn of the step it followed", () => {
     const items = build(
       apiRun(),
       view({
-        steps: steps(3),
+        steps: [
+          step(1, { turn: 1 }),
+          tool(2, "demo.read_note", { turn: 1 }),
+          step(3, { turn: 3 }),
+        ],
         steers: [
           { id: "a", text: "Before all.", afterStep: null, status: "read" },
-          { id: "b", text: "Skip the blogs.", afterStep: 2, status: "read" },
+          { id: "b", text: "Skip the blogs.", afterStep: 1, status: "read" },
         ],
       })
     )
-    expect(kinds(items)).toEqual([
-      "marker",
-      "user",
-      "user",
-      "step 1",
-      "step 2",
-      "user",
-      "step 3",
-    ])
-    expect(items[5]).toMatchObject({ text: "Skip the blogs." })
+    expect(kinds(items)).toEqual(["user", "user", "turn 1,2", "user", "turn 3"])
+    expect(items[3]).toMatchObject({ text: "Skip the blogs." })
   })
 
   test("only a message that the model read or never got is in the transcript", () => {
@@ -434,16 +374,9 @@ describe("buildTranscript", () => {
         ],
       })
     )
-    expect(kinds(items)).toEqual([
-      "marker",
-      "user",
-      "step 1",
-      "user",
-      "step 2",
-      "user",
-    ])
-    expect(items[3]).toEqual({ type: "user", id: "steer-c", text: "Read." })
-    expect(items[5]).toEqual({
+    expect(kinds(items)).toEqual(["user", "turn 1", "user", "turn 2", "user"])
+    expect(items[2]).toEqual({ type: "user", id: "steer-c", text: "Read." })
+    expect(items[4]).toEqual({
       type: "user",
       id: "steer-d",
       text: "Too late.",
@@ -451,55 +384,7 @@ describe("buildTranscript", () => {
     })
   })
 
-  test("a run that passed ends with its time and cost", () => {
-    const items = build(
-      apiRun({
-        state: "succeeded",
-        costUsd: 0.18,
-        endedAt: new Date(2026, 10, 27, 14, 4, 13).toISOString(),
-      }),
-      view({ steps: steps(1), state: "succeeded", ended: true })
-    )
-    const end = items.at(-1)
-    expect(end?.type).toBe("marker")
-    // The values are the contract, not the words around them.
-    const text = end?.type === "marker" ? end.text : ""
-    expect(text).toContain("4m 12s")
-    expect(text).toContain("$0.18")
-  })
-
-  test("a cancelled run says the step it was cancelled at", () => {
-    const items = build(
-      apiRun({
-        state: "cancelled",
-        endedAt: new Date(2026, 10, 27, 14, 17, 0).toISOString(),
-      }),
-      view({
-        steps: steps(2),
-        state: "cancelled",
-        cancelledAtStep: 2,
-        ended: true,
-      })
-    )
-    expect(items.at(-1)).toMatchObject({
-      type: "marker",
-      text: "You cancelled the run at step 2 · Fri 14:17",
-    })
-    // With no step known, the marker still ends the run.
-    const plain = build(
-      apiRun({
-        state: "cancelled",
-        endedAt: new Date(2026, 10, 27, 14, 17, 0).toISOString(),
-      }),
-      view({ steps: steps(1), state: "cancelled", ended: true })
-    )
-    expect(plain.at(-1)).toMatchObject({
-      type: "marker",
-      text: "You cancelled the run · Fri 14:17",
-    })
-  })
-
-  test("a failed run marks its failed step", () => {
+  test("a failed run marks the turn of its failed step", () => {
     const items = build(
       apiRun({
         state: "failed",
@@ -509,23 +394,9 @@ describe("buildTranscript", () => {
       }),
       view({ steps: steps(2), state: "failed", ended: true })
     )
-    expect(kinds(items)).toEqual(["marker", "user", "step 1", "step 2"])
-    expect(items[3]).toMatchObject({ failed: true })
-    expect(items[2]).toMatchObject({ failed: false })
-  })
-
-  test("a run that passed with a tiny cost does not end at zero", () => {
-    const items = build(
-      apiRun({
-        state: "succeeded",
-        costUsd: 0.0003,
-        endedAt: new Date(2026, 10, 27, 14, 0, 3).toISOString(),
-      }),
-      view({ steps: steps(1), state: "succeeded", ended: true })
-    )
-    expect(items.at(-1)).toMatchObject({
-      text: "Run finished · 0m 02s · <$0.001",
-    })
+    expect(kinds(items)).toEqual(["user", "turn 1", "turn 2"])
+    expect(items[2]).toMatchObject({ failedStep: 2 })
+    expect(items[1]).toMatchObject({ failedStep: null })
   })
 
   test("a run that failed at no step ends with the failure", () => {
@@ -545,15 +416,6 @@ describe("buildTranscript", () => {
     })
   })
 
-  test("the failed step of a long run stays out of the fold", () => {
-    const all = steps(FOLD_KEEP + FOLD_CHUNK)
-    const items = build(
-      apiRun({ state: "failed", failedStep: 2, endedAt: null }),
-      view({ steps: all, state: "failed", ended: true })
-    )
-    expect(kinds(items)).toContain("step 2")
-  })
-
   test("a retry from the step names the failed run and the reused steps", () => {
     const failedId = "22222222-2222-4222-8222-222222222222"
     const run = apiRun({
@@ -571,25 +433,28 @@ describe("buildTranscript", () => {
     const items = build(
       run,
       view({
-        steps: [step(1, { reused: true }), step(2, { reused: true }), step(3)],
+        steps: [
+          step(1, { turn: 1, reused: true }),
+          step(2, { turn: 2, reused: true }),
+          step(3, { turn: 3 }),
+        ],
       })
     )
     expect(items[0]).toEqual({
       type: "marker",
-      id: "start",
+      id: "retry",
       text: "Retry of run #211 from step 3 · steps 1 to 2 reused · Fri 14:00",
       link: { runId: failedId, number: 211 },
     })
     const reused = items.flatMap((item) =>
-      item.type === "step" ? [[item.step.step, item.step.reused]] : []
+      item.type === "turn" ? item.turn.steps.map((s) => [s.step, s.reused]) : []
     )
     expect(reused).toEqual([
       [1, true],
       [2, true],
       [3, false],
     ])
-    // A retry from the start has no reused steps. A retry that waits for a
-    // slot still links the failed run.
+    // A retry that waits for a slot still links the failed run.
     const queued = build(
       apiRun({
         state: "queued",
@@ -608,7 +473,7 @@ describe("buildTranscript", () => {
       view({ state: null })
     )
     expect(queued[0]).toMatchObject({
-      text: "Queued · Fri 14:00",
+      text: "Retry of run #7 from the start · Fri 14:00",
       link: { runId: failedId, number: 7 },
     })
   })
@@ -620,7 +485,7 @@ describe("buildTranscript", () => {
         endedAt: new Date(2026, 10, 27, 14, 4, 13).toISOString(),
       }),
       view({
-        steps: steps(FOLD_KEEP + FOLD_CHUNK),
+        steps: steps(8),
         steers: [{ id: "a", text: "Go on.", afterStep: 6, status: "read" }],
         state: "succeeded",
         ended: true,
@@ -628,6 +493,76 @@ describe("buildTranscript", () => {
     )
     const ids = items.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+describe("the steps of a subagent", () => {
+  const callsOf = (items: TranscriptItem[]) =>
+    items.flatMap((item) => (item.type === "turn" ? item.turn.calls : []))
+  const tree = (entries: SubagentEntry[]): unknown[] =>
+    entries.map((e) =>
+      e.kind !== "call"
+        ? e.step.step
+        : e.group.subagent.length === 0
+          ? e.group.steps[0]?.step
+          : [e.group.steps[0]?.step, tree(e.group.subagent)]
+    )
+
+  // Bug: the steps of a subagent showed in the main list, between the turns
+  // of the main model (M4 8, E6).
+  test("show on the rail of their Agent call, and make no turn of their own", () => {
+    const child = (n: number) => tool(n, "Glob", { parentToolUseId: "toolu_3" })
+    const all = [
+      ...steps(2),
+      tool(3, "Agent", { turn: 3 }),
+      child(4),
+      child(5),
+      child(6),
+      child(7),
+      step(8, { turn: 8 }),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    expect(kinds(items).filter((k) => k.startsWith("turn"))).toEqual([
+      "turn 1",
+      "turn 2",
+      "turn 3",
+      "turn 8",
+    ])
+    const agent = callsOf(items).find((c) => c.toolName === "Agent")
+    expect(tree(agent?.subagent ?? [])).toEqual([4, 5, 6, 7])
+  })
+
+  // Bug: the steps of a subagent that a subagent started showed nowhere.
+  test("a subagent of a subagent is one more rail", () => {
+    const all = [
+      tool(1, "Agent", { turn: 1 }),
+      tool(2, "Glob", { parentToolUseId: "toolu_1" }),
+      tool(3, "Agent", { parentToolUseId: "toolu_1" }),
+      tool(4, "Write", { parentToolUseId: "toolu_3" }),
+      tool(5, "Read", { parentToolUseId: "toolu_1" }),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    const agent = callsOf(items).find((c) => c.toolName === "Agent")
+    expect(tree(agent?.subagent ?? [])).toEqual([2, [3, [4]], 5])
+  })
+
+  // Bug: a call of a subagent that waited for the owner hid its approval
+  // card in the list of the subagent, so the owner could not answer it.
+  test("a call of a subagent that asks the owner shows in a turn", () => {
+    const waits = {
+      ...asked(5, "pending", "running"),
+      parentToolUseId: "toolu_3",
+    }
+    const all = [
+      ...steps(2),
+      tool(3, "Agent", { turn: 3 }),
+      tool(4, "Glob", { parentToolUseId: "toolu_3" }),
+      waits,
+    ]
+    const shown = build(apiRun(), view({ steps: all })).flatMap((item) =>
+      item.type === "turn" ? item.turn.steps.map((s) => s.step) : []
+    )
+    expect(shown).toEqual([1, 2, 3, 5])
   })
 })
 
@@ -747,5 +682,19 @@ describe("header numbers", () => {
       })
     )
     expect(totals).toEqual({ tokens: 1_000, costUsd: 0.02 })
+  })
+
+  // Bug: a sandbox run that is cancelled with a request open shows the worst
+  // cost of that request for good, as its last live figure.
+  test("an ended run shows its stored cost", () => {
+    const totals = liveTotals(
+      apiRun({
+        state: "cancelled",
+        endedAt: "2026-11-27T15:00:00.000Z",
+        costUsd: 0.5,
+      }),
+      view({ totalCostUsd: 0.52 })
+    )
+    expect(totals.costUsd).toBe(0.5)
   })
 })

@@ -22,6 +22,7 @@ import type {
   SteerEvent,
   SteerReadEvent,
   SteerRemoveEvent,
+  ServiceLineEvent,
   StepKind,
   StepStatus,
   StoredEvent,
@@ -47,8 +48,12 @@ export type EventMapper = {
    * Gives a steer event of the runner its seq number. The SDK stream does
    * not echo a steer, so the runner tells the mapper. JS runs one callback
    * at a time, so a call from steer() outside the pump cannot split a map.
+   * A line of the service, as a refusal of the model proxy, takes a seq in
+   * the same way.
    */
-  record(body: SteerEvent | SteerReadEvent | SteerRemoveEvent): StoredEvent
+  record(
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
+  ): StoredEvent
   state(): MapperState
   /**
    * Stops new steps. An open step still ends, and a tool result, the usage
@@ -57,9 +62,9 @@ export type EventMapper = {
    */
   seal(): void
   /**
-   * The live output of a tool call as a delta of its step. Null when no
-   * step of the call is open: the call has its result, or the stream never
-   * started its step. Its result then holds the output.
+   * The live output of a Bash call as a delta of its step (M4 8, E2). Null
+   * when no step of the call is open: the call has its result, or the
+   * stream never started its step. Its result then holds the output.
    */
   toolOutput(toolUseId: string, text: string): ToolOutputEvent | null
 }
@@ -95,8 +100,17 @@ export function createEventMapper(options: {
   state?: MapperState
   /** Milliseconds. The service passes Date.now, the tests a fake clock. */
   now: () => number
+  /**
+   * False for a stream from the sandbox (M4 6.11). Code in the sandbox can
+   * forge it, so the mapper takes no tokens, no cost and no rate limit
+   * sample from it: no `step.usage`, no `cost` event, a result with no total
+   * and zero tokens, and no `rate_limit.sample`. The model proxy of the run gives the cost,
+   * the tokens and the plan windows of the run from the host.
+   */
+  trusted?: boolean
 }): EventMapper {
   const { now } = options
+  const trusted = options.trusted ?? true
   const resumed = options.state !== undefined
   const saved = options.state ?? initialMapperState
   let nextSeq = saved.nextSeq
@@ -116,12 +130,25 @@ export function createEventMapper(options: {
     ])
   )
 
+  // The ids of the tool calls of this mapper, open or ended. Only a frame
+  // whose parent is one of them maps to a step of a subagent.
+  const seen = new Set(tools.keys())
+  // The messages of subagents that this mapper mapped, by uuid.
+  const subagentMessages = new Set<string>()
+
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
     out.push({ ...body, seq: nextSeq++ })
   }
 
-  function openStep(kind: StepKind, toolName = "", toolUseId = ""): Step {
+  // A step of a subagent has the id of its Agent call. Its model calls are
+  // not the calls of the main loop, so it takes no share of their tokens.
+  function openStep(
+    kind: StepKind,
+    toolName = "",
+    toolUseId = "",
+    parentToolUseId?: string
+  ): Step {
     const step: Step = {
       step: nextStep++,
       kind,
@@ -129,15 +156,30 @@ export function createEventMapper(options: {
       text: "",
       size: 1,
     }
+    // A block with no open call, as without stream events, is a turn of
+    // its own. A step of a subagent is in no turn of the main loop: the
+    // run page shows it under its Agent call.
+    const parent =
+      parentToolUseId === undefined
+        ? { turn: call?.steps[0]?.step ?? step.step }
+        : { parentToolUseId }
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId
       tools.set(toolUseId, step)
-      emit({ type: "step.start", step: step.step, kind, toolName, toolUseId })
+      seen.add(toolUseId)
+      emit({
+        type: "step.start",
+        step: step.step,
+        kind,
+        toolName,
+        toolUseId,
+        ...parent,
+      })
     } else {
-      emit({ type: "step.start", step: step.step, kind })
+      emit({ type: "step.start", step: step.step, kind, ...parent })
     }
-    call?.steps.push(step)
+    if (parentToolUseId === undefined) call?.steps.push(step)
     return step
   }
 
@@ -243,6 +285,40 @@ export function createEventMapper(options: {
     }
   }
 
+  // A message of a subagent (M4 8, E6). It comes whole, with no stream
+  // events, so each block opens its step here. A text or thinking block
+  // also ends its step here.
+  function onSubagentAssistant(
+    message: SDKAssistantMessage,
+    parentToolUseId: string
+  ): void {
+    if (sealed) return
+    // A message that comes again, as in a replay, maps to no second step.
+    const id: unknown = message.uuid
+    if (typeof id === "string" && id !== "") {
+      if (subagentMessages.has(id)) return
+      subagentMessages.add(id)
+    }
+    for (const content of message.message.content) {
+      if (content.type === "text" || content.type === "thinking") {
+        const step = openStep(content.type, "", "", parentToolUseId)
+        step.text = content.type === "text" ? content.text : content.thinking
+        endStep(step, "done")
+      } else if (content.type === "tool_use") {
+        // A frame that comes again opens no second step for its call.
+        if (seen.has(content.id)) continue
+        const step = openStep("tool", content.name, content.id, parentToolUseId)
+        emit({
+          type: "tool.input",
+          step: step.step,
+          toolName: content.name,
+          toolUseId: content.id,
+          input: toJsonObject(content.input),
+        })
+      }
+    }
+  }
+
   function onUser(message: SDKUserMessage): void {
     const content = message.message.content
     if (typeof content === "string") return
@@ -267,7 +343,7 @@ export function createEventMapper(options: {
   // output tokens split over the other steps by the length of their content.
   function onCallUsage(current: Call, final: MessageDelta["usage"]): void {
     const { start, steps } = current
-    if (steps.length === 0) return
+    if (steps.length === 0 || !trusted) return
     const input = final.input_tokens ?? start.input_tokens
     const cacheRead =
       final.cache_read_input_tokens ?? start.cache_read_input_tokens ?? 0
@@ -349,6 +425,7 @@ export function createEventMapper(options: {
       last.costUsd = queryCost - others
     }
     pending = []
+    if (!trusted) return
     emit({
       type: "cost",
       queryCostUsd: queryCost,
@@ -402,9 +479,9 @@ export function createEventMapper(options: {
       subtype: result.subtype,
       stopReason: result.stop_reason,
       terminalReason: result.terminal_reason ?? null,
-      totalCostUsd: result.total_cost_usd,
+      totalCostUsd: trusted ? result.total_cost_usd : null,
       costIsEstimate: true,
-      usage: runUsage(result),
+      usage: trusted ? runUsage(result) : noTokens(),
       text: success && result.result !== "" ? result.result : null,
       structuredOutput: success ? toJson(result.structured_output) : null,
       errors: success ? [] : result.errors,
@@ -414,6 +491,7 @@ export function createEventMapper(options: {
   // The typed utilization comes first, then the untyped unifiedWindows that
   // check C2 found (spec 5.10). Each window gives one sample.
   function onRateLimit(message: SDKRateLimitEvent): void {
+    if (!trusted) return
     const info = message.rate_limit_info
     const samples = new Map<string, Omit<RateLimitSampleEvent, "type">>()
     if (info.rateLimitType) {
@@ -452,9 +530,18 @@ export function createEventMapper(options: {
 
   function map(message: SDKMessage): PlatformEvent[] {
     out = []
-    // Subagent frames carry parent_tool_use_id. V1 agents have no Task
-    // tool, so the mapper keeps to the main loop.
+    // The frames of a subagent carry the id of its Agent call. Its calls
+    // and results map to steps with that id (M4 8, E6). Its other frames,
+    // as the prompt of the subagent, map to nothing. A frame whose parent is
+    // no tool call of this run maps to nothing too, so each step of a
+    // subagent hangs under a step that exists.
     if ("parent_tool_use_id" in message && message.parent_tool_use_id) {
+      if (!seen.has(message.parent_tool_use_id)) return out
+      if (message.type === "assistant") {
+        onSubagentAssistant(message, message.parent_tool_use_id)
+      } else if (message.type === "user") {
+        onUser(message)
+      }
       return out
     }
     switch (message.type) {
@@ -496,7 +583,7 @@ export function createEventMapper(options: {
   }
 
   function record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
   ): StoredEvent {
     return { ...body, seq: nextSeq++ }
   }
@@ -533,14 +620,18 @@ export function createEventMapper(options: {
   return { map, record, state, seal, toolOutput }
 }
 
-function runUsage(result: SDKResultMessage): TokenCounts {
-  const counts: TokenCounts = {
+function noTokens(): TokenCounts {
+  return {
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
     thinkingTokens: 0,
   }
+}
+
+function runUsage(result: SDKResultMessage): TokenCounts {
+  const counts = noTokens()
   for (const usage of Object.values(result.modelUsage)) {
     counts.inputTokens += usage.inputTokens
     counts.outputTokens += usage.outputTokens

@@ -1,6 +1,7 @@
 import type { z } from "zod"
 
 import type { Json } from "../runtime/events"
+import { agentIdPattern } from "./ids"
 
 export type ScheduleOptions = {
   // Five fields: minute, hour, day of month, month, day of week.
@@ -73,6 +74,14 @@ export type WebhookSelect = (delivery: {
 }) => Json | GroupedInput
 
 export type WebhookOptions = {
+  /**
+   * The name of a webhook that more than one agent reads, such as "github"
+   * for the one webhook of a GitHub App. Its route is /hooks/<source>, and
+   * its secret is WEBHOOK_SECRET_<SOURCE>. Each delivery goes to the `select`
+   * of every agent of the source. Without it, the route and the secret are
+   * those of the agent id.
+   */
+  source?: string
   // Checks the body before a run starts (spec 12: input from outside).
   input?: z.ZodType
   signatureHeader?: string
@@ -84,6 +93,7 @@ export type WebhookOptions = {
 
 export type WebhookTrigger = Readonly<{
   kind: "webhook"
+  source?: string
   input?: z.ZodType
   signatureHeader: string
   deliveryIdHeader: string
@@ -221,12 +231,21 @@ export function schedule(options: ScheduleOptions): ScheduleTrigger {
   })
 }
 
-// The secret is config.webhookSecrets[agent.id], from WEBHOOK_SECRET_<AGENT_ID>.
+// The secret is config.webhookSecrets[source ?? agent.id], from
+// WEBHOOK_SECRET_<SOURCE> or WEBHOOK_SECRET_<AGENT_ID>.
 export function webhook(options: WebhookOptions = {}): WebhookTrigger {
+  if (options.source !== undefined && !agentIdPattern.test(options.source)) {
+    throw invalid(
+      "webhook",
+      "source",
+      `"${options.source}" must be kebab-case, as an agent id`
+    )
+  }
   const signatureHeader = options.signatureHeader ?? "x-signature-256"
   const deliveryIdHeader = options.deliveryIdHeader ?? "x-delivery-id"
   return Object.freeze({
     kind: "webhook",
+    source: options.source,
     input: options.input,
     signatureHeader: signatureHeader.toLowerCase(),
     deliveryIdHeader: deliveryIdHeader.toLowerCase(),

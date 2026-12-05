@@ -1,6 +1,9 @@
 // The queries of the Web Push subscriptions (spec 5.12).
 
-import type { Db } from "./pool"
+import { asc, eq, sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
+import { pushSubscriptions } from "./schema"
 
 export type PushSubscriptionRecord = {
   endpoint: string
@@ -12,12 +15,21 @@ export async function addPushSubscription(
   db: Db,
   subscription: PushSubscriptionRecord
 ): Promise<void> {
-  await db.query(
-    `INSERT INTO push_subscriptions (endpoint, p256dh, auth)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (endpoint)
-     DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
-    [subscription.endpoint, subscription.keys.p256dh, subscription.keys.auth]
+  await run(
+    db.orm
+      .insert(pushSubscriptions)
+      .values({
+        endpoint: subscription.endpoint,
+        p256dh: subscription.keys.p256dh,
+        auth: subscription.keys.auth,
+      })
+      .onConflictDoUpdate({
+        target: pushSubscriptions.endpoint,
+        set: {
+          p256dh: sql`excluded.p256dh`,
+          auth: sql`excluded.auth`,
+        },
+      })
   )
 }
 
@@ -26,9 +38,11 @@ export async function removePushSubscription(
   db: Db,
   endpoint: string
 ): Promise<boolean> {
-  const rows = await db.query(
-    "DELETE FROM push_subscriptions WHERE endpoint = $1 RETURNING endpoint",
-    [endpoint]
+  const rows = await run(
+    db.orm
+      .delete(pushSubscriptions)
+      .where(eq(pushSubscriptions.endpoint, endpoint))
+      .returning({ endpoint: pushSubscriptions.endpoint })
   )
   return rows.length > 0
 }
@@ -36,12 +50,15 @@ export async function removePushSubscription(
 export async function listPushSubscriptions(
   db: Db
 ): Promise<PushSubscriptionRecord[]> {
-  const rows = await db.query<{
-    endpoint: string
-    p256dh: string
-    auth: string
-  }>(
-    "SELECT endpoint, p256dh, auth FROM push_subscriptions ORDER BY created_at"
+  const rows = await run(
+    db.orm
+      .select({
+        endpoint: pushSubscriptions.endpoint,
+        p256dh: pushSubscriptions.p256dh,
+        auth: pushSubscriptions.auth,
+      })
+      .from(pushSubscriptions)
+      .orderBy(asc(pushSubscriptions.createdAt))
   )
   return rows.map((row) => ({
     endpoint: row.endpoint,

@@ -234,6 +234,38 @@ describe("the sweeper", () => {
     expect([...proxies.left]).toEqual([])
   })
 
+  // Bug: "the sweeper removes the mirror refs of a run that waits on the
+  // owner, or of a failed run in its keep time, so its approved pr.open can
+  // never run". And the refs of every other run stay for ever.
+  test("keeps the mirror refs of a live or kept workspace only", async () => {
+    const waiting = await newRun("waiting")
+    const failed = await newRun("failed")
+    const expired = await newRun("cancelled")
+    const done = await newRun("succeeded")
+    const unknown = crypto.randomUUID()
+    await row(waiting)
+    await row(failed)
+    await keepWorkspace(db, failed, daysFromNow(3))
+    await row(expired)
+    await keepWorkspace(db, expired, daysFromNow(-1))
+    await row(done)
+    await markWorkspaceRemoved(db, done)
+    const all = [waiting, failed, expired, done, unknown]
+    let kept: string[] = []
+    const { deps } = setup([], {
+      mirrors: {
+        async forget(keep) {
+          kept = [...(await keep(all))]
+          return all.length - kept.length
+        },
+      },
+    })
+
+    await sweep(deps)
+
+    expect(kept.sort()).toEqual([waiting, failed].sort())
+  })
+
   // One volume that Podman cannot remove keeps every other volume on the disk.
   test("goes on after one removal that fails, and tries it again at the next sweep", async () => {
     const stuck = crypto.randomUUID()

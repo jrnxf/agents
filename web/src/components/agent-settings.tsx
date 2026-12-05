@@ -6,6 +6,7 @@ import * as React from "react"
 import {
   BoxIcon,
   CheckIcon,
+  CircleDollarSignIcon,
   CpuIcon,
   FolderGit2Icon,
   GitBranchIcon,
@@ -416,21 +417,20 @@ function WorkspaceLimitTile({ limit }: { limit: WorkspaceLimit }) {
     disk: <HardDriveIcon />,
     command: <TimerIcon />,
     run: <HourglassIcon />,
+    spend: <CircleDollarSignIcon />,
   }[limit.key]
   return (
     <div
       data-limit={limit.key}
-      className={cn(
-        // A narrow tile gives its room to the label, so no label is cut.
-        "flex items-center gap-2 bg-card py-2.5 pr-1.5 pl-3.5 @md/workspace:gap-2.5 @md/workspace:pr-3.5 @2xl/workspace:col-span-1",
-        // Three tiles, then two: the last two share the second row.
-        limit.key === "command" || limit.key === "run"
-          ? "col-span-3"
-          : "col-span-2"
-      )}
+      // Six tiles: three and three when the card is narrow, one row when it
+      // is wide. A narrow tile drops its icon and gives its room to the
+      // label, so no label is cut.
+      className="col-span-2 flex items-center gap-2 bg-card py-2.5 pr-1.5 pl-3.5 @md/workspace:gap-2.5 @md/workspace:pr-3.5 @2xl/workspace:col-span-1 @2xl/workspace:gap-2 @2xl/workspace:pr-2 @2xl/workspace:pl-3"
     >
-      <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
-      <span className="min-w-0">
+      <span className="hidden text-muted-foreground @md/workspace:inline [&_svg]:size-4">
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">
         <span className="block truncate text-[0.8125rem] leading-5 font-medium num">
           {limit.value}
         </span>
@@ -545,9 +545,7 @@ export function WorkspacePanel({
           {tools}
         </WorkspaceRow>
       </dl>
-      {/* Five tiles in one row when the card is wide, three and two when it
-          is narrow. */}
-      <div className="grid grid-cols-6 gap-px border-t bg-border @2xl/workspace:grid-cols-5">
+      <div className="grid grid-cols-6 gap-px border-t bg-border">
         {card.limits.map((limit) => (
           <WorkspaceLimitTile key={limit.key} limit={limit} />
         ))}
@@ -555,7 +553,10 @@ export function WorkspacePanel({
       <p className="border-t px-3.5 py-2 text-xs leading-5 text-muted-foreground">
         A failed or cancelled run keeps its workspace for{" "}
         <span className="text-foreground num">{card.keep}</span>. A failed run
-        can retry from the failed step in it.
+        can retry from the failed step in it. A run that reaches its spend cap
+        fails.
+        {card.pool === "plan" &&
+          " The value is plan usage at API prices, not a charge."}
       </p>
     </Panel>
   )

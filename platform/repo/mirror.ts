@@ -10,7 +10,7 @@
 // a deploy, does not wait for them.
 
 import { randomUUID } from "node:crypto"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, resolve } from "node:path"
 
@@ -121,6 +121,17 @@ export type Mirrors = {
     sha: string,
     signal?: AbortSignal
   ): Promise<Uint8Array>
+  /**
+   * Removes the refs of each run that `keep` does not return, in every
+   * mirror: the base, the work of each call and each imported commit. `keep`
+   * gets the ids of the runs that have refs in one mirror. It runs in the turn
+   * of that mirror, so no prepare or receive adds a ref during it. Returns the
+   * number of refs it removed.
+   */
+  forget(
+    keep: (runIds: string[]) => Promise<ReadonlySet<string>>,
+    signal?: AbortSignal
+  ): Promise<number>
 }
 
 export type MirrorOptions = {
@@ -224,6 +235,9 @@ type GitOptions = {
 // systemd-run starts the scope and then runs git in its own process, so the
 // kill of the process group still reaches git. A system unit gives the
 // service no XDG_RUNTIME_DIR, and systemd-run finds the user manager there.
+// OOMPolicy=continue: by default systemd stops the whole scope when the
+// kernel kills a process of it for memory, so git gets a SIGTERM and exits
+// 143 with no message before it can say that its helper died of signal 9.
 function inScope(scope: GitScope | undefined, command: string[]) {
   if (scope === undefined) return { command, env: {} }
   const runtime =
@@ -239,6 +253,8 @@ function inScope(scope: GitScope | undefined, command: string[]) {
       `MemoryMax=${scope.memory}`,
       "-p",
       "MemorySwapMax=0",
+      "-p",
+      "OOMPolicy=continue",
       "-p",
       `CPUQuota=${scope.cpuQuota}`,
       "--",
@@ -743,7 +759,87 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     return git(["cat-file", "blob", sha])
   }
 
+  // The refs of a run, by kind. The run id is the third part of each name.
+  const runRefs = ["refs/runs/", "refs/calls/", "refs/imports/"]
+
+  async function forgetIn(
+    mirror: string,
+    keep: (runIds: string[]) => Promise<ReadonlySet<string>>,
+    signal: AbortSignal | undefined
+  ): Promise<number> {
+    const inMirror = (args: string[], input?: string) =>
+      runGit([`--git-dir=${mirror}`, ...args], {
+        timeoutMs,
+        signal,
+        ...(input === undefined ? {} : { input }),
+      })
+    const listed = new TextDecoder().decode(
+      await inMirror(["for-each-ref", "--format=%(refname)", ...runRefs])
+    )
+    const byRun = new Map<string, string[]>()
+    for (const ref of listed.split("\n")) {
+      const runId = ref.split("/")[2]
+      if (runId === undefined || runId === "") continue
+      byRun.set(runId, [...(byRun.get(runId) ?? []), ref])
+    }
+    if (byRun.size === 0) return 0
+    const kept = await keep([...byRun.keys()])
+    const gone = [...byRun]
+      .filter(([runId]) => !kept.has(runId))
+      .flatMap(([, refs]) => refs)
+    if (gone.length === 0) return 0
+    // One transaction: each ref goes, or none does.
+    await inMirror(
+      ["update-ref", "--stdin"],
+      gone.map((ref) => `delete ${ref}\n`).join("")
+    )
+    // The commits of the refs are now unreachable. The care of git prunes them
+    // when they are old enough.
+    await inMirror(["maintenance", "run", "--auto", "--quiet"]).catch(
+      (error: Error) => log(`The care of a mirror failed: ${error.message}`)
+    )
+    return gone.length
+  }
+
+  // Each `<owner>/<name>.git` folder under the folder of the mirrors.
+  async function mirrorFolders(): Promise<string[]> {
+    const owners = await readdir(dir, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return []
+        throw error
+      }
+    )
+    const found: string[] = []
+    for (const owner of owners) {
+      if (!owner.isDirectory()) continue
+      for (const name of await readdir(resolve(dir, owner.name), {
+        withFileTypes: true,
+      })) {
+        if (name.isDirectory() && name.name.endsWith(".git")) {
+          found.push(resolve(dir, owner.name, name.name))
+        }
+      }
+    }
+    return found
+  }
+
+  async function forget(
+    keep: (runIds: string[]) => Promise<ReadonlySet<string>>,
+    signal: AbortSignal | undefined
+  ): Promise<number> {
+    let removed = 0
+    for (const mirror of await mirrorFolders()) {
+      signal?.throwIfAborted()
+      removed += await untilAborted(
+        inTurn(mirror, () => forgetIn(mirror, keep, signal)),
+        signal
+      )
+    }
+    return removed
+  }
+
   return {
+    forget: (keep, signal) => forget(keep, signal),
     prepare: (run, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, run.repository), () => prepare(run, signal)),
