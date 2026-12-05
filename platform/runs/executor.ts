@@ -118,6 +118,7 @@ import type {
   RunHandle,
   RunOutcome,
   Runner,
+  SendNowAnswer,
   SteerRemoval,
 } from "../runtime/runner"
 import { createAdmission } from "./admission"
@@ -380,6 +381,16 @@ export type Executor = {
   serviceLine(runId: string, line: ServiceLineEvent): void
   /** Takes a steer back. Null when this executor has no such live run. */
   removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
+  /**
+   * Stops the turn in flight and runs the queued steers next (interactive
+   * session spec 5.3). `held` is a held steer of an earlier stream (see
+   * RunHandle.sendNow). Null when this executor has no such live run.
+   */
+  sendNow(
+    runId: string,
+    steerId: string,
+    held?: { text: string }
+  ): Promise<SendNowAnswer | null>
   /**
    * Writes a note for the coming answer of a waiting run, and tells the
    * listeners. Throws RunNotInStateError when the run is not waiting.
@@ -1992,6 +2003,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     async removeSteer(runId, steerId) {
       const handle = handles.get(runId)
       return handle === undefined ? null : handle.removeSteer(steerId)
+    },
+    async sendNow(runId, steerId, held) {
+      const handle = handles.get(runId)
+      if (handle === undefined) return null
+      // A runner with no turns of its own takes no Send now.
+      return handle.sendNow === undefined
+        ? "not_live"
+        : handle.sendNow(steerId, held)
     },
     async addNote(runId, text) {
       const [note] = await appendServiceEvents(

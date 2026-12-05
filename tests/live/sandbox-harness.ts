@@ -9,7 +9,8 @@
 // The plan token comes from the file whose path is in
 // AGENTS_LIVE_PLAN_TOKEN_FILE, so the token never goes on a command line,
 // or else from CLAUDE_CODE_OAUTH_TOKEN. Only the model proxy reads it, on
-// the host. No log line, recording or container gets it.
+// the host. No log line, recording or container gets it. A check on a fake
+// model API (modelUpstream) needs no token.
 
 import { generateKeyPairSync } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -129,6 +130,11 @@ export type ServiceOptions = {
   onOrder?: (step: string) => void
   /** The query function of the SDK, to record the raw messages. */
   query?: SdkRunnerDeps["query"]
+  /**
+   * The URL of a fake Messages API (tests/live/fake-model-api.ts). The model
+   * proxy sends the calls of the run there, with a fake token.
+   */
+  modelUpstream?: string
 }
 
 export type HarnessOptions = ServiceOptions & { bare: string }
@@ -172,7 +178,8 @@ function startService(
   client: GitHubClient,
   fetch: Pick<MirrorOptions, "token" | "refused" | "remoteUrl">
 ): ServiceHarness {
-  const token = planToken()
+  const token =
+    options.modelUpstream === undefined ? planToken() : "fake-plan-token"
   if (token === undefined) {
     throw new Error(`Neither ${planFileVariable} nor ${planVariable} is set.`)
   }
@@ -222,6 +229,9 @@ function startService(
     dir: egressDir,
     db,
     credentials: { planToken: token, apiKey: undefined },
+    ...(options.modelUpstream === undefined
+      ? {}
+      : { upstream: options.modelUpstream }),
     log,
     onLine: (runId, line) => executor.serviceLine(runId, line),
   })

@@ -655,6 +655,50 @@ describe("reduceRunView stored events", () => {
     expect(view.lastSeq).toBe(6)
   })
 
+  // Bug: after a Send now, the run page shows the live run as ended, or
+  // shows a message that the runner pushed again as read.
+  test("a Send now takes back the end of the cut turn, and marks the steers pushed again or held", () => {
+    const aborted: StoredEvent = {
+      seq: 7,
+      type: "result",
+      status: "error",
+      subtype: "error_during_execution",
+      stopReason: null,
+      terminalReason: "aborted_streaming",
+      totalCostUsd: null,
+      costIsEstimate: true,
+      usage: zeroTokens,
+      text: null,
+      structuredOutput: null,
+      errors: [],
+    }
+    const view = play([
+      stored(runStart),
+      stored(textStart),
+      stored({ seq: 3, type: "steer", id: "s1", text: "Use the map." }),
+      stored({ seq: 4, type: "steer", id: "s2", text: "And the key." }),
+      stored({ seq: 5, type: "steer.read", id: "s1" }),
+      stored({ seq: 6, type: "steer", id: "s3", text: "Stop that." }),
+      { ...stored(aborted), data: { ...aborted, loggedAt: 7_000 } },
+      stored({
+        seq: 8,
+        type: "steer.now",
+        id: "s3",
+        cut: "steer",
+        resent: ["s1"],
+        held: ["s2"],
+      }),
+    ])
+    expect(view.resultEnded).toBe(false)
+    expect(view.endedAt).toBeNull()
+    expect(view.result).toBeNull()
+    expect(view.steers.map((s) => [s.id, s.status, s.cut])).toEqual([
+      ["s1", "queued", undefined],
+      ["s2", "held", undefined],
+      ["s3", "queued", "steer"],
+    ])
+  })
+
   test("a note waits for the answer, and the next result takes it", () => {
     const result: StoredEvent = {
       seq: 3,
