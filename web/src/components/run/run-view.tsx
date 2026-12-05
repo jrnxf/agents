@@ -390,10 +390,12 @@ function RunViewInner({
     const asks = view.steps.find((s) => cards.get(s.step) === "open")
     if (asks?.approval != null) {
       const { approval } = asks
+      const itemId = itemIdOfStep(turns, asks.step)
       pinned = {
         kind: "approval",
         approvalId: approval.id,
-        itemId: itemIdOfStep(turns, asks.step),
+        itemId,
+        anchorId: `${itemId}#${asks.step}`,
         stepNumber: asks.step,
         title: approval.question ?? "Allow this call?",
         detail:
@@ -420,6 +422,7 @@ function RunViewInner({
         kind: "failed",
         from: fv.fromStep ? "step" : "start",
         itemId: failed.id,
+        anchorId: `${failed.id}#retry`,
         stepNumber: n,
         title: fv.fromStep ? `The run failed at step ${n}` : fv.heading,
         detail: fv.fromStep
@@ -433,6 +436,7 @@ function RunViewInner({
         kind: "failed",
         from: "start",
         itemId: failed.id,
+        anchorId: failed.id,
         stepNumber: null,
         title: "The run failed",
         detail: failed.message,
@@ -527,6 +531,7 @@ function RunViewInner({
                     scrollToMessage(pinned.itemId, {
                       align: "end",
                       behavior: "smooth",
+                      scrollMargin: -belowAnchor(anchors, pinned),
                     })
                   )
                 }}
@@ -537,6 +542,26 @@ function RunViewInner({
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * How far the end of the item is below the buttons of the target. A turn
+ * can hold more than one card, and its end can be far below the buttons.
+ * A jump to the end of the item minus this lands on the buttons.
+ */
+function belowAnchor(
+  anchors: ReadonlyMap<string, HTMLElement>,
+  pinned: PinnedTarget
+): number {
+  const anchor = anchors.get(pinned.anchorId)
+  const item = anchor?.closest(
+    `[data-message-id="${CSS.escape(pinned.itemId)}"]`
+  )
+  if (anchor === undefined || item == null) return 0
+  return Math.max(
+    0,
+    item.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom
   )
 }
 

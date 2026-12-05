@@ -55,10 +55,14 @@ import {
 } from "../budget/enforce"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import {
+  assertRunModel,
   fromSdkName,
+  pickRunModel,
+  RunModelError,
   type Agent,
   type ApprovalView,
   type ApprovedCall,
+  type Effort,
   type ToolSandbox,
 } from "../define"
 import {
@@ -100,6 +104,9 @@ import type { GitHubClient } from "../github/app"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
+import { setRunInput } from "../db/run-input"
+import { createSkillLists, type SkillLists } from "./skills"
+import { escapedInput, slashRule } from "./slash"
 import { createLedger } from "../runtime/ledger"
 import type { Egress, Sandbox } from "../sandbox"
 import { sandboxDefaults } from "../sandbox/defaults"
@@ -118,6 +125,7 @@ import type {
   RunHandle,
   RunOutcome,
   Runner,
+  SendNowAnswer,
   SteerRemoval,
 } from "../runtime/runner"
 import { createAdmission } from "./admission"
@@ -243,6 +251,14 @@ export type SubmitInput = {
    * so no route and no model can choose it.
    */
   ticket?: RunTicket
+  /**
+   * The model of the run, as the route picked it (`pickRunModel`). With
+   * none, the run stores no model, and each stream uses the model that its
+   * agent has then. The executor checks it again.
+   */
+  model?: string
+  /** The effort of the run. The default is none. */
+  effort?: Effort
 }
 
 /**
@@ -381,6 +397,16 @@ export type Executor = {
   /** Takes a steer back. Null when this executor has no such live run. */
   removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
   /**
+   * Stops the turn in flight and runs the queued steers next (interactive
+   * session spec 5.3). `held` is a held steer of an earlier stream (see
+   * RunHandle.sendNow). Null when this executor has no such live run.
+   */
+  sendNow(
+    runId: string,
+    steerId: string,
+    held?: { text: string }
+  ): Promise<SendNowAnswer | null>
+  /**
    * Writes a note for the coming answer of a waiting run, and tells the
    * listeners. Throws RunNotInStateError when the run is not waiting.
    */
@@ -435,6 +461,11 @@ export type ExecutorDeps = {
    * none, such a run fails at its start.
    */
   mirrors?: Mirrors
+  /**
+   * The skill lists of the runs, for the slash rule (interactive session spec
+   * 5.4). The routes share them. Default: lists from `mirrors`.
+   */
+  skills?: SkillLists
   /**
    * The GitHub App (M4 6.7). A run of an agent with a workspace starts only
    * when the App is installed on its repository, and `pr.open` creates its
@@ -581,6 +612,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // wait, and the command goes on (M4 6.5).
   const suspended = new AbortController()
   const limits = { ...sandboxDefaults, ...deps.sandboxLimits }
+  const skillLists =
+    deps.skills ??
+    createSkillLists({ db, registry, mirrors: deps.mirrors, log })
   const workspaces = createWorkspaces({
     db,
     sandbox: deps.sandbox,
@@ -954,6 +988,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             : stream.stepOfTool.get(failure.toolUseId)) ?? stream.lastStep
         )
       case "result":
+      case "model_api":
       case "process":
         return stream.lastStep
     }
@@ -1063,14 +1098,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       !stopRequested.has(run.id)
     // The model proxy refused a model request for the spend cap of the run,
     // let no later one through, and the run failed on its result: the
-    // refusal ended it. The run fails with the reason of the proxy, as the
-    // result of the stream comes from the sandbox (M4 6.11). Any other
-    // failure keeps its own reason, and a run that ended by itself is a
-    // success, also past its cap. The cap wins over a pause for the plan.
+    // refusal ended it. `claude` 2.1.332 ends on the refusal with a
+    // model_api failure, and an older CLI with an error result. The run
+    // fails with the reason of the proxy, as the result of the stream comes
+    // from the sandbox (M4 6.11). Any other failure keeps its own reason,
+    // and a run that ended by itself is a success, also past its cap. The
+    // cap wins over a pause for the plan.
     const capFails =
       proxyEnd?.capRefused === true &&
       outcome.status === "failed" &&
-      outcome.failure.kind === "result" &&
+      (outcome.failure.kind === "model_api" ||
+        outcome.failure.kind === "result") &&
       !stopRequested.has(run.id) &&
       !breached.has(run.id)
     // A pause for the plan limit resumes on the same session, so its steers
@@ -1097,7 +1135,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           ? "The run reached its model spend limit."
           : modelSpendLimitMessage(maxUsd),
         stream.lastStep,
-        { kind: "result", detail: outcome.failure.message }
+        { kind: "model_api", detail: outcome.failure.message }
       )
       return
     }
@@ -1174,7 +1212,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         // A run with no valid result shows the last words of the model, and
         // the error of the SDK moves to the detail (decision D). A failed
         // child keeps its full error and start facts in the detail.
-        const said = failure.kind === "result" ? stream.lastText : null
+        const said =
+          failure.kind === "result" && failure.subtype !== "success"
+            ? stream.lastText
+            : null
         const detail =
           said !== null
             ? failure.message
@@ -1634,6 +1675,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, timeLimitMessage(entry.limits.maxMinutes), null)
         return
       }
+      // A run that picked a model keeps it while it is queued or waits, and
+      // the agent can drop it in that time. Before the workspace opens, so
+      // the run fails with the model message and starts no proxy.
+      let model: string
+      try {
+        model = assertRunModel(entry, run.model)
+      } catch (error) {
+        if (!(error instanceof RunModelError)) throw error
+        await fail(run, error.message, null)
+        return
+      }
       // Before the calls settle: the reconcile and the rerun of a call of a
       // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
@@ -1646,7 +1698,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         // A retry from the failed step starts on a copy of the failed
         // workspace (M4 6.5).
-        const opened = await workspaces.open(run, entry, {
+        const opened = await workspaces.open({ ...run, model }, entry, {
           ...(run.retryOf !== null && isStepRetry(run)
             ? { copyFrom: run.retryOf }
             : {}),
@@ -1788,6 +1840,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, early, null)
         return
       }
+      // The slash rule (interactive session spec 5.4). The list of the run
+      // is known after the open. A first message that `claude` must not run
+      // as a command is stored as text before the first query.
+      const skillNames = await skillLists.open(runId, entry)
+      const now = clock()
+      let firstInput = run.input
+      if (resume === null && typeof firstInput === "string") {
+        const escaped = escapedInput(
+          entry,
+          { now, input: firstInput, runNumber: run.number },
+          skillNames ?? new Set()
+        )
+        if (escaped !== firstInput) {
+          // A list that could not be read escapes every `/`. The stored
+          // input stays as the owner wrote it, so a retry checks it again.
+          if (skillNames !== null) await setRunInput(db, runId, escaped)
+          firstInput = escaped
+        }
+      }
+      if (suspending) return
       const views = new Map<string, ApprovalView>()
       const approvedCalls = new Map<string, ApprovedCall>()
       const decide = approvalDecider(
@@ -1817,8 +1889,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         const input = {
           agent: entry,
-          run: { id: run.id, number: run.number },
-          context: { now: clock(), input: run.input, runNumber: run.number },
+          run: {
+            id: run.id,
+            number: run.number,
+            model,
+            effort: run.effort,
+          },
+          context: { now, input: firstInput, runNumber: run.number },
           decide: budget?.decide ?? decide,
           approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
@@ -1888,6 +1965,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       handles.delete(runId)
       breached.delete(runId)
       sandboxed.delete(runId)
+      skillLists.close(runId)
       if (began !== null) {
         const ms = performance.now() - began
         await addRunningMs(db, runId, ms).catch((error: unknown) => {
@@ -1925,7 +2003,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The checks and the queue of submit and submitWith. `create` stores the
   // run, or stores none and returns null. `queued` runs before the start.
   async function submitThrough(
-    input: Pick<SubmitInput, "agentId" | "input" | "groupKey">,
+    input: Pick<
+      SubmitInput,
+      "agentId" | "input" | "groupKey" | "model" | "effort"
+    >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
     queued?: (run: RunRecord) => void
   ): Promise<RunRecord | null> {
@@ -1959,6 +2040,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         throw new RunRejectedError("not_installed", entry.id, [repository])
       }
     }
+    // The route checked it already. The agent may have changed since: the
+    // RunModelError then goes to the route.
+    const model = pickRunModel(entry, input.model)
     const title = safeTitle(entry, input.input ?? null)
     return serial(async () => {
       // close() may have run while this call waited its turn.
@@ -1969,6 +2053,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         groupKey: input.groupKey,
         title,
         pool: entry.pool,
+        ...(model === null ? {} : { model }),
+        ...(input.effort === undefined ? {} : { effort: input.effort }),
       })
       if (run === null) return null
       queue.push(run.id)
@@ -1984,7 +2070,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // A run that the pump took, whose runner has no handle yet.
       if (!handles.has(runId)) await startGate.get(runId)
       const handle = handles.get(runId)
-      return handle === undefined ? null : handle.steer(text)
+      return handle === undefined
+        ? null
+        : handle.steer(slashRule(text, skillLists.names(runId)))
     },
     serviceLine(runId, line) {
       handles.get(runId)?.serviceLine?.(line)
@@ -1992,6 +2080,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     async removeSteer(runId, steerId) {
       const handle = handles.get(runId)
       return handle === undefined ? null : handle.removeSteer(steerId)
+    },
+    async sendNow(runId, steerId, held) {
+      const handle = handles.get(runId)
+      if (handle === undefined) return null
+      // A runner with no turns of its own takes no Send now.
+      return handle.sendNow === undefined
+        ? "not_live"
+        : handle.sendNow(steerId, held)
     },
     async addNote(runId, text) {
       const [note] = await appendServiceEvents(

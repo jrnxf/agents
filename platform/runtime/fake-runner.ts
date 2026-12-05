@@ -374,7 +374,10 @@ function play(
           {
             env: containerEnv(
               {},
-              fixedContainerEnv(commandSec, resolveModel(agent.model)),
+              fixedContainerEnv(
+                commandSec,
+                resolveModel(input.run.model ?? agent.model)
+              ),
               container.proxyEnv
             ),
             cwd: REPO_DIR,

@@ -384,9 +384,10 @@ export function buildTranscript(
 
   // A queued steer shows in the composer until the model reads it, and a
   // removed steer is gone. A dropped steer stays, so the owner sees that
-  // the model never got it.
+  // the model never got it. A held steer is in the session history, with
+  // no answer: a Send now cut its turn during a tool call.
   const shown = view.steers.filter(
-    (s) => s.status === "read" || s.status === "dropped"
+    (s) => s.status === "read" || s.status === "dropped" || s.status === "held"
   )
   const steersWhere = (at: (afterStep: number | null) => boolean) =>
     shown
@@ -397,7 +398,9 @@ export function buildTranscript(
         text: s.text,
         ...(s.status === "dropped"
           ? { note: "Not delivered. The run ended first." }
-          : {}),
+          : s.status === "held"
+            ? { note: "Held. Send now stopped its turn during a tool call." }
+            : {}),
       }))
   // A refused model request shows as one line after the turn of its step.
   const refusalsWhere = (at: (afterStep: number | null) => boolean) =>
