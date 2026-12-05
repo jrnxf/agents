@@ -1,18 +1,22 @@
-// The field of a run that its row does not hold (M4 8): what is left of its
-// workspace. The lists and the detail of the runs fill it, with one query for
-// a page of runs. Only a failed run gets a Podman measure of its volume.
+// The fields of a run that its row does not hold (M4 8): what is left of its
+// workspace, and the attachments of its first message (interactive session
+// spec 5.5). The lists and the detail of the runs fill them, with one query
+// each for a page of runs. Only a failed run gets a Podman measure of its
+// volume.
 
 import pLimit from "p-limit"
 
 import type { Registry } from "../../registry"
 
 import { overDiskLimit } from "../../controls/retry"
+import { firstMessageAttachments } from "../../db/attachments"
 import type { Db } from "../../db/pool"
 import type { RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
 import type { ApiRun, ApiRunWorkspace } from "../api-types"
 import { remember } from "../../remember"
+import { toApiAttachment } from "./attachments"
 import { toApiRun } from "./runs"
 
 // The volume of an ended run does not change, so its size is read once in
@@ -98,10 +102,9 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   }
 
   return async (runs) => {
-    const rows = await getWorkspaces(
-      db,
-      runs.map((run) => run.id)
-    )
+    const ids = runs.map((run) => run.id)
+    const rows = await getWorkspaces(db, ids)
+    const attached = await firstMessageAttachments(db, ids)
     // One wait for the whole list, so the measures that queue do not add up.
     const late = Promise.withResolvers<null>()
     const timer = setTimeout(
@@ -113,6 +116,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
+          attachments: (attached.get(run.id) ?? []).map(toApiAttachment),
           workspace:
             row === undefined
               ? null

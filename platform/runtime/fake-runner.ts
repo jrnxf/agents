@@ -45,6 +45,7 @@ import {
   type StartRunInput,
   type ToolCall,
   type ToolDecider,
+  type UndeliveredSteer,
 } from "./runner"
 import {
   CLAUDE_PATH,
@@ -232,7 +233,7 @@ function play(
   // The steers that wait for a model call, and the end state of the rest.
   // Those left at the end of the stream are in the outcome, as in the SDK
   // runner.
-  const steers: { id: string; text: string }[] = []
+  const steers: UndeliveredSteer[] = []
   const settled = new Map<string, "read" | "removed">()
   let wake: () => void = () => {}
   let interrupting: Promise<void> | null = null
@@ -505,11 +506,15 @@ function play(
     serviceLine(body) {
       if (streaming) push([mapper.record(body)])
     },
-    steer(text) {
+    steer(text, message) {
       if (!live) throw new RunNotLiveError(input.run.id)
-      const id = randomUUID()
-      steers.push({ id, text })
-      push([mapper.record({ type: "steer", id, text })])
+      const id = message?.id ?? randomUUID()
+      const attachments =
+        message !== undefined && message.refs.length > 0
+          ? { attachments: message.refs }
+          : {}
+      steers.push({ id, text, ...attachments })
+      push([mapper.record({ type: "steer", id, text, ...attachments })])
       return { id }
     },
     async removeSteer(id) {

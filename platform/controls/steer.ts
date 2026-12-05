@@ -4,6 +4,10 @@
 // be taken back until the read. A waiting run has no process, so the message
 // becomes a note for the coming answer of the owner (T26 reads the notes).
 
+import { randomUUID, type UUID } from "node:crypto"
+
+import type { Attachments } from "../attachments/service"
+import { toRef, type AttachmentRecord } from "../db/attachments"
 import {
   getRun,
   readPendingNotes,
@@ -40,8 +44,15 @@ export type Steerer = {
    * Gives the run the message. Throws SteerError: bad_request for a blank
    * or long text, not_found for an unknown run, not_live for a run that
    * takes no message (queued, ended, or left in `running` with no process).
+   * A steer that names uploads claims them first (interactive session spec
+   * 5.5), and gives them back when no message sends them. The claim throws
+   * AttachmentError.
    */
-  steer(runId: string, text: string): Promise<SteerResult>
+  steer(
+    runId: string,
+    text: string,
+    attachments?: readonly string[]
+  ): Promise<SteerResult>
   /**
    * Takes a steer back before the model reads it. A repeat after a remove
    * succeeds. Throws SteerError: not_live when the run has no process here,
@@ -61,8 +72,34 @@ export const maxSteerLength = 10_000
 // changes state only a few times, so the rounds are few.
 const maxRounds = 5
 
-export function createSteerer(deps: { db: Db; executor: Executor }): Steerer {
+export function createSteerer(deps: {
+  db: Db
+  executor: Executor
+  /** The uploads of the owner. With none, a steer takes no attachment. */
+  attachments?: Pick<Attachments, "claim" | "release" | "forSteer">
+}): Steerer {
   const { db, executor } = deps
+
+  // The id of the steer comes first, so its rows name it.
+  async function claim(
+    run: RunRecord,
+    ids: readonly string[]
+  ): Promise<{ id: UUID; records: AttachmentRecord[] } | null> {
+    if (ids.length === 0) return null
+    if (deps.attachments === undefined) {
+      throw new SteerError("bad_request", "This service takes no attachments.")
+    }
+    const id = randomUUID()
+    const records = await deps.attachments.claim(ids, { run, steerId: id })
+    return { id, records }
+  }
+
+  async function release(
+    runId: string,
+    claimed: { id: string } | null
+  ): Promise<void> {
+    if (claimed !== null) await deps.attachments?.release(runId, [claimed.id])
+  }
 
   function notLive(run: RunRecord): SteerError {
     if (run.state === "queued") {
@@ -86,9 +123,9 @@ export function createSteerer(deps: { db: Db; executor: Executor }): Steerer {
   }
 
   return {
-    async steer(runId, rawText) {
+    async steer(runId, rawText, attachments = []) {
       const text = rawText.trim()
-      if (text === "") {
+      if (text === "" && attachments.length === 0) {
         throw new SteerError("bad_request", "The message is empty.")
       }
       if (text.length > maxSteerLength) {
@@ -100,20 +137,37 @@ export function createSteerer(deps: { db: Db; executor: Executor }): Steerer {
       for (let round = 0; round < maxRounds; round++) {
         const run = await readRun(runId)
         if (run.state === "waiting") {
+          const claimed = await claim(run, attachments)
           try {
-            const note = await executor.addNote(runId, text)
+            const note = await executor.addNote(
+              runId,
+              text,
+              claimed === null
+                ? undefined
+                : { id: claimed.id, attachments: claimed.records.map(toRef) }
+            )
             return { id: note.id, kind: "note" }
           } catch (error) {
+            await release(runId, claimed)
             if (error instanceof RunNotInStateError) continue
             throw error
           }
         }
         if (run.state !== "running") throw notLive(run)
+        const claimed = await claim(run, attachments)
+        const { attachments: service } = deps
         try {
-          const accepted = await executor.steer(runId, text)
+          const accepted = await executor.steer(
+            runId,
+            text,
+            claimed === null || service === undefined
+              ? undefined
+              : () => service.forSteer(run, claimed.id, claimed.records)
+          )
           if (accepted === null) throw notLive(run)
           return { id: accepted.id, kind: "steer" }
         } catch (error) {
+          await release(runId, claimed)
           // The stream gave its last result. The run ends or defers soon,
           // and a message for it now has no turn to go to.
           if (error instanceof RunNotLiveError) throw notLive(run)
@@ -128,6 +182,8 @@ export function createSteerer(deps: { db: Db; executor: Executor }): Steerer {
       if (removal === null) throw notLive(await readRun(runId))
       switch (removal) {
         case "removed":
+          // Its uploads are unsent again (spec 5.5).
+          await release(runId, { id: steerId })
           return
         case "read":
           throw new SteerError("read", "The model has read the message.")

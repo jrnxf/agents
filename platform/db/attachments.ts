@@ -1,0 +1,405 @@
+// The queries of the attachments table (interactive session spec 5.5, 6.3).
+// A row describes one upload. The bytes are in the data folder under
+// attachments/<id>, and platform/attachments/ owns them.
+
+import { and, asc, eq, gt, inArray, isNull, lt, sql, sum } from "drizzle-orm"
+import type { PoolClient } from "pg"
+
+import type { ImageType } from "../attachments/sniff"
+import type { AttachmentRef, NoteEvent } from "../runtime/events"
+import { run, type Db, type Orm } from "./pool"
+import { ormOf } from "./runs"
+import { attachments, runEvents, runs, workspaces } from "./schema"
+
+export type AttachmentKind = "image" | "file"
+
+export type AttachmentRecord = {
+  id: string
+  /** The run whose message sent it. Null while it is unsent. */
+  runId: string | null
+  /** The steer that sent it. Null for the first message of the run. */
+  steerId: string | null
+  /** The name from the browser. Only the UI shows it, as text. */
+  name: string
+  kind: AttachmentKind
+  /** Set for an image only. */
+  mediaType: ImageType | null
+  bytes: number
+  width: number | null
+  height: number | null
+  sha256: string
+  createdAt: Date
+  unsentSince: Date
+  removedAt: Date | null
+}
+
+type AttachmentRow = typeof attachments.$inferSelect
+
+function toAttachment(row: AttachmentRow): AttachmentRecord {
+  return {
+    id: row.id,
+    runId: row.runId,
+    steerId: row.steerId,
+    name: row.name,
+    kind: row.kind as AttachmentKind,
+    mediaType: row.mediaType as ImageType | null,
+    bytes: row.bytes,
+    width: row.width,
+    height: row.height,
+    sha256: row.sha256,
+    createdAt: row.createdAt,
+    unsentSince: row.unsentSince,
+    removedAt: row.removedAt,
+  }
+}
+
+/** The reference that an event keeps: never the bytes. */
+export function toRef(record: AttachmentRecord): AttachmentRef {
+  return {
+    id: record.id,
+    name: record.name,
+    kind: record.kind,
+    bytes: record.bytes,
+  }
+}
+
+export async function insertAttachment(
+  db: Db,
+  row: {
+    id: string
+    name: string
+    kind: AttachmentKind
+    mediaType: ImageType | null
+    bytes: number
+    width: number | null
+    height: number | null
+    sha256: string
+  }
+): Promise<AttachmentRecord> {
+  const [inserted] = await run(
+    db.orm.insert(attachments).values(row).returning()
+  )
+  if (inserted === undefined)
+    throw new Error("The attachment row was not written.")
+  return toAttachment(inserted)
+}
+
+export async function getAttachment(
+  db: Db,
+  id: string
+): Promise<AttachmentRecord | null> {
+  const [row] = await run(
+    db.orm.select().from(attachments).where(eq(attachments.id, id))
+  )
+  return row === undefined ? null : toAttachment(row)
+}
+
+/** The rows of these ids, in the order of the ids. A missing id is left out. */
+export async function listAttachments(
+  db: Db,
+  ids: readonly string[]
+): Promise<AttachmentRecord[]> {
+  if (ids.length === 0) return []
+  const rows = await run(
+    db.orm
+      .select()
+      .from(attachments)
+      .where(inArray(attachments.id, [...ids]))
+  )
+  const byId = new Map(rows.map((row) => [row.id, toAttachment(row)]))
+  return ids.flatMap((id) => byId.get(id) ?? [])
+}
+
+/** The bytes of the uploads that no send names yet. */
+export async function unsentBytes(db: Db): Promise<number> {
+  const [row] = await run(
+    db.orm
+      .select({ total: sum(attachments.bytes).mapWith(Number) })
+      .from(attachments)
+      .where(and(isNull(attachments.runId), isNull(attachments.removedAt)))
+  )
+  return row?.total ?? 0
+}
+
+/**
+ * The runs of the chat of `runId`, with the row of its first run locked, so
+ * two sends to one chat check its limits one after the other (spec 5.2,
+ * 5.5). The chat is the run and the runs that it retries, back to the first:
+ * a retry from the step goes on with their session, and a retry from the
+ * start sends the first message of the first run again.
+ */
+export async function lockChatIn(
+  client: PoolClient,
+  runId: string
+): Promise<string[]> {
+  const ids = await retryAncestors(ormOf(client), runId)
+  const first = ids.at(-1)
+  if (first !== undefined) {
+    await run(
+      ormOf(client)
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, first))
+        .for("update")
+    )
+  }
+  return ids
+}
+
+// The run, then the run that it retries, back to a run that retries none.
+async function retryAncestors(orm: Orm, runId: string): Promise<string[]> {
+  // Drizzle 0.45 has no builder for a recursive query.
+  const result = await run(
+    orm.execute<{ id: string }>(sql`
+      WITH RECURSIVE up (id, retry_of, depth) AS (
+        SELECT id, retry_of, 0 FROM ${runs} WHERE id = ${runId}
+        UNION ALL
+        SELECT r.id, r.retry_of, up.depth + 1
+        FROM up JOIN ${runs} r ON r.id = up.retry_of
+      )
+      SELECT id FROM up ORDER BY depth`)
+  )
+  return result.rows.map((row) => row.id)
+}
+
+/**
+ * Claims the unsent rows of `ids` for one message. Returns the rows that it
+ * claimed: fewer than the ids when one is missing, removed or claimed by
+ * another send, and then the caller rolls back.
+ */
+export async function claimAttachmentsIn(
+  client: PoolClient,
+  ids: readonly string[],
+  message: { runId: string; steerId: string | null }
+): Promise<AttachmentRecord[]> {
+  if (ids.length === 0) return []
+  const rows = await run(
+    ormOf(client)
+      .update(attachments)
+      .set({ runId: message.runId, steerId: message.steerId })
+      .where(
+        and(
+          inArray(attachments.id, [...ids]),
+          isNull(attachments.runId),
+          isNull(attachments.removedAt)
+        )
+      )
+      .returning()
+  )
+  const byId = new Map(rows.map((row) => [row.id, toAttachment(row)]))
+  return ids.flatMap((id) => byId.get(id) ?? [])
+}
+
+export type ChatTotals = {
+  images: number
+  imageBytes: number
+  fileBytes: number
+}
+
+/** What the messages of these runs sent, for the limits of a chat. */
+export async function chatTotalsIn(
+  client: PoolClient,
+  runIds: readonly string[]
+): Promise<ChatTotals> {
+  if (runIds.length === 0) return { images: 0, imageBytes: 0, fileBytes: 0 }
+  const rows = await run(
+    ormOf(client)
+      .select({
+        kind: attachments.kind,
+        count: sql<number>`count(*)`.mapWith(Number),
+        bytes: sum(attachments.bytes).mapWith(Number),
+      })
+      .from(attachments)
+      .where(inArray(attachments.runId, [...runIds]))
+      .groupBy(attachments.kind)
+  )
+  const image = rows.find((row) => row.kind === "image")
+  const file = rows.find((row) => row.kind === "file")
+  return {
+    images: image?.count ?? 0,
+    imageBytes: image?.bytes ?? 0,
+    fileBytes: file?.bytes ?? 0,
+  }
+}
+
+/**
+ * Gives back the attachments of steers that no message sent: a removed or a
+ * dropped steer (spec 5.5). They are unsent again from now, and the rule
+ * for unsent uploads applies.
+ */
+export async function releaseAttachments(
+  db: Db,
+  runId: string,
+  steerIds: readonly string[]
+): Promise<number> {
+  if (steerIds.length === 0) return 0
+  const rows = await run(
+    db.orm
+      .update(attachments)
+      .set({ runId: null, steerId: null, unsentSince: sql`now()` })
+      .where(
+        and(
+          eq(attachments.runId, runId),
+          inArray(attachments.steerId, [...steerIds]),
+          isNull(attachments.removedAt)
+        )
+      )
+      .returning({ id: attachments.id })
+  )
+  return rows.length
+}
+
+/**
+ * The attachments of the first message of each run, in upload order. A retry
+ * sends the first message of the run that it retries again, so it gets the
+ * attachments of the first run of its retries (spec 5.5).
+ */
+export async function firstMessageAttachments(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, AttachmentRecord[]>> {
+  const found = new Map<string, AttachmentRecord[]>()
+  if (runIds.length === 0) return found
+  // Drizzle 0.45 has no builder for a recursive query.
+  const origins = await run(
+    db.orm.execute<{ start: string; origin: string }>(sql`
+      WITH RECURSIVE up (start, id, retry_of) AS (
+        SELECT id, id, retry_of FROM ${runs}
+        WHERE ${inArray(runs.id, [...runIds])}
+        UNION ALL
+        SELECT up.start, r.id, r.retry_of
+        FROM up JOIN ${runs} r ON r.id = up.retry_of
+      )
+      SELECT start, id AS origin FROM up WHERE retry_of IS NULL`)
+  )
+  const originIds = [...new Set(origins.rows.map((row) => row.origin))]
+  if (originIds.length === 0) return found
+  const rows = await run(
+    db.orm
+      .select()
+      .from(attachments)
+      .where(
+        and(inArray(attachments.runId, originIds), isNull(attachments.steerId))
+      )
+      .orderBy(asc(attachments.createdAt), asc(attachments.id))
+  )
+  const byOrigin = new Map<string, AttachmentRecord[]>()
+  for (const row of rows) {
+    const list = byOrigin.get(row.runId ?? "") ?? []
+    list.push(toAttachment(row))
+    byOrigin.set(row.runId ?? "", list)
+  }
+  for (const { start, origin } of origins.rows) {
+    found.set(start, byOrigin.get(origin) ?? [])
+  }
+  return found
+}
+
+/**
+ * The attachments of the notes that no stream has read: the notes after the
+ * last run.start. The first message of a resume carries them again (spec
+ * 5.5), as the answer of an approval takes the text of a note.
+ */
+export async function unreadNoteRefs(
+  db: Db,
+  runId: string
+): Promise<AttachmentRef[]> {
+  const started = sql`(SELECT COALESCE(MAX(${runEvents.seq}), 0)
+    FROM ${runEvents} WHERE ${runEvents.runId} = ${runId}
+      AND ${runEvents.type} = 'run.start')`
+  const rows = await run(
+    db.orm
+      .select({ event: runEvents.event })
+      .from(runEvents)
+      .where(
+        and(
+          eq(runEvents.runId, runId),
+          eq(runEvents.type, "note"),
+          gt(runEvents.seq, started)
+        )
+      )
+      .orderBy(asc(runEvents.seq))
+  )
+  return rows.flatMap((row) => (row.event as NoteEvent).attachments ?? [])
+}
+
+/**
+ * Marks the unsent uploads older than `before` removed (spec 5.5), and
+ * returns their ids. A claim that runs at the same time waits for the row
+ * lock, and the row it then sees has a run, so the update skips it.
+ */
+export async function removeUnsent(db: Db, before: Date): Promise<string[]> {
+  const rows = await run(
+    db.orm
+      .update(attachments)
+      .set({ removedAt: sql`now()` })
+      .where(
+        and(
+          isNull(attachments.runId),
+          isNull(attachments.removedAt),
+          lt(attachments.unsentSince, before)
+        )
+      )
+      .returning({ id: attachments.id })
+  )
+  return rows.map((row) => row.id)
+}
+
+/**
+ * Marks the sent attachments removed whose runs are done with them (spec
+ * 5.5), and returns their ids. The runs that send an attachment are the run
+ * that claimed it and each retry of it, at any depth. The attachment stays
+ * while one of them has not ended, or has a live or kept workspace. When
+ * none of them had a workspace, it stays `keepDays` after the last end.
+ */
+export async function removeSent(db: Db, keepDays: number): Promise<string[]> {
+  // Drizzle 0.45 has no builder for a recursive query, and none for an
+  // UPDATE ... FROM a query.
+  const result = await run(
+    db.orm.execute<{ id: string }>(sql`
+      WITH RECURSIVE claimed AS (
+        SELECT DISTINCT run_id AS origin FROM ${attachments}
+        WHERE run_id IS NOT NULL AND removed_at IS NULL
+      ), senders (origin, id) AS (
+        SELECT origin, origin FROM claimed
+        UNION
+        SELECT s.origin, r.id FROM senders s
+        JOIN ${runs} r ON r.retry_of = s.id
+      ), verdict AS (
+        SELECT s.origin,
+          bool_or(r.state IN ('queued', 'running', 'waiting')) AS live,
+          coalesce(bool_or(w.state IN ('live', 'kept')), false) AS kept,
+          bool_or(w.run_id IS NOT NULL) AS had_workspace,
+          max(r.ended_at) AS last_end
+        FROM senders s
+        JOIN ${runs} r ON r.id = s.id
+        LEFT JOIN ${workspaces} w ON w.run_id = s.id
+        GROUP BY s.origin
+      )
+      UPDATE ${attachments} a SET removed_at = now()
+      FROM verdict v
+      WHERE a.run_id = v.origin AND a.removed_at IS NULL
+        AND NOT v.live AND NOT v.kept
+        AND (v.had_workspace
+          OR v.last_end < now() - make_interval(days => ${keepDays}))
+      RETURNING a.id`)
+  )
+  return result.rows.map((row) => row.id)
+}
+
+/** The ids among `ids` that have a row that is not removed. */
+export async function keptIds(
+  db: Db,
+  ids: readonly string[]
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const rows = await run(
+    db.orm
+      .select({ id: attachments.id })
+      .from(attachments)
+      .where(
+        and(inArray(attachments.id, [...ids]), isNull(attachments.removedAt))
+      )
+  )
+  return new Set(rows.map((row) => row.id))
+}

@@ -61,12 +61,14 @@ import {
   type ApprovedCall,
   type ToolSandbox,
 } from "../define"
+import type { Attachments } from "../attachments/service"
 import {
   claimResume,
   endRun,
   listResumableRuns,
   openApprovals,
 } from "../db/approvals"
+import { releaseAttachments } from "../db/attachments"
 import {
   addStepMetrics,
   appendCancelMarker,
@@ -105,6 +107,7 @@ import type { Egress, Sandbox } from "../sandbox"
 import { sandboxDefaults } from "../sandbox/defaults"
 import {
   isStored,
+  type AttachmentRef,
   type Json,
   type ServiceLineEvent,
   type NoteEvent,
@@ -118,6 +121,7 @@ import type {
   RunHandle,
   RunOutcome,
   Runner,
+  SteerMessage,
   SteerRemoval,
 } from "../runtime/runner"
 import { createAdmission } from "./admission"
@@ -139,7 +143,11 @@ import {
 import type { FailureKind } from "./lifecycle"
 import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
-import type { ModelProxy, ModelProxyEnd } from "../model-proxy"
+import {
+  TOO_LARGE_MESSAGE,
+  type ModelProxy,
+  type ModelProxyEnd,
+} from "../model-proxy"
 import {
   sandboxRecoveryPrompt,
   sandboxSessionLostMessage,
@@ -367,9 +375,15 @@ export type Executor = {
   /**
    * Gives a live run of this executor a steer. Null when it has no such run.
    * A run that the pump took and that has no handle yet makes it wait.
-   * Throws RunNotLiveError when the stream takes no more input.
+   * Throws RunNotLiveError when the stream takes no more input. `prepare`
+   * writes the files of a steer with attachments into the sandbox, which can
+   * still be opening at the call, and gives its message.
    */
-  steer(runId: string, text: string): Promise<{ id: string } | null>
+  steer(
+    runId: string,
+    text: string,
+    prepare?: () => Promise<SteerMessage>
+  ): Promise<{ id: string } | null>
   /**
    * Writes one line from the model proxy into the transcript of a live run
    * (M4 6.11, section 8): a refused request, the cost from the records, or a
@@ -382,9 +396,14 @@ export type Executor = {
   removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
   /**
    * Writes a note for the coming answer of a waiting run, and tells the
-   * listeners. Throws RunNotInStateError when the run is not waiting.
+   * listeners. Throws RunNotInStateError when the run is not waiting. A note
+   * with attachments has the id under which the service claimed them.
    */
-  addNote(runId: string, text: string): Promise<NoteEvent & { seq: number }>
+  addNote(
+    runId: string,
+    text: string,
+    message?: { id: string; attachments: AttachmentRef[] }
+  ): Promise<NoteEvent & { seq: number }>
   /** The runs that hold a slot and the runs that wait for one. */
   slots(): { live: number; queued: number }
   /** The estimated spend of the live streams. Zero with no budget. */
@@ -435,6 +454,11 @@ export type ExecutorDeps = {
    * none, such a run fails at its start.
    */
   mirrors?: Mirrors
+  /**
+   * The uploads of the owner (interactive session spec 5.5), for the first
+   * message of each stream. With none, a stream carries no attachment.
+   */
+  attachments?: Pick<Attachments, "forStream">
   /**
    * The GitHub App (M4 6.7). A run of an agent with a workspace starts only
    * when the App is installed on its repository, and `pr.open` creates its
@@ -1067,35 +1091,56 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // result of the stream comes from the sandbox (M4 6.11). Any other
     // failure keeps its own reason, and a run that ended by itself is a
     // success, also past its cap. The cap wins over a pause for the plan.
-    const capFails =
-      proxyEnd?.capRefused === true &&
+    const proxyFails = (refused: boolean | undefined) =>
+      refused === true &&
       outcome.status === "failed" &&
       outcome.failure.kind === "result" &&
       !stopRequested.has(run.id) &&
       !breached.has(run.id)
+    const capFails = proxyFails(proxyEnd?.capRefused)
+    // The same for a request over the body cap of the proxy (interactive
+    // session spec 5.5).
+    const sizeFails = !capFails && proxyFails(proxyEnd?.tooLarge)
     // A pause for the plan limit resumes on the same session, so its steers
     // stay as notes for that resume too.
     const pauses =
-      outcome.status === "failed" && budgetStop !== null && !capFails
+      outcome.status === "failed" &&
+      budgetStop !== null &&
+      !capFails &&
+      !sizeFails
     if (outcome.undeliveredSteers.length > 0) {
+      // A note keeps the attachments of its steer for the resume, and a
+      // dropped steer gives them back (spec 5.5).
+      const asNotes = outcome.status === "deferred" || staysRunning || pauses
       const ended = await appendServiceEvents(
         db,
         run.id,
-        outcome.undeliveredSteers.map((steer) =>
-          outcome.status === "deferred" || staysRunning || pauses
-            ? { type: "note" as const, id: steer.id, text: steer.text }
-            : { type: "steer.drop" as const, id: steer.id }
+        outcome.undeliveredSteers.map(({ id, text, attachments }) =>
+          asNotes
+            ? {
+                type: "note" as const,
+                id,
+                text,
+                ...(attachments && { attachments }),
+              }
+            : { type: "steer.drop" as const, id }
         )
       )
       for (const event of ended) notifyEvent(run, event)
+      if (!asNotes) {
+        const ids = outcome.undeliveredSteers.map((steer) => steer.id)
+        await releaseAttachments(db, run.id, ids)
+      }
     }
-    if (capFails) {
+    if ((capFails || sizeFails) && outcome.status === "failed") {
       const { maxUsd } = agent.limits
       await fail(
         run,
-        maxUsd === undefined
-          ? "The run reached its model spend limit."
-          : modelSpendLimitMessage(maxUsd),
+        sizeFails
+          ? TOO_LARGE_MESSAGE
+          : maxUsd === undefined
+            ? "The run reached its model spend limit."
+            : modelSpendLimitMessage(maxUsd),
         stream.lastStep,
         { kind: "result", detail: outcome.failure.message }
       )
@@ -1815,6 +1860,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       let handle: RunHandle
       try {
+        // Images as blocks, and files in the sandbox (spec 5.5).
+        const attached = await deps.attachments?.forStream(
+          run,
+          resume === null
+            ? "start"
+            : resume.forkSession === true
+              ? "fork"
+              : "resume"
+        )
         const input = {
           agent: entry,
           run: { id: run.id, number: run.number },
@@ -1825,6 +1879,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           store: createAgentStore(db, entry.id),
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(container === undefined ? {} : { container }),
+          ...(attached === undefined ? {} : { attachments: attached }),
         }
         handle =
           resume === null
@@ -1980,11 +2035,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   return {
-    async steer(runId, text) {
+    async steer(runId, text, prepare) {
       // A run that the pump took, whose runner has no handle yet.
       if (!handles.has(runId)) await startGate.get(runId)
+      if (!handles.has(runId)) return null
+      const message = await prepare?.()
       const handle = handles.get(runId)
-      return handle === undefined ? null : handle.steer(text)
+      return handle === undefined ? null : handle.steer(text, message)
     },
     serviceLine(runId, line) {
       handles.get(runId)?.serviceLine?.(line)
@@ -1993,11 +2050,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const handle = handles.get(runId)
       return handle === undefined ? null : handle.removeSteer(steerId)
     },
-    async addNote(runId, text) {
+    async addNote(runId, text, message) {
       const [note] = await appendServiceEvents(
         db,
         runId,
-        [{ type: "note", id: randomUUID(), text }],
+        [{ type: "note", id: message?.id ?? randomUUID(), text, ...message }],
         { inState: "waiting" }
       )
       if (note?.type !== "note") throw new Error("The note was not written.")

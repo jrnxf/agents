@@ -3,6 +3,9 @@ import { z } from "zod"
 import type { Agent } from "../../define"
 import type { Registry } from "../../registry"
 
+import { AttachmentError, type Attachments } from "../../attachments/service"
+import type { AttachmentRecord } from "../../db/attachments"
+
 import {
   listAllMissedSlots,
   listMissedSlots,
@@ -11,7 +14,9 @@ import {
 import {
   countAllRunsByState,
   countRunsByState,
+  createRunIn,
   getRunWithSteps,
+  inTransaction,
   listAllRuns,
   listRetries,
   listRuns,
@@ -36,6 +41,7 @@ import type {
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { toolOutputFormat } from "../tool-output"
+import { attachmentHttpError, toApiAttachment } from "./attachments"
 import type { RunExtras } from "./run-extras"
 
 // The run number is an integer column.
@@ -45,6 +51,8 @@ const inputField = z.string()
 const startBody = z.strictObject({
   agentId: z.string().min(1),
   input: inputField.optional(),
+  // Uploads for the first message (interactive session spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
 })
 
 export const uuidPattern =
@@ -70,6 +78,7 @@ export function toApiRun(run: RunRecord): ApiRun {
     resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
     // `createRunExtras` fills this for a list and for a detail.
     workspace: null,
+    attachments: [],
     failedStep: run.failedStep,
     failureMessage: run.failureMessage,
     failureKind: run.failureKind,
@@ -230,10 +239,46 @@ export function runRoutes(deps: {
   executor: Executor
   /** Adds the result link and the workspace of each run. */
   runExtras: RunExtras
+  /** The claim of the uploads that a start names. */
+  attachments: Pick<Attachments, "claimIn">
 }): Route[] {
+  // A start that names uploads claims them in the transaction of its run
+  // (spec 5.5). A refused claim rolls the run back, and nothing queues.
+  async function submit(
+    agentId: string,
+    input: string | undefined,
+    ids: readonly string[]
+  ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
+    if (ids.length === 0) {
+      const run = await deps.executor.submit({
+        agentId,
+        trigger: { kind: "manual" },
+        input,
+      })
+      return { run, claimed: [] }
+    }
+    let claimed: AttachmentRecord[] = []
+    const run = await deps.executor.submitWith({ agentId, input }, (prepared) =>
+      inTransaction(deps.db, async (client) => {
+        const created = await createRunIn(client, {
+          ...prepared,
+          trigger: { kind: "manual" },
+        })
+        claimed = await deps.attachments.claimIn(client, ids, {
+          run: created,
+          steerId: null,
+        })
+        return created
+      })
+    )
+    if (run === null) throw new Error("The start stored no run.")
+    return { run, claimed }
+  }
+
   async function start(
     agentId: string,
-    input: string | undefined
+    input: string | undefined,
+    attachments: readonly string[]
   ): Promise<Response> {
     const entry = deps.registry.get(agentId)
     if (entry === undefined) {
@@ -257,14 +302,13 @@ export function runRoutes(deps: {
       throw error
     }
     try {
-      const run = await deps.executor.submit({
-        agentId,
-        trigger: { kind: "manual" },
-        input: text,
-      })
-      const body: RunResponse = { run: toApiRun(run) }
+      const { run, claimed } = await submit(agentId, text, attachments)
+      const body: RunResponse = {
+        run: { ...toApiRun(run), attachments: claimed.map(toApiAttachment) },
+      }
       return json(body, { status: 201 })
     } catch (error) {
+      if (error instanceof AttachmentError) throw attachmentHttpError(error)
       // The registry check above makes this a race at most.
       if (error instanceof RunRejectedError) {
         const later =
@@ -289,7 +333,7 @@ export function runRoutes(deps: {
       path: "/api/runs",
       handler: async ({ request }) => {
         const body = parseBody(startBody, await readBody(request))
-        return start(body.agentId, body.input)
+        return start(body.agentId, body.input, body.attachments ?? [])
       },
     },
     {

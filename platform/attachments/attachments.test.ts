@@ -1,0 +1,280 @@
+// The store, the claim, the delivery to the sandbox and the sweep of the
+// attachments (interactive session spec 5.5, 8, 9), on a real Postgres and a
+// real data folder.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { randomUUID } from "node:crypto"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { defineAgent, manual, type Agent } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+
+import { getAttachment, unsentBytes } from "../db/attachments"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createRun, moveRun } from "../db/runs"
+import { insertWorkspace, markWorkspaceRemoved } from "../db/workspaces"
+import type { Registry } from "../registry"
+import { createFakeSandbox } from "../sandbox"
+import { AttachmentError, createAttachments } from "./service"
+import {
+  createAttachmentStore,
+  UploadError,
+  type AttachmentStore,
+} from "./store"
+import { sweepAttachments } from "./sweep"
+
+const base = {
+  description: "An agent for the attachment tests.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [manual()],
+  tools: [],
+  limits: { maxTurns: 2 },
+  title: () => "Attachments",
+  prompt: () => "Go.",
+} as const
+const imager = defineAgent({ ...base, id: "imager" })
+const coder = defineAgent({
+  ...base,
+  id: "coder",
+  workspace: { repository: "example/repo" },
+})
+const agents: Agent[] = [imager, coder]
+const registry: Registry = {
+  list: () => agents,
+  agents: () => agents,
+  get: (id) => agents.find((agent) => agent.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
+  source: () => undefined,
+}
+
+let postgres: TestPostgres
+let db: Db
+let dataDir: string
+let store: AttachmentStore
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  dataDir = await mkdtemp(join(tmpdir(), "attachments-test-"))
+  store = createAttachmentStore({ db, dataDir, minFreeDiskGb: 0 })
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await db?.close()
+  await postgres?.stop()
+  if (dataDir !== undefined) await rm(dataDir, { recursive: true, force: true })
+})
+
+/** A PNG head that the sniff reads, padded to `size` bytes. */
+function png(width: number, height: number, size = 64): Uint8Array {
+  const bytes = new Uint8Array(size)
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const view = new DataView(bytes.buffer)
+  view.setUint32(8, 13)
+  bytes.set(new TextEncoder().encode("IHDR"), 12)
+  view.setUint32(16, width)
+  view.setUint32(20, height)
+  return bytes
+}
+
+const utf8 = (text: string) => new TextEncoder().encode(text)
+const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
+
+/** A body that sends its bytes only after `gate`. */
+function gated(bytes: Uint8Array, gate: Promise<void>) {
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await gate
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
+}
+
+function upload(bytes: Uint8Array, name = "file.bin", into = store) {
+  return into.upload({
+    name,
+    length: bytes.byteLength,
+    body: gated(bytes, Promise.resolve()),
+  })
+}
+
+function newRun(agentId: string) {
+  return createRun(db, {
+    agentId,
+    trigger: { kind: "manual" },
+    title: "Attachments",
+    pool: "api",
+  })
+}
+
+async function refusal(work: Promise<unknown>): Promise<unknown> {
+  return work.then(
+    () => null,
+    (error: unknown) => error
+  )
+}
+
+describe("the store", () => {
+  test("two uploads at one time cannot both pass the pending limit or the free disk", async () => {
+    // Bug: an upload in flight has no row yet, so a check of the rows alone
+    // lets uploads at one time fill the disk of the host.
+    const unsent = await unsentBytes(db)
+    const stores = [
+      createAttachmentStore({
+        db,
+        dataDir,
+        minFreeDiskGb: 0,
+        pendingBytes: unsent + 150,
+      }),
+      createAttachmentStore({
+        db,
+        dataDir,
+        minFreeDiskGb: 0,
+        readDisk: async () => ({ totalBytes: 10_000, freeBytes: 150 }),
+      }),
+    ]
+    for (const one of stores) {
+      const { promise: gate, resolve: open } = Promise.withResolvers<void>()
+      const first = one.upload({
+        name: "first.txt",
+        length: 100,
+        body: gated(new Uint8Array(100), gate),
+      })
+      const second = await refusal(
+        upload(new Uint8Array(100), "second.txt", one)
+      )
+      expect(second).toBeInstanceOf(UploadError)
+      expect((second as UploadError).status).toBe(507)
+      open()
+      expect((await first).bytes).toBe(100)
+    }
+  })
+})
+
+describe("the claim", () => {
+  test("two sends that name one upload at one time: one gets it, and the other leaves its other upload unsent", async () => {
+    // Bug: one file goes with two messages, or a refused send loses its
+    // other files.
+    const service = createAttachments({ db, store, registry })
+    const [a, b, c] = await Promise.all([
+      upload(png(4, 4), "a.png"),
+      upload(png(4, 4), "b.png"),
+      upload(png(4, 4), "c.png"),
+    ])
+    const [one, two] = await Promise.all([newRun("imager"), newRun("imager")])
+
+    const results = await Promise.allSettled([
+      service.claim([a.id, b.id], { run: one, steerId: null }),
+      service.claim([b.id, c.id], { run: two, steerId: null }),
+    ])
+
+    expect(
+      results.filter((result) => result.status === "fulfilled")
+    ).toHaveLength(1)
+    const lost = results.find((result) => result.status === "rejected")
+    expect(lost?.reason).toBeInstanceOf(AttachmentError)
+    expect((lost?.reason as AttachmentError).reason).toBe("attachment_taken")
+    const winner = results[0]?.status === "fulfilled" ? one : two
+    const leftOver = winner === one ? c : a
+    expect((await getAttachment(db, b.id))?.runId).toBe(winner.id)
+    expect((await getAttachment(db, leftOver.id))?.runId).toBeNull()
+  })
+})
+
+describe("the delivery", () => {
+  test("an image goes as a block, and a file goes to /work/attachments under a free name", async () => {
+    // Bug: an attached file replaces a file that the agent wrote in its
+    // workspace.
+    const sandbox = createFakeSandbox()
+    const service = createAttachments({ db, store, registry, sandbox })
+    const run = await newRun("coder")
+    await sandbox.create(run.id, {
+      image: "agents-sandbox:test",
+      limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    })
+    const mine = utf8("The notes of the agent.")
+    await sandbox.writeFile(run.id, "/work/attachments/notes.txt", mine)
+    const picture = png(4, 3)
+    const notes = utf8("The notes of the owner.")
+    const image = await upload(picture, "shot.png")
+    const file = await upload(notes, "../notes.txt")
+    await service.claim([image.id, file.id], { run, steerId: null })
+
+    const message = await service.forStream(run, "start")
+
+    expect(message?.images).toEqual([
+      {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: "image/png",
+          data: base64(picture),
+        },
+      },
+    ])
+    expect(message?.lines).toEqual([
+      "Attached: /work/attachments/notes-2.txt (23 B)",
+    ])
+    expect(
+      await sandbox.readFile(run.id, "/work/attachments/notes-2.txt")
+    ).toEqual(notes)
+    expect(
+      await sandbox.readFile(run.id, "/work/attachments/notes.txt")
+    ).toEqual(mine)
+    // A retry from the step has the message in its copied session.
+    expect(await service.forStream(run, "fork")).toBeUndefined()
+  })
+})
+
+describe("the sweep", () => {
+  test("removes old unsent uploads, the uploads of ended chats and lost files, and keeps the rest", async () => {
+    // Bug: uploads fill the data folder for ever.
+    const service = createAttachments({ db, store, registry })
+    const old = await upload(utf8("old"))
+    await db.query(
+      "UPDATE attachments SET unsent_since = now() - interval '25 hours' WHERE id = $1",
+      [old.id]
+    )
+    const fresh = await upload(utf8("fresh"))
+    const ended = await newRun("coder")
+    const ofEnded = await upload(utf8("of an ended run"))
+    await service.claim([ofEnded.id], { run: ended, steerId: null })
+    await moveRun(db, ended.id, "running")
+    await moveRun(db, ended.id, "succeeded")
+    await insertWorkspace(db, { runId: ended.id, volume: "v", branch: "b" })
+    await markWorkspaceRemoved(db, ended.id)
+    const queued = await newRun("coder")
+    const ofQueued = await upload(utf8("of a queued run"))
+    await service.claim([ofQueued.id], { run: queued, steerId: null })
+    const lost = randomUUID()
+    await Bun.write(join(dataDir, "attachments", lost), "lost")
+    const temp = randomUUID()
+    await Bun.write(join(dataDir, "attachments", "tmp", temp), "cut")
+
+    await sweepAttachments({ db, store, keepDays: 7 })
+
+    for (const gone of [old, ofEnded]) {
+      expect((await getAttachment(db, gone.id))?.removedAt).not.toBeNull()
+      expect(await store.read(gone.id)).toBeNull()
+    }
+    for (const kept of [fresh, ofQueued]) {
+      expect((await getAttachment(db, kept.id))?.removedAt).toBeNull()
+      expect(await store.read(kept.id)).not.toBeNull()
+    }
+    expect(await store.read(lost)).toBeNull()
+    expect(
+      await Bun.file(join(dataDir, "attachments", "tmp", temp)).exists()
+    ).toBe(false)
+  })
+})

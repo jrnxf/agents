@@ -211,11 +211,24 @@ export type MirrorErrorEvent = {
  * the context yet: steer.read marks that, steer.remove and steer.drop end it
  * without a read.
  */
+/**
+ * A file that a message of the owner sent (interactive session spec 6.2). An
+ * event keeps this reference, never the bytes. `bytes` is the size.
+ */
+export type AttachmentRef = {
+  id: string
+  name: string
+  kind: "image" | "file"
+  bytes: number
+}
+
 export type SteerEvent = {
   type: "steer"
   /** The id that steer() of the runner gave. */
   id: string
   text: string
+  /** The files that the steer sent, in order. */
+  attachments?: AttachmentRef[]
 }
 
 /**
@@ -252,6 +265,11 @@ export type NoteEvent = {
   type: "note"
   id: string
   text: string
+  /**
+   * The files of the note, or of the steer that became the note. The first
+   * message of the resume sends them again.
+   */
+  attachments?: AttachmentRef[]
 }
 
 /**

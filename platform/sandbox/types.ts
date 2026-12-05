@@ -217,6 +217,19 @@ export interface Sandbox {
    */
   writeFile(runId: string, path: string, bytes: Uint8Array): Promise<void>
   /**
+   * Creates a new file in `dir`, for a file that the owner attached
+   * (interactive session spec 4.3). Unlike writeFile, it follows no symbolic
+   * link and never replaces an entry: it returns false when an entry has the
+   * name, and the caller takes the next name. A `dir` that is a link or not a
+   * folder is a `bad_path` error. `dir` is absolute and in /work.
+   */
+  writeNewFile(
+    runId: string,
+    dir: string,
+    name: string,
+    bytes: Uint8Array
+  ): Promise<boolean>
+  /**
    * Copies the volume of one run into a new volume for another run, for a
    * retry from the failed step (M4 6.5). The copy runs on `image`, the image
    * of the new run, as the image of the old run may be gone. A source with

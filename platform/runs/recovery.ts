@@ -25,7 +25,12 @@ import {
   type LoggedEvent,
   type RunRecord,
 } from "../db/runs"
-import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
+import type {
+  AttachmentRef,
+  StepEndEvent,
+  StepKind,
+  StoredEvent,
+} from "../runtime/events"
 import { isAgentTool, type MapperState } from "../runtime/map-events"
 import {
   answeredPrompt,
@@ -73,7 +78,7 @@ export type RebuiltStream = {
    */
   stepEnds: CutStep[]
   /** The steers that the model never read, in order. */
-  openSteers: { id: string; text: string }[]
+  openSteers: { id: string; text: string; attachments?: AttachmentRef[] }[]
   /**
    * The notes after the last run.start: steers that an earlier stop or
    * recovery carried over, and that no stream has read since.
@@ -130,7 +135,7 @@ export function rebuildStream(
   let unsure = saved?.backgroundAgentsUnsure === true
   // The calls of subagents. The main model never saw their ids.
   const subagentCalls = new Set<string>()
-  const steers: { id: string; text: string }[] = []
+  const steers: RebuiltStream["openSteers"] = []
   const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
 
@@ -203,7 +208,11 @@ export function rebuildStream(
         lastAnswerSeq = event.seq
         break
       case "steer":
-        steers.push({ id: event.id, text: event.text })
+        steers.push({
+          id: event.id,
+          text: event.text,
+          ...(event.attachments && { attachments: event.attachments }),
+        })
         break
       case "note":
         notes.push({ seq: event.seq, text: event.text })
@@ -347,16 +356,18 @@ export async function recoverRun(
   })
   // The run goes on, so a steer that the model never read is not lost: it
   // becomes a note with the same id, and the first message of the resume
-  // carries it. The note closes the steer, so no later recovery reads it as
-  // open, and the model gets each steer one time.
+  // carries it, with its attachments (interactive session spec 5.5). The
+  // note closes the steer, so no later recovery reads it as open, and the
+  // model gets each steer one time.
   if (rebuilt.openSteers.length > 0) {
     await appendServiceEvents(
       db,
       run.id,
-      rebuilt.openSteers.map((steer) => ({
+      rebuilt.openSteers.map(({ id, text, attachments }) => ({
         type: "note" as const,
-        id: steer.id,
-        text: steer.text,
+        id,
+        text,
+        ...(attachments && { attachments }),
       }))
     )
   }
