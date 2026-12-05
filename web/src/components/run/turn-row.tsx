@@ -689,7 +689,7 @@ export function CallSheetProvider({
                 <SheetDescription className="text-xs num">
                   Turn {call.turn}
                   {call.durationMs !== null &&
-                    ` · ${formatStepDuration(call.durationMs)}`}
+                    ` · ${duration(call.durationMs)}`}
                 </SheetDescription>
               </SheetHeader>
               <div className="px-4">
