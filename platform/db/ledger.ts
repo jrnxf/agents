@@ -192,6 +192,10 @@ export async function getToolCall(
   return first(rows)
 }
 
+/** The run that a retry from the failed step forked, or null. */
+const FORKED_FROM = `CASE WHEN trigger_kind = 'retry'
+  AND trigger_detail->>'from' = 'step' THEN retry_of END`
+
 /**
  * The URL of the last pull request that `pr.open` of the run opened, from the
  * result that the service itself recorded, or null (M4 6.7). A retry from
@@ -200,10 +204,6 @@ export async function getToolCall(
  * the run that it retries counts too. A retry from the start makes a new
  * workspace and a new branch, so the chain stops there.
  */
-/** The run that a retry from the failed step forked, or null. */
-const FORKED_FROM = `CASE WHEN trigger_kind = 'retry'
-  AND trigger_detail->>'from' = 'step' THEN retry_of END`
-
 export async function openedPullRequest(
   db: Db,
   runId: string
