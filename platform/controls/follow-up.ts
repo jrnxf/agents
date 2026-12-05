@@ -326,6 +326,8 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
       }
       precheckFollowUp(source)
       await checkTip(db, source)
+      const model = followUpModel(deps.registry, source, choice)
+      const effort = choice.effort ?? source.effort ?? undefined
       // Outside the transaction: Podman can take seconds.
       try {
         await copyCheck(source)
@@ -335,8 +337,6 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
         }
         throw error
       }
-      const model = followUpModel(deps.registry, source, choice)
-      const effort = choice.effort ?? source.effort ?? undefined
       try {
         return await submitFollowUp(deps, source, {
           trigger: { kind: "followup", detail: null },
