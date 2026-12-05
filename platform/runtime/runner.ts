@@ -95,6 +95,13 @@ export type RunFailure =
   /** The last result is an error, for example error_max_turns. */
   | { kind: "result"; message: string; subtype: string }
   /**
+   * The model API refused a request, for example a 401 for a revoked plan
+   * token, a 402 from the spend cap of the model proxy or a 429 for the plan
+   * limit. `claude` 2.1.332 ends such a run with a result of subtype
+   * "success" and is_error true. The message is the text of that result.
+   */
+  | { kind: "model_api"; message: string }
+  /**
    * The child failed or ended with no result. The detail holds the full
    * error and the facts of the start, null when the child threw nothing.
    */
@@ -234,6 +241,19 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
       status: "deferred",
       result: lastResult,
       deferred: end.deferred,
+    }
+  }
+  // A result of subtype "success" that is an error is no schema failure:
+  // the CLI got an error from the model API, and its text is the cause.
+  if (lastResult.status === "error" && lastResult.subtype === "success") {
+    return {
+      ...base,
+      status: "failed",
+      failure: {
+        kind: "model_api",
+        message: lastResult.text ?? "The model API refused a request.",
+      },
+      result: lastResult,
     }
   }
   if (lastResult.status === "error") {
