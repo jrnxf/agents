@@ -22,6 +22,7 @@ import {
   type RunStreamFrame,
   type RunView,
 } from "./sse"
+import { buildTurns } from "./turns"
 
 // A stored event goes in with its seq as the frame id, as the server sends it.
 function stored(event: StoredEvent): RunStreamFrame {
@@ -707,12 +708,12 @@ describe("reduceRunView stored events", () => {
 })
 
 describe("reduceRunView step clock", () => {
-  // The events hold no time. The hook stamps each frame with the browser
-  // clock, and the view counts the live duration of a step from that.
-  const at = (frame: RunStreamFrame, ms: number): RunStreamFrame => ({
-    ...frame,
-    at: ms,
-  })
+  // The service sends each stored event with the time that the log took it,
+  // and the view counts the duration of a step from that.
+  const at = (frame: RunStreamFrame, ms: number): RunStreamFrame =>
+    "seq" in frame.data
+      ? { ...frame, data: { ...frame.data, loggedAt: ms } }
+      : frame
   const toolStart: StoredEvent = {
     seq: 2,
     type: "step.start",
@@ -746,13 +747,89 @@ describe("reduceRunView step clock", () => {
     expect(input.steps[0]?.startedAt).toBe(2_000)
   })
 
-  // Bug: after a reload during a command, its clock and its time bar start
-  // again at zero.
-  test("a replayed step counts from its start, not from the reload", () => {
-    const replayed = (event: StoredEvent, ageMs: number) =>
-      at({ ...stored(event), data: { ...event, ageMs } }, 100_000)
-    const view = play([replayed(runStart, 95_000), replayed(toolStart, 90_000)])
-    expect(view.steps[0]?.startedAt).toBe(10_000)
+  // Bug: a step time read 1.6s before a restart of the service and 1.5s
+  // after it, because each event got its time from the moment its frame
+  // came, which differs on each load by the delay of the network.
+  test("the same events give the same step and turn times on every load", () => {
+    const events: [StoredEvent, number][] = [
+      [runStart, 10_000],
+      [{ ...toolStart, turn: 1 }, 10_000],
+      [
+        {
+          seq: 3,
+          type: "tool.input",
+          step: 1,
+          toolName: "demo.send_mail",
+          toolUseId: "toolu_1",
+          input: { to: "owner@example.com" },
+        },
+        10_200,
+      ],
+      [
+        {
+          seq: 4,
+          type: "tool.result",
+          step: 1,
+          toolUseId: "toolu_1",
+          output: "sent",
+          isError: false,
+        },
+        11_750,
+      ],
+      [
+        {
+          seq: 5,
+          type: "step.end",
+          step: 1,
+          kind: "tool",
+          status: "done",
+          durationMs: 1_750,
+        },
+        11_750,
+      ],
+      [{ seq: 6, type: "step.start", step: 2, kind: "text", turn: 2 }, 11_800],
+      [
+        {
+          seq: 7,
+          type: "step.end",
+          step: 2,
+          kind: "text",
+          status: "done",
+          durationMs: 1_550,
+          text: "Done.",
+        },
+        13_350,
+      ],
+    ]
+    // Two loads: each frame comes a few milliseconds after the service sent
+    // it, and not by the same delay on both.
+    const load = (delays: number[]) => {
+      const view = play(
+        events.map(([event, ms], i) => ({
+          ...at(stored(event), ms),
+          at: 1_000 + (delays[i] ?? 0),
+        }))
+      )
+      return buildTurns({ view, live: false, now: 60_000, finished: null })
+    }
+    const first = load([0, 1, 3, 2, 9, 4, 1])
+    const second = load([7, 2, 0, 8, 1, 0, 12])
+    expect(first.map((t) => t.durationMs)).toEqual([1_800, 1_550])
+    expect(first[0]?.calls[0]?.durationMs).toBe(1_550)
+    expect(second.map((t) => [t.durationMs, t.calls[0]?.durationMs])).toEqual(
+      first.map((t) => [t.durationMs, t.calls[0]?.durationMs])
+    )
+  })
+
+  // Bug: a step that runs counts from the time of the browser, which need
+  // not match the clock of the service.
+  test("a clock frame sets one offset for the clocks that run now", () => {
+    const view = play([
+      { event: "clock", data: { type: "clock", now: 95_000 }, at: 5_000 },
+      at(stored(runStart), 80_000),
+    ])
+    expect(view.clockOffsetMs).toBe(90_000)
+    expect(view.startedAt).toBe(80_000)
   })
 
   // Bug: the time bar of a command counts the seconds that the model takes
