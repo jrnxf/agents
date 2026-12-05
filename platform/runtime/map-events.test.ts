@@ -671,6 +671,38 @@ describe("a subagent in the sandbox", () => {
     expect(starts(fresh.map(said))).toEqual([])
   })
 
+  // Bug: an Agent call that ended before a call of its subagent had its
+  // result left that call running under it, and at a pause it waited.
+  test("an Agent call that ends stops the open calls of its subagent", () => {
+    const fresh = createEventMapper({ now: () => 0, trusted: false })
+    const frames = load("sandbox-builtins")
+    const childResult = frames.findIndex(
+      (m) =>
+        m.type === "user" &&
+        m.parent_tool_use_id === agentCall &&
+        Array.isArray(m.message.content) &&
+        m.message.content.some((c) => c.type === "tool_result")
+    )
+    const agentResult = frames.find(
+      (m) =>
+        m.type === "user" &&
+        Array.isArray(m.message.content) &&
+        m.message.content.some(
+          (c) => c.type === "tool_result" && c.tool_use_id === agentCall
+        )
+    )
+    if (childResult < 0 || agentResult === undefined) {
+      throw new Error("no subagent result in fixture")
+    }
+    const mapped = frames
+      .slice(0, childResult)
+      .flatMap((message) => fresh.map(message))
+    const child = starts(mapped).find((e) => e.parentToolUseId === agentCall)
+    expect(child).toBeDefined()
+    const ended = ends(fresh.map(agentResult))
+    expect(ended.find((e) => e.step === child?.step)?.status).toBe("stopped")
+  })
+
   test("the steps of the main loop have no parent, and each step ends", () => {
     const top = starts(events).filter((e) => e.parentToolUseId === undefined)
     expect(top.map((e) => e.toolName).filter(Boolean)).toEqual([

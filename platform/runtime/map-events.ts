@@ -80,6 +80,8 @@ type Step = {
   size: number
   toolName?: string
   toolUseId?: string
+  /** The Agent call of a step of a subagent. */
+  parentToolUseId?: string
 }
 
 type StreamEvent = SDKPartialAssistantMessage["event"]
@@ -166,6 +168,7 @@ export function createEventMapper(options: {
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId
+      if (parentToolUseId !== undefined) step.parentToolUseId = parentToolUseId
       tools.set(toolUseId, step)
       seen.add(toolUseId)
       emit({
@@ -334,6 +337,20 @@ export function createEventMapper(options: {
         output: resultText(part.content),
       })
       if (step) endStep(step, isError ? "error" : "done")
+      endSubagentCalls(part.tool_use_id)
+    }
+  }
+
+  // A subagent that its Agent call cut gives no result for its open calls.
+  // They stop with the Agent call, as recovery stops them, so no call runs
+  // on under an Agent call that ended or waits at the next pause.
+  function endSubagentCalls(toolUseId: string): void {
+    for (const child of [...tools.values()]) {
+      if (child.parentToolUseId !== toolUseId || child.toolUseId === undefined)
+        continue
+      if (!tools.has(child.toolUseId)) continue
+      endStep(child, "stopped")
+      endSubagentCalls(child.toolUseId)
     }
   }
 
