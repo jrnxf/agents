@@ -1,0 +1,19 @@
+#!/bin/bash
+# The command prefix of the Bash tool of `claude` (CLAUDE_CODE_SHELL_PREFIX,
+# M4 8, E2). `claude` passes the whole shell string of a command as the one
+# argument. The wrapper runs it as `claude` would, and copies its output to
+# /work/logs/live/<id>.output, with the shell string in <id>.command. The
+# service follows these files to show the output of a running command. The
+# exit code and the split of stdout and stderr stay as they are.
+#
+# A failure to write the copy never stops the command: tee goes on with the
+# streams of `claude` when its file is gone.
+
+dir=/work/logs/live
+id="$(date +%s%N)-$$"
+if mkdir -p "$dir" 2>/dev/null && printf '%s' "$1" >"$dir/$id.command" 2>/dev/null; then
+  exec bash -c "$1" \
+    > >(tee -a -- "$dir/$id.output" 2>/dev/null) \
+    2> >(tee -a -- "$dir/$id.output" >&2 2>/dev/null)
+fi
+exec bash -c "$1"

@@ -106,3 +106,8 @@ RUN set -eu; \
     echo "${CLAUDE_SHA256}  /usr/local/bin/claude" | sha256sum -c -; \
     test "$(HOME=/tmp DISABLE_AUTOUPDATER=1 claude --version)" = "${CLAUDE_VERSION} (Claude Code)"
 LABEL agents.claude="${CLAUDE_VERSION}"
+
+# The command prefix of the Bash tool of `claude`, which copies the output of
+# a running command for the transcript (M4 8, E2). The service sets it with
+# CLAUDE_CODE_SHELL_PREFIX.
+COPY --chmod=0755 live-output /usr/local/bin/live-output

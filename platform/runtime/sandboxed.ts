@@ -161,6 +161,14 @@ export function containerEnv(
   return { ...env, ...fixed, ...proxyEnv }
 }
 
+/** The command prefix of the image (sandbox/live-output). */
+export const LIVE_OUTPUT_PREFIX = "/usr/local/bin/live-output"
+
+/** The time limit of a Bash call with no `timeout`, in seconds (M4 6.9). */
+export function bashDefaultSec(commandSec: number): number {
+  return Math.min(120, commandSec)
+}
+
 /**
  * The fixed env of `claude` in the container (M4 6.3, 6.9). The egress
  * proxy is in the env of the container already, from its start.
@@ -176,10 +184,13 @@ export function fixedContainerEnv(
     CLAUDE_CONFIG_DIR,
     NO_PROXY: "127.0.0.1,localhost",
     no_proxy: "127.0.0.1,localhost",
-    BASH_DEFAULT_TIMEOUT_MS: String(Math.min(120, commandSec) * 1000),
+    BASH_DEFAULT_TIMEOUT_MS: String(bashDefaultSec(commandSec) * 1000),
     BASH_MAX_TIMEOUT_MS: String(commandSec * 1000),
     BASH_MAX_OUTPUT_LENGTH: "30000",
     DISABLE_AUTOUPDATER: "1",
+    // The wrapper of the image copies the output of a running Bash command
+    // to /work/logs/live/, for the transcript (M4 8, E2).
+    CLAUDE_CODE_SHELL_PREFIX: LIVE_OUTPUT_PREFIX,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     // The alias map of the platform (platform/budget/prices.ts), so a
     // subagent of the repository that names an alias asks the model proxy
