@@ -1,0 +1,118 @@
+// The model and effort menu of the composer (interactive session spec 5.6).
+// It lists the models and efforts that the agent allows and returns a pick.
+// The parent keeps the pick and sends it with the start, the follow-up or the
+// retry.
+import { ChevronDownIcon } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+import type { Effort } from "@platform/http/api-types"
+import { useSuspenseAgent } from "@/api/queries"
+import { DEFAULT_EFFORT, modelLabel, type RunPick } from "@/api/run-pick"
+import { formatCost } from "@/api/view"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { InputGroupButton } from "@/components/ui/input-group"
+
+export type ModelMenuProps = {
+  agentId: string
+  value: RunPick
+  onChange: (pick: RunPick) => void
+  /**
+   * The menu of a live run. A pick there applies to the next follow-up, so
+   * the label says so (spec 5.6).
+   */
+  next?: boolean
+  className?: string
+}
+
+/**
+ * The trigger shows the pick as "Opus 5.5 · high". The menu keeps open on a
+ * pick, so the owner can pick a model and an effort in one visit. An agent
+ * placeholder starts no run, so it shows no menu.
+ */
+export function ModelMenu({
+  agentId,
+  value,
+  onChange,
+  next = false,
+  className,
+}: ModelMenuProps) {
+  const { data: agent } = useSuspenseAgent(agentId)
+  if (agent.kind !== "agent") return null
+  const effort = value.effort ?? DEFAULT_EFFORT
+  const maxUsd = agent.workspace?.limits.maxUsd
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <InputGroupButton
+            size="xs"
+            aria-label="Model and effort"
+            className={cn(
+              "min-w-0 gap-1 text-muted-foreground data-popup-open:bg-muted data-popup-open:text-foreground",
+              className
+            )}
+          />
+        }
+      >
+        <span className="truncate">
+          {modelLabel(value.model)} · {effort}
+        </span>
+        <ChevronDownIcon className="size-3" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="w-56">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>
+            {next ? "Model, from the next follow-up" : "Model"}
+          </DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={value.model}
+            onValueChange={(model: string) => onChange({ ...value, model })}
+          >
+            {agent.models.map((model) => (
+              <DropdownMenuRadioItem key={model} value={model} title={model}>
+                {modelLabel(model)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Effort</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={effort}
+            onValueChange={(picked: Effort) =>
+              onChange({ ...value, effort: picked })
+            }
+          >
+            {agent.efforts.map((level) => (
+              <DropdownMenuRadioItem key={level} value={level}>
+                {level}
+                {level === DEFAULT_EFFORT && (
+                  <span className="text-muted-foreground">(default)</span>
+                )}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        {maxUsd !== undefined && (
+          <>
+            <DropdownMenuSeparator />
+            <p className="px-1.5 py-1 text-[0.6875rem] leading-4 text-muted-foreground">
+              The run keeps the spend cap of the agent: {formatCost(maxUsd)}.
+            </p>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
