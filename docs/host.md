@@ -40,12 +40,23 @@ The console has no user login. Anyone who can reach it can read every run, its t
 
 ## Claude credentials
 
-Each agent uses one pool. The service gives its child process exactly one credential.
+Each agent uses one pool. Each run uses exactly one credential, the one of its pool.
 
 - Plan pool: set `CLAUDE_CODE_OAUTH_TOKEN`. Make it with `claude setup-token` under the plan login of the owner. The example agents use this pool.
 - API pool: set `ANTHROPIC_API_KEY`.
 
 A run fails at its start if its pool has no credential.
+
+An agent with no workspace gets the credential in the env of its child process. An agent with a workspace runs `claude` in its [sandbox](#the-sandbox), and the credential stays on the host. The model proxy in the service holds it ([M4 spec](specs/m4-coding-agent.md), section 6.11):
+
+- The service gives each run one Unix socket, `model.sock`, in the socket folder of the run under `DATA_DIR/egress`. The sandbox mounts that folder.
+- A relay in the container listens on port 3129 of its loopback. `ANTHROPIC_BASE_URL` names the relay, and `ANTHROPIC_API_KEY` holds the placeholder `proxy-managed`.
+- The proxy removes each credential header of the sandbox and adds the credential of the pool. It allows only `POST /v1/messages` and `POST /v1/messages/count_tokens`, for the priced models of the run.
+- At the spend cap of the run, `limits.maxUsd` of the agent (default 5 USD), the proxy refuses each new request with status 402. The run then fails with the cap. The proxy also refuses a fifth request at one time.
+- The proxy writes one record for each request in the `model_requests` table. These records give the cost of the run.
+- The socket opens with the container of the run and closes with it.
+
+An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The service clones the repository and opens the pull request with them. No key or token of the App enters the sandbox.
 
 ## Install
 
