@@ -239,6 +239,12 @@ export function builtinDiff(
     view.lines = view.lines.map((line) =>
       "line" in line ? { ...line, line: null } : line
     )
+    // With replace_all, `claude` changed each place of the snippet, and the
+    // input does not say how many, so the call shows no counts.
+    if (input.replace_all === true) {
+      view.added = null
+      view.removed = null
+    }
   }
   if (step.toolName === "Write") view.removed = 0
   return { view: { ...view, path }, text: body }
