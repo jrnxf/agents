@@ -5,9 +5,10 @@
 // every table, also the ones whose queries are still SQL, and not the view
 // usage_samples. It started as the output of `drizzle-kit pull` on a migrated
 // database, with these changes: a timestamp maps to a Date, as the `pg` driver
-// gives it, a property has the name of its column, a cost is a number, and
-// json and jsonb use the columns below. schema.test.ts fails when a column or
-// a primary key differs.
+// gives it (not schedule_slots.claimed_at, which can hold infinity), a
+// property has the name of its column, a cost is a number, and json and jsonb
+// use the columns below. schema.test.ts fails when a column or a primary key
+// differs.
 
 import { sql } from "drizzle-orm"
 import {
