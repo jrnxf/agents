@@ -20,6 +20,8 @@ export type OpenToolOutput = {
   toolUseId: string
   /** The output so far, at most the last toolOutputChars characters. */
   text: string
+  /** True once the output went over the cap: the start of `text` is gone. */
+  cut: boolean
 }
 
 /**
@@ -80,12 +82,14 @@ export function createLiveBuffer(
           outputs.set(runId, calls)
         }
         const open = calls.get(event.step)
-        const text = (open?.text ?? "") + event.text
+        // A cut drops the output before it: the follower skipped ahead.
+        const text = (event.cut ? "" : (open?.text ?? "")) + event.text
+        const over = text.length > toolOutputChars
         calls.set(event.step, {
           step: event.step,
           toolUseId: event.toolUseId,
-          text:
-            text.length > toolOutputChars ? text.slice(-toolOutputChars) : text,
+          text: over ? text.slice(-toolOutputChars) : text,
+          cut: over || event.cut === true || (open?.cut ?? false),
         })
         break
       }

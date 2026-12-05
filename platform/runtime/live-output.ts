@@ -244,12 +244,18 @@ type File = {
   toolUseId?: string
   offset: number
   decoder: TextDecoder
+  /** True from a skip until the next text that goes out. */
+  cut?: boolean
 }
 
 export function createLiveOutputFollower(deps: {
   attach: RunContainer["attach"]
-  /** New text of the output of an open call. */
-  onOutput: (toolUseId: string, text: string) => void
+  /**
+   * New text of the output of an open call. `cut` is true when the follower
+   * skipped bytes to catch up: the text before this one is gone, and this
+   * text replaces it.
+   */
+  onOutput: (toolUseId: string, text: string, cut: boolean) => void
   now?: () => number
   intervalMs?: number
 }): LiveOutputFollower {
@@ -371,15 +377,20 @@ export function createLiveOutputFollower(deps: {
     let bytes = Buffer.from(encoded, "base64")
     const skipped = start !== file.offset
     file.offset = start + bytes.length
-    // A skip to the last bytes starts the text again, after a line end, so
-    // no line and no character starts in its middle.
+    // A skip to the last bytes starts the text again at a character start.
+    // It cuts as the cap of the live output does: the first line can be
+    // part of a line, and the page leaves that line out.
     if (skipped) {
+      file.cut = true
       file.decoder = new TextDecoder("utf-8")
-      const end = bytes.indexOf(0x0a)
-      if (end !== -1) bytes = bytes.subarray(end + 1)
+      let first = 0
+      while (first < bytes.length && (bytes[first] ?? 0) >> 6 === 0b10) first++
+      bytes = bytes.subarray(first)
     }
     const text = file.decoder.decode(bytes, { stream: true })
-    if (text !== "") deps.onOutput(file.toolUseId, text)
+    if (text === "") return
+    deps.onOutput(file.toolUseId, text, file.cut === true)
+    file.cut = false
   }
 
   // Gives each new file its call. A file whose call is not open yet waits:

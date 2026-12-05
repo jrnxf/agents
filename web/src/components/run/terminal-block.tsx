@@ -28,7 +28,7 @@ function EndPill({ end }: { end: TerminalEnd }) {
     case "running":
       return (
         <span className={cn(pill, "bg-live-soft text-live")}>
-          <span className="size-1.5 animate-pulse rounded-full bg-live-dot" />
+          <span className="live-dot" />
           running
         </span>
       )
@@ -219,7 +219,7 @@ export function TerminalBlock({
   limitSec,
 }: {
   view: TerminalView
-  /** The browser clock at the start of the step, for the time bar. */
+  /** The browser clock when the call could start, for the time bar. */
   startedAt: number | null
   /** The time limit of the command in seconds, when the stream gave it. */
   limitSec: number | null

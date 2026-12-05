@@ -442,9 +442,9 @@ function launch(
       : createLiveOutputFollower({
           attach: (command, attachOptions) =>
             container.attach(command, attachOptions),
-          onOutput: (toolUseId, text) => {
+          onOutput: (toolUseId, text, cut) => {
             if (ended) return
-            const event = mapper.toolOutput(toolUseId, text)
+            const event = mapper.toolOutput(toolUseId, text, cut)
             if (event !== null) channel.push(event)
           },
           ...(deps.now === undefined ? {} : { now: deps.now }),
