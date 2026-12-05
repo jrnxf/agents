@@ -58,13 +58,56 @@ export function foldedCount(
 }
 
 /**
- * The steps of the main loop. A step of a subagent shows under the Agent
- * call that started it (M4 8, E6).
+ * Where each step shows. A step of a subagent shows under the step of the
+ * main loop that started it (M4 8, E6), also when a subagent of a subagent
+ * started it. A step of a subagent that has an approval shows in the main
+ * list, where its card can show. So does a step whose parent is no step of
+ * the run.
  */
+export function placeSteps(steps: StreamStep[]): {
+  main: StreamStep[]
+  childrenOf: Map<string, StreamStep[]>
+} {
+  const childrenOf = new Map<string, StreamStep[]>()
+  if (steps.every((s) => s.parentToolUseId === null)) {
+    return { main: steps, childrenOf }
+  }
+  const byCall = new Map<string, StreamStep>()
+  for (const step of steps) {
+    if (step.toolUseId !== null) byCall.set(step.toolUseId, step)
+  }
+  // The step of the main loop above a step, or null when there is none.
+  const rootOf = (step: StreamStep): StreamStep | null => {
+    const visited = new Set<StreamStep>()
+    let at = step
+    while (at.parentToolUseId !== null) {
+      const parent = byCall.get(at.parentToolUseId)
+      if (parent === undefined || visited.has(parent)) return null
+      visited.add(parent)
+      at = parent
+    }
+    return at
+  }
+  const main: StreamStep[] = []
+  for (const step of steps) {
+    const root =
+      step.parentToolUseId === null || step.approval !== null
+        ? null
+        : rootOf(step)
+    if (root === null || root.toolUseId === null) {
+      main.push(step)
+      continue
+    }
+    const list = childrenOf.get(root.toolUseId) ?? []
+    list.push(step)
+    childrenOf.set(root.toolUseId, list)
+  }
+  return { main, childrenOf }
+}
+
+/** The steps that show in the main list (placeSteps). */
 export function mainSteps(steps: StreamStep[]): StreamStep[] {
-  return steps.every((s) => s.parentToolUseId === null)
-    ? steps
-    : steps.filter((s) => s.parentToolUseId === null)
+  return placeSteps(steps).main
 }
 
 /** How many steps of this run fold when nothing holds the fold back. */
@@ -428,14 +471,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     items.push({ type: "user", id: "task", text: run.input })
   }
 
-  const steps = mainSteps(view.steps)
-  const childrenOf = new Map<string, StreamStep[]>()
-  for (const step of view.steps) {
-    if (step.parentToolUseId === null) continue
-    const list = childrenOf.get(step.parentToolUseId) ?? []
-    list.push(step)
-    childrenOf.set(step.parentToolUseId, list)
-  }
+  const { main: steps, childrenOf } = placeSteps(view.steps)
   const folded = Math.min(Math.max(0, input.folded), steps.length)
   const lastFolded = folded > 0 ? (steps[folded - 1]?.step ?? null) : null
   const inFold = (afterStep: number | null) =>

@@ -96,7 +96,9 @@ export function bashView(step: StreamStep): TerminalView {
     const first = exitFirst.exec(output)
     const last = first === null ? exitLast.exec(output) : null
     const exit = first ?? last
-    if (exit !== null) {
+    // A failed call that says exit 0 holds a line of the output, not a line
+    // of `claude`.
+    if (exit !== null && Number(exit[1]) !== 0) {
       end = { kind: "exit", code: Number(exit[1]) }
       output = first
         ? output.slice(first[0].length)

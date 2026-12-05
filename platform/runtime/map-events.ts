@@ -130,6 +130,10 @@ export function createEventMapper(options: {
     ])
   )
 
+  // The ids of the tool calls of this mapper, open or ended. Only a frame
+  // whose parent is one of them maps to a step of a subagent.
+  const seen = new Set(tools.keys())
+
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
     out.push({ ...body, seq: nextSeq++ })
@@ -155,6 +159,7 @@ export function createEventMapper(options: {
       step.toolName = toolName
       step.toolUseId = toolUseId
       tools.set(toolUseId, step)
+      seen.add(toolUseId)
       emit({
         type: "step.start",
         step: step.step,
@@ -286,6 +291,8 @@ export function createEventMapper(options: {
         step.text = content.type === "text" ? content.text : content.thinking
         endStep(step, "done")
       } else if (content.type === "tool_use") {
+        // A frame that comes again opens no second step for its call.
+        if (tools.has(content.id)) continue
         const step = openStep("tool", content.name, content.id, parentToolUseId)
         emit({
           type: "tool.input",
@@ -511,8 +518,11 @@ export function createEventMapper(options: {
     out = []
     // The frames of a subagent carry the id of its Agent call. Its calls
     // and results map to steps with that id (M4 8, E6). Its other frames,
-    // as the prompt of the subagent, map to nothing.
+    // as the prompt of the subagent, map to nothing. A frame whose parent is
+    // no tool call of this run maps to nothing too, so each step of a
+    // subagent hangs under a step that exists.
     if ("parent_tool_use_id" in message && message.parent_tool_use_id) {
+      if (!seen.has(message.parent_tool_use_id)) return out
       if (message.type === "assistant") {
         onSubagentAssistant(message, message.parent_tool_use_id)
       } else if (message.type === "user") {

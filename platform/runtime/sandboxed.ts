@@ -166,8 +166,8 @@ export function fixedContainerEnv(
     BASH_MAX_TIMEOUT_MS: String(commandSec * 1000),
     BASH_MAX_OUTPUT_LENGTH: "30000",
     DISABLE_AUTOUPDATER: "1",
-    // The wrapper of the image copies the output of a running Bash command
-    // to /work/logs/live/, for the transcript (M4 8, E2).
+    // The wrapper of the image links the output file of a running Bash
+    // command into /work/logs/live/, for the transcript (M4 8, E2).
     CLAUDE_CODE_SHELL_PREFIX: LIVE_OUTPUT_PREFIX,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     // The alias map of the platform (platform/budget/prices.ts), so a

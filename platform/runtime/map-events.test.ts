@@ -624,6 +624,42 @@ describe("a subagent in the sandbox", () => {
     }
   })
 
+  // Bug: a frame came again or named a parent that is no call of the run,
+  // and the run page showed a call two times or a step under nothing.
+  test("a frame that comes again, or whose parent is no call of the run, opens no step", () => {
+    const fresh = createEventMapper({ now: () => 0, trusted: false })
+    const frames = load("sandbox-builtins")
+    const child = frames.find(
+      (m) =>
+        m.type === "assistant" &&
+        m.parent_tool_use_id === agentCall &&
+        m.message.content.some((c) => c.type === "tool_use")
+    )
+    if (child?.type !== "assistant") {
+      throw new Error("no subagent call in fixture")
+    }
+    const until = frames.indexOf(child)
+    const mapped = frames
+      .slice(0, until + 1)
+      .flatMap((message) => fresh.map(message))
+    const opened = starts(mapped).length
+    expect(starts(fresh.map(child))).toEqual([])
+    expect(opened).toBeGreaterThan(0)
+    const renamed = (parent: string) =>
+      ({
+        ...child,
+        parent_tool_use_id: parent,
+        message: {
+          ...child.message,
+          content: child.message.content.map((c) =>
+            c.type === "tool_use" ? { ...c, id: `${c.id}_${parent}` } : c
+          ),
+        },
+      }) as SDKMessage
+    expect(fresh.map(renamed("toolu_not_of_run"))).toEqual([])
+    expect(starts(fresh.map(renamed(agentCall))).length).toBeGreaterThan(0)
+  })
+
   test("the steps of the main loop have no parent, and each step ends", () => {
     const top = starts(events).filter((e) => e.parentToolUseId === undefined)
     expect(top.map((e) => e.toolName).filter(Boolean)).toEqual([
