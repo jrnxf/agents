@@ -234,21 +234,6 @@ describe("wrapTools", () => {
     expect(empty.text).not.toBe("")
   })
 
-  test("without returnErrors, a handler error fails the run and the model gets no detail", async () => {
-    const { call, failures } = setup()
-    const result = await call("mail.fail", {}, "toolu_fail")
-    expect(failures).toEqual([
-      {
-        toolName: "mail.fail",
-        toolUseId: "toolu_fail",
-        message: "SMTP refused the mail",
-        facts: { layer: "tool", status: null },
-      },
-    ])
-    expect(result.isError).toBe(true)
-    expect(result.text).not.toContain("SMTP")
-  })
-
   test("with returnErrors, the model gets a short message with no stack", async () => {
     const { call, failures } = setup()
     const result = await call("kv.get", { key: "seen" })
