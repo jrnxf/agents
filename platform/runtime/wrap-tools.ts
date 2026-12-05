@@ -50,6 +50,8 @@ export type WrapToolsInput = {
   // failed (spec 5.3). The wrapper does not abort: an abort ends the input
   // of the child, and the runner then cannot interrupt the turn.
   onToolFailure: (failure: ToolFailure) => void
+  /** Takes the live output of each call (M4 6.4), for the event stream. */
+  onToolOutput?: (toolUseId: string, chunk: string) => void
 }
 
 function text(value: string, isError = false): CallToolResult {
@@ -135,6 +137,7 @@ export function wrapTools(
     store: input.store,
     sandbox: input.sandbox,
     approvals: input.approvals,
+    onOutput: input.onToolOutput,
   })
   const groups = new Map<string, ReturnType<typeof wrapTool>[]>()
   for (const tool of input.agent.tools) {

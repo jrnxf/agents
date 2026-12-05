@@ -387,6 +387,7 @@ export function createFsTools(options: FollowOptions = {}) {
     description:
       "Write a whole text file in the workspace, and make its folders. It replaces a file that exists. The result is the diff.",
     effect: "write",
+    output: "diff",
     needsSandbox: true,
     input: z.object({
       path: filePath,
@@ -435,6 +436,7 @@ export function createFsTools(options: FollowOptions = {}) {
     description:
       "Replace one exact string in a text file of the workspace. oldString must be in the file exactly one time: copy it from the file, without the line numbers, and add the lines around it when it is not unique. The result is the diff.",
     effect: "write",
+    output: "diff",
     needsSandbox: true,
     input: z.object({
       path: filePath,

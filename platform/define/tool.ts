@@ -6,6 +6,13 @@ import { assertToolName, type ToolName } from "./names"
 
 export type ToolEffect = "read" | "write"
 
+/**
+ * How the UI shows the result of a tool, and its live output (M4 8, D18).
+ * The UI picks the block from this field, never from the name of the tool.
+ * The default is "text".
+ */
+export type ToolOutput = "text" | "terminal" | "diff"
+
 // One entry of the key-value store of an agent.
 export type StoreEntry = { key: string; value: Json; updatedAt: Date }
 
@@ -98,6 +105,9 @@ export type ToolRepository = {
   findPullRequest(signal?: AbortSignal): Promise<{ url: string } | null>
 }
 
+/** The limits of the workspace that a tool can read with no sandbox. */
+export type ToolLimits = Pick<ToolSandbox, "commandSec">
+
 /**
  * A handler throws this when the model can act on the failure, such as a text
  * that is not in a file. The model gets the whole message as an error result,
@@ -146,6 +156,12 @@ export type ToolContext = {
    * a command stops its wait, and the next start checks the call again.
    */
   signal?: AbortSignal
+  /**
+   * Sends output while the call runs (M4 6.4). The chunks go to live
+   * clients, like text deltas, and not into the event log. The result of the
+   * call is still what the model gets. A chunk after the call ended is lost.
+   */
+  emit?: (chunk: string) => void
 }
 
 export type ApprovalField = { label: string; value: string }
@@ -183,6 +199,13 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // Each call needs an answer of the owner, so an agent cannot give the tool
   // the "auto" policy. Its handler reads the approved card.
   alwaysAsk?: boolean
+  output?: ToolOutput
+  /**
+   * The time limit of one call, in seconds, for the time bar of the live
+   * view (M4 8, E2). The tool enforces the limit itself. This only tells the
+   * UI, so it must give the value that the handler uses.
+   */
+  limitSec?: (input: z.output<S>, limits: ToolLimits) => number
   // The env variables that the tool cannot work without. When one is not set,
   // the service marks the agent as broken and starts no run of it.
   requires?: readonly string[]
@@ -223,6 +246,8 @@ export type AnyTool = Readonly<{
   effect: ToolEffect
   needsSandbox?: boolean
   alwaysAsk?: boolean
+  output?: ToolOutput
+  limitSec?: (input: never, limits: ToolLimits) => number
   requires?: readonly string[]
   input: z.ZodType
   approval?: (

@@ -279,6 +279,11 @@ export type ToolCallerInput = {
    */
   sandbox?: ToolSandbox
   /**
+   * Takes the chunks that a handler emits while its call runs (M4 6.4). The
+   * runner turns them into live events. With none, a chunk goes nowhere.
+   */
+  onOutput?: (toolUseId: string, chunk: string) => void
+  /**
    * The answers of the owner, as the service keeps them (M4 6.4). With it,
    * each call of an `ask` tool runs only with an approved answer, also when
    * no hook asked about the call first. The executor always passes it. A
@@ -430,6 +435,9 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
         })
       }
     }
+    // A handler may keep the function. A chunk after its end is lost: the
+    // result holds the output.
+    let live = true
     const context: ToolContext = {
       run: { id: run.id, number: run.number },
       agent: { id: agent.id },
@@ -437,12 +445,16 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       store,
       ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
+      emit: (chunk) => {
+        if (live) input.onOutput?.(call.toolUseId, chunk)
+      },
     }
-    return finishWith(
-      call,
-      attemptNumber,
-      await runHandler(call.tool, call.parsed, context)
+    const end = await runHandler(call.tool, call.parsed, context).finally(
+      () => {
+        live = false
+      }
     )
+    return finishWith(call, attemptNumber, end)
   }
 
   async function finishWith(
