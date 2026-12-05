@@ -7,6 +7,7 @@ export {
   type AgentDefinition,
   type AgentEntry,
   type AgentResult,
+  type ResultLevel,
   type ApiBudget,
   type AtBudget,
   type PlanBudget,

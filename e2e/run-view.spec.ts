@@ -51,7 +51,11 @@ async function startRun(request: APIRequestContext): Promise<string> {
 test("text shows while the model writes it", async ({ page, request }) => {
   const runId = await startRun(request)
   await page.goto(`/runs/${runId}`)
-  const text = page.getByText(planStart)
+  // The text under the title of the turn. It shows once the text is too
+  // long for the title.
+  const text = page
+    .locator("[data-slot=turn-text]")
+    .filter({ hasText: planStart })
   const view = page.locator("[data-slot=run-view]")
 
   await expect(text).toBeVisible()
@@ -70,7 +74,7 @@ test("text shows while the model writes it", async ({ page, request }) => {
   })
   await expect(text).toHaveText(finalText())
   await expect(
-    page.locator("[data-slot=run-header]").getByText("Passed")
+    page.locator("[data-slot=run-header]").getByText("Run finished")
   ).toBeVisible()
 })
 
@@ -80,7 +84,11 @@ test("a reload in the middle of a turn keeps the transcript", async ({
 }) => {
   const runId = await startRun(request)
   await page.goto(`/runs/${runId}`)
-  const text = page.getByText(planStart)
+  // The text under the title of the turn. It shows once the text is too
+  // long for the title.
+  const text = page
+    .locator("[data-slot=turn-text]")
+    .filter({ hasText: planStart })
   const view = page.locator("[data-slot=run-view]")
   const transcript = page.getByLabel("Run transcript")
 
@@ -93,7 +101,7 @@ test("a reload in the middle of a turn keeps the transcript", async ({
   await expect(text).toBeVisible()
   expect((await text.innerText()).length).toBeGreaterThan(0)
   // The earlier steps come back from the stored events.
-  await expect(transcript).toContainText("demo.read_note calendar")
+  await expect(transcript).toContainText(/demo\.read_note\s*calendar/)
   await expect(transcript).toContainText("I have the five notes.")
   await expect(text).toContainText(before.slice(0, planStart.length))
 

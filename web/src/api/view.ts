@@ -59,6 +59,8 @@ export type Run = {
   secs: number
   /** The start of a run that has not ended, so its duration counts up. Else null. */
   liveSince: number | null
+  /** What the agent found, or null when it gave no level. */
+  level: ApiRun["resultLevel"]
   /** Runs with the same fold label fold into one line in the feed. */
   fold?: string
   /**
@@ -245,6 +247,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
       run.startedAt !== null && run.endedAt === null
         ? Date.parse(run.startedAt)
         : null,
+    level: run.resultLevel,
     ...(run.foldLabel ? { fold: run.foldLabel } : {}),
     ...(run.state === "failed"
       ? {

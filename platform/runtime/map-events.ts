@@ -136,13 +136,23 @@ export function createEventMapper(options: {
       text: "",
       size: 1,
     }
+    // A block with no open call, as without stream events, is a turn of
+    // its own.
+    const turn = call?.steps[0]?.step ?? step.step
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId
       tools.set(toolUseId, step)
-      emit({ type: "step.start", step: step.step, kind, toolName, toolUseId })
+      emit({
+        type: "step.start",
+        step: step.step,
+        kind,
+        toolName,
+        toolUseId,
+        turn,
+      })
     } else {
-      emit({ type: "step.start", step: step.step, kind })
+      emit({ type: "step.start", step: step.step, kind, turn })
     }
     call?.steps.push(step)
     return step

@@ -124,7 +124,11 @@ test("the screen shows the call at 390 px, and Approve changes it to the run vie
   await expect(dock).toHaveCount(0)
   // The call ran, and the model wrote its answer. At this width the step
   // line has no room for the result of the call.
-  await expect(runView.getByText(/^I saved the note "trip"/)).toBeVisible()
+  await expect(
+    runView
+      .locator("[data-slot=turn-text]")
+      .getByText(/^I saved the note "trip"/)
+  ).toBeVisible()
   await expect(page.locator("[data-slot=sidebar]")).toHaveCount(0)
   expect(await answers(request, run.id)).toEqual([
     { state: "approved", note: null },

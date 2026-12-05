@@ -59,12 +59,12 @@ test("every run and every step is still in the UI after a restart", async ({
   const runs = await Promise.all([startRun(request), startRun(request)])
   await Promise.all(runs.map((id) => waitForState(request, id, "succeeded")))
 
-  // What the UI shows before the restart: the steps of each run, and the
+  // What the UI shows before the restart: the turns of each run, and the
   // runs in the feed of the agent.
   const before = new Map<string, string[]>()
   for (const id of runs) {
     await page.goto(`${service.url}/runs/${id}`)
-    const steps = page.locator("[data-slot=step]")
+    const steps = page.locator("[data-turn]")
     await expect(steps.first()).toBeVisible()
     before.set(id, await steps.allInnerTexts())
   }
@@ -80,7 +80,7 @@ test("every run and every step is still in the UI after a restart", async ({
     )
     // The same read as before the restart, so the texts compare as equals.
     await expect
-      .poll(() => page.locator("[data-slot=step]").allInnerTexts())
+      .poll(() => page.locator("[data-turn]").allInnerTexts())
       .toEqual(before.get(id))
   }
   await page.goto(`${service.url}/agents/echo`)

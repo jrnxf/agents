@@ -10,7 +10,6 @@ import {
   test,
 } from "bun:test"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { drizzle } from "drizzle-orm/node-postgres"
@@ -92,7 +91,9 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
-  root = mkdtempSync(join(tmpdir(), "model-proxy-"))
+  // A socket path holds 107 bytes at most, and the temp folder of macOS is
+  // long, so the sockets live under /tmp.
+  root = mkdtempSync(join("/tmp", "model-proxy-"))
   upstream = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

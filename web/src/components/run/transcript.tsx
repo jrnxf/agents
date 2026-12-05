@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router"
+
 import { cn } from "@/lib/utils"
 import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
 import {
@@ -7,58 +9,54 @@ import {
   MessageScrollerItem,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
+import { Marker, MarkerContent } from "@/components/ui/marker"
 import {
-  GroupRow,
   MarkerRow,
-  ResultCard,
   RetryCard,
-  StepRow,
   type FailureContext,
   ThinkingLine,
   UserRow,
 } from "./steps"
+import { TurnRow } from "./turn-row"
 import { useAnchorRef } from "./pinned-bar"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 
 function ItemView({
   item,
-  card,
+  cards,
   failure,
   registerAnchor,
-  onUnfold,
 }: {
   item: TranscriptItem
-  /** Set when the item is a step that shows its approval card. */
-  card: ApprovalCardState | null
+  cards: ReadonlyMap<number, ApprovalCardState>
   failure: FailureContext | null
   registerAnchor: RegisterAnchor
-  onUnfold: () => void
 }) {
   // The buttons of the item report here, for the pinned bar.
   const anchorRef = useAnchorRef(registerAnchor, item.id)
   switch (item.type) {
     case "marker":
-      return <MarkerRow text={item.text} />
+      return item.link === undefined ? (
+        <MarkerRow text={item.text} />
+      ) : (
+        <Marker variant="separator" className="text-xs">
+          <MarkerContent>
+            <Link
+              to="/runs/$runId"
+              params={{ runId: item.link.runId }}
+              className="rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {item.text}
+            </Link>
+          </MarkerContent>
+        </Marker>
+      )
     case "user":
       return <UserRow text={item.text} note={item.note} />
-    case "group":
-      return <GroupRow group={item.group} onUnfold={onUnfold} />
-    case "result":
-      // The card sits in the content column of the step grid.
-      return (
-        <div className="pl-9">
-          <ResultCard
-            sentence={item.sentence}
-            meta={item.meta}
-            link={item.link}
-          />
-        </div>
-      )
     case "failure":
-      // The card sits in the content column of the step grid.
       return (
-        <div className="pl-9">
+        <div className="border-t pt-2.5 md:pl-8">
           <RetryCard
             failure={{
               kind: failure?.failure.kind ?? null,
@@ -72,13 +70,14 @@ function ItemView({
           />
         </div>
       )
-    case "step":
+    case "turn":
       return (
-        <StepRow
-          step={item.step}
-          card={card}
-          failure={item.failed ? failure : null}
-          anchorRef={anchorRef}
+        <TurnRow
+          turn={item.turn}
+          cards={cards}
+          failedStep={item.failedStep}
+          failure={item.failedStep === null ? null : failure}
+          registerAnchor={registerAnchor}
         />
       )
   }
@@ -86,7 +85,7 @@ function ItemView({
 
 /**
  * AI Elements: Chat, on Message Scroller. The scroller follows the newest
- * step while the view is at the end, and stops when the owner scrolls up.
+ * turn while the view is at the end, and stops when the owner scrolls up.
  */
 export function Transcript({
   items,
@@ -94,51 +93,51 @@ export function Transcript({
   failure,
   thinking,
   registerAnchor,
-  onUnfold,
+  head,
   className,
 }: {
   items: TranscriptItem[]
-  /** The steps of a waiting run that show an approval card, by step number. */
+  /** The calls of a waiting run that show an approval card, by step number. */
   cards: ReadonlyMap<number, ApprovalCardState>
   /** Why the run failed. Null for a run that did not fail. */
   failure: FailureContext | null
-  /** The number of the next step, shown with a shimmer line. */
+  /** The number of the next turn, shown with a spinner line. */
   thinking: number | null
   /** Receives the buttons of each item that has some, for the pinned bar. */
   registerAnchor: RegisterAnchor
-  onUnfold: () => void
+  /** What shows above the turns and scrolls with them, as the phone hero. */
+  head?: React.ReactNode
   className?: string
 }) {
   return (
     <MessageScroller className={cn("@container/tr", className)}>
-      <MessageScrollerViewport aria-label="Run transcript" className="px-5">
-        <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-4 py-5">
+      <MessageScrollerViewport
+        aria-label="Run transcript"
+        className="px-4 md:px-5"
+      >
+        <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-0 py-4 md:py-5">
+          {head}
           {items.map((item) => (
             <MessageScrollerItem
               key={item.id}
               messageId={item.id}
               className={cn(
                 "[content-visibility:visible]",
-                (item.type === "marker" || item.type === "user") && "py-1"
+                (item.type === "marker" || item.type === "user") && "py-2"
               )}
             >
               <ItemView
                 item={item}
-                card={
-                  item.type === "step"
-                    ? (cards.get(item.step.step) ?? null)
-                    : null
-                }
+                cards={cards}
                 failure={failure}
                 registerAnchor={registerAnchor}
-                onUnfold={onUnfold}
               />
             </MessageScrollerItem>
           ))}
           {thinking !== null && (
             <MessageScrollerItem
               messageId="thinking"
-              className="[content-visibility:visible]"
+              className="border-t py-2.5 [content-visibility:visible]"
             >
               <ThinkingLine n={thinking} />
             </MessageScrollerItem>

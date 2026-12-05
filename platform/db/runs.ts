@@ -23,7 +23,7 @@ import {
 import type { PoolClient } from "pg"
 import type { z } from "zod"
 
-import type { AgentResult } from "../define"
+import type { AgentResult, ResultLevel } from "../define"
 import {
   deriveResult,
   isRunState,
@@ -112,6 +112,7 @@ export type RunRecord = {
   foldLabel: string | null
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
+  resultLevel: ResultLevel | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
@@ -194,6 +195,7 @@ function toRun(row: RunRow): RunRecord {
     resultSentence: row.resultSentence,
     foldLabel: row.foldLabel,
     resultUrl: row.resultUrl,
+    resultLevel: row.resultLevel as ResultLevel | null,
     failedStep: row.failedStep,
     failureMessage: row.failureMessage,
     failureKind: row.failureKind as FailureKind | null,
@@ -504,6 +506,7 @@ export async function storeRunResult(
     resultSentence: derived.sentence,
     foldLabel: derived.foldLabel,
     resultUrl: derived.url,
+    resultLevel: derived.level,
   })
   return derived
 }

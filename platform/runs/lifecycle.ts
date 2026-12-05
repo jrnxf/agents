@@ -4,7 +4,7 @@
 
 import { z } from "zod"
 
-import type { AgentResult } from "../define"
+import type { AgentResult, ResultLevel } from "../define"
 import { safeResultUrl } from "./result-url"
 
 export const runStates = [
@@ -138,6 +138,7 @@ export function transition(
 const defaultResultSchema: z.ZodType<AgentResult> = z.object({
   sentence: z.string().trim().min(1),
   foldLabel: z.string().trim().min(1).optional(),
+  level: z.enum(["ok", "warn", "alert"]).optional(),
   notify: z.boolean().optional(),
   url: z.string().optional(),
 })
@@ -145,6 +146,8 @@ const defaultResultSchema: z.ZodType<AgentResult> = z.object({
 export type DerivedResult = {
   sentence: string | null
   foldLabel: string | null
+  /** What the agent found. Null when it gave no level. */
+  level: ResultLevel | null
   /** The result asks for a notification (M2 spec 5.5). Not stored. */
   notify: boolean
   /**
@@ -201,6 +204,7 @@ export function deriveResult(input: {
       return {
         sentence: clipSentence(parsed.data.sentence.trim()),
         foldLabel: parsed.data.foldLabel?.trim() || null,
+        level: parsed.data.level ?? null,
         notify: parsed.data.notify === true,
         url: safeResultUrl(parsed.data.url),
         source: "structured",
@@ -208,7 +212,7 @@ export function deriveResult(input: {
     }
   }
   const failure = input.failureMessage?.trim()
-  const fallback = { foldLabel: null, notify: false, url: null }
+  const fallback = { foldLabel: null, level: null, notify: false, url: null }
   if (failure) return { ...fallback, sentence: failure, source: "failure" }
   const line = firstLine(input.text)
   if (line !== null) return { ...fallback, sentence: line, source: "text" }
