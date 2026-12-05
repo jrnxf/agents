@@ -14,7 +14,12 @@ export type Db = {
    * in tests/support/faulty-db.ts.
    */
   orm: Orm
-  /** Runs one statement with positional parameters and returns the rows. */
+  /**
+   * Runs one statement with positional parameters and returns the rows. The
+   * service code uses it for two queries that Drizzle cannot write as well:
+   * the batch insert of session entries and the loose index scan of
+   * latestWindowSamples. Tests use it to read and set rows.
+   */
   query: <Row extends QueryResultRow>(
     text: string,
     values?: unknown[]
