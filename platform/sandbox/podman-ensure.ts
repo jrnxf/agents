@@ -63,8 +63,6 @@ export type EnsureDeps = {
 }
 
 export type EnsureOptions = {
-  /** The tag of the sandbox image. Default: the image of the service. */
-  image?: string
   /** The `claude` version that the image must hold. Default: the SDK's. */
   claude?: string
   /**
@@ -81,7 +79,7 @@ export async function ensureSandbox(
   deps: EnsureDeps,
   options: EnsureOptions = {}
 ): Promise<number> {
-  const image = options.image ?? defaultImage
+  const image = defaultImage
   let worked = false
 
   // A failure names the step, and the command to run by hand.
