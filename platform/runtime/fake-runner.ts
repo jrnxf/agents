@@ -387,7 +387,23 @@ function play(
           ? (deps.deltaDelayMs ?? deps.delayMs ?? 0)
           : (deps.delayMs ?? 0)
         await pause(index === 0 ? 0 : delay)
-        if (interrupted || childGone) break
+        if (interrupted) break
+        if (childGone) {
+          // As in the SDK runner: the result of an earlier turn is not the
+          // end of a child that died before the last one.
+          if (
+            lastResult !== null &&
+            index <= lastResultAt &&
+            failure === null
+          ) {
+            failure = {
+              kind: "process",
+              message: "The child failed: it exited before its last result.",
+              detail: null,
+            }
+          }
+          break
+        }
         // The model reads a steer at the next model call, as the CLI does
         // with priority "next" in the SDK runner.
         if (isModelCallStart(message)) flushSteers()

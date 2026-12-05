@@ -1147,20 +1147,17 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
     TIMEOUT_MS
   )
 
-  // The bug: "a run whose container was made before the model proxy, or
-  // from an image that a build replaced, fails at each resume" (M4 6.12).
-  // The workspace makes a new container when the old one does not fit.
+  // The bug: "a run whose container was made before the model proxy fails
+  // at each resume" (M4 6.11). The workspace makes a new container when the
+  // old one does not fit.
   test(
-    "a container fits only its image and its model proxy",
+    "a container fits only its own model proxy",
     async () => {
       const withModel = { ...spec, model: { socketDir } }
       expect(await sandbox.fits(runId, withModel)).toBe(true)
       expect(await sandbox.fits(runId, spec)).toBe(false)
       expect(
         await sandbox.fits(runId, { ...withModel, model: { socketDir: dir } })
-      ).toBe(false)
-      expect(
-        await sandbox.fits(runId, { ...withModel, image: ENVOY_IMAGE })
       ).toBe(false)
       const before = testRunId()
       try {

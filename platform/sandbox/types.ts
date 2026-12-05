@@ -128,10 +128,10 @@ export interface Sandbox {
   /** Starts the container again after a wait or a reboot. */
   start(runId: string): Promise<void>
   /**
-   * True when the container of a run fits `spec`: it was made from the image
-   * that `spec.image` names now, by its id, and it has the mount and the relay
-   * of the model proxy of `spec`, or none when `spec` has no model. False when
-   * the run has no container, or when the image is not on the machine.
+   * True when the container of a run has the mount and the relay of the
+   * model proxy of `spec`, or none when `spec` has no model. False when the
+   * run has no container. The image of the container is for `claudeVersion`
+   * to check.
    */
   fits(runId: string, spec: SandboxSpec): Promise<boolean>
   /** Stops the container and keeps the volume. */
@@ -163,7 +163,7 @@ export interface Sandbox {
   ): AttachedProcess
   /**
    * The value of the `CLAUDE_LABEL` of the image of the container of a run,
-   * or null when the image has none (M4 6.12).
+   * or null when the image has none (M4 6.12). The container need not run.
    */
   claudeVersion(runId: string): Promise<string | null>
   /**
