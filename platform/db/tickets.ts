@@ -369,9 +369,10 @@ export async function listTicketLists(
   const ranked = db.orm
     .select({
       ...getTableColumns(ticketLists),
-      rank: sql<number>`row_number() OVER (ORDER BY ${ticketLists.createdAt} DESC, ${ticketLists.id})`.as(
-        "rank"
-      ),
+      rank: sql<number>`row_number() OVER (ORDER BY ${ticketLists.createdAt} DESC, ${ticketLists.id})`
+        // row_number() is a bigint, which the driver gives as a string.
+        .mapWith(Number)
+        .as("rank"),
     })
     .from(ticketLists)
     .where(
