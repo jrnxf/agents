@@ -19,10 +19,13 @@ export function removeClaudeProject(
   agentId: string,
   projectsDir: string = join(homedir(), ".claude", "projects")
 ): void {
-  const name = claudeProjectName(join(dataDir, "work", agentId))
+  const work = join(dataDir, "work")
+  const cwd = join(work, agentId)
+  const name = claudeProjectName(cwd)
   if (
     !/^live-.+-[a-zA-Z0-9]{6}$/.test(basename(dataDir)) ||
-    dirname(dataDir) !== realpathSync(tmpdir())
+    dirname(dataDir) !== realpathSync(tmpdir()) ||
+    dirname(cwd) !== work
   ) {
     throw new Error(`Refusing to remove the Claude project folder ${name}`)
   }
