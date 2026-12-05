@@ -1,0 +1,18 @@
+# AI Elements on Base UI
+
+These parts come from AI Elements (registry.ai-sdk.dev). They are ported by
+hand to the Base UI primitives of `components/ui`. Never add a Radix part.
+
+- `asChild` became `render`. The Radix `data-[state=open]` became the Base UI
+  attributes: `data-panel-open` on a trigger, and `data-open` with the
+  `data-starting-style` and `data-ending-style` pair on a panel.
+- `Conversation` sits on the Message Scroller of the app, not on
+  use-stick-to-bottom. The run view holds the scroller provider, so the
+  pinned bar can scroll to a message.
+- `Shimmer` uses the `shimmer` utility of shadcn, so it needs no keyframe of
+  its own and stops for reduced motion.
+- `MessageResponse` draws the text of the model as it is, with its `code`
+  spans, not with streamdown.
+- The types of the `ai` package are local, so no package was added.
+- `ChainOfThought` is the work of one reply: a line that opens to a timeline.
+  A `Tool` is one quiet line in a step of it, not a card.
