@@ -12,7 +12,7 @@ import type {
 } from "../define"
 import type {
   JsonObject,
-  ModelRefusalEvent,
+  ServiceLineEvent,
   PlatformEvent,
   ResultEvent,
 } from "./events"
@@ -173,11 +173,12 @@ export type RunHandle = {
   interrupt(options?: { now?: boolean }): Promise<void>
   /**
    * Puts a line of the service into the stream, with the next seq, so it
-   * sits in the transcript where it happened: a request that the model
-   * proxy refused (M4 6.11). A stream that has ended drops it. A runner with
-   * no mapper of its own, as a test double, may leave it out.
+   * sits in the transcript where it happened: a line of the model proxy
+   * (M4 6.11), as a refused request, the spend of the run or a sample of a
+   * plan window. A stream that has ended drops it. A runner with no mapper
+   * of its own, as a test double, may leave it out.
    */
-  serviceLine?(body: ModelRefusalEvent): void
+  serviceLine?(body: ServiceLineEvent): void
 }
 
 /** What a runner saw of one stream, for its outcome. */

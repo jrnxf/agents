@@ -200,7 +200,7 @@ function launch(
   const mapper = createEventMapper({
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
-    rateLimits: input.container === undefined,
+    trusted: input.container === undefined,
   })
 
   let inputOpen = true

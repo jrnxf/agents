@@ -148,8 +148,14 @@ export function rebuildStream(
         break
       }
       case "cost":
-      case "result":
         cost = { totalUsd: event.totalCostUsd, seq: event.seq }
+        break
+      case "result":
+        // A sandbox stream gives no cost: its cost is in the records of the
+        // model proxy (M4 6.11).
+        if (event.totalCostUsd !== null) {
+          cost = { totalUsd: event.totalCostUsd, seq: event.seq }
+        }
         break
       case "approval.update":
         lastAnswerSeq = event.seq

@@ -7,33 +7,34 @@ import {
   MODEL_PLACEHOLDER,
   MODEL_RELAY_PORT,
   type ModelProxy,
+  type ModelProxyEnd,
   type ModelProxyRun,
 } from "./proxy"
 
 export type FakeModelProxy = ModelProxy & {
   /** The runs that are open now. */
   openRuns(): string[]
-  /** Each call, in order, as `open <runId>`, `spend <runId>` or `close <runId>`. */
+  /** Each call, in order, as `open <runId>` or `close <runId>`. */
   calls: string[]
   /** The last options of each run. */
   runs: Map<string, ModelProxyRun>
-  /** The spend that spend() gives for a run. Default: nothing. */
-  spends: Map<string, Awaited<ReturnType<ModelProxy["spend"]>>>
-  /** What liveUsd() gives for a run. Default: 0. */
-  live: Map<string, number>
+  /** What close() gives for a run. Default: no cap refusal. */
+  ends: Map<string, ModelProxyEnd>
+  /** The pending spend of each agent. Default: 0. */
+  pendingUsd: Map<string, number>
 }
 
 export function createFakeModelProxy(): FakeModelProxy {
   const open = new Set<string>()
   const calls: string[] = []
   const runs = new Map<string, ModelProxyRun>()
-  const spends: FakeModelProxy["spends"] = new Map()
-  const live = new Map<string, number>()
+  const ends: FakeModelProxy["ends"] = new Map()
+  const pendingUsd = new Map<string, number>()
   return {
     calls,
     runs,
-    spends,
-    live,
+    ends,
+    pendingUsd,
     async open(runId, run) {
       calls.push(`open ${runId}`)
       open.add(runId)
@@ -46,14 +47,25 @@ export function createFakeModelProxy(): FakeModelProxy {
         },
       }
     },
-    async spend(runId) {
-      calls.push(`spend ${runId}`)
-      return spends.get(runId) ?? { usd: 0, requests: 0, capReached: false }
+    pending: {
+      agent: (agentId) => pendingUsd.get(agentId) ?? 0,
+      pool: (pool) => {
+        const agents = new Set(
+          [...runs.values()]
+            .filter((run) => run.pool === pool)
+            .map((run) => run.agentId)
+        )
+        let sum = 0
+        for (const agentId of agents) sum += pendingUsd.get(agentId) ?? 0
+        return sum
+      },
     },
-    liveUsd: (runId) => live.get(runId) ?? 0,
     async close(runId) {
       calls.push(`close ${runId}`)
-      open.delete(runId)
+      const wasOpen = open.delete(runId)
+      return wasOpen
+        ? (ends.get(runId) ?? { capRefused: false })
+        : { capRefused: false }
     },
     openRuns: () => [...open],
   }

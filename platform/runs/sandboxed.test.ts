@@ -19,6 +19,7 @@ import {
 } from "@/platform/testing/postgres"
 
 import { listApprovals } from "../db/approvals"
+import { insertModelRequest } from "../db/model-requests"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -251,6 +252,7 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(proxy.openRuns()).toEqual([])
     expect((await getWorkspace(db, runId))?.sessionId).toBe(sessionId)
     expect(proxy.runs.get(runId)).toEqual({
+      agentId: coder.id,
       pool: "plan",
       models: [coder.model],
       maxUsd: 5,
@@ -278,46 +280,69 @@ describe("a run whose claude runs in its sandbox", () => {
     // steers the plan windows of every agent. Both recordings hold one.
     const events = await readEventsAfter(db, runId, 0)
     expect(events.some((e) => e.type === "rate_limit.sample")).toBe(false)
-    // Bug: the cost is read while a reply is open, and its record comes
-    // after the read. The close waits for the records, so it comes first.
     expect(proxy.calls).toEqual([
       `open ${runId}`,
       `close ${runId}`,
-      `spend ${runId}`,
       `close ${runId}`,
       `open ${runId}`,
       `close ${runId}`,
-      `spend ${runId}`,
       `close ${runId}`,
     ])
   })
 
-  // Bug: a run that the model proxy stops at its cap fails with the error
-  // text of the refused request, and the owner does not learn why.
-  test("a run that the proxy stopped at its spend cap fails with the cap", async () => {
-    const { executor, proxy } = setup(undefined, "defer-allow.refused")
-    const submitted = await executor.submit({ agentId: coder.id, trigger })
-    await executor.idle()
-    // The resumed stream ends after the proxy refused a request at the cap.
-    proxy.spends.set(submitted.id, { usd: 5, requests: 3, capReached: true })
-    const [approval] = await listApprovals(db, submitted.id)
-    if (approval === undefined) throw new Error("The run has no approval.")
-    await createApprovals({ db, executor }).answer(approval.id, {
-      decision: "approve",
-    })
-    await waitFor(
-      async () => (await getRun(db, submitted.id))?.state === "failed",
-      "the resumed run to fail"
-    )
-    await executor.idle()
+  // A record of the model proxy, as the real proxy writes it.
+  function proxyRecord(runId: string, costUsd: number) {
+    return {
+      requestId: crypto.randomUUID(),
+      runId,
+      path: "/v1/messages",
+      model: coder.model,
+      status: 200,
+      refusal: null,
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd,
+      durationMs: 1,
+      error: null,
+    }
+  }
 
-    const run = await getRun(db, submitted.id)
-    expect(run?.failureMessage).toBe(
-      "The run reached its model spend limit of 5 USD."
-    )
-    expect(run?.costUsd).toBe(5)
-    expect(proxy.openRuns()).toEqual([])
-  })
+  // Bug: a run that the model proxy stops at its cap fails with the error
+  // text of the refused request, and the owner does not learn why. And a
+  // run that failed for another reason is told it hit its cap.
+  for (const capRefused of [true, false]) {
+    test(`a failed run ${capRefused ? "that the proxy stopped at its cap fails with the cap" : "with no cap refusal keeps its own reason"}`, async () => {
+      const { executor, proxy } = setup(undefined, "defer-allow.refused")
+      const submitted = await executor.submit({ agentId: coder.id, trigger })
+      await executor.idle()
+      // The resumed stream ends with a failed result.
+      proxy.ends.set(submitted.id, { capRefused })
+      await insertModelRequest(db, proxyRecord(submitted.id, 5))
+      const [approval] = await listApprovals(db, submitted.id)
+      if (approval === undefined) throw new Error("The run has no approval.")
+      await createApprovals({ db, executor }).answer(approval.id, {
+        decision: "approve",
+      })
+      await waitFor(
+        async () => (await getRun(db, submitted.id))?.state === "failed",
+        "the resumed run to fail"
+      )
+      await executor.idle()
+
+      const run = await getRun(db, submitted.id)
+      if (capRefused) {
+        expect(run?.failureMessage).toBe(
+          "The run reached its model spend limit of 5 USD."
+        )
+      } else {
+        expect(run?.failureMessage).not.toContain("spend limit")
+      }
+      expect(run?.costUsd).toBe(5)
+      expect(proxy.openRuns()).toEqual([])
+    })
+  }
 
   // Bug: a run whose last request took it past its cap, and that then
   // ended with its result, fails, and the owner loses its pull request.
@@ -326,7 +351,8 @@ describe("a run whose claude runs in its sandbox", () => {
     const submitted = await executor.submit({ agentId: coder.id, trigger })
     await executor.idle()
     // A side request after the result was refused at the cap.
-    proxy.spends.set(submitted.id, { usd: 5.2, requests: 4, capReached: true })
+    proxy.ends.set(submitted.id, { capRefused: true })
+    await insertModelRequest(db, proxyRecord(submitted.id, 5.2))
     const [approval] = await listApprovals(db, submitted.id)
     if (approval === undefined) throw new Error("The run has no approval.")
     await createApprovals({ db, executor }).answer(approval.id, {
@@ -386,7 +412,8 @@ describe("a run whose claude runs in its sandbox", () => {
     )
     // Bug: a refused request leaves no trace in the transcript, or its line
     // takes the seq of a stream event, and the stream event is lost.
-    executor.modelRefusal(submitted.id, {
+    executor.serviceLine(submitted.id, {
+      type: "model.refusal",
       reason: "busy",
       status: 429,
       message: "Too many model requests at once.",
@@ -399,7 +426,7 @@ describe("a run whose claude runs in its sandbox", () => {
       "the refusal line"
     )
     // Bug: a run with no result shows the cost that the sandbox gave.
-    proxy.spends.set(submitted.id, { usd: 0.7, requests: 2, capReached: false })
+    await insertModelRequest(db, proxyRecord(submitted.id, 0.7))
 
     const cancelled = await createCanceller({ db, executor }).cancel(
       submitted.id

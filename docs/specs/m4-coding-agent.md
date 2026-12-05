@@ -660,9 +660,16 @@ What it does with each request:
 
 The cap can be passed by the cost of the requests that are in flight when the run reaches it: 4 replies at most.
 
-When the proxy refused a request of the run for the cap, and the run failed, the executor gives it the reason "The run reached its model spend limit of N USD". The owner can retry from the failed step, which starts a new count. A run whose last request took it over the cap, and that then ended by itself with its result, is a success. Its spend counts as it is.
+When the proxy refused a request of the run for the cap, let no later request through, and the run then failed on its result, the executor gives it the reason "The run reached its model spend limit of N USD". The owner can retry from the failed step, which starts a new count. A run whose last request took it over the cap, and that then ended by itself with its result, is a success. Its spend counts as it is. Any other failure keeps its own reason.
 
-The weekly or monthly budget of V1 5.10 counts the records of the proxy for a run with a workspace. The live spend of such a run also counts the worst cost that the proxy holds for its open requests. The cost that the run shows comes from the records of the proxy, for every end state. The cost in the result message of the stream comes from the sandbox, so it is not counted, and an ended run does not show it.
+For a run with a workspace, the records of the proxy are the one source of cost. Nothing from the stream of the sandbox is counted or shown: not its cost events, not the cost of its result message, and not its rate limit events.
+
+- The proxy makes a request id before the send. The insert of a record adds its cost and its tokens to the run row in the same statement, and a second insert of the same id adds nothing. So the cap, the weekly or monthly budget of V1 5.10, the run page and the usage page all read one figure.
+- The live spend also counts what the proxy holds in memory: the worst cost of each open request, and the cost of each record that waits for its write. The real cost replaces the worst cost when the reply ends.
+- A record whose write fails 3 times waits in memory, and the proxy writes it again later. At 1000 waiting records the proxy refuses new model requests. A record still in memory is lost if the service stops.
+- A run that waits for the owner keeps its count: the next open reads the records and adds the ones that still wait.
+- The run page shows the cost from a line that the service writes each time the figure changes.
+- For the plan pool, the proxy reads the rate limit headers of each reply (`anthropic-ratelimit-unified-*`, the names that `claude` reads) and writes the plan windows into the run. So a sandbox run pauses at the plan limit as a host run does.
 
 **Sign-in.** On 2026-12-04 the owner picked the plan token, added by the proxy. The options were:
 

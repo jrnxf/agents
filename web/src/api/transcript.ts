@@ -563,12 +563,9 @@ export function liveTotals(
   const stepTokens = view.steps.reduce((sum, s) => sum + tokenSum(s.tokens), 0)
   return {
     tokens: Math.max(tokenSum(run.tokens), stepTokens),
-    // The stream of a sandbox run comes from the sandbox, so after the end
-    // the stored cost from the records of the model proxy wins (M4 6.11).
-    costUsd:
-      run.workspace !== null && run.endedAt !== null
-        ? run.costUsd
-        : Math.max(run.costUsd, view.totalCostUsd),
+    // A sandbox run gets its live cost from the model proxy, not from its
+    // stream (M4 6.11), so the higher figure is right for every run.
+    costUsd: Math.max(run.costUsd, view.totalCostUsd),
   }
 }
 

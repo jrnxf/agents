@@ -22,7 +22,7 @@ import type {
   SteerEvent,
   SteerReadEvent,
   SteerRemoveEvent,
-  ModelRefusalEvent,
+  ServiceLineEvent,
   StepKind,
   StepStatus,
   StoredEvent,
@@ -52,7 +52,7 @@ export type EventMapper = {
    * the same way.
    */
   record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ModelRefusalEvent
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
   ): StoredEvent
   state(): MapperState
   /**
@@ -102,13 +102,14 @@ export function createEventMapper(options: {
   now: () => number
   /**
    * False for a stream from the sandbox (M4 6.11). Code in the sandbox can
-   * forge its rate limit events, and the samples steer the plan windows of
-   * every agent, so the mapper drops them.
+   * forge it, so the mapper takes no cost and no rate limit sample from it:
+   * no `cost` event, a result with no total, and no `rate_limit.sample`. The
+   * model proxy of the run gives those from the host.
    */
-  rateLimits?: boolean
+  trusted?: boolean
 }): EventMapper {
   const { now } = options
-  const rateLimits = options.rateLimits ?? true
+  const trusted = options.trusted ?? true
   const resumed = options.state !== undefined
   const saved = options.state ?? initialMapperState
   let nextSeq = saved.nextSeq
@@ -361,6 +362,7 @@ export function createEventMapper(options: {
       last.costUsd = queryCost - others
     }
     pending = []
+    if (!trusted) return
     emit({
       type: "cost",
       queryCostUsd: queryCost,
@@ -414,7 +416,7 @@ export function createEventMapper(options: {
       subtype: result.subtype,
       stopReason: result.stop_reason,
       terminalReason: result.terminal_reason ?? null,
-      totalCostUsd: result.total_cost_usd,
+      totalCostUsd: trusted ? result.total_cost_usd : null,
       costIsEstimate: true,
       usage: runUsage(result),
       text: success && result.result !== "" ? result.result : null,
@@ -426,7 +428,7 @@ export function createEventMapper(options: {
   // The typed utilization comes first, then the untyped unifiedWindows that
   // check C2 found (spec 5.10). Each window gives one sample.
   function onRateLimit(message: SDKRateLimitEvent): void {
-    if (!rateLimits) return
+    if (!trusted) return
     const info = message.rate_limit_info
     const samples = new Map<string, Omit<RateLimitSampleEvent, "type">>()
     if (info.rateLimitType) {
@@ -509,7 +511,7 @@ export function createEventMapper(options: {
   }
 
   function record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ModelRefusalEvent
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
   ): StoredEvent {
     return { ...body, seq: nextSeq++ }
   }

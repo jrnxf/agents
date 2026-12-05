@@ -82,7 +82,6 @@ import {
   moveRun,
   setRunSession,
   setRunUsage,
-  setRunCost,
   addRunCost,
   storeRunResult,
   upsertStep,
@@ -106,7 +105,7 @@ import { sandboxDefaults } from "../sandbox/defaults"
 import {
   isStored,
   type Json,
-  type ModelRefusalEvent,
+  type ServiceLineEvent,
   type NoteEvent,
   type PlatformEvent,
   type StoredEvent,
@@ -137,7 +136,7 @@ import {
 import type { FailureKind } from "./lifecycle"
 import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
-import type { ModelProxy } from "../model-proxy"
+import type { ModelProxy, ModelProxyEnd } from "../model-proxy"
 import {
   sandboxRecoveryPrompt,
   sandboxSessionLostMessage,
@@ -359,12 +358,13 @@ export type Executor = {
    */
   steer(runId: string, text: string): Promise<{ id: string } | null>
   /**
-   * Writes one line for a model request that the proxy refused into the
-   * transcript of a live run (M4 6.11, section 8). The line names the
-   * reason and never holds a credential or a request body. A run with no
-   * live stream drops it, as the record of the proxy holds it.
+   * Writes one line from the model proxy into the transcript of a live run
+   * (M4 6.11, section 8): a refused request, the cost from the records, or a
+   * plan window from the headers of a reply. A line never holds a credential
+   * or a request body. A run with no live stream drops it, as the records of
+   * the proxy hold the cost.
    */
-  modelRefusal(runId: string, note: Omit<ModelRefusalEvent, "type">): void
+  serviceLine(runId: string, line: ServiceLineEvent): void
   /** Takes a steer back. Null when this executor has no such live run. */
   removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
   /**
@@ -601,6 +601,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           planCeiling: deps.budget.planCeiling,
           agentPlanUsdPerWeek: deps.budget.agentPlanUsdPerWeek,
           apiCreditMonthlyUsd: deps.budget.apiCreditMonthlyUsd,
+          ...(deps.modelProxy === undefined
+            ? {}
+            : { proxySpend: deps.modelProxy.pending }),
           now: clock,
           log,
           onAnswered(result) {
@@ -917,44 +920,20 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     await workspaces.end(run.id, "failed")
   }
 
-  // The reason of a run whose model proxy refused a request for its spend
-  // cap, or null. The proxy opened with the cap of this agent.
-  async function capReached(
-    runId: string,
-    agent: Agent
-  ): Promise<string | null> {
+  // Closes the model proxy of a sandbox run: it cuts the replies that are
+  // still open and waits for their records, so the run row holds the cost
+  // of the run before it ends (M4 6.11). A failure here does not stop the
+  // end of the run, and a record that waits still counts in the budget.
+  async function closeModelProxy(runId: string): Promise<ModelProxyEnd> {
     const proxy = deps.modelProxy
-    if (proxy === undefined) return null
-    const spend = await proxy.spend(runId)
-    if (!spend.capReached) return null
-    const { maxUsd } = agent.limits
-    return maxUsd === undefined
-      ? "The run reached its model spend limit."
-      : modelSpendLimitMessage(maxUsd)
-  }
-
-  async function spendAfterClose(proxy: ModelProxy, runId: string) {
+    if (proxy === undefined) return { capRefused: false }
     try {
-      await proxy.close(runId)
+      return await proxy.close(runId)
     } catch (error) {
       log(
         `The close of the model proxy of the run ${runId} failed: ${describeError(error)}`
       )
-    }
-    return proxy.spend(runId)
-  }
-
-  // The cost of a sandbox run that fails before finish(): from the records
-  // of its proxy, as finish() does it. A failure here does not stop the fail.
-  async function storeProxyCost(runId: string, proxied: boolean) {
-    const proxy = deps.modelProxy
-    if (!proxied || proxy === undefined) return
-    try {
-      await setRunCost(db, runId, (await spendAfterClose(proxy, runId)).usd)
-    } catch (error) {
-      log(
-        `The cost of the run ${runId} was not stored: ${describeError(error)}`
-      )
+      return { capRefused: false }
     }
   }
 
@@ -972,34 +951,21 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         mapperState: outcome.mapperState,
       })
     }
-    // The cost of a run whose `claude` runs in the sandbox comes from the
-    // records of its model proxy, in every end state: the cost of its stream
-    // comes from the sandbox (M4 6.11). The records belong to this run alone,
-    // so a step retry starts a new count. The tokens are shown as the stream
-    // gave them. The proxy closes first: the close cuts the replies that are
-    // still open and waits for their records, so no cost comes after the
-    // read. The live meter of the budget holds them until then.
-    const proxySpend =
-      stream.proxied && deps.modelProxy !== undefined
-        ? await spendAfterClose(deps.modelProxy, run.id)
-        : null
-    if (proxySpend !== null) {
-      if (outcome.result === null) {
-        await setRunCost(db, run.id, proxySpend.usd)
-      } else {
-        const { tokens } = usageAfter(
-          { costUsd: 0, tokens: outcome.result.usage },
-          usageBase === null ? null : { ...usageBase, costUsd: 0 }
-        )
-        await setRunUsage(db, run.id, { costUsd: proxySpend.usd, tokens })
-      }
+    // The cost and the tokens of a run whose `claude` runs in the sandbox
+    // come from the records of its model proxy alone, in every end state
+    // (M4 6.11): the insert of each record adds them to the run row. The
+    // stream of the sandbox sets nothing. The proxy closes first, so the run
+    // row holds the replies that were still open.
+    const proxyEnd = stream.proxied ? await closeModelProxy(run.id) : null
+    if (proxyEnd !== null) {
+      // The cost is in the run row already.
     } else if (outcome.result !== null) {
       await setRunUsage(
         db,
         run.id,
         usageAfter(
           {
-            costUsd: outcome.result.totalCostUsd,
+            costUsd: outcome.result.totalCostUsd ?? 0,
             tokens: outcome.result.usage,
           },
           usageBase
@@ -1038,26 +1004,29 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       )
       for (const event of ended) notifyEvent(run, event)
     }
-    // The model proxy refused a request for the spend cap of the run, and
-    // the run failed. The run fails with the reason from the records of the
-    // proxy: the result of the stream comes from the sandbox, and after a
-    // refusal it says success with an error (M4 6.11). A run that ended by
-    // itself with its result is a success, also past its cap, and its spend
-    // counts as it is.
+    // The model proxy refused a model request for the spend cap of the run,
+    // let no later one through, and the run failed on its result: the
+    // refusal ended it. The run fails with the reason of the proxy, as the
+    // result of the stream comes from the sandbox (M4 6.11). Any other
+    // failure keeps its own reason, and a run that ended by itself is a
+    // success, also past its cap.
     if (
-      stream.proxied &&
+      proxyEnd?.capRefused === true &&
       outcome.status === "failed" &&
+      outcome.failure.kind === "result" &&
       !stopRequested.has(run.id) &&
       !breached.has(run.id)
     ) {
-      const capped = await capReached(run.id, agent)
-      if (capped !== null) {
-        await fail(run, capped, stream.lastStep, {
-          kind: "result",
-          detail: outcome.failure.message,
-        })
-        return
-      }
+      const { maxUsd } = agent.limits
+      await fail(
+        run,
+        maxUsd === undefined
+          ? "The run reached its model spend limit."
+          : modelSpendLimitMessage(maxUsd),
+        stream.lastStep,
+        { kind: "result", detail: outcome.failure.message }
+      )
+      return
     }
     // A stream that threw is a failure, also when the runner saw a result.
     if (streamError !== null && outcome.status !== "failed") {
@@ -1544,7 +1513,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const runId = run.id
     let budget: BudgetStream | null = null
     // True after a stream of the sandbox opened. A failure that skips finish()
-    // still stores the cost from the records of the proxy.
+    // still closes the model proxy, so the run row holds its cost.
     let proxiedStream = false
     // The start of the `running` time of this stream, and the timer of the
     // time limit (M4 6.9). A clock that a test sets must not move them.
@@ -1752,12 +1721,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const proxied = proxy !== undefined
       proxiedStream = proxied
       budget =
-        enforcer?.openStream(
-          run,
-          entry,
-          decide,
-          proxy === undefined ? {} : { proxySpend: () => proxy.liveUsd(run.id) }
-        ) ?? null
+        enforcer?.openStream(run, entry, decide, { costFromProxy: proxied }) ??
+        null
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
@@ -1784,7 +1749,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             ? runner.start(input)
             : runner.resume({ ...input, ...resume })
       } catch (error) {
-        await storeProxyCost(run.id, proxiedStream)
+        if (proxiedStream) await closeModelProxy(run.id)
         await fail(
           run,
           `The run could not ${resume === null ? "start" : "resume"}: ${describeError(error)}`,
@@ -1805,7 +1770,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         outcome = await handle.outcome
       } catch (error) {
-        await storeProxyCost(run.id, proxiedStream)
+        if (proxiedStream) await closeModelProxy(run.id)
         await fail(
           run,
           `The runner failed: ${describeError(error)}`,
@@ -1817,7 +1782,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     } catch (error) {
       log(`The run ${runId} hit an error: ${describeError(error)}`)
       try {
-        await storeProxyCost(runId, proxiedStream)
+        if (proxiedStream) await closeModelProxy(runId)
         await fail(run, `The run failed: ${describeError(error)}`, null)
       } catch (secondError) {
         // The database is out. The run stays as it is, and recovery (T31) finds it.
@@ -1933,13 +1898,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const handle = handles.get(runId)
       return handle === undefined ? null : handle.steer(text)
     },
-    modelRefusal(runId, note) {
-      handles.get(runId)?.serviceLine?.({
-        type: "model.refusal",
-        reason: note.reason,
-        status: note.status,
-        message: note.message,
-      })
+    serviceLine(runId, line) {
+      handles.get(runId)?.serviceLine?.(line)
     },
     async removeSteer(runId, steerId) {
       const handle = handles.get(runId)

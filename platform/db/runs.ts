@@ -557,22 +557,6 @@ export async function setRunUsage(
 }
 
 /**
- * Sets the cost of a run, and keeps its tokens. For a run whose cost comes
- * from the records of its model proxy (M4 6.11).
- */
-export async function setRunCost(
-  db: Db,
-  runId: string,
-  costUsd: number
-): Promise<void> {
-  const rows = await db.query(
-    "UPDATE runs SET cost_usd = $2 WHERE id = $1 RETURNING id",
-    [runId, costUsd]
-  )
-  if (rows.length === 0) throw new RunNotFoundError(runId)
-}
-
-/**
  * Adds USD to the cost of a run. For a stream that ended with no result,
  * whose settled queries still cost money.
  */

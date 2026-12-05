@@ -137,8 +137,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       db,
       credentials: { planToken: config.planToken, apiKey: config.apiKey },
       log,
-      // A refused request writes one line into the transcript of its run.
-      onRefusal: (runId, note) => executor?.modelRefusal(runId, note),
+      // A refused request, the cost from the records and the plan windows
+      // write lines into the transcript of the run.
+      onLine: (runId, line) => executor?.serviceLine(runId, line),
     })
     // One GitHub App for all agents (M4 6.7). The mirror fetches with a read
     // token for the repository of the run.

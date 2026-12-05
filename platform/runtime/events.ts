@@ -157,8 +157,12 @@ export type ResultEvent = {
   subtype: string
   stopReason: string | null
   terminalReason: string | null
-  /** The running total of the session. The run cost is the last value. */
-  totalCostUsd: number
+  /**
+   * The running total of the session, as the SDK reports it. Null for a
+   * stream from the sandbox (M4 6.11): code there can forge it, so the
+   * records of the model proxy give the cost of such a run.
+   */
+  totalCostUsd: number | null
   costIsEstimate: true
   /**
    * The tokens of every model call of the session, side calls of the SDK
@@ -300,6 +304,21 @@ export type ModelRefusalEvent = {
   message: string
 }
 
+/**
+ * The spend of a sandbox run so far, from its model proxy (M4 6.11): the
+ * cost of the replies that ended, and the worst cost of the open requests.
+ * The service writes it from the host each time the figure changes, so the
+ * run page shows it live. The run row holds the cost of the written records.
+ */
+export type ModelSpendEvent = {
+  type: "model.spend"
+  usd: number
+}
+
+/** A line that the service writes into the stream of a live run. */
+export type ServiceLineEvent =
+  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent
+
 export type StoredEventBody =
   | RunStartEvent
   | StepStartEvent
@@ -321,6 +340,7 @@ export type StoredEventBody =
   | NoteEvent
   | RunCancelEvent
   | ModelRefusalEvent
+  | ModelSpendEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }
