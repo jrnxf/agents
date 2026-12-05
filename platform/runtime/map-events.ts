@@ -614,6 +614,12 @@ export function createEventMapper(options: {
       subtype: result.subtype,
       stopReason: result.stop_reason,
       terminalReason: result.terminal_reason ?? null,
+      // Only when known, so the events of a clean end stay as they were.
+      ...(trusted &&
+      result.subtype === "success" &&
+      typeof result.api_error_status === "number"
+        ? { apiErrorStatus: result.api_error_status }
+        : {}),
       totalCostUsd: trusted ? result.total_cost_usd : null,
       costIsEstimate: true,
       usage: trusted ? runUsage(result) : noTokens(),

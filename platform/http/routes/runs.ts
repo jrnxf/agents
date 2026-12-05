@@ -25,7 +25,9 @@ import {
   type TriggerKind,
   type StepRecord,
 } from "../../db/runs"
+import { readModelRequest, type ModelRequestRow } from "../../db/model-requests"
 import type { Db } from "../../db/pool"
+import { failureClass, type FailureCause } from "../../runs/failure-cause"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
 import {
   RunRejectedError,
@@ -36,6 +38,8 @@ import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
 import type {
   AllRunsResponse,
+  ApiFailedRequest,
+  ApiFailureCause,
   ApiMissedSlots,
   ApiRun,
   ApiStep,
@@ -102,6 +106,21 @@ const startBody = z.strictObject({
 export const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/** A cause with its status class, which the service computes. */
+export function toApiCause(
+  cause: FailureCause | null | undefined
+): ApiFailureCause | null {
+  if (cause === null || cause === undefined) return null
+  return { ...cause, class: failureClass(cause) }
+}
+
+function toApiFailedRequest(
+  row: ModelRequestRow | null
+): ApiFailedRequest | null {
+  if (row === null) return null
+  return { ...row, at: row.at.toISOString() }
+}
+
 export function toApiRun(run: RunRecord): ApiRun {
   // Named fields only. The session and the mapper state stay on the server.
   return {
@@ -131,6 +150,9 @@ export function toApiRun(run: RunRecord): ApiRun {
     failureMessage: run.failureMessage,
     failureKind: run.failureKind,
     failureDetail: run.failureDetail,
+    failureCause: toApiCause(run.failureCause),
+    // `createRunExtras` fills this for a list and for a detail.
+    hold: null,
     costUsd: run.costUsd,
     tokens: { ...run.tokens },
     createdAt: run.createdAt.toISOString(),
@@ -493,6 +515,15 @@ export function runRoutes(deps: {
             ...entry,
             createdAt: entry.createdAt.toISOString(),
           })),
+          failedRequest:
+            found.run.failureCause?.requestId == null
+              ? null
+              : toApiFailedRequest(
+                  await readModelRequest(
+                    deps.db,
+                    found.run.failureCause.requestId
+                  )
+                ),
         }
         return json(body)
       },

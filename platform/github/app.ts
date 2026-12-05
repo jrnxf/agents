@@ -6,6 +6,7 @@
 // line.
 
 import { sign, type KeyObject } from "node:crypto"
+import { GitHubError } from "./error"
 
 export type GitHubApp = { appId: number; privateKey: KeyObject }
 
@@ -254,7 +255,8 @@ export function createGitHubClient(
     }
     const id = await field(found, "id")
     if (!found.ok || typeof id !== "number") {
-      throw new Error(
+      throw new GitHubError(
+        found.status,
         `GitHub answered ${found.status} to the installation lookup of ${repo}.`
       )
     }
@@ -275,7 +277,10 @@ export function createGitHubClient(
 
     const id = await installation(repo, signal)
     if (id === null) {
-      throw new Error(`The GitHub App has no installation on ${repo}.`)
+      throw new GitHubError(
+        404,
+        `The GitHub App has no installation on ${repo}.`
+      )
     }
     const created = await fetch(
       `${apiUrl}/app/installations/${id}/access_tokens`,
@@ -292,7 +297,8 @@ export function createGitHubClient(
     )
     const token = await field(created, "token")
     if (!created.ok || typeof token !== "string") {
-      throw new Error(
+      throw new GitHubError(
+        created.status,
         `GitHub answered ${created.status} to the token request for ${repo}.`
       )
     }
@@ -455,11 +461,15 @@ export function createGitHubGraphQL(
     })
     if (found.status === 404) {
       await found.body?.cancel()
-      throw new Error(`The GitHub App has no installation on ${repo}.`)
+      throw new GitHubError(
+        404,
+        `The GitHub App has no installation on ${repo}.`
+      )
     }
     const id = await field(found, "id")
     if (!found.ok || typeof id !== "number") {
-      throw new Error(
+      throw new GitHubError(
+        found.status,
         `GitHub answered ${found.status} to the installation lookup of ${repo}.`
       )
     }
@@ -478,7 +488,8 @@ export function createGitHubGraphQL(
     )
     const token = await field(created, "token")
     if (!created.ok || typeof token !== "string") {
-      throw new Error(
+      throw new GitHubError(
+        created.status,
         `GitHub answered ${created.status} to the token request for ${repo}.`
       )
     }
@@ -527,7 +538,8 @@ export function createGitHubGraphQL(
       }
       if (response.status !== 200) {
         await response.body?.cancel()
-        throw new Error(
+        throw new GitHubError(
+          response.status,
           `GitHub answered ${response.status} to the GraphQL read of ${repo}.`
         )
       }

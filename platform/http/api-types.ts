@@ -258,6 +258,13 @@ export type ApiRun = {
     | "platform"
     | null
   failureDetail: string | null
+  // The typed cause of a failed run (docs/specs/run-failure.md). Null for a
+  // run that is not failed, or that failed before the cause was kept.
+  failureCause: ApiFailureCause | null
+  // Why a queued run waits: a budget limit, the sandbox memory or the free
+  // disk. A waiting run that resumes can wait for the sandbox memory. Null for a run that does not wait for one, and in a read that
+  // does not know.
+  hold: ApiFailureCause | null
   // The cost is an estimate (spec risk R8).
   costUsd: number
   tokens: ApiTokens
@@ -269,6 +276,99 @@ export type ApiRun = {
 
 export type ApiTriggerKind =
   "schedule" | "webhook" | "manual" | "retry" | "ticket" | "followup"
+
+// Where in the call chain a failure was made.
+export type ApiFailureLayer =
+  | "model_api"
+  | "model_proxy"
+  | "sandbox"
+  | "tool"
+  | "github"
+  | "budget"
+  | "schema"
+  | "platform"
+
+// The status class picks the next action. "limit": wait for the reset, go
+// on past the limit, or change the setting. "credential": fix the
+// credential of the layer, then retry. "unreachable": retry now. "input":
+// read the raw error and the last message of the agent, then fix the input.
+export type ApiFailureClass = "credential" | "limit" | "unreachable" | "input"
+
+export type ApiLimitRecord = {
+  limit:
+    | "agent_budget"
+    | "agent_share"
+    | "api_cap"
+    | "plan_ceiling"
+    | "plan_window"
+    | "run_spend"
+    | "run_time"
+    | "sandbox_disk"
+    | "sandbox_memory"
+    | "free_disk"
+  scope: "run" | "agent" | "pool" | "account" | "host"
+  // True for the limit that holds or failed the run. Else context, such as
+  // the budget of the agent while the account ceiling holds it.
+  held: boolean
+  used: number | null
+  max: number | null
+  // "fraction" is 0 to 1. For free_disk, used is the free disk and max is
+  // the free disk that a start needs.
+  unit: "usd" | "fraction" | "mb" | "gb" | "minutes"
+  // The room that the run needs, for sandbox_memory.
+  need: number | null
+  // A plan window ("five_hour", "seven_day") or a period ("week", "month").
+  window: string | null
+  // ISO 8601. When the limit frees up by itself.
+  resetsAt: string | null
+  // The settings that change the limit: in the agent file, or in the env of
+  // the host.
+  settings: {
+    key: string
+    where: "agent" | "host"
+    change: "raise" | "lower"
+  }[]
+  // True when POST /api/runs/:id/budget-override can pass it.
+  overridable: boolean
+  // Set when the owner started this run past this limit.
+  override: { by: string; at: string } | null
+  // For a hold: the other agents whose runs this limit holds now.
+  holds: string[]
+}
+
+export type ApiFailureCause = {
+  layer: ApiFailureLayer
+  class: ApiFailureClass
+  // The HTTP status of the layer, "refused" for a start that the service
+  // refused, or null.
+  status: number | "refused" | null
+  // The error.type of the JSON error body, or the subtype of an error
+  // result.
+  errorType: string | null
+  // The request_id of the failed model request record.
+  requestId: string | null
+  // The request-id reply header of the model API.
+  upstreamRequestId: string | null
+  limits: ApiLimitRecord[]
+}
+
+// POST /api/runs/:id/budget-override: the queued run, which the executor
+// checks again at once.
+export type BudgetOverrideResponse = { run: ApiRun }
+
+// The model request that failed the run, with its raw error text.
+export type ApiFailedRequest = {
+  requestId: string
+  at: string
+  path: string
+  model: string | null
+  status: number
+  refusal: "endpoint" | "model" | "feature" | "cap" | "busy" | null
+  pool: "plan" | "api" | null
+  errorType: string | null
+  upstreamRequestId: string | null
+  error: string | null
+}
 
 export type ApiRunWorkspace = {
   // `live` while the run can still use it, `kept` after its end, `removed`
@@ -383,6 +483,8 @@ export type RunDetailResponse = {
   steps: ApiStep[]
   retries: ApiRetryLink[]
   chain: ApiChainRun[]
+  // The record of run.failureCause.requestId, or null.
+  failedRequest: ApiFailedRequest | null
 }
 
 // An approval of an `ask` call (spec 5.7). The transcript gets the same

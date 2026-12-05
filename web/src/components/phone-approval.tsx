@@ -29,7 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { RunView } from "@/components/run/run-view"
 import { StatusBadge } from "@/components/run/status"
-import { ApprovalBody } from "@/components/run/steps"
+import { ApprovalBody } from "@/components/run/approval-card"
 
 type Decision = "approve" | "deny"
 

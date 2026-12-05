@@ -169,6 +169,11 @@ export type ResultEvent = {
   stopReason: string | null
   terminalReason: string | null
   /**
+   * The HTTP status of the model API error that ended the turn. Absent when
+   * none is known, and always for a stream from the sandbox.
+   */
+  apiErrorStatus?: number | null
+  /**
    * The running total of the session, as the SDK reports it. Null for a
    * stream from the sandbox (M4 6.11): code there can forge it, so the
    * records of the model proxy give the cost of such a run.

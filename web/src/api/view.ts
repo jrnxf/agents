@@ -74,6 +74,8 @@ export type Run = {
     message: string
     kind: ApiRun["failureKind"]
     copy?: WorkspaceCopy
+    /** The typed cause, so a row can name the layer at a failed step. */
+    cause?: NonNullable<ApiRun["failureCause"]>
   }
   /** The link of the result, such as a pull request. */
   link?: ResultLink
@@ -251,6 +253,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
             message,
             kind: run.failureKind,
             ...(run.workspace ? { copy: run.workspace.copy } : {}),
+            ...(run.failureCause ? { cause: run.failureCause } : {}),
           },
         }
       : {}),

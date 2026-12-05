@@ -12,6 +12,7 @@ import {
 } from "../define"
 import { githubErrorBody, type GitHubClient } from "../github/app"
 import type { Mirrors } from "./mirror"
+import { GitHubError } from "../github/error"
 
 export type RunRepositoryOptions = {
   github: Pick<GitHubClient, "create" | "request">
@@ -54,7 +55,7 @@ async function refusal(response: Response, what: string): Promise<Error> {
   const text = `GitHub answered ${response.status} to ${what}${detail}.`
   return response.status >= 400 && response.status < 500
     ? new ToolError(text)
-    : new Error(text)
+    : new GitHubError(response.status, text)
 }
 
 async function created<T>(

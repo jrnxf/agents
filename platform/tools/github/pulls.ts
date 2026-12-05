@@ -14,6 +14,7 @@ import {
   startOf,
   type GitHubReader,
 } from "./shared"
+import { GitHubError } from "../../github/error"
 
 export type PullRequestToolOptions = {
   /**
@@ -68,7 +69,8 @@ export function createPullRequestTool(options: PullRequestToolOptions = {}) {
       if (!response.ok) {
         await response.body?.cancel()
         // The error says the status only. No text of an error answer goes on.
-        throw new Error(
+        throw new GitHubError(
+          response.status,
           response.status === 403
             ? `GitHub refused to read ${what} (HTTP 403). The App lacks Pull requests: read, or a rate limit is reached.`
             : `GitHub answered HTTP ${response.status} to the read of ${what}.`
