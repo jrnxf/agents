@@ -37,6 +37,7 @@ import type { Credentials } from "./env"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
+import { createLiveOutputFollower } from "./live-output"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
 import {
@@ -423,6 +424,23 @@ function launch(
     }
   }
 
+  // The output of a running Bash call of `claude` in the sandbox (M4 8,
+  // E2). The step of the call takes it as a delta, as the output of a tool
+  // of the agent.
+  const live =
+    container === undefined
+      ? null
+      : createLiveOutputFollower({
+          attach: (command, attachOptions) =>
+            container.attach(command, attachOptions),
+          onOutput: (toolUseId, text) => {
+            if (ended) return
+            const event = mapper.toolOutput(toolUseId, text)
+            if (event !== null) channel.push(event)
+          },
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        })
+
   const pump = async (): Promise<unknown> => {
     try {
       for await (const message of run) {
@@ -477,6 +495,15 @@ function launch(
         for (const event of mapper.map(message)) {
           if (event.type === "result") lastResult = event
           channel.push(event)
+          if (event.type === "tool.input" && event.toolName === "Bash") {
+            const command = event.input.command
+            live?.start(
+              event.toolUseId,
+              typeof command === "string" ? command : ""
+            )
+          } else if (event.type === "tool.result") {
+            live?.end(event.toolUseId)
+          }
         }
         if (message.type === "result" && isLastResult(message)) {
           lastSeen = true
@@ -491,6 +518,7 @@ function launch(
       return error
     } finally {
       ended = true
+      live?.close()
       settleInit(false)
       closeInput()
       clearTimeout(graceTimer)
