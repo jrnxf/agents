@@ -18,7 +18,7 @@ import type { query } from "@anthropic-ai/claude-agent-sdk"
 
 import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
-import { createDb, type Db } from "./db/pool"
+import { createDb, ping, type Db } from "./db/pool"
 import {
   listenTicketChanges,
   type TicketChangeListener,
@@ -268,7 +268,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay = startRelayPuller({
         relay: config.relay,
         receive: (delivery) => receiveDelivery(deps, delivery),
-        ready: () => db.query("SELECT 1"),
+        ready: () => ping(db),
         channel,
         log,
         apiBase: options.relayApiBase,

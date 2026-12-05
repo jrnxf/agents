@@ -4,7 +4,10 @@
 
 import type { StoreEntry, ToolStore } from "../define"
 import type { Json } from "../runtime/events"
-import type { Db } from "./pool"
+import { and, asc, eq, sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
+import { agentStore } from "./schema"
 
 /** Who wrote a value last. Null for a row from before migration 0018. */
 export type StoreWriter = "owner" | "agent"
@@ -14,25 +17,39 @@ export type OwnerStoreEntry = StoreEntry & { writtenBy: StoreWriter | null }
 
 type StoreRow = {
   key: string
-  value: Json
-  updated_at: Date
-  written_by: StoreWriter | null
+  value: unknown
+  updatedAt: Date
+  writtenBy: string | null
 }
 
-const columns = "key, value, updated_at, written_by"
+const columns = {
+  key: agentStore.key,
+  value: agentStore.value,
+  updatedAt: agentStore.updatedAt,
+  writtenBy: agentStore.writtenBy,
+}
+
+function keyOf(agentId: string, key: string) {
+  return and(eq(agentStore.agentId, agentId), eq(agentStore.key, key))
+}
+
+// A JSON null is a value here, so the value goes in as JSON text. Drizzle
+// writes a null parameter as SQL NULL.
+function jsonValue(value: Json) {
+  return sql`${JSON.stringify(value)}::jsonb`
+}
 
 // The API sends update times in milliseconds, and an owner write names the
 // time it read. Each write moves the time forward by 1 ms at least, so two
 // writes in the same millisecond still have two times.
-const nextUpdate =
-  "greatest(now(), agent_store.updated_at + interval '1 millisecond')"
+const nextUpdate = sql`greatest(now(), ${agentStore.updatedAt} + interval '1 millisecond')`
 
 function toEntry(row: StoreRow): OwnerStoreEntry {
   return {
     key: row.key,
-    value: row.value,
-    updatedAt: row.updated_at,
-    writtenBy: row.written_by,
+    value: row.value as Json,
+    updatedAt: row.updatedAt,
+    writtenBy: row.writtenBy as StoreWriter | null,
   }
 }
 
@@ -41,9 +58,8 @@ async function getEntry(
   agentId: string,
   key: string
 ): Promise<OwnerStoreEntry | null> {
-  const rows = await db.query<StoreRow>(
-    `SELECT ${columns} FROM agent_store WHERE agent_id = $1 AND key = $2`,
-    [agentId, key]
+  const rows = await run(
+    db.orm.select(columns).from(agentStore).where(keyOf(agentId, key))
   )
   const row = rows[0]
   return row === undefined ? null : toEntry(row)
@@ -54,9 +70,12 @@ export async function listStore(
   db: Db,
   agentId: string
 ): Promise<OwnerStoreEntry[]> {
-  const rows = await db.query<StoreRow>(
-    `SELECT ${columns} FROM agent_store WHERE agent_id = $1 ORDER BY key`,
-    [agentId]
+  const rows = await run(
+    db.orm
+      .select(columns)
+      .from(agentStore)
+      .where(eq(agentStore.agentId, agentId))
+      .orderBy(asc(agentStore.key))
   )
   return rows.map(toEntry)
 }
@@ -68,14 +87,19 @@ async function upsert(
   value: Json,
   writer: StoreWriter
 ): Promise<OwnerStoreEntry> {
-  const rows = await db.query<StoreRow>(
-    `INSERT INTO agent_store (agent_id, key, value, written_by)
-     VALUES ($1, $2, $3::jsonb, $4)
-     ON CONFLICT (agent_id, key)
-     DO UPDATE SET value = EXCLUDED.value, written_by = EXCLUDED.written_by,
-       updated_at = ${nextUpdate}
-     RETURNING ${columns}`,
-    [agentId, key, JSON.stringify(value), writer]
+  const rows = await run(
+    db.orm
+      .insert(agentStore)
+      .values({ agentId, key, value: jsonValue(value), writtenBy: writer })
+      .onConflictDoUpdate({
+        target: [agentStore.agentId, agentStore.key],
+        set: {
+          value: sql`excluded.value`,
+          writtenBy: sql`excluded.written_by`,
+          updatedAt: nextUpdate,
+        },
+      })
+      .returning(columns)
   )
   return toEntry(rows[0] as StoreRow)
 }
@@ -106,7 +130,9 @@ export type OwnerWriteResult =
 
 // Postgres keeps microseconds and the API sends milliseconds, so the check
 // compares at the precision of the API.
-const sameUpdate = "date_trunc('milliseconds', updated_at) = $3::timestamptz"
+function sameUpdate(expected: string) {
+  return sql`date_trunc('milliseconds', ${agentStore.updatedAt}) = ${expected}::timestamptz`
+}
 
 /**
  * An owner write. With no expected update it replaces the value, as the store
@@ -128,19 +154,30 @@ export async function setOwnerValue(
   }
   const rows =
     expected.updatedAt === null
-      ? await db.query<StoreRow>(
-          `INSERT INTO agent_store (agent_id, key, value, written_by)
-           VALUES ($1, $2, $3::jsonb, 'owner')
-           ON CONFLICT (agent_id, key) DO NOTHING
-           RETURNING ${columns}`,
-          [agentId, key, JSON.stringify(value)]
+      ? await run(
+          db.orm
+            .insert(agentStore)
+            .values({
+              agentId,
+              key,
+              value: jsonValue(value),
+              writtenBy: "owner",
+            })
+            .onConflictDoNothing({
+              target: [agentStore.agentId, agentStore.key],
+            })
+            .returning(columns)
         )
-      : await db.query<StoreRow>(
-          `UPDATE agent_store
-           SET value = $4::jsonb, written_by = 'owner', updated_at = ${nextUpdate}
-           WHERE agent_id = $1 AND key = $2 AND ${sameUpdate}
-           RETURNING ${columns}`,
-          [agentId, key, expected.updatedAt, JSON.stringify(value)]
+      : await run(
+          db.orm
+            .update(agentStore)
+            .set({
+              value: jsonValue(value),
+              writtenBy: "owner",
+              updatedAt: nextUpdate,
+            })
+            .where(and(keyOf(agentId, key), sameUpdate(expected.updatedAt)))
+            .returning(columns)
         )
   const row = rows[0]
   if (row !== undefined) return { kind: "done", entry: toEntry(row) }
@@ -157,11 +194,11 @@ export async function deleteOwnerValue(
   key: string,
   expectedUpdatedAt: string
 ): Promise<OwnerWriteResult> {
-  const rows = await db.query<{ key: string }>(
-    `DELETE FROM agent_store
-     WHERE agent_id = $1 AND key = $2 AND ${sameUpdate}
-     RETURNING key`,
-    [agentId, key, expectedUpdatedAt]
+  const rows = await run(
+    db.orm
+      .delete(agentStore)
+      .where(and(keyOf(agentId, key), sameUpdate(expectedUpdatedAt)))
+      .returning({ key: agentStore.key })
   )
   if (rows.length > 0) return { kind: "done", entry: null }
   const current = await getEntry(db, agentId, key)

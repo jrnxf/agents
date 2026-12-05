@@ -39,19 +39,9 @@ import type { Registry } from "../registry"
 import { savedMapperState } from "../runs/approvals"
 import { RunRejectedError, type Executor } from "../runs/executor"
 import type { Json, StoredEvent } from "../runtime/events"
-import type { Sandbox } from "../sandbox"
+import { LIST_LIMIT_MS, MEASURE_LIMIT_MS, type Sandbox } from "../sandbox"
 
 const GIB = 1024 ** 3
-
-/**
- * How long each Podman command of a volume measure may take, for a retry and
- * for a screen. Measured: `du` of a volume of 160,000 files (4.3 GiB) takes up
- * to 2.7 s on a host with a load of 26 on 12 processors.
- */
-export const MEASURE_LIMIT_MS = 20_000
-// The same for each command of the list of the volumes. Measured with 40
-// volumes and the same load: up to 224 ms.
-const LIST_LIMIT_MS = 5_000
 
 /**
  * True for a volume over the disk limit of its agent. Its copy would fail at

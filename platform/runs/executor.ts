@@ -465,6 +465,13 @@ export function diskLimitMessage(diskGb: number): string {
 const diskRecheckMs = 60_000
 
 /**
+ * How long one read of the free disk serves the new runs. A recheck of the
+ * held runs claims them in turn and is done well inside this time, so they
+ * share one read.
+ */
+const freeDiskKeepMs = 5_000
+
+/**
  * The wait before a run that waits for its group key is checked again. The end
  * of a run of this executor checks it at once, so this is for a run that
  * another worker ends.
@@ -569,10 +576,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // Counts the times that room or a group key became free. A claim that held its
   // run while this changed checks the run again.
   let freed = 0
+  const diskRecheck = limits.diskRecheckMs ?? diskRecheckMs
   const admission = createAdmission({
     sandbox: deps.sandbox,
     memoryTotalMb: limits.memoryTotalMb,
     minFreeDiskGb: limits.minFreeDiskGb,
+    // Shorter than the wait for a recheck, so each recheck reads again.
+    freeDiskKeepMs: Math.min(freeDiskKeepMs, diskRecheck / 2),
     onRoom: wake,
     log,
   })
@@ -1389,8 +1399,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       newStart: expected === "queued",
     })
     if (answer === "disk") {
-      const waitMs = limits.diskRecheckMs ?? diskRecheckMs
-      scheduleRecheck(new Date(clock().getTime() + waitMs))
+      scheduleRecheck(new Date(clock().getTime() + diskRecheck))
     }
     if (answer === "go" || typeof answer === "object") return answer
     return "held"

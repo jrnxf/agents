@@ -6,7 +6,10 @@
 // statement, so every reader of runs.cost_usd reads the records, and a
 // record that is written twice counts once.
 
-import type { Db } from "./pool"
+import { eq, sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
+import { modelRequests, runs } from "./schema"
 
 export type ModelRefusal = "endpoint" | "model" | "feature" | "cap" | "busy"
 
@@ -39,39 +42,33 @@ export async function insertModelRequest(
   db: Db,
   record: ModelRequestRecord
 ): Promise<void> {
-  await db.query(
-    `WITH added AS (
-       INSERT INTO model_requests (request_id, run_id, path, model, status,
-         refusal, input_tokens, output_tokens, cache_read_tokens,
-         cache_write_tokens, cost_usd, duration_ms, error)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-       ON CONFLICT (request_id) DO NOTHING
-       RETURNING run_id, input_tokens, output_tokens, cache_read_tokens,
-         cache_write_tokens, cost_usd
-     )
-     UPDATE runs r
-     SET cost_usd = r.cost_usd + added.cost_usd,
-       input_tokens = r.input_tokens + added.input_tokens,
-       output_tokens = r.output_tokens + added.output_tokens,
-       cache_read_tokens = r.cache_read_tokens + added.cache_read_tokens,
-       cache_creation_tokens = r.cache_creation_tokens + added.cache_write_tokens
-     FROM added
-     WHERE r.id = added.run_id`,
-    [
-      record.requestId,
-      record.runId,
-      record.path,
-      record.model,
-      record.status,
-      record.refusal,
-      record.inputTokens,
-      record.outputTokens,
-      record.cacheReadTokens,
-      record.cacheWriteTokens,
-      record.costUsd,
-      Math.round(record.durationMs),
-      record.error,
-    ]
+  const added = db.orm.$with("added").as(
+    db.orm
+      .insert(modelRequests)
+      .values({ ...record, durationMs: Math.round(record.durationMs) })
+      .onConflictDoNothing({ target: modelRequests.requestId })
+      .returning({
+        runId: modelRequests.runId,
+        inputTokens: modelRequests.inputTokens,
+        outputTokens: modelRequests.outputTokens,
+        cacheReadTokens: modelRequests.cacheReadTokens,
+        cacheWriteTokens: modelRequests.cacheWriteTokens,
+        costUsd: modelRequests.costUsd,
+      })
+  )
+  await run(
+    db.orm
+      .with(added)
+      .update(runs)
+      .set({
+        costUsd: sql`${runs.costUsd} + ${added.costUsd}`,
+        inputTokens: sql`${runs.inputTokens} + ${added.inputTokens}`,
+        outputTokens: sql`${runs.outputTokens} + ${added.outputTokens}`,
+        cacheReadTokens: sql`${runs.cacheReadTokens} + ${added.cacheReadTokens}`,
+        cacheCreationTokens: sql`${runs.cacheCreationTokens} + ${added.cacheWriteTokens}`,
+      })
+      .from(added)
+      .where(eq(runs.id, added.runId))
   )
 }
 
@@ -87,12 +84,14 @@ export async function readModelSpend(
   db: Db,
   runId: string
 ): Promise<ModelSpend> {
-  const [row] = await db.query<{ usd: string; requests: number }>(
-    `SELECT coalesce(sum(cost_usd), 0) AS usd,
-       (count(*) FILTER (WHERE refusal IS NULL))::int AS requests
-     FROM model_requests
-     WHERE run_id = $1`,
-    [runId]
+  const [row] = await run(
+    db.orm
+      .select({
+        usd: sql<string>`coalesce(sum(${modelRequests.costUsd}), 0)`,
+        requests: sql<number>`(count(*) FILTER (WHERE ${modelRequests.refusal} IS NULL))::int`,
+      })
+      .from(modelRequests)
+      .where(eq(modelRequests.runId, runId))
   )
   return { usd: Number(row?.usd ?? 0), requests: row?.requests ?? 0 }
 }

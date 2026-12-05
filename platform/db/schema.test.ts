@@ -60,7 +60,11 @@ test.each(tables.map((table) => [getTableConfig(table).name, table]))(
     const declared = config.columns
       .map((column) => ({
         name: column.name,
-        type: column.getSQLType().replaceAll(" ", ""),
+        // A serial column is an integer column with a sequence default.
+        type: column
+          .getSQLType()
+          .replaceAll(" ", "")
+          .replace(/^(big)?serial$/, (_, big) => (big ? "bigint" : "integer")),
         not_null: column.notNull,
         primary: column.primary || keyed.has(column.name),
       }))

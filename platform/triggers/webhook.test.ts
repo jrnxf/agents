@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test"
 
+import { hookedDb } from "@/tests/support/faulty-db"
 import { loadConfig } from "@/platform/config"
 import {
   defineAgent,
@@ -295,13 +296,11 @@ describe("deliver", () => {
 
   test("a failed write of the run id keeps the claim, and a repeat finds the run", async () => {
     const before = await runCount("any-body")
-    const failing: Db = {
-      ...db,
-      query: ((text: string, values?: unknown[]) =>
-        text.includes("UPDATE webhook_deliveries")
-          ? Promise.reject(new Error("The database dropped the write."))
-          : db.query(text, values)) as Db["query"],
-    }
+    const failing = hookedDb(db, (text) => {
+      if (/^update "webhook_deliveries"/i.test(text)) {
+        throw new Error("The database dropped the write.")
+      }
+    })
     const logged: string[] = []
     const first = await deliver({
       db: failing,
@@ -403,11 +402,9 @@ describe("receiveDelivery", () => {
   // Bug: a database outage looks like a bad delivery, so the puller
   // acknowledges the message and the event is lost.
   test("a database that is down is an error, not an outcome", async () => {
-    const down: Db = {
-      ...db,
-      query: (() =>
-        Promise.reject(new Error("The database is down."))) as Db["query"],
-    }
+    const down = hookedDb(db, () => {
+      throw new Error("The database is down.")
+    })
     const logged: string[] = []
     await expect(
       receive(

@@ -48,6 +48,7 @@ import type { GitHubClient } from "../github/app"
 import { hasClone, type Mirrors } from "../repo/mirror"
 import { createRunRepository } from "../repo/pull-request"
 import {
+  LIST_LIMIT_MS,
   SandboxError,
   sandboxName,
   type Egress,
@@ -516,8 +517,9 @@ async function copyVolume(
   }
 }
 
+// With a time limit, so a hung Podman fails the start and does not hold it.
 async function hasVolume(sandbox: Sandbox, runId: string): Promise<boolean> {
-  return (await sandbox.list()).some(
+  return (await sandbox.list({ timeLimitMs: LIST_LIMIT_MS })).some(
     (entry) => entry.kind === "volume" && entry.runId === runId
   )
 }

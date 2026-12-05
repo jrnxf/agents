@@ -3,13 +3,40 @@
 // its run. The dispatcher, the GitHub reads and the routes live in
 // platform/tickets/ and call these.
 
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm"
 import type { PoolClient } from "pg"
 
 import { claimMoveOnRunEnd, type ClaimMove } from "../tickets/claim-moves"
 import { notifyTicketChangeIn } from "./ticket-changes"
 import { ticketRevision } from "../tickets/revision"
-import type { Db } from "./pool"
-import { createRunIn, inTransaction, type NewRun, type RunRecord } from "./runs"
+import { run, type Db, type Orm } from "./pool"
+import {
+  createRunIn,
+  inTransaction,
+  ormOf,
+  type NewRun,
+  type RunRecord,
+} from "./runs"
+import {
+  runs,
+  ticketCards,
+  ticketClaims,
+  ticketListItems,
+  ticketLists,
+} from "./schema"
 
 // The advisory lock of the loop. A claim and a retry take it for their
 // transaction, so two ticks cannot each claim a ticket (spec 5.2). The number
@@ -118,67 +145,67 @@ export type ClaimResult =
   | { claimed: true; claim: TicketClaim; run: RunRecord }
   | { claimed: false; reason: ClaimRefusal }
 
-type ListRow = {
-  id: string
-  repository: string
-  spec_issue: number
-  state: TicketListState
-  version: number
-  answer_note: string | null
-  answered_at: Date | null
-  created_at: Date
-  closed_at: Date | null
+type ListRow = typeof ticketLists.$inferSelect
+type ClaimRow = typeof ticketClaims.$inferSelect
+type CardRow = typeof ticketCards.$inferSelect
+
+// `claimState`: the state of the claim of the ticket in the repository of
+// its list, or null. The subquery names the table, so a query must not give
+// it an alias. The names are plain text, as Drizzle writes a column in a
+// selected field with no table name.
+const itemFields = {
+  listId: ticketListItems.listId,
+  issueNumber: ticketListItems.issueNumber,
+  position: ticketListItems.position,
+  nodeId: ticketListItems.nodeId,
+  revision: ticketListItems.revision,
+  title: ticketListItems.title,
+  body: ticketListItems.body,
+  blockedBy: ticketListItems.blockedBy,
+  cancelledAt: ticketListItems.cancelledAt,
+  stoppedAt: ticketListItems.stoppedAt,
+  stopReason: ticketListItems.stopReason,
+  claimState: sql<TicketClaimState | null>`(
+    SELECT c.state FROM ticket_claims c
+    JOIN ticket_lists l ON l.id = ticket_list_items.list_id
+    WHERE c.repository = l.repository
+      AND c.issue_number = ticket_list_items.issue_number
+  )`,
 }
 
-type ItemRow = {
-  issue_number: number
-  position: number
-  node_id: string
-  revision: string
-  title: string
-  body: string
-  blocked_by: PinnedBlocker[]
-  cancelled_at: Date | null
-  stopped_at: Date | null
-  stop_reason: string | null
-  claim_state: TicketClaimState | null
+type ItemRow = Omit<typeof ticketListItems.$inferSelect, "blockedBy"> & {
+  blockedBy: PinnedBlocker[]
+  claimState: TicketClaimState | null
 }
 
-type ClaimRow = {
-  repository: string
-  issue_number: number
-  list_id: string
-  state: TicketClaimState
-  run_id: string
-  attempt: number
-  reason: string | null
-  pr_url: string | null
-  created_at: Date
-  updated_at: Date
+function toItemRow(
+  row: Omit<ItemRow, "blockedBy"> & { blockedBy: unknown }
+): ItemRow {
+  return { ...row, blockedBy: row.blockedBy as PinnedBlocker[] }
 }
 
 function toList(row: ListRow, items: ItemRow[]): TicketList {
   return {
     id: row.id,
     repository: row.repository,
-    specIssue: row.spec_issue,
-    state: row.state,
+    specIssue: row.specIssue,
+    state: row.state as TicketListState,
     version: row.version,
-    answerNote: row.answer_note,
-    answeredAt: row.answered_at,
-    createdAt: row.created_at,
-    closedAt: row.closed_at,
+    answerNote: row.answerNote,
+    answeredAt: row.answeredAt,
+    createdAt: row.createdAt,
+    closedAt: row.closedAt,
     items: items.map((item) => ({
-      issueNumber: item.issue_number,
+      issueNumber: item.issueNumber,
       position: item.position,
-      nodeId: item.node_id,
+      nodeId: item.nodeId,
       revision: item.revision,
       title: item.title,
       body: item.body,
-      blockedBy: item.blocked_by,
-      cancelledAt: item.cancelled_at,
-      stoppedAt: item.stopped_at,
-      stopReason: item.stop_reason,
+      blockedBy: item.blockedBy,
+      cancelledAt: item.cancelledAt,
+      stoppedAt: item.stoppedAt,
+      stopReason: item.stopReason,
     })),
   }
 }
@@ -186,29 +213,73 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
 function toClaim(row: ClaimRow): TicketClaim {
   return {
     repository: row.repository,
-    issueNumber: row.issue_number,
-    listId: row.list_id,
-    state: row.state,
-    runId: row.run_id,
+    issueNumber: row.issueNumber,
+    listId: row.listId,
+    state: row.state as TicketClaimState,
+    runId: row.runId,
     attempt: row.attempt,
     reason: row.reason,
-    prUrl: row.pr_url,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    prUrl: row.prUrl,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   }
 }
 
-// `claim_state`: the state of the claim of the ticket in the repository of
-// its list, or null. The subquery names the table, so a query must not give
-// it an alias.
-const itemColumns = `issue_number, position, node_id, revision, title, body,
-  blocked_by, cancelled_at, stopped_at, stop_reason,
-  (
-    SELECT c.state FROM ticket_claims c
-    JOIN ticket_lists l ON l.id = ticket_list_items.list_id
-    WHERE c.repository = l.repository
-      AND c.issue_number = ticket_list_items.issue_number
-  ) AS claim_state`
+// The tickets of these lists, in list order.
+async function readItems(
+  orm: Orm,
+  listIds: readonly string[]
+): Promise<ItemRow[]> {
+  const rows = await run(
+    orm
+      .select(itemFields)
+      .from(ticketListItems)
+      .where(inArray(ticketListItems.listId, [...listIds]))
+      .orderBy(ticketListItems.listId, ticketListItems.position)
+  )
+  return rows.map(toItemRow)
+}
+
+// Closes the lists of a repository in one state, with no answer.
+async function closeLists(
+  tx: Orm,
+  repository: string,
+  state: "pending" | "approved"
+): Promise<void> {
+  await run(
+    tx
+      .update(ticketLists)
+      .set({
+        state: "closed",
+        closedAt: sql`now()`,
+        version: sql`${ticketLists.version} + 1`,
+      })
+      .where(
+        and(
+          eq(ticketLists.repository, repository),
+          eq(ticketLists.state, state)
+        )
+      )
+  )
+}
+
+// The one claim of a ticket.
+function claimIs(repository: string, issueNumber: number): SQL | undefined {
+  return and(
+    eq(ticketClaims.repository, repository),
+    eq(ticketClaims.issueNumber, issueNumber)
+  )
+}
+
+// True when a claim is at `running`: the loop has a live run (spec 5.5).
+async function hasRunningClaim(orm: Orm): Promise<boolean> {
+  const { rows } = await run(
+    orm.execute<{ busy: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM ${ticketClaims} WHERE state = 'running') AS busy`
+    )
+  )
+  return rows[0]?.busy === true
+}
 
 /**
  * Stores a `pending` list with its pinned tickets, in one transaction. A
@@ -223,43 +294,36 @@ export async function insertTicketList(
     throw new Error("A ticket list needs at least one ticket.")
   }
   const stored = await inTransaction<TicketList>(db, async (client) => {
+    const tx = ormOf(client)
     // The lock keeps the close of the older list and an answer to it apart.
     await takeLoopLock(client)
-    await client.query(
-      `UPDATE ticket_lists
-       SET state = 'closed', closed_at = now(), version = version + 1
-       WHERE repository = $1 AND state = 'pending'`,
-      [list.repository]
+    await closeLists(tx, list.repository, "pending")
+    const [row] = await run(
+      tx
+        .insert(ticketLists)
+        .values({ repository: list.repository, specIssue: list.specIssue })
+        .returning()
     )
-    const { rows } = await client.query<ListRow>(
-      `INSERT INTO ticket_lists (repository, spec_issue) VALUES ($1, $2)
-       RETURNING *`,
-      [list.repository, list.specIssue]
-    )
-    const row = rows[0]
     if (!row) throw new Error("The insert of the ticket list returned no row.")
     const items: ItemRow[] = []
     for (const [index, item] of list.items.entries()) {
-      const inserted = await client.query<ItemRow>(
-        `INSERT INTO ticket_list_items
-           (list_id, issue_number, position, node_id, revision, title, body,
-            blocked_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::json)
-         RETURNING ${itemColumns}`,
-        [
-          row.id,
-          item.issueNumber,
-          index + 1,
-          item.nodeId,
-          ticketRevision(item.title, item.body),
-          item.title,
-          item.body,
-          JSON.stringify(item.blockedBy),
-        ]
+      const [inserted] = await run(
+        tx
+          .insert(ticketListItems)
+          .values({
+            listId: row.id,
+            issueNumber: item.issueNumber,
+            position: index + 1,
+            nodeId: item.nodeId,
+            revision: ticketRevision(item.title, item.body),
+            title: item.title,
+            body: item.body,
+            blockedBy: item.blockedBy,
+          })
+          .returning(itemFields)
       )
-      const itemRow = inserted.rows[0]
-      if (!itemRow) throw new Error("The insert of a ticket returned no row.")
-      items.push(itemRow)
+      if (!inserted) throw new Error("The insert of a ticket returned no row.")
+      items.push(toItemRow(inserted))
     }
     await notifyTicketChangeIn(client, "list")
     return toList(row, items)
@@ -272,17 +336,25 @@ export async function getTicketList(
   db: Db,
   listId: string
 ): Promise<TicketList | null> {
-  const [row] = await db.query<ListRow>(
-    "SELECT * FROM ticket_lists WHERE id = $1",
-    [listId]
+  const [row] = await run(
+    db.orm.select().from(ticketLists).where(eq(ticketLists.id, listId))
   )
   if (!row) return null
-  const items = await db.query<ItemRow>(
-    `SELECT ${itemColumns} FROM ticket_list_items
-     WHERE list_id = $1 ORDER BY position`,
-    [listId]
+  return toList(row, await readItems(db.orm, [listId]))
+}
+
+/** The repository of a ticket list, or null when no list has the id. */
+export async function ticketListRepository(
+  db: Db,
+  listId: string
+): Promise<string | null> {
+  const [row] = await run(
+    db.orm
+      .select({ repository: ticketLists.repository })
+      .from(ticketLists)
+      .where(eq(ticketLists.id, listId))
   )
-  return toList(row, items)
+  return row?.repository ?? null
 }
 
 async function itemsOf(
@@ -291,15 +363,10 @@ async function itemsOf(
 ): Promise<Map<string, ItemRow[]>> {
   const byList = new Map<string, ItemRow[]>()
   if (listIds.length === 0) return byList
-  const rows = await db.query<ItemRow & { list_id: string }>(
-    `SELECT list_id, ${itemColumns} FROM ticket_list_items
-     WHERE list_id = ANY($1::uuid[]) ORDER BY list_id, position`,
-    [listIds]
-  )
-  for (const row of rows) {
-    const items = byList.get(row.list_id) ?? []
+  for (const row of await readItems(db.orm, listIds)) {
+    const items = byList.get(row.listId) ?? []
     items.push(row)
-    byList.set(row.list_id, items)
+    byList.set(row.listId, items)
   }
   return byList
 }
@@ -313,15 +380,32 @@ export async function listTicketLists(
   db: Db,
   options: { state?: TicketListState; limit?: number } = {}
 ): Promise<TicketList[]> {
-  const rows = await db.query<ListRow>(
-    `SELECT * FROM (
-       SELECT *, row_number() OVER (ORDER BY created_at DESC, id) AS rank
-       FROM ticket_lists
-       WHERE $1::text IS NULL OR state = $1
-     ) l
-     WHERE rank <= $2 OR state IN ('pending', 'approved')
-     ORDER BY created_at DESC, id`,
-    [options.state ?? null, options.limit ?? 50]
+  const ranked = db.orm
+    .select({
+      ...getTableColumns(ticketLists),
+      rank: sql<number>`row_number() OVER (ORDER BY ${ticketLists.createdAt} DESC, ${ticketLists.id})`
+        // row_number() is a bigint, which the driver gives as a string.
+        .mapWith(Number)
+        .as("rank"),
+    })
+    .from(ticketLists)
+    .where(
+      options.state === undefined
+        ? undefined
+        : eq(ticketLists.state, options.state)
+    )
+    .as("l")
+  const rows = await run(
+    db.orm
+      .select()
+      .from(ranked)
+      .where(
+        or(
+          lte(ranked.rank, options.limit ?? 50),
+          inArray(ranked.state, ["pending", "approved"])
+        )
+      )
+      .orderBy(desc(ranked.createdAt), ranked.id)
   )
   const items = await itemsOf(
     db,
@@ -376,7 +460,7 @@ function keptProblem(
   items: ItemRow[],
   kept: number[]
 ): string | null {
-  const numbers = new Set(items.map((item) => item.issue_number))
+  const numbers = new Set(items.map((item) => item.issueNumber))
   const unknown = kept.filter((n) => !numbers.has(n))
   if (unknown.length > 0) {
     return `The list has no ticket ${unknown.map((n) => `#${n}`).join(", ")}.`
@@ -384,15 +468,15 @@ function keptProblem(
   if (kept.length === 0) return "Keep at least one ticket, or deny the list."
   const keep = new Set(kept)
   for (const item of items) {
-    if (!keep.has(item.issue_number)) continue
-    const missing = item.blocked_by.filter(
+    if (!keep.has(item.issueNumber)) continue
+    const missing = item.blockedBy.filter(
       (b) =>
         b.repository.toLowerCase() === repository.toLowerCase() &&
         numbers.has(b.number) &&
         !keep.has(b.number)
     )
     if (missing.length > 0) {
-      return `#${item.issue_number} waits on ${missing.map((b) => `#${b.number}`).join(", ")}, so keep ${missing.length === 1 ? "it" : "them"} too or leave #${item.issue_number} out.`
+      return `#${item.issueNumber} waits on ${missing.map((b) => `#${b.number}`).join(", ")}, so keep ${missing.length === 1 ? "it" : "them"} too or leave #${item.issueNumber} out.`
     }
   }
   return null
@@ -410,20 +494,24 @@ export async function answerTicketList(
   answer: TicketListAnswer
 ): Promise<AnswerResult> {
   const result = await inTransaction<AnswerResult>(db, async (client) => {
+    const tx = ormOf(client)
     // The lock orders the answer after a claim of the list that it closes,
     // and two approvals of one repository one after the other.
     await takeLoopLock(client)
-    const { rows } = await client.query<ListRow>(
-      "SELECT * FROM ticket_lists WHERE id = $1 FOR UPDATE",
-      [answer.listId]
+    const [row] = await run(
+      tx
+        .select()
+        .from(ticketLists)
+        .where(eq(ticketLists.id, answer.listId))
+        .for("update")
     )
-    const row = rows[0]
     if (!row) return { answered: false, reason: "not_found" }
-    if (row.state !== "pending") {
+    const state = row.state as TicketListState
+    if (state !== "pending") {
       return {
         answered: false,
         reason: "answered",
-        state: row.state,
+        state,
         version: row.version,
       }
     }
@@ -431,18 +519,14 @@ export async function answerTicketList(
       return {
         answered: false,
         reason: "changed",
-        state: row.state,
+        state,
         version: row.version,
       }
     }
-    const { rows: pinned } = await client.query<ItemRow>(
-      `SELECT ${itemColumns} FROM ticket_list_items
-       WHERE list_id = $1 ORDER BY position`,
-      [row.id]
-    )
+    const pinned = await readItems(tx, [row.id])
     const leftOut = answer.issues
       ? pinned
-          .map((item) => item.issue_number)
+          .map((item) => item.issueNumber)
           .filter((n) => !answer.issues?.includes(n))
       : []
     if (answer.issues) {
@@ -451,41 +535,37 @@ export async function answerTicketList(
         return { answered: false, reason: "invalid", message: problem }
     }
     if (answer.answer === "approve") {
-      await client.query(
-        `UPDATE ticket_lists
-         SET state = 'closed', closed_at = now(), version = version + 1
-         WHERE repository = $1 AND state = 'approved'`,
-        [row.repository]
-      )
+      await closeLists(tx, row.repository, "approved")
       // now() is the start time of the transaction, so a left-out ticket has
       // its cancel time equal to the answer time of the list.
       if (leftOut.length > 0) {
-        await client.query(
-          `UPDATE ticket_list_items SET cancelled_at = now()
-           WHERE list_id = $1 AND issue_number = ANY($2::int[])`,
-          [row.id, leftOut]
+        await run(
+          tx
+            .update(ticketListItems)
+            .set({ cancelledAt: sql`now()` })
+            .where(
+              and(
+                eq(ticketListItems.listId, row.id),
+                inArray(ticketListItems.issueNumber, leftOut)
+              )
+            )
         )
       }
     }
-    const { rows: updated } = await client.query<ListRow>(
-      `UPDATE ticket_lists
-       SET state = $2, answer_note = $3, answered_at = now(),
-           version = version + 1
-       WHERE id = $1
-       RETURNING *`,
-      [
-        row.id,
-        answer.answer === "approve" ? "approved" : "denied",
-        answer.note ?? null,
-      ]
+    const [answered] = await run(
+      tx
+        .update(ticketLists)
+        .set({
+          state: answer.answer === "approve" ? "approved" : "denied",
+          answerNote: answer.note ?? null,
+          answeredAt: sql`now()`,
+          version: sql`${ticketLists.version} + 1`,
+        })
+        .where(eq(ticketLists.id, row.id))
+        .returning()
     )
-    const answered = updated[0]
     if (!answered) throw new Error("The answer of the list returned no row.")
-    const { rows: items } = await client.query<ItemRow>(
-      `SELECT ${itemColumns} FROM ticket_list_items
-       WHERE list_id = $1 ORDER BY position`,
-      [row.id]
-    )
+    const items = await readItems(tx, [row.id])
     await notifyTicketChangeIn(client, "list")
     return { answered: true, list: toList(answered, items) }
   })
@@ -497,7 +577,9 @@ export async function answerTicketList(
  * `client`. A second caller waits for the commit or the rollback.
  */
 export async function takeLoopLock(client: PoolClient): Promise<void> {
-  await client.query("SELECT pg_advisory_xact_lock($1)", [LOOP_LOCK_KEY])
+  await run(
+    ormOf(client).execute(sql`SELECT pg_advisory_xact_lock(${LOOP_LOCK_KEY})`)
+  )
 }
 
 /** The claim of a ticket, or null. */
@@ -506,11 +588,35 @@ export async function getTicketClaim(
   repository: string,
   issueNumber: number
 ): Promise<TicketClaim | null> {
-  const [row] = await db.query<ClaimRow>(
-    "SELECT * FROM ticket_claims WHERE repository = $1 AND issue_number = $2",
-    [repository, issueNumber]
+  const [row] = await run(
+    db.orm.select().from(ticketClaims).where(claimIs(repository, issueNumber))
   )
   return row ? toClaim(row) : null
+}
+
+// A ticket of a list with the state of the list. FOR SHARE holds off a
+// change of the list or the ticket, such as a close or a cancel, until the
+// transaction ends.
+async function lockListedTicket(tx: Orm, listId: string, issueNumber: number) {
+  const [row] = await run(
+    tx
+      .select({
+        repository: ticketLists.repository,
+        state: ticketLists.state,
+        cancelledAt: ticketListItems.cancelledAt,
+        stoppedAt: ticketListItems.stoppedAt,
+      })
+      .from(ticketLists)
+      .innerJoin(ticketListItems, eq(ticketListItems.listId, ticketLists.id))
+      .where(
+        and(
+          eq(ticketLists.id, listId),
+          eq(ticketListItems.issueNumber, issueNumber)
+        )
+      )
+      .for("share", { of: [ticketLists, ticketListItems] })
+  )
+  return row
 }
 
 /**
@@ -526,23 +632,9 @@ export async function claimTicket(
   claim: NewTicketClaim
 ): Promise<ClaimResult> {
   const result = await inTransaction<ClaimResult>(db, async (client) => {
+    const tx = ormOf(client)
     await takeLoopLock(client)
-    // FOR SHARE holds off a change of the list or the ticket, such as a
-    // close or a cancel, until this transaction ends.
-    const { rows: listed } = await client.query<{
-      repository: string
-      state: TicketListState
-      cancelled_at: Date | null
-      stopped_at: Date | null
-    }>(
-      `SELECT l.repository, l.state, i.cancelled_at, i.stopped_at
-       FROM ticket_lists l
-       JOIN ticket_list_items i ON i.list_id = l.id
-       WHERE l.id = $1 AND i.issue_number = $2
-       FOR SHARE OF l, i`,
-      [claim.listId, claim.issueNumber]
-    )
-    const ticket = listed[0]
+    const ticket = await lockListedTicket(tx, claim.listId, claim.issueNumber)
     if (!ticket) {
       throw new Error(
         `The issue ${claim.issueNumber} is not on the ticket list ${claim.listId}.`
@@ -551,27 +643,26 @@ export async function claimTicket(
     if (ticket.state !== "approved") {
       return { claimed: false, reason: "not_approved" }
     }
-    if (ticket.cancelled_at !== null) {
+    if (ticket.cancelledAt !== null) {
       return { claimed: false, reason: "cancelled" }
     }
-    if (ticket.stopped_at !== null) {
+    if (ticket.stoppedAt !== null) {
       return { claimed: false, reason: "stopped" }
     }
-    const { rows: held } = await client.query<{
-      claimed: boolean
-      busy: boolean
-    }>(
-      `SELECT
-         EXISTS (SELECT 1 FROM ticket_claims
-                 WHERE repository = $1 AND issue_number = $2) AS claimed,
-         EXISTS (SELECT 1 FROM ticket_claims WHERE state = 'running') AS busy`,
-      [ticket.repository, claim.issueNumber]
+    const { rows: held } = await run(
+      tx.execute<{ claimed: boolean; busy: boolean }>(
+        sql`SELECT
+          EXISTS (SELECT 1 FROM ${ticketClaims}
+                  WHERE repository = ${ticket.repository}
+                    AND issue_number = ${claim.issueNumber}) AS claimed,
+          EXISTS (SELECT 1 FROM ${ticketClaims} WHERE state = 'running') AS busy`
+      )
     )
     if (held[0]?.claimed) return { claimed: false, reason: "claimed" }
     if (held[0]?.busy) return { claimed: false, reason: "busy" }
     // A new claim is attempt 1, the default of ticket_claims.attempt. The
     // ticket on the run gives `pr.open` the branch of this attempt.
-    const run = await createRunIn(client, {
+    const created = await createRunIn(client, {
       ...claim.run,
       trigger: {
         kind: "ticket",
@@ -579,16 +670,20 @@ export async function claimTicket(
       },
       ticket: { issue: claim.issueNumber, attempt: 1 },
     })
-    const { rows } = await client.query<ClaimRow>(
-      `INSERT INTO ticket_claims (repository, issue_number, list_id, run_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
-      [ticket.repository, claim.issueNumber, claim.listId, run.id]
+    const [row] = await run(
+      tx
+        .insert(ticketClaims)
+        .values({
+          repository: ticket.repository,
+          issueNumber: claim.issueNumber,
+          listId: claim.listId,
+          runId: created.id,
+        })
+        .returning()
     )
-    const row = rows[0]
     if (!row) throw new Error("The insert of the claim returned no row.")
     await notifyTicketChangeIn(client, "claim")
-    return { claimed: true, claim: toClaim(row), run }
+    return { claimed: true, claim: toClaim(row), run: created }
   })
   return result
 }
@@ -599,9 +694,11 @@ export async function listTicketClaims(
   repositories: readonly string[]
 ): Promise<TicketClaim[]> {
   if (repositories.length === 0) return []
-  const rows = await db.query<ClaimRow>(
-    "SELECT * FROM ticket_claims WHERE repository = ANY($1::text[])",
-    [repositories]
+  const rows = await run(
+    db.orm
+      .select()
+      .from(ticketClaims)
+      .where(inArray(ticketClaims.repository, [...repositories]))
   )
   return rows.map(toClaim)
 }
@@ -612,10 +709,7 @@ export async function listTicketClaims(
  * counts too.
  */
 export async function loopHasLiveRun(db: Db): Promise<boolean> {
-  const [row] = await db.query<{ busy: boolean }>(
-    "SELECT EXISTS (SELECT 1 FROM ticket_claims WHERE state = 'running') AS busy"
-  )
-  return row?.busy === true
+  return hasRunningClaim(db.orm)
 }
 
 /**
@@ -630,16 +724,25 @@ export async function releasedBlockers(
 ): Promise<Map<string, Set<string>>> {
   const released = new Map<string, Set<string>>()
   if (listIds.length === 0) return released
-  const rows = await db.query<{ list_id: string; blocker_node_id: string }>(
-    `SELECT list_id, blocker_node_id FROM ticket_cards
-     WHERE list_id = ANY($1::uuid[]) AND state = 'answered'
-       AND answer = 'release'`,
-    [listIds]
+  const rows = await run(
+    db.orm
+      .select({
+        listId: ticketCards.listId,
+        blockerNodeId: ticketCards.blockerNodeId,
+      })
+      .from(ticketCards)
+      .where(
+        and(
+          inArray(ticketCards.listId, [...listIds]),
+          eq(ticketCards.state, "answered"),
+          eq(ticketCards.answer, "release")
+        )
+      )
   )
   for (const row of rows) {
-    const set = released.get(row.list_id) ?? new Set<string>()
-    set.add(row.blocker_node_id)
-    released.set(row.list_id, set)
+    const set = released.get(row.listId) ?? new Set<string>()
+    set.add(row.blockerNodeId)
+    released.set(row.listId, set)
   }
   return released
 }
@@ -654,23 +757,37 @@ export async function stopTicket(
   stop: { listId: string; issueNumber: number; reason: string }
 ): Promise<boolean> {
   const stopped = await inTransaction<boolean>(db, async (client) => {
+    const tx = ormOf(client)
     // Under the lock, a claim of the ticket either committed before this
     // check or sees the stop.
     await takeLoopLock(client)
-    const { rowCount } = await client.query(
-      `UPDATE ticket_list_items i
-       SET stopped_at = now(), stop_reason = $3
-       FROM ticket_lists l
-       WHERE i.list_id = $1 AND i.issue_number = $2 AND l.id = i.list_id
-         AND i.stopped_at IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM ticket_claims c
-           WHERE c.repository = l.repository
-             AND c.issue_number = i.issue_number
-         )`,
-      [stop.listId, stop.issueNumber, stop.reason]
+    const rows = await run(
+      tx
+        .update(ticketListItems)
+        .set({ stoppedAt: sql`now()`, stopReason: stop.reason })
+        .from(ticketLists)
+        .where(
+          and(
+            eq(ticketListItems.listId, stop.listId),
+            eq(ticketListItems.issueNumber, stop.issueNumber),
+            eq(ticketLists.id, ticketListItems.listId),
+            isNull(ticketListItems.stoppedAt),
+            notExists(
+              tx
+                .select({ one: sql`1` })
+                .from(ticketClaims)
+                .where(
+                  and(
+                    eq(ticketClaims.repository, ticketLists.repository),
+                    eq(ticketClaims.issueNumber, ticketListItems.issueNumber)
+                  )
+                )
+            )
+          )
+        )
+        .returning({ issueNumber: ticketListItems.issueNumber })
     )
-    if ((rowCount ?? 0) === 0) return false
+    if (rows.length === 0) return false
     await notifyTicketChangeIn(client, "list")
     return true
   })
@@ -687,22 +804,43 @@ export async function closeEndedTicketList(
   listId: string
 ): Promise<boolean> {
   const closed = await inTransaction<boolean>(db, async (client) => {
+    const tx = ormOf(client)
     await takeLoopLock(client)
-    const { rowCount } = await client.query(
-      `UPDATE ticket_lists l
-       SET state = 'closed', closed_at = now(), version = version + 1
-       WHERE l.id = $1 AND l.state = 'approved'
-         AND NOT EXISTS (
-           SELECT 1 FROM ticket_list_items i
-           LEFT JOIN ticket_claims c
-             ON c.repository = l.repository
-            AND c.issue_number = i.issue_number
-           WHERE i.list_id = l.id AND i.cancelled_at IS NULL
-             AND COALESCE(c.state, '') NOT IN ('done', 'released')
-         )`,
-      [listId]
+    const open = tx
+      .select({ one: sql`1` })
+      .from(ticketListItems)
+      .leftJoin(
+        ticketClaims,
+        and(
+          eq(ticketClaims.repository, ticketLists.repository),
+          eq(ticketClaims.issueNumber, ticketListItems.issueNumber)
+        )
+      )
+      .where(
+        and(
+          eq(ticketListItems.listId, ticketLists.id),
+          isNull(ticketListItems.cancelledAt),
+          sql`COALESCE(${ticketClaims.state}, '') NOT IN ('done', 'released')`
+        )
+      )
+    const rows = await run(
+      tx
+        .update(ticketLists)
+        .set({
+          state: "closed",
+          closedAt: sql`now()`,
+          version: sql`${ticketLists.version} + 1`,
+        })
+        .where(
+          and(
+            eq(ticketLists.id, listId),
+            eq(ticketLists.state, "approved"),
+            notExists(open)
+          )
+        )
+        .returning({ id: ticketLists.id })
     )
-    if ((rowCount ?? 0) === 0) return false
+    if (rows.length === 0) return false
     await notifyTicketChangeIn(client, "list")
     return true
   })
@@ -717,27 +855,29 @@ export async function closeEndedTicketList(
  */
 export async function settleTicketClaimIn(
   client: PoolClient,
-  run: RunRecord,
+  ended: RunRecord,
   resultUrl: string | null
 ): Promise<TicketClaim | null> {
-  if (run.trigger.kind !== "ticket") return null
+  if (ended.trigger.kind !== "ticket") return null
   if (
-    run.state !== "succeeded" &&
-    run.state !== "failed" &&
-    run.state !== "cancelled"
+    ended.state !== "succeeded" &&
+    ended.state !== "failed" &&
+    ended.state !== "cancelled"
   ) {
     return null
   }
-  const { rows } = await client.query<ClaimRow>(
-    `SELECT * FROM ticket_claims
-     WHERE run_id = $1 AND state = 'running'
-     FOR UPDATE`,
-    [run.id]
+  const [claim] = await run(
+    ormOf(client)
+      .select()
+      .from(ticketClaims)
+      .where(
+        and(eq(ticketClaims.runId, ended.id), eq(ticketClaims.state, "running"))
+      )
+      .for("update")
   )
-  const claim = rows[0]
   if (!claim) return null
   const move = claimMoveOnRunEnd(
-    { state: run.state, number: run.number },
+    { state: ended.state, number: ended.number },
     claim.repository,
     resultUrl
   )
@@ -749,23 +889,19 @@ async function writeMove(
   claim: ClaimRow,
   move: ClaimMove
 ): Promise<TicketClaim> {
-  const { rows } = await client.query<ClaimRow>(
-    `UPDATE ticket_claims SET
-       state = $3,
-       reason = $4,
-       pr_url = COALESCE($5, pr_url),
-       updated_at = now()
-     WHERE repository = $1 AND issue_number = $2
-     RETURNING *`,
-    [
-      claim.repository,
-      claim.issue_number,
-      move.state,
-      move.state === "needs_human" ? move.reason : null,
-      move.state === "pr_open" ? move.prUrl : null,
-    ]
+  const prUrl = move.state === "pr_open" ? move.prUrl : null
+  const [row] = await run(
+    ormOf(client)
+      .update(ticketClaims)
+      .set({
+        state: move.state,
+        reason: move.state === "needs_human" ? move.reason : null,
+        prUrl: sql`COALESCE(${prUrl}, ${ticketClaims.prUrl})`,
+        updatedAt: sql`now()`,
+      })
+      .where(claimIs(claim.repository, claim.issueNumber))
+      .returning()
   )
-  const row = rows[0]
   if (!row) throw new Error("The move of the claim returned no row.")
   await notifyTicketChangeIn(client, "claim")
   return toClaim(row)
@@ -781,16 +917,18 @@ export type OpenPullRequestClaim = TicketClaim & {
 export async function listOpenPullRequestClaims(
   db: Db
 ): Promise<OpenPullRequestClaim[]> {
-  const rows = await db.query<ClaimRow & { agent_id: string }>(
-    `SELECT c.*, r.agent_id FROM ticket_claims c
-     JOIN runs r ON r.id = c.run_id
-     WHERE c.state = 'pr_open'
-     ORDER BY c.repository, c.issue_number`
+  const rows = await run(
+    db.orm
+      .select({ ...getTableColumns(ticketClaims), agentId: runs.agentId })
+      .from(ticketClaims)
+      .innerJoin(runs, eq(runs.id, ticketClaims.runId))
+      .where(eq(ticketClaims.state, "pr_open"))
+      .orderBy(ticketClaims.repository, ticketClaims.issueNumber)
   )
   return rows.map((row) => ({
     ...toClaim(row),
-    prUrl: row.pr_url ?? "",
-    agentId: row.agent_id,
+    prUrl: row.prUrl ?? "",
+    agentId: row.agentId,
   }))
 }
 
@@ -804,14 +942,19 @@ export async function movePullRequestClaim(
   move: Exclude<ClaimMove, { state: "pr_open" }>
 ): Promise<TicketClaim | null> {
   const moved = await inTransaction<TicketClaim | null>(db, async (client) => {
-    const { rows } = await client.query<ClaimRow>(
-      `SELECT * FROM ticket_claims
-       WHERE repository = $1 AND issue_number = $2 AND run_id = $3
-         AND state = 'pr_open'
-       FOR UPDATE`,
-      [claim.repository, claim.issueNumber, claim.runId]
+    const [row] = await run(
+      ormOf(client)
+        .select()
+        .from(ticketClaims)
+        .where(
+          and(
+            claimIs(claim.repository, claim.issueNumber),
+            eq(ticketClaims.runId, claim.runId),
+            eq(ticketClaims.state, "pr_open")
+          )
+        )
+        .for("update")
     )
-    const row = rows[0]
     if (!row) return null
     return writeMove(client, row, move)
   })
@@ -832,19 +975,19 @@ export type RetryClaimResult =
 
 // Locks a claim at `needs_human` with the attempt that the owner saw.
 async function lockAnswerableClaim(
-  client: PoolClient,
+  tx: Orm,
   key: { repository: string; issueNumber: number; attempt: number }
 ): Promise<
   | { ok: true; row: ClaimRow }
   | { ok: false; reason: "not_found" | "moved"; claim?: TicketClaim }
 > {
-  const { rows } = await client.query<ClaimRow>(
-    `SELECT * FROM ticket_claims
-     WHERE repository = $1 AND issue_number = $2
-     FOR UPDATE`,
-    [key.repository, key.issueNumber]
+  const [row] = await run(
+    tx
+      .select()
+      .from(ticketClaims)
+      .where(claimIs(key.repository, key.issueNumber))
+      .for("update")
   )
-  const row = rows[0]
   if (!row) return { ok: false, reason: "not_found" }
   if (row.state !== "needs_human" || row.attempt !== key.attempt) {
     return { ok: false, reason: "moved", claim: toClaim(row) }
@@ -871,35 +1014,30 @@ export async function retryTicketClaim(
   }
 ): Promise<RetryClaimResult> {
   const result = await inTransaction<RetryClaimResult>(db, async (client) => {
+    const tx = ormOf(client)
     await takeLoopLock(client)
-    const locked = await lockAnswerableClaim(client, retry)
+    const locked = await lockAnswerableClaim(tx, retry)
     if (!locked.ok) {
       return { retried: false, reason: locked.reason, claim: locked.claim }
     }
-    const { rows: listed } = await client.query<{ ok: boolean }>(
-      `SELECT (l.state = 'approved' AND i.cancelled_at IS NULL
-               AND i.stopped_at IS NULL AND l.repository = $3) AS ok
-       FROM ticket_lists l
-       JOIN ticket_list_items i ON i.list_id = l.id
-       WHERE l.id = $1 AND i.issue_number = $2
-       FOR SHARE OF l, i`,
-      [retry.listId, retry.issueNumber, retry.repository]
-    )
-    if (listed[0]?.ok !== true) {
+    const listed = await lockListedTicket(tx, retry.listId, retry.issueNumber)
+    if (
+      listed?.state !== "approved" ||
+      listed.cancelledAt !== null ||
+      listed.stoppedAt !== null ||
+      listed.repository !== retry.repository
+    ) {
       return {
         retried: false,
         reason: "not_listed",
         claim: toClaim(locked.row),
       }
     }
-    const { rows: held } = await client.query<{ busy: boolean }>(
-      "SELECT EXISTS (SELECT 1 FROM ticket_claims WHERE state = 'running') AS busy"
-    )
-    if (held[0]?.busy) {
+    if (await hasRunningClaim(tx)) {
       return { retried: false, reason: "busy", claim: toClaim(locked.row) }
     }
     // The next attempt, read under the lock, so the run gets a new branch.
-    const run = await createRunIn(client, {
+    const created = await createRunIn(client, {
       ...retry.run,
       trigger: {
         kind: "ticket",
@@ -907,18 +1045,24 @@ export async function retryTicketClaim(
       },
       ticket: { issue: retry.issueNumber, attempt: locked.row.attempt + 1 },
     })
-    const { rows } = await client.query<ClaimRow>(
-      `UPDATE ticket_claims SET
-         state = 'running', attempt = attempt + 1, run_id = $3, list_id = $4,
-         reason = NULL, pr_url = NULL, updated_at = now()
-       WHERE repository = $1 AND issue_number = $2
-       RETURNING *`,
-      [retry.repository, retry.issueNumber, run.id, retry.listId]
+    const [row] = await run(
+      tx
+        .update(ticketClaims)
+        .set({
+          state: "running",
+          attempt: sql`${ticketClaims.attempt} + 1`,
+          runId: created.id,
+          listId: retry.listId,
+          reason: null,
+          prUrl: null,
+          updatedAt: sql`now()`,
+        })
+        .where(claimIs(retry.repository, retry.issueNumber))
+        .returning()
     )
-    const row = rows[0]
     if (!row) throw new Error("The retry of the claim returned no row.")
     await notifyTicketChangeIn(client, "claim")
-    return { retried: true, claim: toClaim(row), run }
+    return { retried: true, claim: toClaim(row), run: created }
   })
   return result
 }
@@ -940,19 +1084,19 @@ export async function releaseTicketClaim(
     | { released: true; claim: TicketClaim }
     | { released: false; reason: "not_found" | "moved"; claim?: TicketClaim }
   >(db, async (client) => {
+    const tx = ormOf(client)
     await takeLoopLock(client)
-    const locked = await lockAnswerableClaim(client, key)
+    const locked = await lockAnswerableClaim(tx, key)
     if (!locked.ok) {
       return { released: false, reason: locked.reason, claim: locked.claim }
     }
-    const { rows } = await client.query<ClaimRow>(
-      `UPDATE ticket_claims SET state = 'released', reason = NULL,
-         updated_at = now()
-       WHERE repository = $1 AND issue_number = $2
-       RETURNING *`,
-      [key.repository, key.issueNumber]
+    const [row] = await run(
+      tx
+        .update(ticketClaims)
+        .set({ state: "released", reason: null, updatedAt: sql`now()` })
+        .where(claimIs(key.repository, key.issueNumber))
+        .returning()
     )
-    const row = rows[0]
     if (!row) throw new Error("The release of the claim returned no row.")
     await notifyTicketChangeIn(client, "claim")
     return { released: true, claim: toClaim(row) }
@@ -988,21 +1132,6 @@ export type TicketCard = {
   dependents: number[]
 }
 
-type CardRow = {
-  id: string
-  list_id: string
-  blocker_node_id: string
-  blocker_repository: string
-  blocker_number: number
-  close_reason: CardCloseReason
-  state: TicketCardState
-  version: number
-  answer: "release" | "cancel" | null
-  answer_note: string | null
-  answered_at: Date | null
-  created_at: Date
-}
-
 /**
  * The tickets of a list that a cancel of a blocker drops, in list order: each
  * open ticket (no claim, not cancelled, not stopped) that waits on the
@@ -1018,23 +1147,21 @@ function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
   for (let grew = true; grew;) {
     grew = false
     for (const item of items) {
-      if (found.has(item.issue_number) || waiting.has(item.node_id)) continue
-      const state = item.claim_state
+      if (found.has(item.issueNumber) || waiting.has(item.nodeId)) continue
+      const state = item.claimState
       if (state !== null && state !== "released") continue
-      if (item.blocked_by.some((b) => waiting.has(b.nodeId))) {
+      if (item.blockedBy.some((b) => waiting.has(b.nodeId))) {
         // A cancelled or stopped ticket never runs again, so the walk goes on
         // through it, and the cancel leaves it as it is.
         const open =
-          state === null &&
-          item.cancelled_at === null &&
-          item.stopped_at === null
-        if (open) found.add(item.issue_number)
-        waiting.add(item.node_id)
+          state === null && item.cancelledAt === null && item.stoppedAt === null
+        if (open) found.add(item.issueNumber)
+        waiting.add(item.nodeId)
         grew = true
       }
     }
   }
-  return items.map((item) => item.issue_number).filter((n) => found.has(n))
+  return items.map((item) => item.issueNumber).filter((n) => found.has(n))
 }
 
 function toCard(
@@ -1044,21 +1171,21 @@ function toCard(
 ): TicketCard {
   return {
     id: row.id,
-    listId: row.list_id,
+    listId: row.listId,
     repository,
     blocker: {
-      nodeId: row.blocker_node_id,
-      repository: row.blocker_repository,
-      number: row.blocker_number,
+      nodeId: row.blockerNodeId,
+      repository: row.blockerRepository,
+      number: row.blockerNumber,
     },
-    closeReason: row.close_reason,
-    state: row.state,
+    closeReason: row.closeReason as CardCloseReason,
+    state: row.state as TicketCardState,
     version: row.version,
-    answer: row.answer,
-    answerNote: row.answer_note,
-    answeredAt: row.answered_at,
-    createdAt: row.created_at,
-    dependents: dependentsOf(items, row.blocker_node_id),
+    answer: row.answer as TicketCard["answer"],
+    answerNote: row.answerNote,
+    answeredAt: row.answeredAt,
+    createdAt: row.createdAt,
+    dependents: dependentsOf(items, row.blockerNodeId),
   }
 }
 
@@ -1086,55 +1213,71 @@ export async function syncBlockerCards(
   if (blockers.length === 0) return []
   let ended = 0
   const cards = await inTransaction<TicketCard[]>(db, async (client) => {
+    const tx = ormOf(client)
     // The lock keeps a sync and an answer of one card apart.
     await takeLoopLock(client)
-    const { rows: lists } = await client.query<{ repository: string }>(
-      "SELECT repository FROM ticket_lists WHERE id = $1 AND state = 'approved'",
-      [listId]
+    const [list] = await run(
+      tx
+        .select({ repository: ticketLists.repository })
+        .from(ticketLists)
+        .where(
+          and(eq(ticketLists.id, listId), eq(ticketLists.state, "approved"))
+        )
     )
-    const list = lists[0]
     if (!list) return []
     const asked: CardRow[] = []
     for (const blocker of blockers) {
       if (blocker.closed === null) {
-        const { rowCount } = await client.query(
-          `UPDATE ticket_cards SET state = 'closed', answer = NULL,
-             answer_note = NULL, answered_at = NULL, version = version + 1
-           WHERE list_id = $1 AND blocker_node_id = $2 AND state <> 'closed'`,
-          [listId, blocker.nodeId]
+        const closed = await run(
+          tx
+            .update(ticketCards)
+            .set({
+              state: "closed",
+              answer: null,
+              answerNote: null,
+              answeredAt: null,
+              version: sql`${ticketCards.version} + 1`,
+            })
+            .where(
+              and(
+                eq(ticketCards.listId, listId),
+                eq(ticketCards.blockerNodeId, blocker.nodeId),
+                ne(ticketCards.state, "closed")
+              )
+            )
+            .returning({ id: ticketCards.id })
         )
-        ended += rowCount ?? 0
+        ended += closed.length
         continue
       }
-      const { rows } = await client.query<CardRow>(
-        `INSERT INTO ticket_cards
-           (list_id, blocker_node_id, blocker_repository, blocker_number,
-            close_reason)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (list_id, blocker_node_id) DO UPDATE SET
-           state = 'pending', close_reason = EXCLUDED.close_reason,
-           version = ticket_cards.version + 1
-         WHERE ticket_cards.state = 'closed'
-         RETURNING *`,
-        [
-          listId,
-          blocker.nodeId,
-          blocker.repository,
-          blocker.number,
-          blocker.closed,
-        ]
+      const [row] = await run(
+        tx
+          .insert(ticketCards)
+          .values({
+            listId,
+            blockerNodeId: blocker.nodeId,
+            blockerRepository: blocker.repository,
+            blockerNumber: blocker.number,
+            closeReason: blocker.closed,
+          })
+          .onConflictDoUpdate({
+            target: [ticketCards.listId, ticketCards.blockerNodeId],
+            set: {
+              state: "pending",
+              closeReason: sql`excluded.close_reason`,
+              version: sql`${ticketCards.version} + 1`,
+            },
+            setWhere: eq(ticketCards.state, "closed"),
+          })
+          .returning()
       )
-      if (rows[0]) asked.push(rows[0])
+      if (row) asked.push(row)
     }
     if (asked.length + ended > 0) {
       await notifyTicketChangeIn(client, "card")
     }
     if (asked.length === 0) return []
-    const { rows: items } = await client.query<ItemRow>(
-      `SELECT ${itemColumns} FROM ticket_list_items
-       WHERE list_id = $1 ORDER BY position`,
-      [listId]
-    )
+    const items = await readItems(tx, [listId])
     return asked.map((row) => toCard(row, list.repository, items))
   })
   return cards
@@ -1149,21 +1292,33 @@ export async function listTicketCards(
   db: Db,
   options: { state?: TicketCardState } = {}
 ): Promise<TicketCard[]> {
-  const rows = await db.query<CardRow & { repository: string }>(
-    `SELECT c.*, l.repository FROM ticket_cards c
-     JOIN ticket_lists l ON l.id = c.list_id
-     WHERE ($1::text IS NULL OR c.state = $1)
-       AND ($1::text IS DISTINCT FROM 'pending' OR l.state = 'approved')
-     ORDER BY
-       CASE WHEN $1::text = 'pending' THEN c.created_at END,
-       CASE WHEN $1::text = 'pending' THEN c.id END,
-       c.created_at DESC, c.id DESC
-     LIMIT 200`,
-    [options.state ?? null]
+  const pending = options.state === "pending"
+  const rows = await run(
+    db.orm
+      .select({
+        ...getTableColumns(ticketCards),
+        repository: ticketLists.repository,
+      })
+      .from(ticketCards)
+      .innerJoin(ticketLists, eq(ticketLists.id, ticketCards.listId))
+      .where(
+        and(
+          options.state === undefined
+            ? undefined
+            : eq(ticketCards.state, options.state),
+          pending ? eq(ticketLists.state, "approved") : undefined
+        )
+      )
+      .orderBy(
+        ...(pending
+          ? [ticketCards.createdAt, ticketCards.id]
+          : [desc(ticketCards.createdAt), desc(ticketCards.id)])
+      )
+      .limit(200)
   )
-  const items = await itemsOf(db, [...new Set(rows.map((row) => row.list_id))])
+  const items = await itemsOf(db, [...new Set(rows.map((row) => row.listId))])
   return rows.map((row) =>
-    toCard(row, row.repository, items.get(row.list_id) ?? [])
+    toCard(row, row.repository, items.get(row.listId) ?? [])
   )
 }
 
@@ -1195,23 +1350,27 @@ export async function answerTicketCard(
   answer: TicketCardAnswer
 ): Promise<CardAnswerResult> {
   const result = await inTransaction<CardAnswerResult>(db, async (client) => {
+    const tx = ormOf(client)
     await takeLoopLock(client)
-    const { rows } = await client.query<
-      CardRow & { repository: string; list_state: TicketListState }
-    >(
-      `SELECT c.*, l.repository, l.state AS list_state
-       FROM ticket_cards c JOIN ticket_lists l ON l.id = c.list_id
-       WHERE c.id = $1
-       FOR UPDATE OF c`,
-      [answer.cardId]
+    const [row] = await run(
+      tx
+        .select({
+          ...getTableColumns(ticketCards),
+          repository: ticketLists.repository,
+          listState: ticketLists.state,
+        })
+        .from(ticketCards)
+        .innerJoin(ticketLists, eq(ticketLists.id, ticketCards.listId))
+        .where(eq(ticketCards.id, answer.cardId))
+        .for("update", { of: ticketCards })
     )
-    const row = rows[0]
     if (!row) return { answered: false, reason: "not_found" }
-    if (row.state !== "pending" || row.list_state !== "approved") {
+    const state = row.state as TicketCardState
+    if (state !== "pending" || row.listState !== "approved") {
       return {
         answered: false,
         reason: "answered",
-        state: row.list_state === "approved" ? row.state : "closed",
+        state: row.listState === "approved" ? state : "closed",
         version: row.version,
       }
     }
@@ -1219,34 +1378,52 @@ export async function answerTicketCard(
       return {
         answered: false,
         reason: "changed",
-        state: row.state,
+        state,
         version: row.version,
       }
     }
-    const { rows: updated } = await client.query<CardRow>(
-      `UPDATE ticket_cards SET state = 'answered', answer = $2,
-         answer_note = $3, answered_at = now(), version = version + 1
-       WHERE id = $1
-       RETURNING *`,
-      [row.id, answer.answer, answer.note ?? null]
+    const [card] = await run(
+      tx
+        .update(ticketCards)
+        .set({
+          state: "answered",
+          answer: answer.answer,
+          answerNote: answer.note ?? null,
+          answeredAt: sql`now()`,
+          version: sql`${ticketCards.version} + 1`,
+        })
+        .where(eq(ticketCards.id, row.id))
+        .returning()
     )
-    const card = updated[0]
     if (!card) throw new Error("The answer of the card returned no row.")
-    const { rows: items } = await client.query<ItemRow>(
-      `SELECT ${itemColumns} FROM ticket_list_items
-       WHERE list_id = $1 ORDER BY position`,
-      [row.list_id]
-    )
+    const items = await readItems(tx, [row.listId])
     if (answer.answer === "cancel") {
-      await client.query(
-        `UPDATE ticket_list_items i SET cancelled_at = now()
-         WHERE i.list_id = $1 AND i.issue_number = ANY($2::int[])
-           AND i.cancelled_at IS NULL AND i.stopped_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM ticket_claims c
-             WHERE c.repository = $3 AND c.issue_number = i.issue_number
-           )`,
-        [row.list_id, dependentsOf(items, row.blocker_node_id), row.repository]
+      await run(
+        tx
+          .update(ticketListItems)
+          .set({ cancelledAt: sql`now()` })
+          .where(
+            and(
+              eq(ticketListItems.listId, row.listId),
+              inArray(
+                ticketListItems.issueNumber,
+                dependentsOf(items, row.blockerNodeId)
+              ),
+              isNull(ticketListItems.cancelledAt),
+              isNull(ticketListItems.stoppedAt),
+              notExists(
+                tx
+                  .select({ one: sql`1` })
+                  .from(ticketClaims)
+                  .where(
+                    and(
+                      eq(ticketClaims.repository, row.repository),
+                      eq(ticketClaims.issueNumber, ticketListItems.issueNumber)
+                    )
+                  )
+              )
+            )
+          )
       )
     }
     await notifyTicketChangeIn(client, "card")
@@ -1264,15 +1441,20 @@ export async function ticketRunAgents(
   repository: string,
   issueNumber: number
 ): Promise<string[]> {
-  const rows = await db.query<{ agent_id: string }>(
-    `SELECT DISTINCT agent_id FROM runs
-     WHERE trigger_kind = 'ticket'
-       AND lower(trigger_detail->>'repository') = $1
-       AND trigger_detail->>'issue' = $2
-     ORDER BY agent_id`,
-    [repository, String(issueNumber)]
+  const rows = await run(
+    db.orm
+      .selectDistinct({ agentId: runs.agentId })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.triggerKind, "ticket"),
+          sql`lower(${runs.triggerDetail}->>'repository') = ${repository}`,
+          sql`${runs.triggerDetail}->>'issue' = ${String(issueNumber)}`
+        )
+      )
+      .orderBy(runs.agentId)
   )
-  return rows.map((row) => row.agent_id)
+  return rows.map((row) => row.agentId)
 }
 
 /** One run of a ticket, for the attempts that the console shows. */
@@ -1300,37 +1482,32 @@ export async function listTicketRuns(
   tickets: readonly TicketKey[]
 ): Promise<TicketRun[]> {
   if (tickets.length === 0) return []
-  const rows = await db.query<{
-    repository: string
-    issue: number
-    id: string
-    agent_id: string
-    number: number
-    state: RunRecord["state"]
-    started_at: Date | null
-    ended_at: Date | null
-  }>(
-    `SELECT lower(trigger_detail->>'repository') AS repository,
-            (trigger_detail->>'issue')::int AS issue,
-            id, agent_id, number, state, started_at, ended_at
-     FROM runs
-     WHERE trigger_kind = 'ticket'
-       AND (lower(trigger_detail->>'repository'), trigger_detail->>'issue')
-         IN (SELECT * FROM unnest($1::text[], $2::text[]))
-     ORDER BY created_at, id`,
-    [
-      tickets.map((ticket) => ticket.repository.toLowerCase()),
-      tickets.map((ticket) => String(ticket.issueNumber)),
-    ]
+  const repositories = tickets.map((ticket) => ticket.repository.toLowerCase())
+  const issues = tickets.map((ticket) => String(ticket.issueNumber))
+  const rows = await run(
+    db.orm
+      .select({
+        repository: sql<string>`lower(${runs.triggerDetail}->>'repository')`,
+        issueNumber: sql<number>`(${runs.triggerDetail}->>'issue')::int`,
+        id: runs.id,
+        agentId: runs.agentId,
+        number: runs.number,
+        state: runs.state,
+        startedAt: runs.startedAt,
+        endedAt: runs.endedAt,
+      })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.triggerKind, "ticket"),
+          sql`(lower(${runs.triggerDetail}->>'repository'), ${runs.triggerDetail}->>'issue')
+            IN (SELECT * FROM unnest(${sql.param(repositories)}::text[], ${sql.param(issues)}::text[]))`
+        )
+      )
+      .orderBy(runs.createdAt, runs.id)
   )
   return rows.map((row) => ({
-    repository: row.repository,
-    issueNumber: row.issue,
-    id: row.id,
-    agentId: row.agent_id,
-    number: row.number,
-    state: row.state,
-    startedAt: row.started_at,
-    endedAt: row.ended_at,
+    ...row,
+    state: row.state as RunRecord["state"],
   }))
 }
