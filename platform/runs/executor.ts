@@ -1178,7 +1178,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         // A run with no valid result shows the last words of the model, and
         // the error of the SDK moves to the detail (decision D). A failed
         // child keeps its full error and start facts in the detail.
-        const said = failure.kind === "result" ? stream.lastText : null
+        const said =
+          failure.kind === "result" && failure.subtype !== "success"
+            ? stream.lastText
+            : null
         const detail =
           said !== null
             ? failure.message

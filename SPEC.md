@@ -199,7 +199,7 @@ Rules:
 - Retry from the failed step: a new run resumes a fork of the failed session (`resume` with `forkSession: true`). The transcript marks the earlier steps as reused. The failed run does not change.
 - Retry from the start: a new run with the same input and a new session.
 - A failed run keeps the kind of its failure: start, init_tools, tool, result, model_api, process or platform. model_api means that the model API answered with an error (a revoked token, a spend cap, a plan limit, an outage). The message is the error text of the API. For a spend cap it is the cap sentence, and the API text is the detail. The UI offers a retry from the failed step only for tool, model_api, process, platform and runs with no kind, because only there can the same input pass.
-- When the model gives no valid result (kind result), the failure message is the last text of the model, and the SDK error is kept as the detail. The end card shows that text and the first `code` span in it as the command to copy. An agent that cannot do its work says why in a text, with the fix in backticks, and gives no result.
+- When the model gives no valid result (kind result), the failure message is the last text of the model, and the SDK error is kept as the detail. A result of subtype success that is an error keeps its own text as the message, with no detail. The end card shows that text and the first `code` span in it as the command to copy. An agent that cannot do its work says why in a text, with the fix in backticks, and gives no result.
 - Both retries have the trigger `retry` and a link to the failed run.
 
 ### 5.9 Triggers
