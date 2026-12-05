@@ -988,6 +988,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             : stream.stepOfTool.get(failure.toolUseId)) ?? stream.lastStep
         )
       case "result":
+      case "model_api":
       case "process":
         return stream.lastStep
     }
@@ -1097,14 +1098,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       !stopRequested.has(run.id)
     // The model proxy refused a model request for the spend cap of the run,
     // let no later one through, and the run failed on its result: the
-    // refusal ended it. The run fails with the reason of the proxy, as the
-    // result of the stream comes from the sandbox (M4 6.11). Any other
-    // failure keeps its own reason, and a run that ended by itself is a
-    // success, also past its cap. The cap wins over a pause for the plan.
+    // refusal ended it. `claude` 2.1.332 ends on the refusal with a
+    // model_api failure, and an older CLI with an error result. The run
+    // fails with the reason of the proxy, as the result of the stream comes
+    // from the sandbox (M4 6.11). Any other failure keeps its own reason,
+    // and a run that ended by itself is a success, also past its cap. The
+    // cap wins over a pause for the plan.
     const capFails =
       proxyEnd?.capRefused === true &&
       outcome.status === "failed" &&
-      outcome.failure.kind === "result" &&
+      (outcome.failure.kind === "model_api" ||
+        outcome.failure.kind === "result") &&
       !stopRequested.has(run.id) &&
       !breached.has(run.id)
     // A pause for the plan limit resumes on the same session, so its steers
@@ -1131,7 +1135,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           ? "The run reached its model spend limit."
           : modelSpendLimitMessage(maxUsd),
         stream.lastStep,
-        { kind: "result", detail: outcome.failure.message }
+        { kind: "model_api", detail: outcome.failure.message }
       )
       return
     }
@@ -1208,7 +1212,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         // A run with no valid result shows the last words of the model, and
         // the error of the SDK moves to the detail (decision D). A failed
         // child keeps its full error and start facts in the detail.
-        const said = failure.kind === "result" ? stream.lastText : null
+        const said =
+          failure.kind === "result" && failure.subtype !== "success"
+            ? stream.lastText
+            : null
         const detail =
           said !== null
             ? failure.message

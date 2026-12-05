@@ -730,6 +730,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
           if (
             outcome.status === "failed" &&
             (outcome.failure.kind === "result" ||
+              outcome.failure.kind === "model_api" ||
               outcome.failure.kind === "process") &&
             agent.pool === "plan" &&
             rejection !== null &&

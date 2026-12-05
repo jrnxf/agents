@@ -73,6 +73,7 @@ export const failureKinds = [
   "init_tools",
   "tool",
   "result",
+  "model_api",
   "process",
   "platform",
 ] as const
