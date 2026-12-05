@@ -7,7 +7,7 @@ import { useAgents, useRecentRuns } from "@/api/queries"
 import { startableAgents, type Run } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
 import { StatusIcon } from "@/components/run/status"
-import { screens } from "@/components/nav"
+import { screens, settingsScreen } from "@/components/nav"
 import {
   Command,
   CommandCollection,
@@ -123,7 +123,7 @@ function MenuBody({
       act: () => openFor(a.id),
     }))
     const go: Item[] = [
-      ...screens.map((screen): Item => ({
+      ...[...screens, settingsScreen].map((screen): Item => ({
         kind: "screen",
         value: `go:${screen.id}`,
         text: screen.label,
