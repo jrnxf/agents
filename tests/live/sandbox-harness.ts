@@ -170,6 +170,10 @@ export function startHarness(options: HarnessOptions): Harness {
     dir: egressDir,
     db,
     credentials: { planToken: token, apiKey: undefined },
+    // Spike only: a fake model API in the place of the real one.
+    ...(process.env.SPIKE_MODEL_UPSTREAM
+      ? { upstream: process.env.SPIKE_MODEL_UPSTREAM }
+      : {}),
     log,
     onLine: (runId, line) => executor.serviceLine(runId, line),
   })
