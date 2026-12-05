@@ -19,6 +19,7 @@ import {
 import type { Db } from "../db/pool"
 import { getRun, lockRunIn, type RunRecord } from "../db/runs"
 import type { RunWorkspace } from "../db/workspaces"
+import { pickRunModel, RunModelError, type Effort } from "../define/run-model"
 import type { Registry } from "../registry"
 import { followUpFork } from "../runs/chain"
 import {
@@ -238,10 +239,7 @@ export type FollowUpDeps = {
 export async function submitFollowUp(
   deps: FollowUpDeps,
   source: RunRecord,
-  run: Pick<
-    SubmitInput,
-    "trigger" | "input" | "retryOf" | "model" | "effort"
-  >
+  run: Pick<SubmitInput, "trigger" | "input" | "retryOf" | "model" | "effort">
 ): Promise<RunRecord> {
   // An ended run keeps its session and its stream state for good, so the
   // fork can come from this read. The transaction checks all again.
@@ -271,16 +269,47 @@ export async function submitFollowUp(
   )
 }
 
+/** The model and the effort that the body of a follow-up names. */
+export type FollowUpChoice = { model?: string; effort?: Effort }
+
 export type FollowUps = {
-  /** Queues a follow-up of the run and resolves with the new run. */
-  followUp(runId: string, text: string): Promise<RunRecord>
+  /**
+   * Queues a follow-up of the run and resolves with the new run. It takes
+   * the model and the effort of the body, else those of the run that it
+   * continues (interactive session 5.6).
+   */
+  followUp(
+    runId: string,
+    text: string,
+    choice?: FollowUpChoice
+  ): Promise<RunRecord>
+}
+
+// The model of a follow-up: the one of the body, else the one of the source.
+// Null when neither picked one. An agent that is gone fails at the submit.
+function followUpModel(
+  registry: Agents,
+  source: RunRecord,
+  choice: FollowUpChoice
+): string | null {
+  const agent = registry.getAgent(source.agentId)
+  if (agent === undefined) return null
+  try {
+    return pickRunModel(agent, choice.model, source.model)
+  } catch (error) {
+    if (!(error instanceof RunModelError)) throw error
+    throw new FollowUpError(
+      error.reason === "not_allowed" ? "bad_request" : "conflict",
+      error.message
+    )
+  }
 }
 
 export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
   const { db } = deps
   const copyCheck = createCopyCheck(deps)
   return {
-    async followUp(runId, rawText) {
+    async followUp(runId, rawText, choice = {}) {
       const text = rawText.trim()
       if (text === "") {
         throw new FollowUpError("bad_request", "The message is empty.")
@@ -306,10 +335,14 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
         }
         throw error
       }
+      const model = followUpModel(deps.registry, source, choice)
+      const effort = choice.effort ?? source.effort ?? undefined
       try {
         return await submitFollowUp(deps, source, {
           trigger: { kind: "followup", detail: null },
           input: text,
+          ...(model === null ? {} : { model }),
+          ...(effort === undefined ? {} : { effort }),
         })
       } catch (error) {
         // The agent is gone or is a placeholder now. A stop or a check that

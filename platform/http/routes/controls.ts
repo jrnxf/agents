@@ -34,7 +34,10 @@ import {
 } from "./runs"
 
 const steerBody = z.strictObject({ text: z.string() })
-const followUpBody = z.strictObject({ text: z.string() })
+const followUpBody = z.strictObject({
+  text: z.string(),
+  ...runModelFields,
+})
 const retryBody = z.strictObject({
   from: z.enum(["step", "start"]),
   ...runModelFields,
@@ -219,9 +222,12 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/follow-up",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { text } = parseBody(followUpBody, await readBody(request))
+        const { text, ...choice } = parseBody(
+          followUpBody,
+          await readBody(request)
+        )
         try {
-          const run = await followUps.followUp(id, text)
+          const run = await followUps.followUp(id, text, choice)
           const body: FollowUpResponse = { run: toApiRun(run) }
           return json(body, { status: 201 })
         } catch (error) {

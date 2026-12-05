@@ -80,6 +80,7 @@ const chatAgent = defineAgent({
     image: "agents-sandbox:2",
     egress: ["registry.npmjs.org"],
     limits: { diskGb: 1 },
+    models: ["claude-sonnet-5-5"],
   },
 })
 
@@ -400,6 +401,33 @@ describe("a follow-up", () => {
       .catch((error: unknown) => error)
     expect(older).toBeInstanceOf(ChatRefusedError)
     expect((older as ChatRefusedError).code).toBe("not_newest")
+    await chat.executor.close()
+  })
+
+  // Bug: a follow-up of a run on a picked model and effort resumes on the
+  // model of the agent at medium.
+  test("takes the model and the effort of its source, unless the body names a model", async () => {
+    const chat = chatSetup()
+    const run = await chat.executor.submit({
+      agentId: chatAgent.id,
+      trigger: { kind: "manual" },
+      input: "for the week",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+    })
+    await chat.executor.idle()
+    const source = await mustGet(run.id)
+    expect(source.state).toBe("succeeded")
+
+    const first = await chat.followUps.followUp(source.id, "Go on.")
+    expect(first).toMatchObject({ model: "claude-sonnet-5-5", effort: "high" })
+    await chat.executor.idle()
+
+    const second = await chat.followUps.followUp(first.id, "And this.", {
+      model: "claude-haiku-5-5",
+    })
+    expect(second).toMatchObject({ model: "claude-haiku-5-5", effort: "high" })
+    await chat.executor.idle()
     await chat.executor.close()
   })
 
