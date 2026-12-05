@@ -45,6 +45,7 @@ import type {
   StartRunInput,
   SteerMessage,
 } from "../runtime/runner"
+import { createFakeSandbox } from "../sandbox/fake"
 import type {
   ApiAttachment,
   ApiError,
@@ -88,7 +89,11 @@ const waiter = defineAgent({
   title: () => "Waiter",
   prompt: () => "Do the work.",
 })
-const agents: Agent[] = [echo, waiter]
+// The service sees `filer` with a workspace, so it writes the files of its
+// steers into the fake sandbox. The executor sees it with none, so its run
+// starts with no workspace.
+const filer: Agent = { ...echo, id: "filer" }
+const agents: Agent[] = [echo, waiter, filer]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -96,6 +101,12 @@ const registry: Registry = {
   getAgent: (id) => agents.find((agent) => agent.id === id),
   source: () => undefined,
 }
+const { workspace } = defineAgent({
+  ...echo,
+  id: "with-workspace",
+  workspace: { repository: "example/repo" },
+})
+const sandbox = createFakeSandbox()
 
 // What each run got from the executor, by run id.
 const starts = new Map<string, StartRunInput>()
@@ -138,7 +149,11 @@ beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "attachments-http-"))
   const attachments = createAttachments({
     db,
-    registry,
+    registry: {
+      getAgent: (id) =>
+        id === filer.id ? { ...filer, workspace } : registry.getAgent(id),
+    },
+    sandbox,
     store: createAttachmentStore({ db, dataDir, minFreeDiskGb: 0 }),
   })
   executor = createExecutor({
@@ -468,5 +483,41 @@ describe("the image of a message", () => {
     await reachState(run.id, "succeeded")
 
     expect(resumes.get(run.id)?.attachments?.images).toEqual([block(picture)])
+  }, 20_000)
+})
+
+describe("the file of a steer", () => {
+  test("leaves the sandbox when the owner removes the steer", async () => {
+    // Bug: the owner removes a steer to take back a wrong or private file,
+    // and the agent can still read the file in /work/attachments.
+    const started = await postJson("/api/runs", {
+      agentId: filer.id,
+      input: "plan",
+    })
+    expect(started.status).toBe(201)
+    const { run } = (await started.json()) as RunResponse
+    await sandbox.create(run.id, {
+      image: "agents-sandbox:test",
+      limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    })
+    await waitFor(
+      () =>
+        events.some((e) => e.runId === run.id && e.event.type === "tool.input"),
+      "the tool call"
+    )
+    const file = await upload(new TextEncoder().encode("private\n"), "a.txt")
+    const steered = await steer(run.id, "Read this.", [file.id])
+    const { id } = (await steered.json()) as SteerRunResponse
+    const path = "/work/attachments/a.txt"
+    expect(await sandbox.readFile(run.id, path)).toBeDefined()
+
+    const removed = await fetch(`${base}/api/runs/${run.id}/steer/${id}`, {
+      method: "DELETE",
+      headers: { origin },
+    })
+    expect(removed.status).toBe(200)
+    expect(await sandbox.readFile(run.id, path)).toBeUndefined()
+    expect((await getAttachment(db, file.id))?.runId).toBeNull()
+    await reachState(run.id, "succeeded")
   }, 20_000)
 })

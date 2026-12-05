@@ -230,6 +230,13 @@ export interface Sandbox {
     bytes: Uint8Array
   ): Promise<boolean>
   /**
+   * Removes the plain file `name` in `dir`, for the file of a steer that the
+   * owner took back (interactive session spec 5.5). It follows no symbolic
+   * link: it returns false when the entry is gone, is a link or is not a
+   * plain file. A `dir` that is a link or not a folder is a `bad_path` error.
+   */
+  removeFile(runId: string, dir: string, name: string): Promise<boolean>
+  /**
    * Copies the volume of one run into a new volume for another run, for a
    * retry from the failed step (M4 6.5). The copy runs on `image`, the image
    * of the new run, as the image of the old run may be gone. A source with

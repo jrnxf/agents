@@ -95,12 +95,23 @@ export type Attachments = {
     run: MessageRun,
     start: StreamStart
   ): Promise<MessageAttachments | undefined>
-  /** The message of a steer that claimed `records`. Writes its files. */
+  /**
+   * The message of a steer that claimed `records`. Writes its files, and
+   * keeps their names until the steer ends.
+   */
   forSteer(
     run: MessageRun,
     steerId: UUID,
     records: readonly AttachmentRecord[]
   ): Promise<SteerMessage>
+  /**
+   * Removes the files that forSteer wrote for a steer that the owner took
+   * back, or that no stream took (spec 5.5). A failed removal goes to the
+   * log, and this never throws.
+   */
+  removeSteerFiles(runId: string, steerId: string): Promise<void>
+  /** Forgets the files of a steer that ended and keeps them. */
+  forgetSteerFiles(steerId: string): void
 }
 
 export type AttachmentsDeps = {
@@ -108,7 +119,8 @@ export type AttachmentsDeps = {
   store: AttachmentStore
   registry: Pick<Registry, "getAgent">
   /** The sandboxes of the runs. With none, a file reaches no run. */
-  sandbox?: Pick<Sandbox, "writeNewFile">
+  sandbox?: Pick<Sandbox, "writeNewFile" | "removeFile">
+  log?: (line: string) => void
 }
 
 // The names that a file tries in /work/attachments before it gives up.
@@ -116,6 +128,9 @@ const MAX_NAME_TRIES = 20
 
 export function createAttachments(deps: AttachmentsDeps): Attachments {
   const { db, store, registry } = deps
+  const log = deps.log ?? ((line: string) => console.warn(line))
+  // The names that each live steer wrote in ATTACHMENTS_DIR, by steer id.
+  const steerFiles = new Map<string, { runId: string; names: string[] }>()
 
   async function claimIn(
     client: PoolClient,
@@ -181,7 +196,8 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
   // that cannot reach the run gets a line that says so.
   async function deliver(
     run: MessageRun,
-    records: readonly AttachmentRecord[]
+    records: readonly AttachmentRecord[],
+    written: string[] = []
   ): Promise<MessageAttachments> {
     const images: ImageBlock[] = []
     const lines: string[] = []
@@ -202,16 +218,18 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
           },
         })
       } else {
-        lines.push(await writeFile(run, record, bytes))
+        lines.push(await writeFile(run, record, bytes, written))
       }
     }
     return { images, lines }
   }
 
+  // Adds the name that it wrote to `written`.
   async function writeFile(
     run: MessageRun,
     record: AttachmentRecord,
-    bytes: Uint8Array
+    bytes: Uint8Array,
+    written: string[]
   ): Promise<string> {
     const name = cleanName(record.name)
     const size = formatBytes(record.bytes)
@@ -224,6 +242,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
       for (let n = 1; n <= MAX_NAME_TRIES; n++) {
         const tried = suffixed(name, n)
         if (await sandbox.writeNewFile(run.id, ATTACHMENTS_DIR, tried, bytes)) {
+          written.push(tried)
           return `Attached: ${ATTACHMENTS_DIR}/${tried} (${size})`
         }
       }
@@ -267,8 +286,34 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     },
 
     async forSteer(run, steerId, records) {
-      const message = await deliver(run, records)
+      // The names go in before the writes, so a write that fails halfway
+      // leaves the names of the files before it.
+      const names: string[] = []
+      steerFiles.set(steerId, { runId: run.id, names })
+      const message = await deliver(run, records, names)
+      if (names.length === 0) steerFiles.delete(steerId)
       return { ...message, id: steerId, refs: records.map(toRef) }
+    },
+
+    async removeSteerFiles(runId, steerId) {
+      const files = steerFiles.get(steerId)
+      steerFiles.delete(steerId)
+      const { sandbox } = deps
+      if (files === undefined || files.runId !== runId || !sandbox) return
+      for (const name of files.names) {
+        try {
+          await sandbox.removeFile(runId, ATTACHMENTS_DIR, name)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          log(
+            `The file ${ATTACHMENTS_DIR}/${name} of the steer ${steerId} stays in the sandbox of run ${runId}: ${reason}`
+          )
+        }
+      }
+    },
+
+    forgetSteerFiles(steerId) {
+      steerFiles.delete(steerId)
     },
   }
 }

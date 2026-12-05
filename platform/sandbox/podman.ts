@@ -183,6 +183,16 @@ if { created=1; cat; } > "$path"; then exit 0; fi
 [ "$created" = 1 ] || exit 46
 exit 1`
 
+// Removes the file $2 in the folder $1 that writeNewFile made (interactive
+// session spec 5.5). Exit 45: the folder is a link, goes through one, or is
+// not a folder. Exit 46: the entry is gone, is a link or is not a plain file.
+// `rm` removes the entry itself and never follows a link.
+const REMOVE_SCRIPT = `set -eu
+[ "$(readlink -m -- "$1")" = "$1" ] && [ -d "$1" ] || exit 45
+path="$1/$2"
+[ -f "$path" ] && [ ! -L "$path" ] || exit 46
+rm -f -- "$path"`
+
 // A name of one entry: no slash, and no leading dot.
 const NEW_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 
@@ -733,6 +743,18 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       if (result.exitCode === 45) throw badPath(path)
       if (result.exitCode === 46) return false
       if (result.exitCode !== 0) fail(runId, "write", result)
+      return true
+    },
+
+    async removeFile(runId, dir, name) {
+      const path = `${dir}/${name}`
+      if (inVolume(dir) !== dir || !NEW_FILE_NAME.test(name)) {
+        throw badPath(path)
+      }
+      const result = await inside(runId, REMOVE_SCRIPT, [dir, name])
+      if (result.exitCode === 45) throw badPath(path)
+      if (result.exitCode === 46) return false
+      if (result.exitCode !== 0) fail(runId, "remove", result)
       return true
     },
 
