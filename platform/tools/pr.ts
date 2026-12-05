@@ -435,5 +435,4 @@ export function createPrOpenTool() {
   })
 }
 
-// The URL of the pull request of the chat, for the answer with no card.
 export const prOpen = createPrOpenTool()
