@@ -82,13 +82,14 @@ export function createLiveBuffer(
           outputs.set(runId, calls)
         }
         const open = calls.get(event.step)
-        const text = (open?.text ?? "") + event.text
+        // A cut drops the output before it: the follower skipped ahead.
+        const text = (event.cut ? "" : (open?.text ?? "")) + event.text
         const over = text.length > toolOutputChars
         calls.set(event.step, {
           step: event.step,
           toolUseId: event.toolUseId,
           text: over ? text.slice(-toolOutputChars) : text,
-          cut: over || (open?.cut ?? false),
+          cut: over || event.cut === true || (open?.cut ?? false),
         })
         break
       }
