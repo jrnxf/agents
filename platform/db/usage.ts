@@ -2,8 +2,11 @@
 // platform/budget/samples.ts. The samples are the `rate_limit.sample` events
 // of the event log, through the view of 0009_usage.sql.
 
-import type { Db } from "./pool"
+import { sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
 import type { RunPool } from "./runs"
+import { modelRequests, runs } from "./schema"
 
 /** One window of one rate_limit_event. */
 export type UsageSample = {
@@ -102,18 +105,21 @@ export async function sumCostByAgent(
   db: Db,
   range: { pool: RunPool; since: Date }
 ): Promise<Map<string, number>> {
-  const rows = await db.query<{ agent_id: string; cost_usd: string }>(
-    `SELECT r.agent_id, sum(coalesce(m.cost_usd, r.cost_usd)) AS cost_usd
-     FROM runs r
-     LEFT JOIN LATERAL (
-       SELECT sum(cost_usd) AS cost_usd
-       FROM model_requests
-       WHERE run_id = r.id
-     ) m ON true
-     WHERE r.pool = $1
-       AND (r.ended_at IS NULL OR r.ended_at >= $2)
-     GROUP BY r.agent_id`,
-    [range.pool, range.since]
+  // A lateral join on a sum, so the statement is SQL.
+  const { rows } = await run(
+    db.orm.execute<{ agentId: string; costUsd: string }>(
+      sql`SELECT r.agent_id AS "agentId",
+        sum(coalesce(m.cost_usd, r.cost_usd)) AS "costUsd"
+      FROM ${runs} r
+      LEFT JOIN LATERAL (
+        SELECT sum(cost_usd) AS cost_usd
+        FROM ${modelRequests}
+        WHERE run_id = r.id
+      ) m ON true
+      WHERE r.pool = ${range.pool}
+        AND (r.ended_at IS NULL OR r.ended_at >= ${range.since.toISOString()}::timestamptz)
+      GROUP BY r.agent_id`
+    )
   )
-  return new Map(rows.map((row) => [row.agent_id, Number(row.cost_usd)]))
+  return new Map(rows.map((row) => [row.agentId, Number(row.costUsd)]))
 }

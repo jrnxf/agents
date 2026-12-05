@@ -1,7 +1,25 @@
 // The queries of the schedule controls (spec 7): pause, skip, and the late
 // runs of the schedule screen.
 
-import type { Db } from "./pool"
+import { and, desc, eq, gte, isNotNull, sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
+import { missedSlots, runs, scheduleControls, scheduleSkips } from "./schema"
+
+function controlOf(key: ScheduleKey) {
+  return and(
+    eq(scheduleControls.agentId, key.agentId),
+    eq(scheduleControls.scheduleIndex, key.index)
+  )
+}
+
+function skipOf(key: ScheduleKey, slotKey: string) {
+  return and(
+    eq(scheduleSkips.agentId, key.agentId),
+    eq(scheduleSkips.scheduleIndex, key.index),
+    eq(scheduleSkips.slotKey, slotKey)
+  )
+}
 
 export type ScheduleKey = { agentId: string; index: number }
 
@@ -9,23 +27,26 @@ export async function isSchedulePaused(
   db: Db,
   key: ScheduleKey
 ): Promise<boolean> {
-  const rows = await db.query<{ paused: boolean }>(
-    `SELECT paused FROM schedule_controls
-     WHERE agent_id = $1 AND schedule_index = $2`,
-    [key.agentId, key.index]
+  const rows = await run(
+    db.orm
+      .select({ paused: scheduleControls.paused })
+      .from(scheduleControls)
+      .where(controlOf(key))
   )
   return rows[0]?.paused ?? false
 }
 
 /** The paused schedules, as `agentId` and `index`. */
 export async function listPausedSchedules(db: Db): Promise<ScheduleKey[]> {
-  const rows = await db.query<{ agent_id: string; schedule_index: number }>(
-    "SELECT agent_id, schedule_index FROM schedule_controls WHERE paused"
+  return run(
+    db.orm
+      .select({
+        agentId: scheduleControls.agentId,
+        index: scheduleControls.scheduleIndex,
+      })
+      .from(scheduleControls)
+      .where(eq(scheduleControls.paused, true))
   )
-  return rows.map((row) => ({
-    agentId: row.agent_id,
-    index: row.schedule_index,
-  }))
 }
 
 export async function setSchedulePaused(
@@ -33,12 +54,14 @@ export async function setSchedulePaused(
   key: ScheduleKey,
   paused: boolean
 ): Promise<void> {
-  await db.query(
-    `INSERT INTO schedule_controls (agent_id, schedule_index, paused)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (agent_id, schedule_index)
-     DO UPDATE SET paused = EXCLUDED.paused, updated_at = now()`,
-    [key.agentId, key.index, paused]
+  await run(
+    db.orm
+      .insert(scheduleControls)
+      .values({ agentId: key.agentId, scheduleIndex: key.index, paused })
+      .onConflictDoUpdate({
+        target: [scheduleControls.agentId, scheduleControls.scheduleIndex],
+        set: { paused: sql`excluded.paused`, updatedAt: sql`now()` },
+      })
   )
 }
 
@@ -48,10 +71,11 @@ export async function addScheduleSkip(
   key: ScheduleKey,
   slotKey: string
 ): Promise<void> {
-  await db.query(
-    `INSERT INTO schedule_skips (agent_id, schedule_index, slot_key)
-     VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [key.agentId, key.index, slotKey]
+  await run(
+    db.orm
+      .insert(scheduleSkips)
+      .values({ agentId: key.agentId, scheduleIndex: key.index, slotKey })
+      .onConflictDoNothing()
   )
 }
 
@@ -59,16 +83,15 @@ export async function addScheduleSkip(
 export async function listScheduleSkips(
   db: Db
 ): Promise<(ScheduleKey & { slotKey: string })[]> {
-  const rows = await db.query<{
-    agent_id: string
-    schedule_index: number
-    slot_key: string
-  }>("SELECT agent_id, schedule_index, slot_key FROM schedule_skips")
-  return rows.map((row) => ({
-    agentId: row.agent_id,
-    index: row.schedule_index,
-    slotKey: row.slot_key,
-  }))
+  return run(
+    db.orm
+      .select({
+        agentId: scheduleSkips.agentId,
+        index: scheduleSkips.scheduleIndex,
+        slotKey: scheduleSkips.slotKey,
+      })
+      .from(scheduleSkips)
+  )
 }
 
 /**
@@ -82,17 +105,20 @@ export async function takeScheduleSkip(
   key: ScheduleKey,
   slot: { key: string; at: Date }
 ): Promise<boolean> {
-  const rows = await db.query(
-    `WITH taken AS (
-       DELETE FROM schedule_skips
-       WHERE agent_id = $1 AND schedule_index = $2 AND slot_key = $3
-       RETURNING created_at
-     )
-     INSERT INTO missed_slots
-       (agent_id, from_at, to_at, slot_count, first_slot, last_slot, cause)
-     SELECT $1, created_at, $4, 1, $3, $3, 'skipped' FROM taken
-     RETURNING id`,
-    [key.agentId, key.index, slot.key, slot.at]
+  // A data-modifying CTE, so the statement is SQL.
+  const { rows } = await run(
+    db.orm.execute(
+      sql`WITH taken AS (
+        DELETE FROM ${scheduleSkips}
+        WHERE ${skipOf(key, slot.key)}
+        RETURNING ${scheduleSkips.createdAt}
+      )
+      INSERT INTO ${missedSlots}
+        (agent_id, from_at, to_at, slot_count, first_slot, last_slot, cause)
+      SELECT ${key.agentId}, created_at, ${slot.at.toISOString()}::timestamptz,
+        1, ${slot.key}, ${slot.key}, 'skipped' FROM taken
+      RETURNING id`
+    )
   )
   return rows.length > 0
 }
@@ -106,11 +132,11 @@ export async function removeScheduleSkip(
   key: ScheduleKey,
   slotKey: string
 ): Promise<boolean> {
-  const rows = await db.query(
-    `DELETE FROM schedule_skips
-     WHERE agent_id = $1 AND schedule_index = $2 AND slot_key = $3
-     RETURNING slot_key`,
-    [key.agentId, key.index, slotKey]
+  const rows = await run(
+    db.orm
+      .delete(scheduleSkips)
+      .where(skipOf(key, slotKey))
+      .returning({ slotKey: scheduleSkips.slotKey })
   )
   return rows.length > 0
 }
@@ -134,32 +160,37 @@ export async function listLateScheduleRuns(
   db: Db,
   since: Date
 ): Promise<LateScheduleRun[]> {
-  const rows = await db.query<{
-    id: string
-    agent_id: string
-    number: number
-    slot: string
-    slot_at: string
-    started_at: Date | null
-    created_at: Date
-  }>(
-    `SELECT id, agent_id, number, trigger_detail->>'slot' AS slot,
-            trigger_detail->>'slotAt' AS slot_at, started_at, created_at
-     FROM runs
-     WHERE trigger_kind = 'schedule'
-       AND trigger_detail->>'late' = 'true'
-       AND trigger_detail->>'slot' IS NOT NULL
-       AND trigger_detail->>'slotAt' IS NOT NULL
-       AND created_at >= $1
-     ORDER BY created_at DESC, id`,
-    [since]
+  const detail = (field: string) =>
+    sql<string>`${runs.triggerDetail}->>${field}`
+  const rows = await run(
+    db.orm
+      .select({
+        id: runs.id,
+        agentId: runs.agentId,
+        number: runs.number,
+        slot: detail("slot"),
+        slotAt: detail("slotAt"),
+        startedAt: runs.startedAt,
+        createdAt: runs.createdAt,
+      })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.triggerKind, "schedule"),
+          sql`${detail("late")} = 'true'`,
+          isNotNull(detail("slot")),
+          isNotNull(detail("slotAt")),
+          gte(runs.createdAt, since)
+        )
+      )
+      .orderBy(desc(runs.createdAt), runs.id)
   )
   return rows.map((row) => ({
     runId: row.id,
-    agentId: row.agent_id,
+    agentId: row.agentId,
     number: row.number,
     slot: row.slot,
-    slotAt: new Date(row.slot_at),
-    startedAt: row.started_at ?? row.created_at,
+    slotAt: new Date(row.slotAt),
+    startedAt: row.startedAt ?? row.createdAt,
   }))
 }
