@@ -358,6 +358,13 @@ export function createFakeSandbox(
       return true
     },
 
+    async removeFile(runId, dir, name) {
+      const folder = inVolume(dir)
+      const path = `${folder}/${name}`
+      if (folder !== dir || name.includes("/")) throw badPath(path)
+      return running(runId).files.delete(path)
+    },
+
     async copyVolume(fromRunId, toRunId, image) {
       const from = volume(fromRunId)
       if (runs.has(toRunId)) {

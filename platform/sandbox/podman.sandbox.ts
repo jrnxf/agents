@@ -251,6 +251,30 @@ test(
   TIMEOUT_MS
 )
 
+// The file of a steer that the owner took back leaves the sandbox
+// (interactive session spec 5.5). The bug: "a removed steer's file stays
+// readable in /work/attachments".
+test(
+  "removeFile removes a file that writeNewFile made",
+  async () => {
+    const runId = testRunId()
+    const dir = "/work/attachments"
+    try {
+      await sandbox.create(runId, spec)
+      const bytes = new TextEncoder().encode("private\n")
+      expect(await sandbox.writeNewFile(runId, dir, "a.txt", bytes)).toBe(true)
+      expect(await sandbox.removeFile(runId, dir, "a.txt")).toBe(true)
+      expect(await sandbox.removeFile(runId, dir, "a.txt")).toBe(false)
+      expect(
+        await runToEnd(sandbox, runId, "test ! -e /work/attachments/a.txt")
+      ).toMatchObject({ exitCode: 0 })
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
 // A retry can run on another image than the run it copies, and the old image
 // can leave the machine. The bug: "after the old image is gone, a cancel or a
 // status of the retry fails".

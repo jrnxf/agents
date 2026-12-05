@@ -130,9 +130,8 @@ type Steer = {
   id: string
   text: string
   state: SteerState
-  /** The files of the steer, and the `Attached:` lines of its text. */
+  /** The files of the steer. */
   attachments?: AttachmentRef[]
-  lines?: string[]
 }
 
 // The steers that the CLI may still take into a model call.
@@ -685,7 +684,7 @@ function launch(
       // The event keeps the references of the files, never their bytes.
       const attachments =
         message !== undefined && message.refs.length > 0
-          ? { attachments: message.refs, lines: message.lines }
+          ? { attachments: message.refs }
           : {}
       steers.set(id, { id, text, state: "sent", ...attachments })
       channel.push(

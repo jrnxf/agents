@@ -177,6 +177,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       db,
       registry,
       sandbox,
+      log,
       store: createAttachmentStore({
         db,
         dataDir: resolve(config.dataDir),

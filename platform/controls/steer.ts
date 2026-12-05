@@ -76,9 +76,29 @@ export function createSteerer(deps: {
   db: Db
   executor: Executor
   /** The uploads of the owner. With none, a steer takes no attachment. */
-  attachments?: Pick<Attachments, "claim" | "release" | "forSteer">
+  attachments?: Pick<
+    Attachments,
+    "claim" | "release" | "forSteer" | "removeSteerFiles" | "forgetSteerFiles"
+  >
 }): Steerer {
   const { db, executor } = deps
+
+  // A steer that the model read, that dropped or that became a note keeps
+  // its files in the sandbox (spec 5.5).
+  const service = deps.attachments
+  if (service !== undefined) {
+    executor.subscribeAll((notice) => {
+      if (notice.type !== "event") return
+      const { event } = notice
+      if (
+        event.type === "steer.read" ||
+        event.type === "steer.drop" ||
+        event.type === "note"
+      ) {
+        service.forgetSteerFiles(event.id)
+      }
+    })
+  }
 
   // The id of the steer comes first, so its rows name it.
   async function claim(
@@ -94,11 +114,15 @@ export function createSteerer(deps: {
     return { id, records }
   }
 
+  // A steer that no message sent gives its uploads back, and the files that
+  // it wrote leave the sandbox, so the agent cannot read them (spec 5.5).
   async function release(
     runId: string,
     claimed: { id: string } | null
   ): Promise<void> {
-    if (claimed !== null) await deps.attachments?.release(runId, [claimed.id])
+    if (claimed === null) return
+    await deps.attachments?.release(runId, [claimed.id])
+    await deps.attachments?.removeSteerFiles(runId, claimed.id)
   }
 
   function notLive(run: RunRecord): SteerError {
@@ -155,7 +179,6 @@ export function createSteerer(deps: {
         }
         if (run.state !== "running") throw notLive(run)
         const claimed = await claim(run, attachments)
-        const { attachments: service } = deps
         try {
           const accepted = await executor.steer(
             runId,
@@ -182,7 +205,7 @@ export function createSteerer(deps: {
       if (removal === null) throw notLive(await readRun(runId))
       switch (removal) {
         case "removed":
-          // Its uploads are unsent again (spec 5.5).
+          // Its uploads are unsent again, and its files are gone (spec 5.5).
           await release(runId, { id: steerId })
           return
         case "read":
