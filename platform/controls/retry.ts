@@ -261,7 +261,9 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       })
     } catch (error) {
       // The agent changed after the check of modelOf.
-      if (error instanceof RunModelError) throw retryModelError(error)
+      if (error instanceof RunModelError) {
+        throw new RetryError("conflict", error.message)
+      }
       // The run is there, but its agent is gone or is a placeholder now. A
       // stop or a check that could not decide is a 503 at the route.
       if (

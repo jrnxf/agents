@@ -68,7 +68,6 @@ export {
 export {
   assertRunModel,
   efforts,
-  isEffort,
   pickRunModel,
   RunModelError,
   runModels,

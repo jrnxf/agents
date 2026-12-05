@@ -10,10 +10,6 @@ export const efforts = ["low", "medium", "high", "xhigh", "max"] as const
 
 export type Effort = (typeof efforts)[number]
 
-export function isEffort(value: unknown): value is Effort {
-  return efforts.includes(value as Effort)
-}
-
 /**
  * The models that a run of `agent` may use, the default first. For an agent
  * with a workspace: the model of the agent and `workspace.models`, as ids.
