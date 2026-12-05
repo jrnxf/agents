@@ -170,16 +170,23 @@ function isLastResult(result: SDKResultMessage): boolean {
 }
 
 // The frame lists every live background task. A background Bash command
-// does not keep `claude` running, so only the subagents count.
-function countBackgroundAgents(message: object): number {
+// does not keep `claude` running, so only the subagents count. Gives their
+// task ids.
+function backgroundAgentTasks(message: object): Set<string> {
   const tasks = frameField(message, "tasks")
-  if (!Array.isArray(tasks)) return 0
-  return tasks.filter(
-    (task: unknown) =>
+  if (!Array.isArray(tasks)) return new Set()
+  const ids = new Set<string>()
+  tasks.forEach((task: unknown, index) => {
+    if (
       typeof task === "object" &&
       task !== null &&
       Reflect.get(task, "task_type") === "local_agent"
-  ).length
+    ) {
+      const id: unknown = Reflect.get(task, "task_id")
+      ids.add(typeof id === "string" ? id : `#${index}`)
+    }
+  })
+  return ids
 }
 
 function userMessage(
@@ -226,9 +233,10 @@ function launch(
   // dies before it, after the result of a turn with queued turns, did not
   // end its work.
   let lastSeen = false
-  // The subagents that run in the background now, from the last
-  // background_tasks_changed frame.
-  let backgroundAgents = 0
+  // The task ids of the subagents that run in the background now, from the
+  // last background_tasks_changed frame. A task_notification ends one too,
+  // so the count does not hang on the order of the two frames.
+  let backgroundAgents = new Set<string>()
   // True from a last result that came while a background subagent ran,
   // until a later last result with none. The input is closed, but `claude`
   // still works, so a stop must still reach it.
@@ -536,18 +544,20 @@ function launch(
             if (toolUseId !== undefined) live.end(toolUseId)
           }
         }
-        if (
-          message.type === "system" &&
-          frameField(message, "subtype") === "background_tasks_changed"
-        ) {
-          backgroundAgents = countBackgroundAgents(message)
+        if (message.type === "system") {
+          const subtype = frameField(message, "subtype")
+          if (subtype === "background_tasks_changed") {
+            backgroundAgents = backgroundAgentTasks(message)
+          } else if (subtype === "task_notification") {
+            backgroundAgents.delete(String(frameField(message, "task_id")))
+          }
         }
         if (message.type === "result" && isLastResult(message)) {
           // `claude` 2.1.332 keeps a background subagent running after the
           // input closes, and then runs one more turn on its report, which
           // writes the last result (tests/live/background-subagent.live.ts).
           // A child that dies before that did not end its work.
-          lastSeen = backgroundAgents === 0
+          lastSeen = backgroundAgents.size === 0
           backgroundWork = !lastSeen
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
@@ -559,6 +569,8 @@ function launch(
     } catch (error) {
       return error
     } finally {
+      // The calls of a background subagent that the end of `claude` cut.
+      for (const event of mapper.endBackground()) channel.push(event)
       ended = true
       live?.close()
       settleInit(false)
