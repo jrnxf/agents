@@ -758,7 +758,7 @@ describe("reduceRunView step clock", () => {
   // Bug: the time bar of a command counts the seconds that the model takes
   // to write the input, so it shows the limit as reached while the command
   // still runs.
-  test("the call of a tool step starts at its input, and again at a resume", () => {
+  test("the call of a tool step starts at its input, waits through an approval, and starts again at a resume", () => {
     const input = at(
       stored({
         seq: 3,
@@ -779,9 +779,28 @@ describe("reduceRunView step clock", () => {
       startedAt: 1_500,
       callStartedAt: 6_500,
     })
-    const resumed = play(
-      [at(stored({ ...runStart, seq: 4, resumed: true }), 90_000)],
+    // An approval holds the call, so its bar does not count to the limit
+    // while the owner decides.
+    const held = play(
+      [
+        at(
+          stored({
+            seq: 4,
+            type: "approval.request",
+            step: 1,
+            toolName: "demo.send_mail",
+            toolUseId: "toolu_1",
+            input: { to: "owner@example.com" },
+          }),
+          7_000
+        ),
+      ],
       view
+    )
+    expect(held.steps[0]?.callStartedAt).toBeNull()
+    const resumed = play(
+      [at(stored({ ...runStart, seq: 5, resumed: true }), 90_000)],
+      held
     )
     expect(resumed.steps[0]?.callStartedAt).toBe(90_000)
   })

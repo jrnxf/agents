@@ -91,7 +91,8 @@ export type StreamStep = {
   /**
    * When the call can start to run: `inputAt`, or a resume after it. The
    * model writes the input after the step starts, and an approval holds the
-   * call, so the time bar of a command counts from here.
+   * call, so the time bar of a command counts from here. Null while an
+   * approval holds the call.
    */
   callStartedAt: number | null
   /** When the tool returned. */
@@ -405,15 +406,16 @@ function applyStored(
   switch (event.type) {
     case "run.start": {
       // step.end counts a step that waited for the owner from the resume, so
-      // the clock of a step that is still open starts again here. Its call
-      // runs again from the resume too.
+      // the clock of a step that is still open starts again here. A call
+      // with its input runs from the resume too, also one that an approval
+      // held.
       const steps = event.resumed
         ? view.steps.map((s) =>
             s.status === "running"
               ? {
                   ...s,
                   startedAt: at,
-                  callStartedAt: s.callStartedAt === null ? null : at,
+                  callStartedAt: s.inputAt === null ? null : at,
                 }
               : s
           )
@@ -509,7 +511,9 @@ function applyStored(
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       // The stored approval can come first after a reload. Keep it.
       if (view.steps[index]?.approval?.id) return { ...view, state: "waiting" }
+      // The approval holds the call, so its time bar waits for the resume.
       const patched = patchStep(view, index, {
+        callStartedAt: null,
         approval: {
           id: null,
           toolName: definitionToolName(event.toolName),
@@ -530,6 +534,7 @@ function applyStored(
     case "approval": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const patched = patchStep(view, index, {
+        callStartedAt: null,
         approval: {
           id: event.id,
           toolName: event.toolName,
