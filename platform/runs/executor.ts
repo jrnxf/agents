@@ -126,7 +126,9 @@ import {
   approvalDecider,
   callApprovals,
   newApprovals,
+  resumedMapperState,
   savedMapperState,
+  stoppedSubagentsPrompt,
 } from "./approvals"
 import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
@@ -1300,10 +1302,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (run.sessionId === null) return "The run has no session to fork."
     const mapperState = savedMapperState(run.mapperState)
     if (mapperState === null) return "The run has no valid saved stream state."
+    // The failed stream stopped its background subagents, as a pause does.
     return {
       sessionId: run.sessionId,
-      mapperState,
-      prompt: retryPrompt,
+      mapperState: resumedMapperState(mapperState),
+      prompt: [retryPrompt, stoppedSubagentsPrompt(mapperState)]
+        .filter((part) => part !== "")
+        .join("\n\n"),
       forkSession: true,
     }
   }
@@ -1336,10 +1341,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (run.sessionId === null) return "The run has no session to resume."
     const mapperState = savedMapperState(run.mapperState)
     if (mapperState === null) return "The run has no valid saved stream state."
+    const prompt = [
+      await answeredPrompt(db, run.id),
+      stoppedSubagentsPrompt(mapperState),
+    ]
+      .filter((part) => part !== "")
+      .join("\n\n")
     return {
       sessionId: run.sessionId,
-      mapperState,
-      prompt: await answeredPrompt(db, run.id),
+      mapperState: resumedMapperState(mapperState),
+      prompt,
     }
   }
 

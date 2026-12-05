@@ -380,6 +380,57 @@ export async function answeredPrompt(db: Db, runId: string): Promise<string> {
   )
 }
 
+// A tool_use id of the API. The stream comes from the sandbox, so an id
+// with another shape goes into no prompt.
+const toolUseIdPattern = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * The part of the first message of a resume or a fork about the background
+ * subagents that the stop ended (spec M4 4.4). The session still shows their
+ * Agent calls with no report, and no report comes. Empty with no such
+ * subagent. A stream saves the list when it ends, so it is sure. A list
+ * that a recovery rebuilt from the log is not (`backgroundAgentsUnsure`), so
+ * the message says only that a report that did not come will not come.
+ */
+export function stoppedSubagentsPrompt(state: MapperState): string {
+  const sure = state.backgroundAgentsUnsure !== true
+  const ids = state.backgroundAgents ?? []
+  if (ids.length === 0) return ""
+  const named = ids.filter((id) => toolUseIdPattern.test(id))
+  const unnamed = ids.length - named.length
+  const lines = named.map((id) =>
+    sure
+      ? `The run stopped the background subagent of your Agent call ${id}. It sent no report, and it will send none.`
+      : `The run stopped the background subagent of your Agent call ${id} if it still ran. If you got no report from it, none will come.`
+  )
+  if (unnamed > 0) {
+    const count =
+      unnamed === 1
+        ? "one more background subagent"
+        : `${unnamed} more background subagents`
+    lines.push(
+      sure
+        ? `The run stopped ${count}. ${unnamed === 1 ? "It" : "They"} sent no report.`
+        : `The run stopped ${count} if ${unnamed === 1 ? "it" : "they"} still ran.`
+    )
+  }
+  lines.push(
+    "Do not wait for a report from a stopped subagent. If you still need its work, start it again."
+  )
+  return lines.join("\n")
+}
+
+/**
+ * The mapper state for a resume. The stop ended each background subagent,
+ * so no frame of the next stream belongs to one, and the list starts empty.
+ */
+export function resumedMapperState(state: MapperState): MapperState {
+  const rest = { ...state }
+  delete rest.backgroundAgents
+  delete rest.backgroundAgentsUnsure
+  return rest
+}
+
 const mapperStateSchema = z.object({
   nextSeq: z.number().int().min(1),
   nextStep: z.number().int().min(1),
@@ -393,6 +444,7 @@ const mapperStateSchema = z.object({
     })
   ),
   backgroundAgents: z.array(z.string()).optional(),
+  backgroundAgentsUnsure: z.boolean().optional(),
 })
 
 /** The saved mapper state of a run, or null when it is not a valid one. */

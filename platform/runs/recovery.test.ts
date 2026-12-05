@@ -54,6 +54,7 @@ import type { Registry } from "../registry"
 import type {
   JsonObject,
   ResultEvent,
+  RunStartEvent,
   StoredEvent,
   StoredEventBody,
 } from "../runtime/events"
@@ -555,6 +556,72 @@ describe("the rebuild of a stream from its log", () => {
     expect(ended.mapperState.backgroundAgents).toBeUndefined()
   })
 
+  // Bug: the log gave a background Agent call of a subagent to the
+  // recovery, which named it to the main model as its own call.
+  test("names no background Agent call of a subagent", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 },
+      {
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "Agent",
+        toolUseId: "toolu_sub_agent",
+        parentToolUseId: "toolu_agent",
+        seq: 2,
+      },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_sub_agent",
+        input: { prompt: "go", run_in_background: true },
+        seq: 3,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    expect(
+      rebuildStream(log, null).mapperState.backgroundAgents
+    ).toBeUndefined()
+  })
+
+  // Bug: the saved row keeps the list after a resume names it. A crash in
+  // the resumed stream named the same subagent a second time, and the model
+  // ran its work again.
+  test("names a saved background subagent at one stream start only", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 },
+      { ...result(0.01), status: "deferred", seq: 2 },
+      // The resumed stream, which named toolu_agent in its first message.
+      { ...(runStart() as RunStartEvent), resumed: true, seq: 3 },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_again",
+        input: { prompt: "go", run_in_background: true },
+        seq: 4,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+    const saved: MapperState = {
+      nextSeq: 3,
+      nextStep: 1,
+      costBaselineUsd: 0,
+      waitingTools: [],
+      backgroundAgents: ["toolu_agent"],
+    }
+
+    expect(rebuildStream(log, saved).mapperState.backgroundAgents).toEqual([
+      "toolu_again",
+    ])
+    // Before the resumed stream began, the model has not seen the name.
+    expect(
+      rebuildStream(log.slice(0, 2), saved).mapperState.backgroundAgents
+    ).toEqual(["toolu_agent"])
+  })
+
   test("takes the cost baseline of the log only from a cost that the saved state does not count, and has no session with no run.start", () => {
     const saved: MapperState = {
       nextSeq: 3,
@@ -893,57 +960,7 @@ describe("recovery at start", () => {
 
   test("a resume that the kill cut off before its stream began keeps the notes of the owner", async () => {
     await freshDb()
-    const runId = await runningRun(askAgent.id)
-    const call = {
-      toolName: "demo.send_mail",
-      toolUseId: "toolu_mail",
-      input: { to: "crew@example.com", subject: "trip" },
-    }
-    await logged(runId, [
-      runStart(),
-      toolStart(1, call.toolName, call.toolUseId),
-      {
-        type: "approval.request",
-        step: 1,
-        ...call,
-        toolName: toSdkName(call.toolName),
-      },
-      { ...result(0.01), status: "deferred" },
-    ])
-    await setRunSession(db, runId, {
-      sessionId,
-      mapperState: {
-        nextSeq: 5,
-        nextStep: 2,
-        costBaselineUsd: 0.01,
-        waitingTools: [
-          {
-            step: 1,
-            toolName: toSdkName(call.toolName),
-            toolUseId: call.toolUseId,
-          },
-        ],
-      },
-    })
-    await openApprovals(db, runId, [
-      {
-        kind: "call",
-        ...call,
-        matchKey: matchKey(call.input),
-        reason: null,
-        question: "Send a mail?",
-        effect: "Sends a mail.",
-        fields: [],
-        body: null,
-        calls: 1,
-      },
-    ])
-    const [approval] = await listApprovals(db, runId)
-    if (approval === undefined) throw new Error("No approval.")
-    await answerApproval(db, approval.id, {
-      state: "approved",
-      note: "Keep it short.",
-    })
+    const runId = await answeredRun({}, "Keep it short.")
     // The claim of the resume moved the run to running, and the service
     // died before the stream began.
     expect(await claimResume(db, runId)).not.toBeNull()
@@ -955,7 +972,168 @@ describe("recovery at start", () => {
     expect(script.resumes[0]?.prompt).toContain("Keep it short.")
     expect(script.resumes[0]?.mapperState.waitingTools).toHaveLength(1)
   })
+
+  // Bug: a defer stops `claude` with its background subagent, and the
+  // session still shows the Agent call with no report. At the resume, the
+  // model waited for a report that never came.
+  test.each(["the answer", "a recovery"])(
+    "a resume after %s names the background subagent that the stop ended",
+    async (path) => {
+      await freshDb()
+      const runId = await answeredRun({ backgroundAgents: ["toolu_agent"] })
+      const script = scriptedRunner()
+
+      if (path === "the answer") {
+        const executor = executorWith(script.runner)
+        executor.resume(runId)
+        await executor.idle()
+        await executor.close()
+      } else {
+        expect(await claimResume(db, runId)).not.toBeNull()
+        await recovered(script.runner)
+      }
+
+      expect(script.resumes).toHaveLength(1)
+      const resume = script.resumes[0]
+      expect(resume?.prompt).toContain(
+        "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+      )
+      expect(resume?.prompt).toContain("start it again")
+      // The new stream starts with no live subagent, so the end of its
+      // main turn ends the run.
+      expect(resume?.mapperState.backgroundAgents).toBeUndefined()
+      expect((await getRun(db, runId))?.state).toBe("succeeded")
+    }
+  )
 })
+
+// Bug: a recovery stored the list that it rebuilt from the log, which can
+// hold a subagent whose report came. A later resume read it as sure and told
+// the model that no report came, so the model did the work again.
+test("a resume of a list that a recovery rebuilt says only that a report that did not come will not come", async () => {
+  await freshDb()
+  const log = [
+    { ...runStart(), seq: 1 },
+    {
+      type: "tool.input",
+      step: 1,
+      toolName: "Agent",
+      toolUseId: "toolu_agent",
+      input: { prompt: "go", run_in_background: true },
+      seq: 2,
+    },
+  ].map((event) => ({ event: event as StoredEvent, at: at(event.seq * 100) }))
+  const rebuilt = rebuildStream(log, null).mapperState
+  const runId = await answeredRun({
+    backgroundAgents: rebuilt.backgroundAgents,
+    backgroundAgentsUnsure: rebuilt.backgroundAgentsUnsure,
+  })
+  const script = scriptedRunner()
+  const executor = executorWith(script.runner)
+  executor.resume(runId)
+  await executor.idle()
+  await executor.close()
+
+  expect(script.resumes[0]?.prompt).toContain(
+    "The run stopped the background subagent of your Agent call toolu_agent if it still ran. If you got no report from it, none will come."
+  )
+  expect(script.resumes[0]?.mapperState.backgroundAgentsUnsure).toBeUndefined()
+})
+
+// Bug: a retry from the failed step forked the session with the Agent call
+// of a background subagent that the failure stopped. The model waited for a
+// report that never came, and the mapper kept the call live.
+test("a retry from the failed step names the background subagent that the failure ended", async () => {
+  await freshDb()
+  const script = scriptedRunner()
+  const executor = executorWith(script.runner)
+  const run = await executor.submit({
+    agentId: askAgent.id,
+    trigger: { kind: "retry", detail: { from: "step" } },
+    fork: {
+      sessionId,
+      mapperState: {
+        nextSeq: 1,
+        nextStep: 1,
+        costBaselineUsd: 0,
+        waitingTools: [],
+        backgroundAgents: ["toolu_agent"],
+      },
+      events: [],
+      steps: [],
+    },
+  })
+  await executor.idle()
+  await executor.close()
+
+  expect(script.resumes).toHaveLength(1)
+  const resume = script.resumes[0]
+  expect(resume?.forkSession).toBe(true)
+  expect(resume?.prompt).toContain("This is a retry")
+  expect(resume?.prompt).toContain(
+    "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+  )
+  expect(resume?.mapperState.backgroundAgents).toBeUndefined()
+  expect((await getRun(db, run.id))?.state).toBe("succeeded")
+})
+
+// A run that deferred a mail call, with the answer of the owner. The run
+// waits for its resume. `saved` adds to the mapper state that it saved.
+async function answeredRun(
+  saved: Partial<MapperState>,
+  note: string | null = null
+): Promise<string> {
+  const runId = await runningRun(askAgent.id)
+  const call = {
+    toolName: "demo.send_mail",
+    toolUseId: "toolu_mail",
+    input: { to: "crew@example.com", subject: "trip" },
+  }
+  await logged(runId, [
+    runStart(),
+    toolStart(1, call.toolName, call.toolUseId),
+    {
+      type: "approval.request",
+      step: 1,
+      ...call,
+      toolName: toSdkName(call.toolName),
+    },
+    { ...result(0.01), status: "deferred" },
+  ])
+  await setRunSession(db, runId, {
+    sessionId,
+    mapperState: {
+      nextSeq: 5,
+      nextStep: 2,
+      costBaselineUsd: 0.01,
+      waitingTools: [
+        {
+          step: 1,
+          toolName: toSdkName(call.toolName),
+          toolUseId: call.toolUseId,
+        },
+      ],
+      ...saved,
+    },
+  })
+  await openApprovals(db, runId, [
+    {
+      kind: "call",
+      ...call,
+      matchKey: matchKey(call.input),
+      reason: null,
+      question: "Send a mail?",
+      effect: "Sends a mail.",
+      fields: [],
+      body: null,
+      calls: 1,
+    },
+  ])
+  const [approval] = await listApprovals(db, runId)
+  if (approval === undefined) throw new Error("No approval.")
+  await answerApproval(db, approval.id, { state: "approved", note })
+  return runId
+}
 
 describe("the stop for a deploy", () => {
   test("interrupts a live run at once, keeps it running, and the next start resumes it", async () => {
