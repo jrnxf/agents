@@ -108,7 +108,9 @@ test("Approve at the card runs the call, and the run goes on", async ({
 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(cards).toHaveCount(0)
-  // The call ran, and the model wrote its answer.
+  // The call ran, and the model wrote its answer. A finished reply shows
+  // its work closed.
+  await transcript.locator("[data-slot=chain-of-thought-header]").click()
   await expect(transcript.getByText("Saved the note trip.")).toBeVisible()
   const answerText = transcript.locator("[data-slot=turn-text]")
   await expect(answerText.getByText(/^I saved the note "trip"/)).toBeVisible()
@@ -142,7 +144,9 @@ test("Deny sends the note of the composer with the answer", async ({
   expect(answer).toMatchObject({ state: "denied", note: denyNote })
 
   // The step says that the owner denied the call, and it opens to what the
-  // model got: the denial with the note.
+  // model got: the denial with the note. A finished reply shows its work
+  // closed.
+  await transcript.locator("[data-slot=chain-of-thought-header]").click()
   const step = transcript.locator("[data-slot=step][data-step='1']")
   await expect(step).toContainText("Denied demo.save_note")
   await expect(step.getByText("you denied this call")).toBeVisible()
