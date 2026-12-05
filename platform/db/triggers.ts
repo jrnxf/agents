@@ -5,7 +5,16 @@
 
 import { Client } from "pg"
 
-import type { Db } from "./pool"
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
+import {
+  missedSlots,
+  runs,
+  scheduleSlots,
+  serviceHeartbeat,
+  webhookDeliveries,
+} from "./schema"
 
 const heartbeatRow = 1
 
@@ -13,20 +22,64 @@ const heartbeatRow = 1
 // number is the same for every start, so a second process cannot take it.
 const SERVICE_LOCK_KEY = 7_204_190_113
 
+function slotOf(agentId: string, slotKey: string) {
+  return and(
+    eq(scheduleSlots.agentId, agentId),
+    eq(scheduleSlots.slotKey, slotKey)
+  )
+}
+
+function deliveryOf(agentId: string, deliveryId: string) {
+  return and(
+    eq(webhookDeliveries.agentId, agentId),
+    eq(webhookDeliveries.deliveryId, deliveryId)
+  )
+}
+
+// The runs of an agent that a trigger started, found by a field of their
+// trigger detail.
+function triggeredBy(
+  agentId: string,
+  kind: "schedule" | "webhook",
+  field: string,
+  value: string
+) {
+  return and(
+    eq(runs.agentId, agentId),
+    eq(runs.triggerKind, kind),
+    sql`${runs.triggerDetail}->>${field} = ${value}`
+  )
+}
+
+function runOf(
+  agentId: string,
+  kind: "schedule" | "webhook",
+  field: string,
+  value: string
+) {
+  return sql`SELECT 1 FROM ${runs} WHERE ${triggeredBy(agentId, kind, field, value)}`
+}
+
 export async function writeHeartbeat(db: Db, at: Date): Promise<void> {
-  await db.query(
-    `INSERT INTO service_heartbeat (id, beat_at) VALUES ($1, $2)
-     ON CONFLICT (id) DO UPDATE SET beat_at = EXCLUDED.beat_at`,
-    [heartbeatRow, at]
+  await run(
+    db.orm
+      .insert(serviceHeartbeat)
+      .values({ id: heartbeatRow, beatAt: at })
+      .onConflictDoUpdate({
+        target: serviceHeartbeat.id,
+        set: { beatAt: sql`excluded.beat_at` },
+      })
   )
 }
 
 export async function readHeartbeat(db: Db): Promise<Date | null> {
-  const rows = await db.query<{ beat_at: Date }>(
-    "SELECT beat_at FROM service_heartbeat WHERE id = $1",
-    [heartbeatRow]
+  const rows = await run(
+    db.orm
+      .select({ beatAt: serviceHeartbeat.beatAt })
+      .from(serviceHeartbeat)
+      .where(eq(serviceHeartbeat.id, heartbeatRow))
   )
-  return rows[0]?.beat_at ?? null
+  return rows[0]?.beatAt ?? null
 }
 
 export type ServiceLock = { release: () => Promise<void> }
@@ -83,9 +136,12 @@ export async function tryServiceLock(
  * jobs, so these ids free the queues too.
  */
 export async function listJobLockers(db: Db): Promise<string[]> {
-  const rows = await db.query<{ locked_by: string }>(
-    `SELECT DISTINCT locked_by FROM graphile_worker.jobs
-     WHERE locked_by IS NOT NULL ORDER BY locked_by`
+  // The table belongs to the queue, so the schema does not describe it.
+  const { rows } = await run(
+    db.orm.execute<{ locked_by: string }>(
+      sql`SELECT DISTINCT locked_by FROM graphile_worker.jobs
+        WHERE locked_by IS NOT NULL ORDER BY locked_by`
+    )
   )
   return rows.map((row) => row.locked_by)
 }
@@ -103,20 +159,20 @@ export async function claimSlot(
   agentId: string,
   slotKey: string
 ): Promise<string | null> {
-  const rows = await db.query<{ claim_token: string }>(
-    `INSERT INTO schedule_slots (agent_id, slot_key) VALUES ($1, $2)
-     ON CONFLICT (agent_id, slot_key) DO UPDATE
-       SET claimed_at = now(), claim_token = gen_random_uuid()
-       WHERE schedule_slots.run_id IS NULL
-         AND schedule_slots.claimed_at < now() - interval '5 minutes'
-         AND NOT EXISTS (
-           SELECT 1 FROM runs
-           WHERE runs.agent_id = $1 AND runs.trigger_kind = 'schedule'
-             AND runs.trigger_detail->>'slot' = $2)
-     RETURNING claim_token`,
-    [agentId, slotKey]
+  const rows = await run(
+    db.orm
+      .insert(scheduleSlots)
+      .values({ agentId, slotKey })
+      .onConflictDoUpdate({
+        target: [scheduleSlots.agentId, scheduleSlots.slotKey],
+        set: { claimedAt: sql`now()`, claimToken: sql`gen_random_uuid()` },
+        setWhere: sql`${scheduleSlots.runId} IS NULL
+          AND ${scheduleSlots.claimedAt} < now() - interval '5 minutes'
+          AND NOT EXISTS (${runOf(agentId, "schedule", "slot", slotKey)})`,
+      })
+      .returning({ claimToken: scheduleSlots.claimToken })
   )
-  return rows[0]?.claim_token ?? null
+  return rows[0]?.claimToken ?? null
 }
 
 export async function setSlotRun(
@@ -125,9 +181,8 @@ export async function setSlotRun(
   slotKey: string,
   runId: string
 ): Promise<void> {
-  await db.query(
-    "UPDATE schedule_slots SET run_id = $3 WHERE agent_id = $1 AND slot_key = $2",
-    [agentId, slotKey, runId]
+  await run(
+    db.orm.update(scheduleSlots).set({ runId }).where(slotOf(agentId, slotKey))
   )
 }
 
@@ -142,11 +197,16 @@ export async function releaseSlot(
   slotKey: string,
   token: string
 ): Promise<void> {
-  await db.query(
-    `DELETE FROM schedule_slots
-     WHERE agent_id = $1 AND slot_key = $2 AND claim_token = $3
-       AND run_id IS NULL`,
-    [agentId, slotKey, token]
+  await run(
+    db.orm
+      .delete(scheduleSlots)
+      .where(
+        and(
+          slotOf(agentId, slotKey),
+          eq(scheduleSlots.claimToken, token),
+          isNull(scheduleSlots.runId)
+        )
+      )
   )
 }
 
@@ -160,10 +220,11 @@ export async function markSlotMissed(
   slotKey: string,
   token: string
 ): Promise<void> {
-  await db.query(
-    `UPDATE schedule_slots SET claimed_at = 'infinity'
-     WHERE agent_id = $1 AND slot_key = $2 AND claim_token = $3`,
-    [agentId, slotKey, token]
+  await run(
+    db.orm
+      .update(scheduleSlots)
+      .set({ claimedAt: "infinity" })
+      .where(and(slotOf(agentId, slotKey), eq(scheduleSlots.claimToken, token)))
   )
 }
 
@@ -174,12 +235,18 @@ export async function claimedSlotKeys(
   slotKeys: string[]
 ): Promise<Set<string>> {
   if (slotKeys.length === 0) return new Set()
-  const rows = await db.query<{ slot_key: string }>(
-    `SELECT slot_key FROM schedule_slots
-     WHERE agent_id = $1 AND slot_key = ANY($2::text[])`,
-    [agentId, slotKeys]
+  const rows = await run(
+    db.orm
+      .select({ slotKey: scheduleSlots.slotKey })
+      .from(scheduleSlots)
+      .where(
+        and(
+          eq(scheduleSlots.agentId, agentId),
+          sql`${scheduleSlots.slotKey} = ANY(${sql.param(slotKeys)}::text[])`
+        )
+      )
   )
-  return new Set(rows.map((row) => row.slot_key))
+  return new Set(rows.map((row) => row.slotKey))
 }
 
 /**
@@ -193,17 +260,21 @@ export async function pendingJobPayloads(
   taskIdentifier: string
 ): Promise<unknown[]> {
   // The queue makes its schema on its first start.
-  const [exists] = await db.query<{ found: boolean }>(
-    "SELECT to_regclass('graphile_worker._private_jobs') IS NOT NULL AS found"
+  // The tables belong to the queue, so the schema does not describe them.
+  const exists = await run(
+    db.orm.execute<{ found: boolean }>(
+      sql`SELECT to_regclass('graphile_worker._private_jobs') IS NOT NULL AS found`
+    )
   )
-  if (!exists?.found) return []
-  const rows = await db.query<{ payload: unknown }>(
-    `SELECT jobs.payload
-     FROM graphile_worker._private_jobs AS jobs
-     JOIN graphile_worker._private_tasks AS tasks ON tasks.id = jobs.task_id
-     WHERE tasks.identifier = $1
-       AND (jobs.locked_at IS NOT NULL OR jobs.attempts < jobs.max_attempts)`,
-    [taskIdentifier]
+  if (!exists.rows[0]?.found) return []
+  const { rows } = await run(
+    db.orm.execute<{ payload: unknown }>(
+      sql`SELECT jobs.payload
+        FROM graphile_worker._private_jobs AS jobs
+        JOIN graphile_worker._private_tasks AS tasks ON tasks.id = jobs.task_id
+        WHERE tasks.identifier = ${taskIdentifier}
+          AND (jobs.locked_at IS NOT NULL OR jobs.attempts < jobs.max_attempts)`
+    )
   )
   return rows.map((row) => row.payload)
 }
@@ -240,50 +311,41 @@ export type NewMissedSlots = Omit<MissedSlots, "id" | "createdAt" | "cause"> & {
   cause?: MissedCause
 }
 
-type MissedRow = {
-  id: string
-  agent_id: string
-  cause: MissedCause
-  from_at: Date
-  to_at: Date
-  slot_count: number
-  first_slot: string
-  last_slot: string
-  created_at: Date
-}
+type MissedRow = typeof missedSlots.$inferSelect
 
 function toMissed(row: MissedRow): MissedSlots {
   return {
     id: row.id,
-    agentId: row.agent_id,
-    cause: row.cause,
-    from: row.from_at,
-    to: row.to_at,
-    slotCount: row.slot_count,
-    firstSlot: row.first_slot,
-    lastSlot: row.last_slot,
-    createdAt: row.created_at,
+    agentId: row.agentId,
+    cause: row.cause as MissedCause,
+    from: row.fromAt,
+    to: row.toAt,
+    slotCount: row.slotCount,
+    firstSlot: row.firstSlot,
+    lastSlot: row.lastSlot,
+    createdAt: row.createdAt,
   }
 }
+
+const newestMissedFirst = [desc(missedSlots.toAt), asc(missedSlots.id)]
 
 export async function insertMissedSlots(
   db: Db,
   entry: NewMissedSlots
 ): Promise<MissedSlots> {
-  const rows = await db.query<MissedRow>(
-    `INSERT INTO missed_slots
-       (agent_id, from_at, to_at, slot_count, first_slot, last_slot, cause)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
-     RETURNING *`,
-    [
-      entry.agentId,
-      entry.from,
-      entry.to,
-      entry.slotCount,
-      entry.firstSlot,
-      entry.lastSlot,
-      entry.cause ?? "down",
-    ]
+  const rows = await run(
+    db.orm
+      .insert(missedSlots)
+      .values({
+        agentId: entry.agentId,
+        fromAt: entry.from,
+        toAt: entry.to,
+        slotCount: entry.slotCount,
+        firstSlot: entry.firstSlot,
+        lastSlot: entry.lastSlot,
+        cause: entry.cause ?? "down",
+      })
+      .returning()
   )
   const row = rows[0]
   if (!row) throw new Error("The insert of the missed entry returned no row.")
@@ -295,9 +357,12 @@ export async function listMissedSlots(
   db: Db,
   agentId: string
 ): Promise<MissedSlots[]> {
-  const rows = await db.query<MissedRow>(
-    "SELECT * FROM missed_slots WHERE agent_id = $1 ORDER BY to_at DESC, id",
-    [agentId]
+  const rows = await run(
+    db.orm
+      .select()
+      .from(missedSlots)
+      .where(eq(missedSlots.agentId, agentId))
+      .orderBy(...newestMissedFirst)
   )
   return rows.map(toMissed)
 }
@@ -307,11 +372,14 @@ export async function listAllMissedSlots(
   db: Db,
   agentId?: string
 ): Promise<MissedSlots[]> {
-  const rows = await db.query<MissedRow>(
-    `SELECT * FROM missed_slots
-     WHERE ($1::text IS NULL OR agent_id = $1)
-     ORDER BY to_at DESC, id`,
-    [agentId ?? null]
+  const rows = await run(
+    db.orm
+      .select()
+      .from(missedSlots)
+      .where(
+        agentId === undefined ? undefined : eq(missedSlots.agentId, agentId)
+      )
+      .orderBy(...newestMissedFirst)
   )
   return rows.map(toMissed)
 }
@@ -339,32 +407,39 @@ export async function claimDelivery(
   agentId: string,
   deliveryId: string
 ): Promise<DeliveryClaim> {
-  const taken = await db.query<{ claim_token: string }>(
-    `INSERT INTO webhook_deliveries (agent_id, delivery_id) VALUES ($1, $2)
-     ON CONFLICT (agent_id, delivery_id) DO UPDATE
-       SET claimed_at = now(), claim_token = gen_random_uuid()
-       WHERE webhook_deliveries.run_id IS NULL
-         AND webhook_deliveries.claimed_at < now() - make_interval(secs => $3)
-         AND NOT EXISTS (
-           SELECT 1 FROM runs
-           WHERE runs.agent_id = $1 AND runs.trigger_kind = 'webhook'
-             AND runs.trigger_detail->>'deliveryId' = $2)
-     RETURNING claim_token`,
-    [agentId, deliveryId, deliveryClaimExpiryMs / 1000]
+  const taken = await run(
+    db.orm
+      .insert(webhookDeliveries)
+      .values({ agentId, deliveryId })
+      .onConflictDoUpdate({
+        target: [webhookDeliveries.agentId, webhookDeliveries.deliveryId],
+        set: { claimedAt: sql`now()`, claimToken: sql`gen_random_uuid()` },
+        setWhere: sql`${webhookDeliveries.runId} IS NULL
+          AND ${webhookDeliveries.claimedAt}
+            < now() - make_interval(secs => ${deliveryClaimExpiryMs / 1000})
+          AND NOT EXISTS (${runOf(agentId, "webhook", "deliveryId", deliveryId)})`,
+      })
+      .returning({ claimToken: webhookDeliveries.claimToken })
   )
-  const token = taken[0]?.claim_token
+  const token = taken[0]?.claimToken
   if (token !== undefined) return { claimed: true, token }
-  const rows = await db.query<{ run_id: string | null }>(
-    `SELECT COALESCE(
-       run_id,
-       (SELECT runs.id FROM runs
-        WHERE runs.agent_id = $1 AND runs.trigger_kind = 'webhook'
-          AND runs.trigger_detail->>'deliveryId' = $2
-        ORDER BY runs.created_at LIMIT 1)) AS run_id
-     FROM webhook_deliveries WHERE agent_id = $1 AND delivery_id = $2`,
-    [agentId, deliveryId]
+  const firstRun = db.orm
+    .select({ id: runs.id })
+    .from(runs)
+    .where(triggeredBy(agentId, "webhook", "deliveryId", deliveryId))
+    .orderBy(runs.createdAt)
+    .limit(1)
+  const rows = await run(
+    db.orm
+      .select({
+        runId: sql<
+          string | null
+        >`COALESCE(${webhookDeliveries.runId}, (${firstRun}))`,
+      })
+      .from(webhookDeliveries)
+      .where(deliveryOf(agentId, deliveryId))
   )
-  return { claimed: false, runId: rows[0]?.run_id ?? null }
+  return { claimed: false, runId: rows[0]?.runId ?? null }
 }
 
 export async function setDeliveryRun(
@@ -373,9 +448,11 @@ export async function setDeliveryRun(
   deliveryId: string,
   runId: string
 ): Promise<void> {
-  await db.query(
-    "UPDATE webhook_deliveries SET run_id = $3 WHERE agent_id = $1 AND delivery_id = $2",
-    [agentId, deliveryId, runId]
+  await run(
+    db.orm
+      .update(webhookDeliveries)
+      .set({ runId })
+      .where(deliveryOf(agentId, deliveryId))
   )
 }
 
@@ -389,10 +466,15 @@ export async function releaseDelivery(
   deliveryId: string,
   token: string
 ): Promise<void> {
-  await db.query(
-    `DELETE FROM webhook_deliveries
-     WHERE agent_id = $1 AND delivery_id = $2 AND claim_token = $3
-       AND run_id IS NULL`,
-    [agentId, deliveryId, token]
+  await run(
+    db.orm
+      .delete(webhookDeliveries)
+      .where(
+        and(
+          deliveryOf(agentId, deliveryId),
+          eq(webhookDeliveries.claimToken, token),
+          isNull(webhookDeliveries.runId)
+        )
+      )
   )
 }
