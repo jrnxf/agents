@@ -185,6 +185,19 @@ export type ResultEvent = {
   errors: string[]
 }
 
+/**
+ * The count of the background subagents that run now changed. `claude`
+ * 2.1.332 gives the result of the main turn while a background subagent
+ * still runs, so the run page keeps its clock running while the count is
+ * above 0. A background Agent call adds one, its task_notification takes it
+ * away, and the end of the stream sets 0. The count stops at
+ * MAX_LIVE_AGENTS. A run from before the event has none.
+ */
+export type BackgroundAgentsEvent = {
+  type: "background.agents"
+  count: number
+}
+
 /** The session store failed to save a part of the transcript. */
 export type MirrorErrorEvent = {
   type: "mirror_error"
@@ -343,6 +356,7 @@ export type StoredEventBody =
   | CostEvent
   | RateLimitSampleEvent
   | ResultEvent
+  | BackgroundAgentsEvent
   | MirrorErrorEvent
   | SteerEvent
   | SteerReadEvent
