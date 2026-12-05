@@ -72,8 +72,8 @@ export type RunsFeedProps = {
 const stateWord: Record<RunStatus, string> = {
   running: "Running",
   waiting: "Waiting for approval",
-  failed: "Failed",
-  succeeded: "Done",
+  failed: "Fail",
+  succeeded: "Success",
   cancelled: "Cancelled",
   scheduled: "Queued",
 }
@@ -272,7 +272,7 @@ function Tag({
   )
 }
 
-/** The words of a result, for a screen reader: "Done, worth a look". */
+/** The words of a result, for a screen reader: "Success, worth a look". */
 function resultWords(run: Run): string {
   const found = run.status === "succeeded" ? run.level : null
   return found === "warn" || found === "alert"
