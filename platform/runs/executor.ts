@@ -972,7 +972,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           "succeeded",
           {},
           undefined,
-          result.url ?? null
+          result.url
         )
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
