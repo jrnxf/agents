@@ -116,7 +116,13 @@ function fakeContext() {
           if (found === undefined) throw new ToolError("not imported")
           return found
         },
-        openPullRequest: async (published: Received) => {
+        openPullRequest: async (
+          published: Received,
+          _text: unknown,
+          signal?: AbortSignal
+        ) => {
+          // The real one stops only before the branch is made.
+          signal?.throwIfAborted()
           state.published.push(published)
           return { url: "https://github.com/example/repo/pull/1" }
         },
@@ -192,5 +198,27 @@ describe("the approval check of the pr.open handler", () => {
     expect(card.commit).toBe(approved)
     expect(state.received).toBe(1)
     expect(state.published.map(({ head }) => head)).toEqual([approved])
+  })
+
+  // Bug: a stop for a deploy before the branch threw a plain abort, so the
+  // call was recorded as failed and the whole run failed.
+  test("a stop before the branch is a refusal that wrote nothing", async () => {
+    const { context, state } = fakeContext()
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    const stop = new AbortController()
+    stop.abort()
+    const call = tool.handler(text, {
+      ...context,
+      signal: stop.signal,
+      approvedCall: {
+        toolUseId: "original",
+        input: text,
+        commit: card.commit!,
+      },
+    })
+    await expect(call).rejects.toBeInstanceOf(ToolError)
+    await expect(call).rejects.toThrow("stopped before it made the branch")
+    expect(state.published).toEqual([])
   })
 })

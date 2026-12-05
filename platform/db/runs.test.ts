@@ -7,6 +7,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../../platform/testing/postgres"
+import { beginToolCall, finishToolCall, openedPullRequest } from "./ledger"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import {
@@ -137,6 +138,33 @@ describe("createRun", () => {
     ).rejects.toThrow()
     const next = await createRun(db, newRun(agent))
     expect(next.number).toBe(2)
+  })
+})
+
+describe("openedPullRequest", () => {
+  // Bug: a retry from the failed step resumes a session in which pr.open
+  // already opened the pull request, so the retry linked none.
+  test("finds the pull request that a retried run opened", async () => {
+    const agentId = freshAgent()
+    const failed = await createRun(db, newRun(agentId))
+    await beginToolCall(db, {
+      runId: failed.id,
+      toolUseId: "toolu_pr",
+      toolName: "pr.open",
+      effect: "write",
+      input: {},
+    })
+    await finishToolCall(db, failed.id, "toolu_pr", 1, {
+      state: "done",
+      source: "handler",
+      output: JSON.stringify({ url: "https://github.com/example/repo/pull/7" }),
+      isError: false,
+      error: null,
+    })
+    const retry = await createRun(db, newRun(agentId, { retryOf: failed.id }))
+    expect(await openedPullRequest(db, retry.id)).toBe(
+      "https://github.com/example/repo/pull/7"
+    )
   })
 })
 
