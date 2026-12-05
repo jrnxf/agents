@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { priceOf, resolveModel } from "../budget/prices"
 import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
 import type { AnyTool } from "./tool"
@@ -50,6 +51,11 @@ export type WorkspaceDefinition = {
   /** The hosts the sandbox can reach. None by default (M4 6.8). */
   egress?: readonly string[]
   limits?: Partial<WorkspaceLimits>
+  /**
+   * More models that the model proxy allows beside the model of the agent,
+   * for the subagents of the repository (M4 7). Ids or aliases.
+   */
+  models?: readonly string[]
 }
 
 export type Workspace = Readonly<{
@@ -57,6 +63,8 @@ export type Workspace = Readonly<{
   image: string
   egress: readonly string[]
   limits: Readonly<WorkspaceLimits>
+  /** The model ids of `models`, with each alias resolved. */
+  models: readonly string[]
 }>
 
 // The image that `agents sandbox build` makes.
@@ -79,6 +87,11 @@ const workspaceBounds: Record<keyof WorkspaceLimits, Bound> = {
   commandSec: { default: 120, max: 600 },
 }
 
+// The model spend cap of one run with a workspace, in USD at API prices (M4
+// 6.9, 6.11). No data supports 5: the tool bench cost about 0.07 USD for a
+// run, and its costliest task had a median of 0.23 USD.
+export const defaultMaxUsd = 5
+
 // Minutes in the `running` state. No data supports the maximum: M4 6.9 only
 // says that M3 names runs of 30 to 60 minutes.
 const runMinutes: Bound = { default: 60, max: 60 }
@@ -90,7 +103,7 @@ type AgentShape = {
   triggers: readonly Trigger[]
   tools: readonly AnyTool[]
   policy?: Partial<Record<ToolName, PolicyRule>>
-  limits: { maxTurns: number; maxMinutes?: number }
+  limits: { maxTurns: number; maxMinutes?: number; maxUsd?: number }
   /** Without it, a run gets no sandbox. */
   workspace?: WorkspaceDefinition
   title: (context: TitleContext) => string
@@ -104,7 +117,8 @@ export type AgentDefinition = AgentShape &
 export type Agent = Readonly<
   Omit<AgentShape, "limits" | "policy" | "workspace"> & {
     kind: "agent"
-    limits: Readonly<{ maxTurns: number; maxMinutes: number }>
+    /** `maxUsd` is set for an agent with a workspace only. */
+    limits: Readonly<{ maxTurns: number; maxMinutes: number; maxUsd?: number }>
     policy: Readonly<Record<ToolName, PolicyRule>>
     workspace?: Workspace
   } & (
@@ -164,11 +178,30 @@ function resolveLimit(
   return value
 }
 
+// The model proxy allows only a model with a price (M4 6.11), so a run of
+// an agent with a workspace cannot start with another one.
+function assertPricedModel(id: string, field: string, model: unknown): void {
+  assertText(id, field, model)
+  const resolved = resolveModel(model as string)
+  if (priceOf(resolved) === null) {
+    fail(
+      id,
+      field,
+      `the model ${JSON.stringify(model)} has no price in the platform, so the model proxy of a sandbox cannot allow it`
+    )
+  }
+}
+
 function resolveWorkspace(
   id: string,
   workspace: WorkspaceDefinition
 ): Workspace {
-  const { repository, image = defaultImage, egress = [] } = workspace
+  const {
+    repository,
+    image = defaultImage,
+    egress = [],
+    models = [],
+  } = workspace
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
     fail(id, "workspace.repository", 'it must be "owner/name"')
   }
@@ -193,11 +226,13 @@ function resolveWorkspace(
       ),
     ])
   ) as WorkspaceLimits
+  for (const model of models) assertPricedModel(id, "workspace.models", model)
   return Object.freeze({
     repository,
     image,
     egress: Object.freeze([...egress]),
     limits: Object.freeze(limits),
+    models: Object.freeze([...new Set(models.map(resolveModel))]),
   })
 }
 
@@ -318,6 +353,18 @@ export function defineAgent(definition: AgentDefinition): Agent {
   )
   const workspace =
     definition.workspace && resolveWorkspace(id, definition.workspace)
+  if (workspace) assertPricedModel(id, "model", definition.model)
+  const { maxUsd } = definition.limits
+  if (maxUsd !== undefined) {
+    if (!workspace) {
+      fail(
+        id,
+        "limits.maxUsd",
+        "only the model proxy of a sandbox holds this cap, so the agent needs a workspace"
+      )
+    }
+    assertPositive(id, "limits.maxUsd", maxUsd)
+  }
   const sandboxTool = definition.tools.find((tool) => tool.needsSandbox)
   if (sandboxTool && !workspace) {
     fail(
@@ -381,7 +428,11 @@ export function defineAgent(definition: AgentDefinition): Agent {
     kind: "agent" as const,
     triggers: Object.freeze([...definition.triggers]),
     tools: Object.freeze([...definition.tools]),
-    limits: Object.freeze({ ...definition.limits, maxMinutes }),
+    limits: Object.freeze({
+      ...definition.limits,
+      maxMinutes,
+      ...(workspace && { maxUsd: maxUsd ?? defaultMaxUsd }),
+    }),
     ...(workspace && { workspace }),
     budget: Object.freeze({ ...definition.budget }),
     policy: Object.freeze(policy),
