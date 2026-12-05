@@ -18,6 +18,8 @@ import {
   createRun,
   moveRun,
   readEventsAfter,
+  appendEvent,
+  readEventLog,
   type RunRecord,
 } from "../db/runs"
 import type { Registry } from "../registry"
@@ -36,7 +38,7 @@ import type {
 import type {
   ApiError,
   ApiLiveFrame,
-  ApiReplayed,
+  ApiLogged,
   ApiRunDelta,
   ApiStepStart,
   ApiToolInput,
@@ -196,6 +198,9 @@ async function connect(
         seenComments.push(frame.comment)
         continue
       }
+      // The clock frame opens each run stream. No test here reads it: the
+      // web tests use the offset that it gives.
+      if (frame.event === "clock") continue
       return frame
     }
   }
@@ -553,26 +558,36 @@ describe("GET /api/runs/:id/events", () => {
     expect(formats).toEqual(["terminal", "text", "text", "terminal"])
   })
 
-  // Bug: after a reload during a command, its clock and its time bar start
-  // again at zero.
-  test("a replayed event says how old it is, and a live one does not", async () => {
+  // Bug: a step time read 1.6s before a restart and 1.5s after it. The
+  // time of an event must not depend on when or how the client read it.
+  test("a live event and its replay carry the time that the log took it", async () => {
     const run = await newRun("running", "builder")
     await publish(run, toolStart(1, "mcp__shell__run"), 1)
-    await db.query(
-      `UPDATE run_events SET created_at = created_at - interval '90 seconds'
-       WHERE run_id = $1`,
-      [run.id]
-    )
     const client = await connect(base, `/api/runs/${run.id}/events`)
-    const [replayed] = await client.until((frame) => frame.id === "1")
-    await publish(run, toolEnd(1), 2)
+    await client.until((frame) => frame.id === "1")
+    // As the executor sends an event of the runner: with its logged time.
+    const event = { ...toolEnd(1), seq: 2 }
+    const at = await appendEvent(db, run.id, event)
+    hub.emit({
+      type: "event",
+      runId: run.id,
+      agentId: run.agentId,
+      event,
+      at: at!,
+    })
     const [live] = await client.until((frame) => frame.id === "2")
-
-    const age = dataOf<ApiReplayed>(replayed!).ageMs
-    expect(age).toBeGreaterThanOrEqual(90_000)
-    expect(age).toBeLessThan(150_000)
-    expect(dataOf<ApiReplayed>(live!).ageMs).toBeUndefined()
     client.close()
+    // A later load reads the log again.
+    const reload = await connect(base, `/api/runs/${run.id}/events`)
+    const replayed = await reload.until((frame) => frame.id === "2")
+    reload.close()
+
+    const log = (await readEventLog(db, run.id)).map((row) => row.at.getTime())
+    const loggedAt = (frame: Frame | undefined) =>
+      dataOf<ApiLogged>(frame!).loggedAt
+    expect(loggedAt(live)).toBe(log[1]!)
+    expect(loggedAt(replayed.find((f) => f.id === "1"))).toBe(log[0]!)
+    expect(loggedAt(replayed.find((f) => f.id === "2"))).toBe(log[1]!)
   })
 
   // Bug: the time bar of a live command shows the time that the model
