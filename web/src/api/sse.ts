@@ -68,6 +68,8 @@ export type StreamStep = {
    * after the result, which holds the output.
    */
   liveOutput: string | null
+  /** True once the live output went over the cap: its start is gone. */
+  liveCut: boolean
   /** The time limit of the call in seconds. Null when its tool states none. */
   limitSec: number | null
   isError: boolean
@@ -86,6 +88,13 @@ export type StreamStep = {
   openedAt: number | null
   /** When the input of a tool call was complete, so the tool could start. */
   inputAt: number | null
+  /**
+   * When the call can start to run: `inputAt`, or a resume after it. The
+   * model writes the input after the step starts, and an approval holds the
+   * call, so the time bar of a command counts from here. Null while an
+   * approval holds the call.
+   */
+  callStartedAt: number | null
   /** When the tool returned. */
   resultAt: number | null
   /** When the usage of the step came: about the end of its model call. */
@@ -322,12 +331,14 @@ function newStep(
     output: null,
     format: null,
     liveOutput: null,
+    liveCut: false,
     limitSec: null,
     isError: false,
     startedAt,
     turn,
     openedAt: startedAt,
     inputAt: null,
+    callStartedAt: null,
     resultAt: null,
     usageAt: null,
     durationMs: null,
@@ -395,10 +406,18 @@ function applyStored(
   switch (event.type) {
     case "run.start": {
       // step.end counts a step that waited for the owner from the resume, so
-      // the clock of a step that is still open starts again here.
+      // the clock of a step that is still open starts again here. A call
+      // with its input runs from the resume too, also one that an approval
+      // held.
       const steps = event.resumed
         ? view.steps.map((s) =>
-            s.status === "running" ? { ...s, startedAt: at } : s
+            s.status === "running"
+              ? {
+                  ...s,
+                  startedAt: at,
+                  callStartedAt: s.inputAt === null ? null : at,
+                }
+              : s
           )
         : view.steps
       const open = view.waits.at(-1)
@@ -463,6 +482,7 @@ function applyStored(
           input: event.input,
           inputAt: at,
           limitSec,
+          callStartedAt: at,
         }
         return { ...view, steps: [...view.steps, step] }
       }
@@ -472,6 +492,7 @@ function applyStored(
         toolName,
         toolUseId: event.toolUseId,
         limitSec,
+        callStartedAt: at,
       })
     }
     case "tool.result":
@@ -490,7 +511,9 @@ function applyStored(
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       // The stored approval can come first after a reload. Keep it.
       if (view.steps[index]?.approval?.id) return { ...view, state: "waiting" }
+      // The approval holds the call, so its time bar waits for the resume.
       const patched = patchStep(view, index, {
+        callStartedAt: null,
         approval: {
           id: null,
           toolName: definitionToolName(event.toolName),
@@ -511,6 +534,7 @@ function applyStored(
     case "approval": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const patched = patchStep(view, index, {
+        callStartedAt: null,
         approval: {
           id: event.id,
           toolName: event.toolName,
@@ -661,11 +685,18 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
   // Output of a call that ended is late. The result of the call holds it.
   if (step.status !== "running" || step.output !== null) return view
   // A snapshot is the output so far, for a client that connects during the
-  // call. It replaces what the step has.
-  const text = frame.snapshot
-    ? frame.text
-    : (step.liveOutput ?? "") + frame.text
-  return patchStep(view, index, { liveOutput: text.slice(-LIVE_OUTPUT_CHARS) })
+  // call. It replaces what the step has. So does a delta after a skip of the
+  // service: the output between the two is gone.
+  const replaces = frame.snapshot === true || frame.cut === true
+  const text = replaces ? frame.text : (step.liveOutput ?? "") + frame.text
+  const cut =
+    frame.cut === true ||
+    (!replaces && step.liveCut) ||
+    text.length > LIVE_OUTPUT_CHARS
+  return patchStep(view, index, {
+    liveOutput: text.slice(-LIVE_OUTPUT_CHARS),
+    liveCut: cut,
+  })
 }
 
 // A delta has no seq. The type check narrows by literal, which a union of two

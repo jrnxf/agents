@@ -72,7 +72,11 @@ export type EventMapper = {
    * when no step of the call is open: the call has its result, or the
    * stream never started its step. Its result then holds the output.
    */
-  toolOutput(toolUseId: string, text: string): ToolOutputEvent | null
+  toolOutput(
+    toolUseId: string,
+    text: string,
+    cut?: boolean
+  ): ToolOutputEvent | null
 }
 
 export { costWeight, type WeightedTokens } from "../budget/prices"
@@ -637,7 +641,11 @@ export function createEventMapper(options: {
     }
   }
 
-  function toolOutput(toolUseId: string, text: string): ToolOutputEvent | null {
+  function toolOutput(
+    toolUseId: string,
+    text: string,
+    cut = false
+  ): ToolOutputEvent | null {
     const step = tools.get(toolUseId)
     if (step === undefined || text === "") return null
     return {
@@ -645,6 +653,7 @@ export function createEventMapper(options: {
       step: step.step,
       toolUseId,
       text,
+      ...(cut ? { cut: true as const } : {}),
       stored: false,
     }
   }

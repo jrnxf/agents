@@ -381,6 +381,8 @@ export type ToolOutputEvent = {
   step: number
   toolUseId: string
   text: string
+  /** The output before this text is gone: this text replaces it. */
+  cut?: true
   stored: false
 }
 

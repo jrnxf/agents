@@ -96,10 +96,6 @@ export type ApiWorkspace = {
   pullRequest: "auto" | "ask" | null
   // The hosts that the sandbox can reach. Empty: no outbound connection.
   egress: string[]
-  // The tools in the image, from the label that the image build writes.
-  // Null when the image is not on the machine, has no label, or Podman does
-  // not answer.
-  tools: string[] | null
   limits: {
     memoryMb: number
     cpus: number
@@ -138,6 +134,11 @@ export type AgentListResponse = {
   folder: string | null
 }
 export type AgentResponse = ApiAgentEntry
+// GET /api/agents/:id/workspace-tools: the tools in the image of the
+// workspace, from the label that the image build writes. A Podman read, so
+// the agent list and the agent do not wait for it. Null when the image is
+// not on the machine, has no label, or Podman does not answer.
+export type WorkspaceToolsResponse = { tools: string[] | null }
 export type AgentSourceResponse = {
   path: string
   language: "typescript"
@@ -563,6 +564,11 @@ export type ApiToolOutput = {
   // during the call. Its text is the output so far (at most the last 30 000
   // characters), so the client replaces what it has for this step.
   snapshot?: true
+  // True when the start of the output is gone. On a snapshot: the output
+  // went over the cap. Without it, an output of exactly 30 000 characters
+  // cannot be told from one that lost its start. On a delta: the service
+  // skipped output to catch up, so the text replaces what the client has.
+  cut?: true
 }
 
 export type ApiRunEnd = {
