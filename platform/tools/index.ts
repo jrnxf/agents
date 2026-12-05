@@ -25,6 +25,7 @@ export {
   type FetchToolOptions,
 } from "./fetch"
 export { createFsTools, fs, fsLimits } from "./fs"
+export { githubReader, type GitHubReader } from "./github/shared"
 export { kv, kvLimits, memoryStore } from "./kv"
 export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
 export { createShellTool, shellLimits, shellRun } from "./shell"
