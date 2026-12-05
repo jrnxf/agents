@@ -81,6 +81,11 @@ export type NewRun = {
   fork?: RunFork
   /** The ticket of a ticket run. Only the claim code of the service sets it. */
   ticket?: RunTicket
+  /**
+   * The issue that the pull request of the run closes (M4 6.13). Only the
+   * issue label trigger sets it, and a retry or a follow-up keeps it.
+   */
+  issue?: number
   /** The model of the run, from the allowed list of its agent (interactive session spec 5.6). */
   model?: string
   /** The effort of the run. None: `claude` picks its default. */
@@ -132,6 +137,8 @@ export type RunRecord = {
   pool: RunPool
   groupKey: string | null
   ticket: RunTicket | null
+  /** The issue that the pull request of the run closes (M4 6.13). */
+  issue: number | null
   resultSentence: string | null
   label: string | null
   /** Null when the run picked no model: it uses the model of its agent. */
@@ -227,6 +234,7 @@ function toRun(row: RunRow): RunRecord {
       row.ticketIssue === null || row.ticketAttempt === null
         ? null
         : { issue: row.ticketIssue, attempt: row.ticketAttempt },
+    issue: row.issueNumber,
     resultSentence: row.resultSentence,
     label: row.label,
     model: row.model,
@@ -378,6 +386,7 @@ export async function createRunIn(
         groupKey: newRun.groupKey ?? null,
         ticketIssue: newRun.ticket?.issue ?? null,
         ticketAttempt: newRun.ticket?.attempt ?? null,
+        issueNumber: newRun.issue ?? null,
         model: newRun.model ?? null,
         effort: newRun.effort ?? null,
       })

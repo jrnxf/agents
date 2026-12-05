@@ -71,7 +71,8 @@ export function findClosingKeyword(text: string): string | null {
 /**
  * Refuses a closing keyword before an issue reference in the title or the
  * body. The model gets the error and can reword (ticket loop spec 5.7): the
- * service writes the only `Closes` line, for a ticket run.
+ * service writes the only `Closes` line, for a ticket run and for a run from
+ * an issue label.
  */
 function refuseClosingKeywords(text: { title: string; body: string }): void {
   const places: [string, string][] = [

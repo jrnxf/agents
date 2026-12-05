@@ -220,6 +220,7 @@ export const runs = pgTable("runs", {
   groupKey: text("group_key"),
   ticketIssue: integer("ticket_issue"),
   ticketAttempt: integer("ticket_attempt"),
+  issueNumber: integer("issue_number"),
   resultUrl: text("result_url"),
   resultLevel: text("result_level"),
   model: text("model"),

@@ -14,6 +14,7 @@ import { loadConfig } from "@/platform/config"
 import {
   defineAgent,
   definePlaceholder,
+  issueLabel,
   manual,
   webhook,
   withGroupKey,
@@ -152,6 +153,20 @@ function sharedAgent(id: string, kind: string): Agent {
     prompt: () => "Shared.",
   })
 }
+// An agent with an issue label trigger, on the shared webhook of the App.
+const labelAgent = defineAgent({
+  id: "label-agent",
+  description: "An agent that a label on an issue starts.",
+  model: "claude-haiku-5-5",
+  pool: "api",
+  budget: { usdPerMonth: 5, atBudget: "queue" },
+  triggers: [issueLabel({ label: "coding-agent", repository: "acme/shop" })],
+  workspace: { repository: "acme/shop" },
+  tools: [],
+  limits: { maxTurns: 3 },
+  title: () => "Label",
+  prompt: () => "Label.",
+})
 const sharedA = sharedAgent("shared-a", "a")
 const sharedB = sharedAgent("shared-b", "b")
 const placeholder = definePlaceholder({
@@ -170,6 +185,7 @@ const agents: Agent[] = [
   grouped,
   sharedA,
   sharedB,
+  labelAgent,
 ]
 const registry: Registry = {
   list: () => [...agents, placeholder],
@@ -186,6 +202,7 @@ const secrets = {
   "no-event-header": "filter-secret",
   grouped: "grouped-secret",
   shared: "shared-secret",
+  github: "github-secret",
 }
 
 let postgres: TestPostgres
@@ -285,6 +302,7 @@ function receive(
     executor?: Executor
     receivedAt?: Date
     log?: (message: string) => void
+    ownerLogin?: string
   } = {}
 ) {
   const raw = new TextEncoder().encode(body)
@@ -294,12 +312,17 @@ function receive(
       db: over.db ?? db,
       executor: over.executor ?? executor,
       webhookSecrets: secrets,
+      ownerLogin: over.ownerLogin,
       log: over.log ?? (() => undefined),
     },
     {
       agentId,
       headers: new Headers({
         "x-signature-256": sign(
+          body,
+          (secrets as Record<string, string>)[agentId]
+        ),
+        "x-hub-signature-256": sign(
           body,
           (secrets as Record<string, string>)[agentId]
         ),
@@ -628,6 +651,36 @@ describe("a shared webhook source", () => {
     ).toBe("started")
     expect(await runCount("shared-a")).toBe(a + 1)
     expect(await runCount("shared-b")).toBe(b + 1)
+  })
+})
+
+describe("an issue label", () => {
+  // Bug: the owner's label starts a run, but the issue number is lost on the
+  // way to the run, so its pull request does not close the issue. Or two
+  // labels of one issue run at one time.
+  test("the owner's label starts a run with the issue text, the issue number and the group key of the issue", async () => {
+    const body = JSON.stringify({
+      action: "labeled",
+      label: { name: "coding-agent" },
+      issue: { number: 7, title: "Fix the total", body: "Tax.", state: "open" },
+      repository: { full_name: "acme/shop" },
+      sender: { login: "owner" },
+    })
+    const headers = {
+      "x-github-delivery": "label-1",
+      "x-github-event": "issues",
+    }
+    const outcome = await receive("github", body, headers, {
+      ownerLogin: "owner",
+    })
+    if (outcome.kind !== "started") throw new Error(outcome.kind)
+    const run = await getRun(db, outcome.run.id)
+    expect(run).toMatchObject({
+      agentId: "label-agent",
+      input: "Fix the total\n\nTax.",
+      issue: 7,
+      groupKey: "issue:acme/shop#7",
+    })
   })
 })
 

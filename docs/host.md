@@ -379,7 +379,7 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `RELAY_POLL_SECONDS` | Optional. The wait after a pull that gave fewer than 10 messages, from 1 to 3600 seconds. The default is 10 |
 | `GITHUB_APP_ID` | The App ID of the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
-| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its `ready-for-agent` label. It needs the GitHub App keys |
+| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its `ready-for-agent` label. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 | `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
 
@@ -466,7 +466,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
 3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/ci-triage`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
 4. Under Repository permissions, give "Read-only" to Actions, Checks, Issues and Metadata. Give "Read and write" to Contents and Pull requests. Give no other permission, and no Workflows permission: GitHub then refuses a commit of an agent that changes a workflow file.
-5. Under "Subscribe to events", select "Check suite".
+5. Under "Subscribe to events", select "Check suite". Also select "Issues" if an agent has an issue label trigger.
 6. Select "Only on this account". Then select "Create GitHub App".
 7. Copy the App ID. It is `GITHUB_APP_ID`.
 8. Make a private key. Select Edit > Credentials > Key pairs > New key. GitHub downloads a PEM file. It is the source of `GITHUB_APP_PRIVATE_KEY`.

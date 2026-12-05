@@ -7,7 +7,11 @@ import type { AnyTool } from "./tool"
 import { isEgressHost, MODEL_API_HOST } from "../sandbox/hosts"
 import type { SandboxLimits } from "../sandbox/types"
 import { schedulePeriodMs } from "../triggers/slots"
-import { ticketRepositories, type Trigger } from "./triggers"
+import {
+  issueLabelTriggers,
+  ticketRepositories,
+  type Trigger,
+} from "./triggers"
 
 export type Pool = "plan" | "api"
 export type PolicyRule = "auto" | "ask"
@@ -406,6 +410,23 @@ export function defineAgent(definition: AgentDefinition): Agent {
         id,
         "triggers",
         `the tickets trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`
+      )
+    }
+  }
+  // The same holds for a run of an issue label (M4 6.13).
+  for (const { repository } of issueLabelTriggers(definition.triggers)) {
+    if (!workspace) {
+      fail(
+        id,
+        "workspace",
+        "the issueLabel trigger starts runs that change a repository, so the agent needs a workspace"
+      )
+    }
+    if (repository.toLowerCase() !== workspace.repository.toLowerCase()) {
+      fail(
+        id,
+        "triggers",
+        `the issueLabel trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`
       )
     }
   }

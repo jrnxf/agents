@@ -47,6 +47,7 @@ export {
   type ToolStore,
 } from "./tool"
 export {
+  issueLabel,
   manual,
   parseDuration,
   schedule,
@@ -54,6 +55,7 @@ export {
   webhook,
   withGroupKey,
   type GroupedInput,
+  type IssueLabelOptions,
   type ManualInput,
   type ManualTrigger,
   type ScheduleOptions,

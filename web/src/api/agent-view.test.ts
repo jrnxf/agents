@@ -161,6 +161,7 @@ describe("triggerRows", () => {
             signatureHeader: "x-sig",
             deliveryIdHeader: "x-id",
             checksInput: true,
+            issueLabel: null,
           },
         ],
       },

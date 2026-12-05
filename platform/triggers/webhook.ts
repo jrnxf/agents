@@ -160,6 +160,8 @@ export async function deliver(deps: {
   event?: string | null
   input: Json
   groupKey?: string
+  /** The issue that the pull request of the run closes (M4 6.13). */
+  issue?: number
   log?: (message: string) => void
 }): Promise<DeliveryResult> {
   const { db, executor, agentId, deliveryId } = deps
@@ -180,6 +182,7 @@ export async function deliver(deps: {
       },
       input: deps.input,
       groupKey: deps.groupKey,
+      ...(deps.issue === undefined ? {} : { issue: deps.issue }),
     })
   } catch (error) {
     // No run started, so the sender may send the same delivery again.
@@ -204,6 +207,8 @@ type ReceiveDeps = {
   db: Db
   executor: Pick<Executor, "submit">
   webhookSecrets: Readonly<Record<string, string>>
+  /** `GITHUB_OWNER_LOGIN`, for the `select` of a trigger that needs it. */
+  ownerLogin?: string
   log?: (message: string) => void
 }
 
@@ -365,13 +370,20 @@ async function agentSteps(
   // change it.
   let input = body as Json
   let groupKey: string | undefined
+  let issue: number | undefined
   // Before the claim, so an event of no interest writes nothing.
   if (trigger.select !== undefined) {
     try {
-      const selected = trigger.select({ event, body, receivedAt })
+      const selected = trigger.select({
+        event,
+        body,
+        receivedAt,
+        ownerLogin: deps.ownerLogin ?? null,
+      })
       if (isGroupedInput(selected)) {
         input = selected.input
         groupKey = selected.groupKey
+        issue = selected.issue
       } else {
         input = selected
       }
@@ -400,6 +412,7 @@ async function agentSteps(
     event,
     input,
     groupKey,
+    issue,
     log,
   })
 }
