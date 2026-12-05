@@ -2,13 +2,25 @@
 // A row describes one upload. The bytes are in the data folder under
 // attachments/<id>, and platform/attachments/ owns them.
 
-import { and, asc, eq, gt, inArray, isNull, lt, sql, sum } from "drizzle-orm"
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  or,
+  sql,
+  sum,
+} from "drizzle-orm"
 import type { PoolClient } from "pg"
 
 import type { ImageType } from "../attachments/sniff"
-import type { AttachmentRef, NoteEvent } from "../runtime/events"
+import { isFollowUpKind, isStepRetry } from "../runs/chain"
+import type { AttachmentRef, Json, NoteEvent } from "../runtime/events"
 import { run, type Db, type Orm } from "./pool"
-import { ormOf } from "./runs"
+import { ormOf, type TriggerKind } from "./runs"
 import { attachments, runEvents, runs, workspaces } from "./schema"
 
 export type AttachmentKind = "image" | "file"
@@ -122,32 +134,77 @@ export async function unsentBytes(db: Db): Promise<number> {
 }
 
 /**
- * The runs of the chat of `runId`, with the row of its first run locked, so
- * two sends to one chat check its limits one after the other (spec 5.2,
- * 5.5). The chat is the run and the runs that it retries, back to the first:
- * a retry from the step goes on with their session, and a retry from the
- * start sends the first message of the first run again.
+ * The messages whose attachments the session of a run holds (spec 5.2,
+ * 5.5): each message of the runs in `runs`, and the first message of the
+ * runs in `firstOf`.
+ */
+export type ChatScope = { runs: string[]; firstOf: string[] }
+
+/**
+ * The scope of the chat of `runId`, with the row of the first run of its
+ * chain locked, so two sends to one chat check its limits one after the
+ * other (spec 5.2, 5.5). A retry from the step and a follow-up fork a
+ * session, so they hold all of it. A retry from the start sends only the
+ * first message of the run that it retries again.
  */
 export async function lockChatIn(
   client: PoolClient,
   runId: string
-): Promise<string[]> {
-  const ids = await retryAncestors(ormOf(client), runId)
-  const first = ids.at(-1)
-  if (first !== undefined) {
-    await run(
-      ormOf(client)
-        .select({ id: runs.id })
-        .from(runs)
-        .where(eq(runs.id, first))
-        .for("update")
-    )
+): Promise<ChatScope> {
+  const orm = ormOf(client)
+  const scope: ChatScope = { runs: [], firstOf: [] }
+  const seen = new Set<string>()
+  let id: string | null = runId
+  while (id !== null && !seen.has(id)) {
+    seen.add(id)
+    const row = await chatRun(orm, id)
+    if (row === undefined) break
+    if (scope.runs.length === 0) {
+      await run(
+        orm
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, row.chain))
+          .for("update")
+      )
+    }
+    scope.runs.push(row.id)
+    if (isStepRetry(row)) {
+      id = row.retryOf
+      continue
+    }
+    if (row.retryOf !== null) {
+      scope.firstOf.push(await retryOrigin(orm, row.retryOf))
+    }
+    id = isFollowUpKind(row) ? row.continues : null
   }
-  return ids
+  return scope
 }
 
-// The run, then the run that it retries, back to a run that retries none.
-async function retryAncestors(orm: Orm, runId: string): Promise<string[]> {
+async function chatRun(orm: Orm, id: string) {
+  const [row] = await run(
+    orm
+      .select({
+        id: runs.id,
+        kind: runs.triggerKind,
+        detail: runs.triggerDetail,
+        retryOf: runs.retryOf,
+        continues: runs.continues,
+        chain: runs.chain,
+      })
+      .from(runs)
+      .where(eq(runs.id, id))
+  )
+  if (row === undefined) return undefined
+  return {
+    ...row,
+    trigger: { kind: row.kind as TriggerKind, detail: row.detail as Json },
+  }
+}
+
+// The first run of the retries of `runId`: the run whose first message a
+// retry from the start sends again.
+async function retryOrigin(orm: Orm, runId: string): Promise<string> {
   // Drizzle 0.45 has no builder for a recursive query.
   const result = await run(
     orm.execute<{ id: string }>(sql`
@@ -157,9 +214,9 @@ async function retryAncestors(orm: Orm, runId: string): Promise<string[]> {
         SELECT r.id, r.retry_of, up.depth + 1
         FROM up JOIN ${runs} r ON r.id = up.retry_of
       )
-      SELECT id FROM up ORDER BY depth`)
+      SELECT id FROM up ORDER BY depth DESC LIMIT 1`)
   )
-  return result.rows.map((row) => row.id)
+  return result.rows[0]?.id ?? runId
 }
 
 /**
@@ -203,9 +260,24 @@ export type ChatTotals = {
 /** What the messages of these runs sent, for the limits of a chat. */
 export async function chatTotalsIn(
   client: PoolClient,
-  runIds: readonly string[]
+  scope: ChatScope
 ): Promise<ChatTotals> {
-  if (runIds.length === 0) return { images: 0, imageBytes: 0, fileBytes: 0 }
+  if (scope.runs.length === 0 && scope.firstOf.length === 0) {
+    return { images: 0, imageBytes: 0, fileBytes: 0 }
+  }
+  const held = [
+    ...(scope.runs.length === 0
+      ? []
+      : [inArray(attachments.runId, scope.runs)]),
+    ...(scope.firstOf.length === 0
+      ? []
+      : [
+          and(
+            inArray(attachments.runId, scope.firstOf),
+            isNull(attachments.steerId)
+          ),
+        ]),
+  ]
   const rows = await run(
     ormOf(client)
       .select({
@@ -214,7 +286,7 @@ export async function chatTotalsIn(
         bytes: sum(attachments.bytes).mapWith(Number),
       })
       .from(attachments)
-      .where(inArray(attachments.runId, [...runIds]))
+      .where(or(...held))
       .groupBy(attachments.kind)
   )
   const image = rows.find((row) => row.kind === "image")

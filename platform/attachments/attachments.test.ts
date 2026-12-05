@@ -192,6 +192,52 @@ describe("the claim", () => {
   })
 })
 
+describe("the chat limit", () => {
+  test("counts the runs that a follow-up continues, and only the first message that a retry from the start holds", async () => {
+    // Bug: a follow-up passes the image limit of its chat, and a retry from
+    // the start is refused for steers that its new session never holds.
+    const service = createAttachments({ db, store, registry })
+    const images = (count: number) =>
+      Promise.all(
+        Array.from({ length: count }, (_, i) => upload(png(4, 4), `${i}.png`))
+      )
+    const ids = async (count: number) =>
+      (await images(count)).map((one) => one.id)
+    const full = await newRun("imager")
+    await service.claim(await ids(5), { run: full, steerId: null })
+    await service.claim(await ids(5), { run: full, steerId: randomUUID() })
+    const followUp = await createRun(db, {
+      agentId: "imager",
+      trigger: { kind: "followup" },
+      title: "Attachments",
+      pool: "api",
+      continues: full.id,
+      chain: full.id,
+    })
+    const over = await refusal(
+      service.claim(await ids(1), { run: followUp, steerId: null })
+    )
+    expect((over as AttachmentError).reason).toBe("attachment_limit")
+
+    const steered = await newRun("imager")
+    await service.claim(await ids(1), { run: steered, steerId: null })
+    await service.claim(await ids(5), { run: steered, steerId: randomUUID() })
+    await service.claim(await ids(4), { run: steered, steerId: randomUUID() })
+    const retry = await createRun(db, {
+      agentId: "imager",
+      trigger: { kind: "retry", detail: { from: "start" } },
+      title: "Attachments",
+      pool: "api",
+      retryOf: steered.id,
+    })
+    const claimed = await service.claim(await ids(5), {
+      run: retry,
+      steerId: randomUUID(),
+    })
+    expect(claimed).toHaveLength(5)
+  })
+})
+
 describe("the delivery", () => {
   test("an image goes as a block, and a file goes to /work/attachments under a free name", async () => {
     // Bug: an attached file replaces a file that the agent wrote in its
