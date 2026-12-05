@@ -343,6 +343,20 @@ export async function getTicketList(
   return toList(row, await readItems(db.orm, [listId]))
 }
 
+/** The repository of a ticket list, or null when no list has the id. */
+export async function ticketListRepository(
+  db: Db,
+  listId: string
+): Promise<string | null> {
+  const [row] = await run(
+    db.orm
+      .select({ repository: ticketLists.repository })
+      .from(ticketLists)
+      .where(eq(ticketLists.id, listId))
+  )
+  return row?.repository ?? null
+}
+
 async function itemsOf(
   db: Db,
   listIds: readonly string[]
