@@ -31,6 +31,7 @@ import type {
   MachineResponse,
   RunDetailResponse,
   RunListResponse,
+  WorkspaceToolsResponse,
 } from "./api-types"
 import { createRunExtras } from "./routes/run-extras"
 import { startServer, type HttpServer } from "./server"
@@ -164,8 +165,9 @@ async function failedRun(): Promise<string> {
 }
 
 // The bug: the Workspace card shows no tools, or the settings of another
-// agent, or the name of the image.
-test("GET /api/agents/:id returns the workspace with the tools of the image", async () => {
+// agent, or the name of the image. And a Podman that does not answer holds
+// every screen, as each one loads the agent list: the tools load apart.
+test("GET /api/agents/:id returns the workspace, and the tools of the image load apart", async () => {
   const agent = await get<ApiAgent>("/api/agents/coder")
   expect(agent.limits).toEqual({ maxTurns: 3, maxMinutes: 20 })
   expect(agent.workspace).toEqual({
@@ -173,11 +175,15 @@ test("GET /api/agents/:id returns the workspace with the tools of the image", as
     branch: "agent/coder/<run>",
     pullRequest: null,
     egress: ["registry.npmjs.org"],
-    tools: ["git", "ripgrep", "bun"],
     limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120 },
     keepDays: 3,
   })
+  expect(
+    await get<WorkspaceToolsResponse>("/api/agents/coder/workspace-tools")
+  ).toEqual({ tools: ["git", "ripgrep", "bun"] })
   expect((await get<ApiAgent>("/api/agents/echo")).workspace).toBeNull()
+  const none = await fetch(`${base}/api/agents/echo/workspace-tools`)
+  expect(none.status).toBe(404)
 })
 
 // The bug: the Sandboxes card says that more sandboxes fit than the memory

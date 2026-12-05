@@ -220,6 +220,7 @@ function streamRun(
         toolUseId: output.toolUseId,
         text: output.text,
         snapshot: true,
+        ...(output.cut ? { cut: true as const } : {}),
       }
       stream.send({ event: data.type, data })
     }

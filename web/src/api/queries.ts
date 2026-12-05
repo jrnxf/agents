@@ -23,6 +23,7 @@ import type {
   ScheduleRunResponse,
   CancelRunResponse,
   AgentResponse,
+  WorkspaceToolsResponse,
   RemoveSteerResponse,
   RetryRunRequest,
   RetryRunResponse,
@@ -95,6 +96,19 @@ export const agentQuery = (id: string) =>
     queryKey: keys.agent(id),
     queryFn: ({ signal }) =>
       api.get<AgentResponse>(`/api/agents/${encodeURIComponent(id)}`, signal),
+  })
+
+// The tools in the image of the workspace of an agent. A Podman read, so it
+// loads apart from the agent, and only the Workspace card waits for it.
+export const workspaceToolsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.workspaceTools(id),
+    queryFn: ({ signal }) =>
+      api.get<WorkspaceToolsResponse>(
+        `/api/agents/${encodeURIComponent(id)}/workspace-tools`,
+        signal
+      ),
+    select: (data) => data.tools,
   })
 
 export const sourceQuery = (id: string) =>
@@ -224,6 +238,11 @@ export function useSuspenseUsage() {
 
 export function useSuspenseAgent(id: string) {
   return useSuspenseQuery(agentQuery(id))
+}
+
+/** A Suspense boundary shows the skeleton of the tool row. */
+export function useSuspenseWorkspaceTools(id: string) {
+  return useSuspenseQuery(workspaceToolsQuery(id))
 }
 
 /** The definition file of one agent. A Suspense boundary shows its skeleton. */

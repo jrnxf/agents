@@ -9,6 +9,7 @@ import type {
 } from "@platform/http/api-types"
 
 import {
+  LIVE_OUTPUT_CHARS,
   initialLiveRuns,
   initialRunView,
   parseLiveFrame,
@@ -265,7 +266,11 @@ describe("reduceRunView stored events", () => {
   // Bug: a long command shows no output until it ends, or a reload during
   // the command shows its output two times.
   test("a tool call shows its output while it runs", () => {
-    const output = (text: string, snapshot?: true): RunStreamFrame => ({
+    const output = (
+      text: string,
+      snapshot?: true,
+      cut?: true
+    ): RunStreamFrame => ({
       event: "tool.output",
       data: {
         type: "tool.output",
@@ -273,6 +278,7 @@ describe("reduceRunView stored events", () => {
         toolUseId: "toolu_1",
         text,
         ...(snapshot ? { snapshot } : {}),
+        ...(cut ? { cut } : {}),
       },
     })
     const start: RunStreamFrame[] = [
@@ -314,6 +320,17 @@ describe("reduceRunView stored events", () => {
     // A client that connects during the call gets the output so far.
     const again = reduceRunView(live, output("ok 1\nok 2\nok 3\n", true))
     expect(again.steps[0]?.liveOutput).toBe("ok 1\nok 2\nok 3\n")
+
+    // Bug: an output of exactly the cap shows the cut line and hides its
+    // first line, though nothing is gone.
+    const line = `${"x".repeat(99)}\n`
+    const full = play([...start, output(line.repeat(LIVE_OUTPUT_CHARS / 100))])
+    expect(full.steps[0]?.liveCut).toBe(false)
+    const over = reduceRunView(full, output("y\n"))
+    expect(over.steps[0]?.liveCut).toBe(true)
+    // A client that connects later learns the cut from the snapshot.
+    const late = play([...start, output(line.repeat(300), true, true)])
+    expect(late.steps[0]?.liveCut).toBe(true)
 
     // The result holds the output, and a late chunk does not come back.
     const done = [
@@ -730,6 +747,37 @@ describe("reduceRunView step clock", () => {
       at({ ...stored(event), data: { ...event, ageMs } }, 100_000)
     const view = play([replayed(runStart, 95_000), replayed(toolStart, 90_000)])
     expect(view.steps[0]?.startedAt).toBe(10_000)
+  })
+
+  // Bug: the time bar of a command counts the seconds that the model takes
+  // to write the input, so it shows the limit as reached while the command
+  // still runs.
+  test("the call of a tool step starts at its input, and again at a resume", () => {
+    const input = at(
+      stored({
+        seq: 3,
+        type: "tool.input",
+        step: 1,
+        toolName: "demo.send_mail",
+        toolUseId: "toolu_1",
+        input: { to: "owner@example.com" },
+      }),
+      6_500
+    )
+    const view = play([
+      at(stored(runStart), 1_000),
+      at(stored(toolStart), 1_500),
+      input,
+    ])
+    expect(view.steps[0]).toMatchObject({
+      startedAt: 1_500,
+      callStartedAt: 6_500,
+    })
+    const resumed = play(
+      [at(stored({ ...runStart, seq: 4, resumed: true }), 90_000)],
+      view
+    )
+    expect(resumed.steps[0]?.callStartedAt).toBe(90_000)
   })
 
   test("a resumed run starts the clock of its open step again", () => {

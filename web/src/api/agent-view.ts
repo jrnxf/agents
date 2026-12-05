@@ -324,8 +324,6 @@ export type WorkspaceCard = {
   /** The rule of the call that opens the PR of a run. Null: the agent opens none. */
   pullRequest: "auto" | "ask" | null
   hosts: string[]
-  /** Null when the image is not on the machine. */
-  tools: string[] | null
   limits: WorkspaceLimit[]
   /** "7 days" */
   keep: string
@@ -348,7 +346,6 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
     pullRequest: workspace.pullRequest,
     // A host that the agent file names twice shows once.
     hosts: [...new Set(workspace.egress)],
-    tools: workspace.tools,
     limits: [
       { key: "memory", value: memoryWords(limits.memoryMb), label: "Memory" },
       {
