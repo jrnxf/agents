@@ -8,6 +8,7 @@ import {
   githubContent,
   type GitHubContentToolOptions,
 } from "./github/content"
+import { createPullRequestTool, pullRequest } from "./github/pulls"
 
 export {
   createGuardedFetch,
@@ -28,7 +29,7 @@ export { kv, kvLimits, memoryStore } from "./kv"
 export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
 
 /** The GitHub tools. They share one client, so also its tokens. */
-export const github = { ...githubChecks, ...githubContent }
+export const github = { ...githubChecks, ...githubContent, pullRequest }
 
 export type GitHubTools = typeof github
 
@@ -40,5 +41,6 @@ export function createGitHubTools(
     ...createCheckTools(options),
     jobLog: createJobLogTool(options),
     diff: createDiffTool(options),
+    pullRequest: createPullRequestTool(options),
   }
 }
