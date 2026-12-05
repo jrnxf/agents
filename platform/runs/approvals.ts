@@ -266,12 +266,20 @@ export function callApprovals(
     if (policyDecision(agent, call.toolName as ToolName).decision === "allow") {
       return { state: "auto" }
     }
-    const taken = approvedCalls.get(call.toolUseId)
-    if (taken !== undefined) return { state: "approved", approved: taken }
     const key = {
       toolName: call.toolName,
       matchKey: matchKey(call.input),
       toolUseId: call.toolUseId,
+    }
+    // The sandbox picks the call id, so the answer that the hook took counts
+    // only for the input that the hook asked about.
+    const taken = approvedCalls.get(call.toolUseId)
+    // The map holds only approvedOf answers, whose input is a JsonObject.
+    if (
+      taken !== undefined &&
+      matchKey(taken.input as JsonObject) === key.matchKey
+    ) {
+      return { state: "approved", approved: taken }
     }
     // A read that runs again took its answer on its first attempt, so it
     // does not spend the answer of a later call.
