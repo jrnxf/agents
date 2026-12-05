@@ -531,7 +531,6 @@ function RunViewInner({
   )
 }
 
-/** The run screen: the header, the transcript and the steer composer. */
 /**
  * How far the end of the item is below the buttons of the target. A turn
  * can hold more than one card, and its end can be far below the buttons.
@@ -552,6 +551,7 @@ function belowAnchor(
   )
 }
 
+/** The run screen: the header, the transcript and the steer composer. */
 export function RunView(props: RunViewProps) {
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
