@@ -26,10 +26,10 @@
 // has a limit of its own.
 
 import { readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 
 import { readDisk } from "../disk"
 import { inVolume, WORK } from "./paths"
+import { runPodman, type PodmanResult } from "./podman-run"
 import {
   badPath,
   tooLarge,
@@ -124,7 +124,7 @@ cat > "$tmp"
 [ ! -f "$target" ] || chmod --reference="$target" -- "$tmp"
 mv -fT -- "$tmp" "$target"`
 
-type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
+type Result = PodmanResult
 
 /**
  * How long a command of a read that a screen or a new run waits for may take.
@@ -159,50 +159,11 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
   const readLimits = options.readLimits ?? READ_LIMITS
 
-  async function podman(
+  function podman(
     args: string[],
-    { stdin, timeLimitMs }: { stdin?: Uint8Array; timeLimitMs?: number } = {}
+    options?: { stdin?: Uint8Array; timeLimitMs?: number }
   ): Promise<Result> {
-    const child = Bun.spawn([binary, ...args], {
-      // The monitor of an exec writes the file `oom` into this folder when
-      // the kernel kills a command for memory.
-      cwd: tmpdir(),
-      stdin: stdin ?? "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      // A process group of its own, so a kill at the time limit takes all of
-      // the command.
-      detached: timeLimitMs !== undefined,
-    })
-    const ended = Promise.all([
-      new Response(child.stdout).bytes(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]).then(([stdout, stderr, exitCode]) => ({ exitCode, stdout, stderr }))
-    if (timeLimitMs === undefined) return ended
-
-    const late = Promise.withResolvers<never>()
-    const timer = setTimeout(() => {
-      // `podman unshare` runs its command in a child. A kill of Podman alone
-      // leaves that child, and the child holds the pipes open.
-      try {
-        process.kill(-child.pid, "SIGKILL")
-      } catch {
-        // The whole group has ended already.
-      }
-      // A process that the kernel cannot kill yet must not hold the reader.
-      late.reject(
-        new SandboxError(
-          "no_answer",
-          `podman ${args[0]} did not answer in ${timeLimitMs / 1000}s, so it was killed.`
-        )
-      )
-    }, timeLimitMs)
-    try {
-      return await Promise.race([ended, late.promise])
-    } finally {
-      clearTimeout(timer)
-    }
+    return runPodman(binary, args, options)
   }
 
   /** The disk that holds the volumes of the container storage. */
