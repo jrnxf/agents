@@ -41,6 +41,7 @@ import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 
 import { readDisk } from "../disk"
+import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"
 import { inVolume, WORK } from "./paths"
 import { runPodman, type PodmanResult } from "./podman-run"
 import {
@@ -50,10 +51,8 @@ import {
   SandboxError,
   sandboxName,
   checkInstance,
-  CLAUDE_LABEL,
   hasInstance,
   INSTANCE_LABEL,
-  LIVE_OUTPUT_LABEL,
   MODEL_PORT,
   MODEL_SOCKET,
   SANDBOX_PREFIX,
@@ -295,7 +294,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     if (result.exitCode === 1) {
       throw new SandboxError(
         "no_image",
-        `The sandbox image ${image} is not on this machine. Build it with: agents sandbox build`
+        `The sandbox image ${image} is not on this machine. Build it with: agents sandbox ensure`
       )
     }
     if (result.exitCode !== 0) fail(runId, "image exists", result)
@@ -664,7 +663,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       )
     },
 
-    async claudeVersion(runId) {
+    async imageLabels(runId) {
       const container = await inspect(runId)
       if (container === undefined) {
         throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
@@ -673,15 +672,10 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         "image",
         "inspect",
         "--format",
-        `{{index .Labels "${CLAUDE_LABEL}"}}|{{index .Labels "${LIVE_OUTPUT_LABEL}"}}`,
+        IMAGE_LABELS_FORMAT,
         container.image,
       ])
-      const [version = "", live = ""] = new TextDecoder()
-        .decode(result.stdout)
-        .trim()
-        .split("|")
-      if (version === "" || version === "<no value>") return null
-      return live === "1" ? version : `${version} without live-output`
+      return parseImageLabels(new TextDecoder().decode(result.stdout))
     },
 
     async readFile(runId, path, maxBytes) {

@@ -456,7 +456,7 @@ describe("a run whose claude runs in its sandbox", () => {
 
     const run = await getRun(db, submitted.id)
     expect(run?.state).toBe("failed")
-    expect(run?.failureMessage).toContain("agents sandbox build")
+    expect(run?.failureMessage).toContain("agents sandbox ensure")
     expect(attaches(submitted.id)).toEqual([])
     expect(proxy.openRuns()).toEqual([])
   })
@@ -584,12 +584,12 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(order).toEqual(["attach"])
     const failed = await getRun(db, run.id)
     expect(failed?.state).toBe("failed")
-    expect(failed?.failureMessage).toContain("agents sandbox build")
+    expect(failed?.failureMessage).toContain("agents sandbox ensure")
   })
 
   // Bug: a run whose container was made before the model proxy, or from an
-  // image of an older SDK, fails with "Build it with: agents sandbox build"
-  // at each resume, and a build cannot fix it.
+  // image of an older SDK, failed with "Build it with: agents sandbox build"
+  // (now "agents sandbox ensure") at each resume, and a build cannot fix it.
   test.each([
     ["was made with no model mount", "host"],
     ["holds the claude of an older SDK", "older"],
@@ -653,6 +653,41 @@ describe("a run whose claude runs in its sandbox", () => {
   })
 })
 
+// Bug: a deploy replaced the SDK in place, ensure built the image for its
+// claude, and the old service, not yet restarted, told each run to run
+// `agents sandbox ensure`, which reports that the image is up to date.
+test("a service started with an older SDK than the image says to restart", async () => {
+  const { sandbox } = spySandbox()
+  const run = await createRun(db, {
+    agentId: coder.id,
+    trigger,
+    title: "Sandbox run",
+    pool: "plan",
+  })
+  await moveRun(db, run.id, "running")
+  const workspaces = createWorkspaces({
+    db,
+    sandbox,
+    mirrors: fakeMirrors().mirrors,
+    modelProxy: createFakeModelProxy(),
+    claudeVersion: "0.0.1",
+    now: () => new Date(),
+    log: () => undefined,
+    keepDays: 7,
+  })
+  try {
+    await expect(workspaces.open(run, coder)).rejects.toThrow(
+      "Restart the service"
+    )
+  } finally {
+    // A later recovery in this file must not pick up this run, even when
+    // the check above fails.
+    await moveRun(db, run.id, "failed", {
+      failure: { step: null, message: "The image did not fit.", kind: "start" },
+    })
+  }
+})
+
 // An executor that recovers a crashed run, and what its resume sees in the
 // sandbox, before the end of the run removes the volume.
 function recoverer(
@@ -684,7 +719,7 @@ function recoverer(
             limits: { memoryMb: 1, cpus: 1, pids: 1, diskMb: 1 },
             model: { socketDir: `/fake/model/${runId}` },
           }),
-          claude: await fake.claudeVersion(runId),
+          claude: (await fake.imageLabels(runId)).claude,
         }))()
         return runner.resume(input)
       },

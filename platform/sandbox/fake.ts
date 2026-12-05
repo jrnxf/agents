@@ -14,6 +14,7 @@
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 
+import { sandboxBuildHash } from "./image-fit"
 import { inVolume } from "./paths"
 import {
   badPath,
@@ -138,7 +139,7 @@ export type FakeSandbox = Sandbox & {
 
 type FakeRun = {
   spec: SandboxSpec
-  /** The label `claudeVersion` of the image that the container was made from. */
+  /** The `claude` label of the image that the container was made from. */
   claude: string | null
   createdAt: Date
   container: "running" | "stopped" | "removed"
@@ -300,8 +301,13 @@ export function createFakeSandbox(
       return process
     },
 
-    async claudeVersion(runId) {
-      return container(runId).claude
+    async imageLabels(runId) {
+      // The fake image is built from the build files of this checkout.
+      return {
+        claude: container(runId).claude,
+        liveOutput: true,
+        build: sandboxBuildHash(),
+      }
     },
 
     attaches(runId) {

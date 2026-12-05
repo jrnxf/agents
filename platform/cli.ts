@@ -10,7 +10,10 @@
 // Each command imports its module when it runs, so `agents --help` loads
 // nothing, and `start` does not load the fake service.
 
+import { existsSync } from "node:fs"
 import { resolve } from "node:path"
+
+import type { Agent } from "./define"
 
 const usage = `Usage: agents <command>
 
@@ -21,6 +24,7 @@ Commands:
   store list|get|set     Read or write the store of an agent
   tickets propose|list   Propose a ticket list, or show the ticket lists
   reset [--all] [--yes]  Delete the run history, or every table with --all
+  sandbox ensure         Build the sandbox image and pull the proxy image when they are stale
   sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
   dev                    Play recorded runs with the fake service. No key is needed`
 
@@ -144,6 +148,33 @@ async function sandboxBuild(flags: readonly string[]): Promise<number> {
   return buildSandboxImage(flags)
 }
 
+async function sandboxEnsure(): Promise<number> {
+  const { ensureSandbox, podmanEnsureDeps } =
+    await import("./sandbox/podman-ensure")
+  const { loadRegistry } = await import("./registry")
+  const { defaultImage } = await import("./define/agent")
+  // The custom images of the agents go stale with the sandbox image. A
+  // folder with no agents folder, such as this package, has none.
+  const dir = agentsDirOf(process.cwd())
+  let agents: readonly Agent[] = []
+  if (existsSync(dir)) {
+    try {
+      agents = (await loadRegistry(dir)).agents()
+    } catch (error) {
+      console.error(
+        `The load of the agents failed: ${error instanceof Error ? error.message : String(error)}. Run it by hand: agents check`
+      )
+      return 1
+    }
+  }
+  const customImages = agents.flatMap((agent) =>
+    agent.workspace === undefined || agent.workspace.image === defaultImage
+      ? []
+      : [agent.workspace.image]
+  )
+  return ensureSandbox(podmanEnsureDeps(), { customImages })
+}
+
 // The fake service of the UI work. Optional variables change what a run of
 // the `echo` fixture agent plays:
 //   LISTEN_PORT     the port (the default is 3000).
@@ -217,6 +248,9 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   if (command === "store") return store(rest)
   if (command === "tickets") return tickets(rest)
   if (command === "reset") return reset(rest)
+  if (command === "sandbox" && rest[0] === "ensure" && rest.length === 1) {
+    return sandboxEnsure()
+  }
   if (command === "sandbox" && rest[0] === "build") {
     return sandboxBuild(rest.slice(1))
   }
