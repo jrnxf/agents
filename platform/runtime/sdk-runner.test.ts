@@ -613,6 +613,31 @@ describe("SdkRunner", () => {
     expect(kinds.indexOf("eof")).toBeGreaterThan(kinds.indexOf("mark"))
   })
 
+  // Bug: "a cancel or a limit after a turn with a queued steer ends the run
+  // as succeeded", as the kill of the run ends `claude` in the sandbox in
+  // the next turn, and the result of the turn before stayed the outcome.
+  test("a child that dies after the result of a turn with queued turns fails the run as a process", async () => {
+    const text = load("text")
+    const result = text.at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 28 },
+      { type: "emit", message: { ...result, queued_turn_count: 1 } },
+      { type: "exit", code: 137 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: plainAgent,
+        run: { id: "run-0035" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure.kind).toBe("process")
+  })
+
   test("an error result fails the run, and the throw of the iterator after it keeps the result", async () => {
     const claude = fake([
       { type: "wait_user" },
