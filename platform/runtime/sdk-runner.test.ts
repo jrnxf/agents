@@ -714,16 +714,19 @@ describe("SdkRunner", () => {
   // Bug: a defer while a background subagent worked did not pause the run.
   // `claude` ran one more turn on the report of the subagent, and its result
   // ended the run with the call of the owner still open.
-  test("a defer pauses the run while a background subagent works", async () => {
-    const pause = load("defer-allow.start").at(-1)
-    const report = load("text").at(-1)
-    if (pause?.type !== "result" || report?.type !== "result") {
-      throw new Error("no result")
-    }
-    const claude = fake([
-      { type: "wait_user" },
-      ...recordedSteps(fixtureDir, "defer-allow.start.jsonl", { to: 18 }),
-      {
+  // The list of background tasks can come before or after the result.
+  test.each([
+    ["before", false],
+    ["after", true],
+  ])(
+    "a defer pauses the run while a background subagent works (list %s the result)",
+    async (_, late) => {
+      const pause = load("defer-allow.start").at(-1)
+      const report = load("text").at(-1)
+      if (pause?.type !== "result" || report?.type !== "result") {
+        throw new Error("no result")
+      }
+      const list: FakeStep = {
         type: "emit",
         message: {
           type: "system",
@@ -732,20 +735,25 @@ describe("SdkRunner", () => {
           session_id: pause.session_id,
           uuid: "00000000-0000-4000-8000-0000000000b3",
         },
-      },
-      { type: "emit", message: pause },
-      { type: "emit", message: { ...report, session_id: pause.session_id } },
-      { type: "exit", code: 0 },
-    ])
-    const { outcome } = await drain(
-      runner(claude, { interruptGraceMs: 60_000 }).start({
-        agent: demoAgent,
-        run: { id: "run-0039" },
-        context,
-      })
-    )
-    expect(outcome.status).toBe("deferred")
-  })
+      }
+      const result: FakeStep = { type: "emit", message: pause }
+      const claude = fake([
+        { type: "wait_user" },
+        ...recordedSteps(fixtureDir, "defer-allow.start.jsonl", { to: 18 }),
+        ...(late ? [result, list] : [list, result]),
+        { type: "emit", message: { ...report, session_id: pause.session_id } },
+        { type: "exit", code: 0 },
+      ])
+      const { outcome } = await drain(
+        runner(claude, { interruptGraceMs: 60_000 }).start({
+          agent: demoAgent,
+          run: { id: "run-0039" },
+          context,
+        })
+      )
+      expect(outcome.status).toBe("deferred")
+    }
+  )
 
   // Bug: the start result of a background Agent call ended the live output
   // of the open calls of its subagent, so a Bash call of the subagent that
