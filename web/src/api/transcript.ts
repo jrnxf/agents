@@ -67,6 +67,40 @@ export function mainSteps(steps: StreamStep[]): StreamStep[] {
     : steps.filter((s) => s.parentToolUseId === null)
 }
 
+/**
+ * A step of a subagent, with the steps of the subagent that it starts when
+ * it is an Agent call too.
+ */
+export type SubagentStep = { step: StreamStep; subagent: SubagentStep[] }
+
+/**
+ * The steps of the subagent of each Agent call, as a tree: a subagent can
+ * start a subagent (M4 8, E6).
+ */
+export function subagentSteps(
+  steps: StreamStep[]
+): (step: StreamStep) => SubagentStep[] {
+  const byParent = new Map<string, StreamStep[]>()
+  for (const step of steps) {
+    if (step.parentToolUseId === null) continue
+    const list = byParent.get(step.parentToolUseId) ?? []
+    list.push(step)
+    byParent.set(step.parentToolUseId, list)
+  }
+  // Each call shows its steps once, so a bad id cannot make a loop.
+  const seen = new Set<string>()
+  const of = (step: StreamStep): SubagentStep[] => {
+    const id = step.toolUseId
+    if (id === null || seen.has(id)) return []
+    seen.add(id)
+    return (byParent.get(id) ?? []).map((child) => ({
+      step: child,
+      subagent: of(child),
+    }))
+  }
+  return of
+}
+
 /** How many steps of this run fold when nothing holds the fold back. */
 export function foldTarget(run: ApiRun, view: RunView): number {
   const failedStep = runStateOf(run, view) === "failed" ? run.failedStep : null
@@ -198,13 +232,13 @@ export type TranscriptItem =
    */
   | { type: "user"; id: string; text: string; note?: string }
   | { type: "group"; id: string; group: StepGroup }
-  /** `children`: the steps of the subagent of an Agent call (M4 8, E6). */
+  /** `subagent`: the steps of the subagent of an Agent call (M4 8, E6). */
   | {
       type: "step"
       id: string
       step: StreamStep
       failed: boolean
-      children: StreamStep[]
+      subagent: SubagentStep[]
     }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
@@ -429,13 +463,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   }
 
   const steps = mainSteps(view.steps)
-  const childrenOf = new Map<string, StreamStep[]>()
-  for (const step of view.steps) {
-    if (step.parentToolUseId === null) continue
-    const list = childrenOf.get(step.parentToolUseId) ?? []
-    list.push(step)
-    childrenOf.set(step.parentToolUseId, list)
-  }
+  const subagentOf = subagentSteps(view.steps)
   const folded = Math.min(Math.max(0, input.folded), steps.length)
   const lastFolded = folded > 0 ? (steps[folded - 1]?.step ?? null) : null
   const inFold = (afterStep: number | null) =>
@@ -485,14 +513,12 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   for (const step of steps.slice(folded)) {
     const failed = step.step === failedStep
     sawFailed ||= failed
-    const children =
-      step.toolUseId === null ? [] : (childrenOf.get(step.toolUseId) ?? [])
     items.push({
       type: "step",
       id: `step-${step.step}`,
       step,
       failed,
-      children,
+      subagent: subagentOf(step),
     })
     items.push(...steersAfter(step.step))
     items.push(...refusalsWhere((after) => after === step.step))

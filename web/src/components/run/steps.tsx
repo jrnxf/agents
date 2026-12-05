@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import {
+  BotIcon,
   BrainIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -34,6 +35,7 @@ import type { StreamStep } from "@/api/sse"
 import { failureView, type RunFailure } from "@/api/failure"
 import { commandLine, commandOf, diffView, terminalView } from "@/api/steps"
 import {
+  agentCall,
   bashView,
   builtinArgument,
   builtinDiff,
@@ -49,6 +51,7 @@ import {
   type ApprovalCardState,
   type GroupLine,
   type StepGroup,
+  type SubagentStep,
 } from "@/api/transcript"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -92,6 +95,7 @@ import type { AnchorRef } from "./pinned-bar"
 import { TerminalBlock, TerminalEndNote } from "./terminal-block"
 
 function toolIcon(tool: string) {
+  if (tool === "Agent") return <BotIcon />
   if (tool.includes("search")) return <SearchIcon />
   if (tool.startsWith("fetch") || tool.startsWith("rss")) return <GlobeIcon />
   if (tool.startsWith("memory") || tool.startsWith("kv"))
@@ -356,13 +360,24 @@ function ToolTitle({
   /** What shows after the tool name. The first plain input value if not set. */
   argument?: string
 }) {
+  // An Agent call names its subagent, then its task in plain text.
+  const agent = step.toolName === "Agent" ? agentCall(step.input) : null
   return (
     <TraceTitle>
       {verb && <span>{verb} </span>}
       <span className="font-mono text-[0.8125rem] font-medium text-foreground in-data-[status=error]:text-destructive">
         {step.toolName}
       </span>{" "}
-      <span className="font-mono text-[0.8125rem]">{argument}</span>
+      {agent === null ? (
+        <span className="font-mono text-[0.8125rem]">{argument}</span>
+      ) : (
+        <>
+          {agent.name !== null && (
+            <span className="font-mono text-[0.8125rem]">{agent.name} </span>
+          )}
+          <span>{agent.task}</span>
+        </>
+      )}
     </TraceTitle>
   )
 }
@@ -779,62 +794,143 @@ function showsError(step: StreamStep): boolean {
   return step.kind === "tool" && (step.status === "error" || step.isError)
 }
 
-function subagentStatus(step: StreamStep): string {
-  if (step.status === "running") return "running"
-  if (step.status === "error" || step.isError) return "failed"
-  if (step.status !== "done") return step.status
-  return step.durationMs === null ? "" : formatStepDuration(step.durationMs)
+/** The clock of one step of a subagent: its time only (M4 8, E6). */
+function SubagentTime({ step }: { step: StreamStep }) {
+  const live = step.status === "running"
+  // A text step of a subagent ends when it starts: "0.0s" says nothing.
+  const shown = step.durationMs !== null && step.durationMs >= 50
+  return (
+    <span
+      className={cn(
+        "text-xs leading-5 whitespace-nowrap num",
+        live ? "text-live" : "text-muted-foreground"
+      )}
+    >
+      {live ? (
+        <LiveDuration startedAt={step.startedAt} />
+      ) : shown ? (
+        formatStepDuration(step.durationMs ?? 0)
+      ) : null}
+    </span>
+  )
 }
 
 /**
- * The steps of the subagent of an Agent call (M4 8, E6), as a plain list.
- * The final look waits on a mock.
+ * The steps of a subagent, on the rail of its Agent call (M4 8, E6). Each
+ * step opens as a step of the main loop does. The Agent step holds the
+ * total time and cost, so a step here shows its time only.
  */
-function SubagentSteps({ steps }: { steps: StreamStep[] }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-foreground">Subagent steps</span>
-      <ol className="flex flex-col gap-1 rounded-md border bg-background px-3 py-2 text-xs leading-5">
-        {steps.map((child) => {
-          const status = subagentStatus(child)
-          return (
-            <li key={child.step} className="flex min-w-0 items-baseline gap-2">
-              <span className="shrink-0 font-mono font-medium text-foreground">
-                {child.kind === "tool" ? child.toolName : child.kind}
-              </span>
-              <span className="min-w-0 truncate font-mono text-muted-foreground">
-                {child.kind === "tool"
-                  ? (builtinArgument(child.toolName, child.input) ??
-                    toolArgument(child.input))
-                  : child.text}
-              </span>
-              <span
-                className={cn(
-                  "ml-auto shrink-0 text-muted-foreground num",
-                  status === "running" && "text-live",
-                  status === "failed" && "text-destructive"
-                )}
-              >
-                {status}
-              </span>
-            </li>
-          )
-        })}
-      </ol>
+function SubagentRows({ steps }: { steps: SubagentStep[] }) {
+  return steps.map(({ step, subagent }) => (
+    <div
+      key={step.step}
+      data-slot="subagent-step"
+      data-step={step.step}
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3"
+    >
+      <div className="min-w-0">
+        <StepBody
+          step={step}
+          subagent={subagent}
+          card={false}
+          failureMessage={null}
+        />
+      </div>
+      <SubagentTime step={step} />
     </div>
+  ))
+}
+
+/** What the model got when a call failed, and why the run failed there. */
+function CallError({
+  failureMessage,
+  output,
+}: {
+  failureMessage: string | null
+  output: string | null
+}) {
+  if (!failureMessage && !output) return null
+  return (
+    <div className="flex flex-col gap-2 rounded-md bg-muted p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap">
+      {/* The error of the tool is the reason of the run. The model gets
+          only the result below it. */}
+      {failureMessage && <p className="text-destructive">{failureMessage}</p>}
+      {output && (
+        <p
+          className={
+            failureMessage ? "text-muted-foreground" : "text-destructive"
+          }
+        >
+          {output}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * An Agent call with the steps of its subagent (M4 8, E6). Open while the
+ * subagent works, so its steps show as they come.
+ */
+function AgentStep({
+  step,
+  subagent,
+  failureMessage,
+}: {
+  step: StreamStep
+  subagent: SubagentStep[]
+  failureMessage: string | null
+}) {
+  const running = step.status === "running"
+  const failed = showsError(step)
+  const [open, setOpen] = React.useState<boolean>()
+  const count = subagent.length
+  return (
+    <Trace>
+      <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
+        <TraceCollapsibleTrigger>
+          <TraceLine
+            status={running ? "running" : failed ? "error" : undefined}
+          >
+            <TraceIcon>{failed ? <CircleXIcon /> : <BotIcon />}</TraceIcon>
+            <ToolTitle
+              step={step}
+              verb={
+                running
+                  ? "Running"
+                  : failed
+                    ? "Failed"
+                    : STOPPED_VERB[step.status]
+              }
+            />
+            <TraceDescription>
+              {running
+                ? `step ${count}`
+                : `${count} ${plural(count, "step", "steps")}`}
+            </TraceDescription>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className="flex flex-col gap-3">
+          {failed && (
+            <CallError failureMessage={failureMessage} output={step.output} />
+          )}
+          <SubagentRows steps={subagent} />
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
   )
 }
 
 function ToolStep({
   step,
-  children,
+  subagent,
   card,
   failureMessage,
   anchorRef,
 }: {
   step: StreamStep
   /** The steps of the subagent of an Agent call. */
-  children: StreamStep[]
+  subagent: SubagentStep[]
   /** The call shows its approval card. */
   card: boolean
   /** Why the run failed, when it failed at this call. */
@@ -892,6 +988,15 @@ function ToolStep({
       </Trace>
     )
   }
+  if (step.toolName === "Agent" && subagent.length > 0) {
+    return (
+      <AgentStep
+        step={step}
+        subagent={subagent}
+        failureMessage={failureMessage}
+      />
+    )
+  }
   // A command shows in its terminal block from its start: live, then with
   // its result, and with what came when the run ended before it. A failed
   // call and a dropped call have no command result, so they show as any tool.
@@ -912,17 +1017,14 @@ function ToolStep({
       </TraceLine>
     )
     // Any tool can send output while it runs (M4 6.4).
-    return step.liveOutput === null && children.length === 0 ? (
+    return step.liveOutput === null ? (
       <Trace>{line}</Trace>
     ) : (
       <Trace>
         <TraceCollapsible defaultOpen>
           <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
           <TraceCollapsibleContent className="flex flex-col gap-2">
-            {step.liveOutput !== null && (
-              <IoBlock label="Output so far" value={step.liveOutput} />
-            )}
-            {children.length > 0 && <SubagentSteps steps={children} />}
+            <IoBlock label="Output so far" value={step.liveOutput} />
           </TraceCollapsibleContent>
         </TraceCollapsible>
       </Trace>
@@ -942,26 +1044,7 @@ function ToolStep({
             </TraceLine>
           </TraceCollapsibleTrigger>
           <TraceCollapsibleContent className="flex flex-col gap-2">
-            {(failureMessage || step.output) && (
-              <div className="flex flex-col gap-2 rounded-md bg-muted p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap">
-                {/* The error of the tool is the reason of the run. The
-                    model gets only the result below it. */}
-                {failureMessage && (
-                  <p className="text-destructive">{failureMessage}</p>
-                )}
-                {step.output && (
-                  <p
-                    className={
-                      failureMessage
-                        ? "text-muted-foreground"
-                        : "text-destructive"
-                    }
-                  >
-                    {step.output}
-                  </p>
-                )}
-              </div>
-            )}
+            <CallError failureMessage={failureMessage} output={step.output} />
             {input && <IoBlock label="Input" value={input} />}
           </TraceCollapsibleContent>
         </TraceCollapsible>
@@ -1009,7 +1092,6 @@ function ToolStep({
               )}
             </>
           )}
-          {children.length > 0 && <SubagentSteps steps={children} />}
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
@@ -1123,19 +1205,46 @@ const LIVE_WORD: Record<StreamStep["kind"], string> = {
   tool: "running",
 }
 
-const noSteps: StreamStep[] = []
+const noSteps: SubagentStep[] = []
+
+/** The content of a step: a model text, a thinking block or a tool call. */
+function StepBody({
+  step,
+  subagent,
+  card,
+  failureMessage,
+  anchorRef,
+}: {
+  step: StreamStep
+  subagent: SubagentStep[]
+  card: boolean
+  failureMessage: string | null
+  anchorRef?: AnchorRef
+}) {
+  if (step.kind === "text") return <TextStep step={step} />
+  if (step.kind === "thinking") return <ThinkingStep step={step} />
+  return (
+    <ToolStep
+      step={step}
+      subagent={subagent}
+      card={card}
+      failureMessage={failureMessage}
+      anchorRef={anchorRef}
+    />
+  )
+}
 
 /** One step of the run: a model text, a thinking block or a tool call. */
 export const StepRow = React.memo(function StepRow({
   step,
-  children = noSteps,
+  subagent = noSteps,
   card,
   failure,
   anchorRef,
 }: {
   step: StreamStep
   /** The steps of the subagent of an Agent call (M4 8, E6). */
-  children?: StreamStep[]
+  subagent?: SubagentStep[]
   /** Set when the step shows the approval card of its call. */
   card: ApprovalCardState | null
   /** Set when the run failed at this step. */
@@ -1193,19 +1302,15 @@ export const StepRow = React.memo(function StepRow({
         </>
       }
     >
-      {step.kind === "text" && <TextStep step={step} />}
-      {step.kind === "thinking" && <ThinkingStep step={step} />}
-      {step.kind === "tool" && (
-        <ToolStep
-          step={step}
-          children={children}
-          card={card !== null}
-          failureMessage={
-            failure === null ? null : failureView(failure.failure).stepError
-          }
-          anchorRef={anchorRef}
-        />
-      )}
+      <StepBody
+        step={step}
+        subagent={subagent}
+        card={card !== null}
+        failureMessage={
+          failure === null ? null : failureView(failure.failure).stepError
+        }
+        anchorRef={anchorRef}
+      />
     </StepShell>
   )
 })
