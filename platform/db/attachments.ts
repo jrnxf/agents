@@ -176,7 +176,11 @@ export async function claimAttachmentsIn(
   const rows = await run(
     ormOf(client)
       .update(attachments)
-      .set({ runId: message.runId, steerId: message.steerId })
+      .set({
+        runId: message.runId,
+        steerId: message.steerId,
+        position: sql`array_position(${sql.param([...ids])}::uuid[], ${attachments.id}) - 1`,
+      })
       .where(
         and(
           inArray(attachments.id, [...ids]),
@@ -236,7 +240,12 @@ export async function releaseAttachments(
   const rows = await run(
     db.orm
       .update(attachments)
-      .set({ runId: null, steerId: null, unsentSince: sql`now()` })
+      .set({
+        runId: null,
+        steerId: null,
+        position: null,
+        unsentSince: sql`now()`,
+      })
       .where(
         and(
           eq(attachments.runId, runId),
@@ -250,9 +259,10 @@ export async function releaseAttachments(
 }
 
 /**
- * The attachments of the first message of each run, in upload order. A retry
- * sends the first message of the run that it retries again, so it gets the
- * attachments of the first run of its retries (spec 5.5).
+ * The attachments of the first message of each run, in the order of the
+ * request that sent them. A retry sends the first message of the run that
+ * it retries again, so it gets the attachments of the first run of its
+ * retries (spec 5.5).
  */
 export async function firstMessageAttachments(
   db: Db,
@@ -281,7 +291,11 @@ export async function firstMessageAttachments(
       .where(
         and(inArray(attachments.runId, originIds), isNull(attachments.steerId))
       )
-      .orderBy(asc(attachments.createdAt), asc(attachments.id))
+      .orderBy(
+        asc(attachments.position),
+        asc(attachments.createdAt),
+        asc(attachments.id)
+      )
   )
   const byOrigin = new Map<string, AttachmentRecord[]>()
   for (const row of rows) {

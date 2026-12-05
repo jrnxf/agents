@@ -47,6 +47,7 @@ import type {
 } from "../runtime/runner"
 import { createFakeSandbox } from "../sandbox/fake"
 import type {
+  AllRunsResponse,
   ApiAttachment,
   ApiError,
   RunResponse,
@@ -457,6 +458,36 @@ describe("the image of a message", () => {
     const log = JSON.stringify(stored)
     expect(log).not.toContain(block(first).source.data)
     expect(log).not.toContain(block(second).source.data)
+  }, 20_000)
+
+  test("the first message keeps the order of the request, not of the uploads", async () => {
+    // Bug: the owner uploads b.png and then a.png and starts with [a, b],
+    // and the model and the run list get b then a.
+    const bBytes = png(10, 10, 256)
+    const aBytes = png(10, 10, 256)
+    const b = await upload(bBytes, "b.png")
+    const a = await upload(aBytes, "a.png")
+    const started = await postJson("/api/runs", {
+      agentId: "echo",
+      input: "plan",
+      attachments: [a.id, b.id],
+    })
+    expect(started.status).toBe(201)
+    const { run } = (await started.json()) as RunResponse
+    await reachState(run.id, "succeeded")
+
+    expect(starts.get(run.id)?.attachments?.images).toEqual([
+      block(aBytes),
+      block(bBytes),
+    ])
+    const list = (await (
+      await fetch(`${base}/api/runs?agent=echo`)
+    ).json()) as AllRunsResponse
+    const listed = list.runs.find((entry) => entry.id === run.id)
+    expect(listed?.attachments.map((attachment) => attachment.id)).toEqual([
+      a.id,
+      b.id,
+    ])
   }, 20_000)
 
   test("a message to a run that waits for an approval keeps its image for the resume", async () => {

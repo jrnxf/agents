@@ -12,6 +12,9 @@ CREATE TABLE attachments (
   width integer,
   height integer,
   sha256 text NOT NULL,
+  -- The place of the file in the list of the message that sent it. Null
+  -- while it is unsent.
+  position integer,
   created_at timestamptz NOT NULL DEFAULT now(),
   -- The upload, or the release from a removed or dropped steer. An unsent
   -- file goes 24 hours after it.
