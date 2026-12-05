@@ -457,8 +457,8 @@ function RunViewInner({
     (state === "succeeded" || state === "failed" || state === "cancelled") &&
     view.ended &&
     run.trigger.kind !== "ticket" &&
-    run.workspace !== null &&
-    run.workspace.state !== "removed"
+    // An agent with no workspace goes on too. The route refuses the rest.
+    (run.workspace === null || run.workspace.state !== "removed")
   const showBar = pinned !== null && leftView
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.

@@ -2,6 +2,7 @@
 // browser shrinks a large image before the upload, checks the limits of one
 // message, and sends the bytes to POST /api/attachments. The service checks
 // every limit again: the composer is not the border.
+import { attachmentLimits, formatBytes } from "@platform/attachments/limits"
 import type {
   ApiAttachment,
   UploadAttachmentResponse,
@@ -9,20 +10,21 @@ import type {
 
 import { ApiRequestError } from "./client"
 
-const MiB = 1024 * 1024
-
-/** The limits of spec 8 that the composer checks before a send. */
+/**
+ * The limits of spec 8 that the composer checks before a send. They are the
+ * numbers of the service, so the two never disagree.
+ */
 export const uploadLimits = {
   /** The long edge of an image after the shrink. */
   imageEdge: 2576,
-  imageBytes: 5 * MiB,
-  fileBytes: 25 * MiB,
-  filesPerMessage: 5,
   /** The JPEG quality of the second try of a shrink. */
   jpegQuality: 0.85,
-  chatImages: 10,
-  chatImageBytes: 16 * MiB,
-  chatFileBytes: 100 * MiB,
+  imageBytes: attachmentLimits.imageBytes,
+  fileBytes: attachmentLimits.fileBytes,
+  filesPerMessage: attachmentLimits.messageFiles,
+  chatImages: attachmentLimits.chatImages,
+  chatImageBytes: attachmentLimits.chatImageBytes,
+  chatFileBytes: attachmentLimits.chatFileBytes,
 } as const
 
 /** A file as the limits see it. */
@@ -82,12 +84,8 @@ export function attachmentKind(type: string): "image" | "file" {
   return IMAGE_TYPES.has(type) ? "image" : "file"
 }
 
-/** "820 B", "14 KB", "2.4 MB". Binary units, as the limits are. */
-export function sizeLabel(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < MiB) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / MiB).toFixed(1)} MB`
-}
+/** "820 B", "14 KiB", "2.4 MiB": the units of the refusals of the service. */
+export const sizeLabel = formatBytes
 
 /**
  * The size to draw an image at, or null when it goes as it is. A PNG, JPEG
@@ -184,19 +182,24 @@ export async function prepareUpload(
     bitmap.close()
     throw new UploadRefused("The browser could not draw the image.")
   }
-  context.imageSmoothingQuality = "high"
-  context.drawImage(bitmap, 0, 0, target.width, target.height)
-  let blob = await encode(canvas, file.type)
+  let blob: Blob
   let name = file.name
-  if (blob.size > uploadLimits.imageBytes) {
-    // A JPEG has no transparency, so a clear pixel would turn black.
-    context.globalCompositeOperation = "destination-over"
-    context.fillStyle = "#fff"
-    context.fillRect(0, 0, target.width, target.height)
-    blob = await encode(canvas, "image/jpeg", uploadLimits.jpegQuality)
-    if (file.type !== "image/jpeg") name = jpegName(file.name)
+  try {
+    context.imageSmoothingQuality = "high"
+    context.drawImage(bitmap, 0, 0, target.width, target.height)
+    blob = await encode(canvas, file.type)
+    if (blob.size > uploadLimits.imageBytes) {
+      // A JPEG has no transparency, so a clear pixel would turn black.
+      context.globalCompositeOperation = "destination-over"
+      context.fillStyle = "#fff"
+      context.fillRect(0, 0, target.width, target.height)
+      blob = await encode(canvas, "image/jpeg", uploadLimits.jpegQuality)
+      if (file.type !== "image/jpeg") name = jpegName(file.name)
+    }
+  } finally {
+    // A failed encode must not keep the decoded photo in memory.
+    bitmap.close()
   }
-  bitmap.close()
   if (blob.size > uploadLimits.imageBytes) {
     throw new UploadRefused(
       `${file.name} is still ${sizeLabel(blob.size)} after the shrink. An image can be ${sizeLabel(uploadLimits.imageBytes)} at most.`
