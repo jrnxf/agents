@@ -5,13 +5,16 @@
 // before it, so `/clear` and `/compact` reach the model as plain text and the
 // run keeps its session (spike 2).
 
+import type { Agent, PromptContext } from "../define"
+
 /**
  * The built-in commands and the bundled skills of the pinned `claude`
  * (2.1.332): the `slash_commands` and the `skills` of its init frame in a
  * folder with no skill. A skill of a repository with one of these names is
- * left out of the list, as no spike showed which one `claude` runs. The live
- * test `tests/live/slash.live.ts` compares this list with the init frame, so
- * an update of `claude` that adds a name fails before a release.
+ * left out of the list, as no spike showed which one `claude` runs. Spec 5.4
+ * asks for a live test that compares this list with the init frame, so that
+ * an update of `claude` that adds a name fails before a release. That test
+ * needs the fake model API of the Send now task, and it is not written yet.
  */
 export const builtinCommands: ReadonlySet<string> = new Set([
   "__remote-workflow",
@@ -75,4 +78,28 @@ export function slashRule(text: string, skills: ReadonlySet<string>): string {
     if (skills.has(name) && !builtinCommands.has(name)) return text
   }
   return ` ${trimmed}`
+}
+
+/**
+ * The input that the first message of a run gets. The rule applies only when
+ * the agent puts the input at the start of its prompt, because only the start
+ * of a message can call a command. An input in the middle of a prompt, or a
+ * prompt that starts with its own `/`, stays as it is.
+ */
+export function escapedInput(
+  agent: Pick<Agent, "prompt">,
+  context: PromptContext & { input: string },
+  skills: ReadonlySet<string>
+): string {
+  const escaped = slashRule(context.input, skills)
+  if (escaped === context.input) return context.input
+  try {
+    const message = agent.prompt(context)
+    if (slashRule(message, skills) === message) return context.input
+    const fixed = agent.prompt({ ...context, input: escaped })
+    return slashRule(fixed, skills) === fixed ? escaped : context.input
+  } catch {
+    // The runner calls the prompt again, and fails the run with its error.
+    return context.input
+  }
 }

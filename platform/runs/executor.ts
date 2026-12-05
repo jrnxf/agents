@@ -106,7 +106,7 @@ import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
 import { setRunInput } from "../db/run-input"
 import { createSkillLists, type SkillLists } from "./skills"
-import { slashRule } from "./slash"
+import { escapedInput, slashRule } from "./slash"
 import { createLedger } from "../runtime/ledger"
 import type { Egress, Sandbox } from "../sandbox"
 import { sandboxDefaults } from "../sandbox/defaults"
@@ -1826,11 +1826,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // is known after the open. A first message that `claude` must not run
       // as a command is stored as text before the first query.
       const skillNames = await skillLists.open(runId, entry)
+      const now = clock()
       let firstInput = run.input
       if (resume === null && typeof firstInput === "string") {
-        const escaped = slashRule(firstInput, skillNames)
+        const escaped = escapedInput(
+          entry,
+          { now, input: firstInput, runNumber: run.number },
+          skillNames ?? new Set()
+        )
         if (escaped !== firstInput) {
-          await setRunInput(db, runId, escaped)
+          // A list that could not be read escapes every `/`. The stored
+          // input stays as the owner wrote it, so a retry checks it again.
+          if (skillNames !== null) await setRunInput(db, runId, escaped)
           firstInput = escaped
         }
       }
@@ -1870,7 +1877,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             model,
             effort: run.effort,
           },
-          context: { now: clock(), input: firstInput, runNumber: run.number },
+          context: { now, input: firstInput, runNumber: run.number },
           decide: budget?.decide ?? decide,
           approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,

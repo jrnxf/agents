@@ -10,13 +10,13 @@ import type { Db } from "../db/pool"
 import { getRun } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
 import { remember } from "../remember"
-import type { Mirrors } from "../repo/mirror"
+import { MissingCommitError, type Mirrors } from "../repo/mirror"
 import type { Skill } from "../repo/skills"
 
 export type SkillList = { commit: string; skills: Skill[] }
 
 export type SkillListFailure =
-  "not_found" | "no_repository" | "no_commit" | "unavailable"
+  "not_found" | "no_repository" | "no_commit" | "gone" | "unavailable"
 
 export class SkillListError extends Error {
   readonly reason: SkillListFailure
@@ -35,10 +35,12 @@ export type SkillLists = {
   ofRun(runId: string): Promise<SkillList>
   /**
    * Reads the list of a run that starts a stream, after the open of its
-   * workspace, and keeps it until `close`. Returns the names. Never throws: a
-   * list that cannot be read is empty, so the slash rule escapes every `/`.
+   * workspace, and keeps it until `close`. Returns the names, or null when
+   * the list could not be read in time. Never throws. Until `close`, a run
+   * whose list could not be read has no names, so the slash rule escapes
+   * every `/`.
    */
-  open(runId: string, agent: Agent): Promise<ReadonlySet<string>>
+  open(runId: string, agent: Agent): Promise<ReadonlySet<string> | null>
   /** The names of the list of a live run. Empty for any other run. */
   names(runId: string): ReadonlySet<string>
   /** Forgets the list of a run whose stream ended. */
@@ -54,6 +56,9 @@ const HEAD_MS = 60_000
 // request at 60 s. A fetch that takes longer goes on, and a later request
 // gets its answer.
 const ROUTE_WAIT_MS = 45_000
+// The longest wait of a run start for its list. A fetch of the head of the
+// default branch can hold the turn lock of the mirror.
+const OPEN_WAIT_MS = 30_000
 
 const none: ReadonlySet<string> = new Set()
 
@@ -64,6 +69,8 @@ export function createSkillLists(deps: {
   log?: (message: string) => void
   /** Default: 45 s. */
   routeWaitMs?: number
+  /** Default: 30 s. */
+  openWaitMs?: number
 }): SkillLists {
   const { db, registry, mirrors, log = () => undefined } = deps
   const live = new Map<string, SkillList>()
@@ -95,31 +102,23 @@ export function createSkillLists(deps: {
     if (mirrors === undefined) {
       throw new SkillListError("unavailable", "The service has no mirror.")
     }
-    const timer = Promise.withResolvers<never>()
-    const handle = setTimeout(
-      () =>
-        timer.reject(
-          new SkillListError(
-            "unavailable",
-            "The repository mirror did not answer in time. Try again soon."
-          )
-        ),
-      deps.routeWaitMs ?? ROUTE_WAIT_MS
-    )
-    try {
-      return await Promise.race([
-        read().catch((error: unknown) => {
-          log(`A skill list failed: ${describe(error)}`)
+    return within(
+      read().catch((error: unknown) => {
+        if (error instanceof MissingCommitError) {
           throw new SkillListError(
-            "unavailable",
-            "The skills of the repository could not be read."
+            "gone",
+            "The mirror no longer holds the base commit of the run."
           )
-        }),
-        timer.promise,
-      ])
-    } finally {
-      clearTimeout(handle)
-    }
+        }
+        log(`A skill list failed: ${describe(error)}`)
+        throw new SkillListError(
+          "unavailable",
+          "The skills of the repository could not be read."
+        )
+      }),
+      deps.routeWaitMs ?? ROUTE_WAIT_MS,
+      "The repository mirror did not answer in time. Try again soon."
+    )
   }
 
   return {
@@ -158,15 +157,19 @@ export function createSkillLists(deps: {
       if (repository === undefined || mirrors === undefined) return none
       try {
         const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
-        if (commit === null) return none
-        const skills = await atCommit(`${repository}@${commit}`)
+        if (commit === null) return null
+        const skills = await within(
+          atCommit(`${repository}@${commit}`),
+          deps.openWaitMs ?? OPEN_WAIT_MS,
+          "The repository mirror did not answer in time."
+        )
         live.set(runId, { commit, skills })
         return new Set(skills.map((skill) => skill.name))
       } catch (error) {
         log(
           `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`
         )
-        return none
+        return null
       }
     },
 
@@ -180,6 +183,24 @@ export function createSkillLists(deps: {
     close(runId) {
       live.delete(runId)
     },
+  }
+}
+
+// The answer of `read`, or an "unavailable" failure after `ms`.
+async function within<T>(
+  read: Promise<T>,
+  ms: number,
+  message: string
+): Promise<T> {
+  const timer = Promise.withResolvers<never>()
+  const handle = setTimeout(
+    () => timer.reject(new SkillListError("unavailable", message)),
+    ms
+  )
+  try {
+    return await Promise.race([read, timer.promise])
+  } finally {
+    clearTimeout(handle)
   }
 }
 
