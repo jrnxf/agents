@@ -434,6 +434,18 @@ function launch(
           ...(deps.now === undefined ? {} : { now: deps.now }),
         })
 
+  // The Agent call of each open call of a subagent. A subagent that its
+  // Agent call cut gives no result for its own open calls, so the result of
+  // the Agent call ends them for the follower.
+  const parentOf = new Map<string, string>()
+  const endLive = (toolUseId: string) => {
+    live?.end(toolUseId)
+    parentOf.delete(toolUseId)
+    for (const [child, parent] of [...parentOf]) {
+      if (parent === toolUseId) endLive(child)
+    }
+  }
+
   const pump = async (): Promise<unknown> => {
     try {
       for await (const message of run) {
@@ -488,6 +500,14 @@ function launch(
         for (const event of mapper.map(message)) {
           if (event.type === "result") lastResult = event
           channel.push(event)
+          if (
+            live !== null &&
+            event.type === "step.start" &&
+            event.kind === "tool" &&
+            event.parentToolUseId !== undefined
+          ) {
+            parentOf.set(event.toolUseId, event.parentToolUseId)
+          }
           if (event.type === "tool.input" && event.toolName === "Bash") {
             const command = event.input.command
             live?.start(
@@ -495,7 +515,7 @@ function launch(
               typeof command === "string" ? command : ""
             )
           } else if (event.type === "tool.result") {
-            live?.end(event.toolUseId)
+            endLive(event.toolUseId)
           }
         }
         if (message.type === "result" && isLastResult(message)) {
