@@ -81,7 +81,7 @@ function counts(over: Partial<ApiFeedCounts> = {}): ApiFeedCounts {
 }
 
 describe("toFeedItems", () => {
-  test("a fold sums the length and the cost of its runs", () => {
+  test("a fold sums the cost of its runs", () => {
     const runs = [3, 2, 1].map((number) =>
       apiRun({
         number,
@@ -101,8 +101,6 @@ describe("toFeedItems", () => {
     expect(item.key).toBe("fold-run-3")
     expect(item.runs.map((run) => run.n)).toEqual([3, 2, 1])
     expect(item.day).toBe("2026-11-27")
-    expect(item.firstDay).toBe("2026-11-25")
-    expect(item.dur).toBe("6m 00s")
     expect(item.cost).toBe("$0.15")
     // A fold with no run gives no entry.
     expect(toFeedItems([{ kind: "fold", label: "x", runs: [] }], now)).toEqual(
@@ -122,14 +120,18 @@ describe("toFeedItems", () => {
       )
       const [item] = toFeedItems([{ kind: "fold", label: "x", runs }], now)
       if (item?.kind !== "fold") throw new Error("not a fold")
-      return item.span
+      return [item.span, item.since]
     }
-    // One run on each day.
-    expect(fold([at(27, 7), at(26, 7), at(25, 7)])).toBe("one each day")
     // All on one day: the hours of the oldest and of the newest run.
-    expect(fold([at(27, 9), at(27, 8, 30), at(27, 8)])).toBe("08:00 to 09:00")
-    // Two runs on one of several days: no short words fit.
-    expect(fold([at(27, 9), at(27, 8), at(26, 8)])).toBe("")
+    expect(fold([at(27, 9), at(27, 8, 30), at(27, 8)])).toEqual([
+      "08:00–09:00",
+      "08:00",
+    ])
+    // Over several days, each end has its date.
+    expect(fold([at(27, 9), at(27, 8), at(26, 8)])).toEqual([
+      "26 Nov 08:00–27 Nov 09:00",
+      "26 Nov 08:00",
+    ])
   })
 
   test("the entries of several pages are in one order", () => {
@@ -251,7 +253,7 @@ describe("feedHead", () => {
     expect(feedHead(a, today)).toBe("Today, Fri 27 Nov")
     expect(feedHead(b, today)).toBe("Yesterday, Thu 26 Nov")
     expect(feedHead(c, today)).toBe("Wed 25 Nov")
-    // A fold over several days has their range.
+    // A fold over several days sits on the day of its newest run.
     const runs = [26, 25, 24].map((day, index) =>
       apiRun({
         number: 3 - index,
@@ -262,7 +264,7 @@ describe("feedHead", () => {
     )
     const [fold] = toFeedItems([{ kind: "fold", label: "x", runs }], now)
     if (!fold) throw new Error("no fold")
-    expect(feedHead(fold, today)).toBe("24 Nov to 26 Nov")
+    expect(feedHead(fold, today)).toBe("Yesterday, Thu 26 Nov")
   })
 })
 
