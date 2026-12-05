@@ -158,12 +158,6 @@ export type ToolContext = {
    * a command stops its wait, and the next start checks the call again.
    */
   signal?: AbortSignal
-  /**
-   * Sends output while the call runs (M4 6.4). The chunks go to live
-   * clients, like text deltas, and not into the event log. The result of the
-   * call is still what the model gets. A chunk after the call ended is lost.
-   */
-  emit?: (chunk: string) => void
 }
 
 export type ApprovalField = { label: string; value: string }
