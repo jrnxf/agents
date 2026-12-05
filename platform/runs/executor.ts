@@ -2299,10 +2299,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     async steer(runId, text) {
       // A run that the pump took, whose runner has no handle yet.
       if (!handles.has(runId)) await startGate.get(runId)
+      if (!handles.has(runId)) return null
+      // Only a text that starts with `/` needs the list.
+      const names = text.startsWith("/")
+        ? await skillLists.names(runId)
+        : new Set<string>()
       const handle = handles.get(runId)
-      return handle === undefined
-        ? null
-        : handle.steer(slashRule(text, skillLists.names(runId)))
+      return handle === undefined ? null : handle.steer(slashRule(text, names))
     },
     serviceLine(runId, line) {
       handles.get(runId)?.serviceLine?.(line)

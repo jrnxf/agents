@@ -36,14 +36,16 @@ export type SkillLists = {
   /**
    * Reads the list of a run that starts a stream, after the open of its
    * workspace, and keeps it until `close`. Returns the names, or null when
-   * the list could not be read in time. Never throws. A run whose list
-   * could not be read has no names, so the slash rule escapes every `/`,
-   * until `ofRun` reads its list. From then on the rule uses that list, so
-   * the menu never shows a skill that the rule sends as text.
+   * the list could not be read in time. Never throws.
    */
   open(runId: string, agent: Agent): Promise<ReadonlySet<string> | null>
-  /** The names of the list of a live run. Empty for any other run. */
-  names(runId: string): ReadonlySet<string>
+  /**
+   * The names of the list of a live run, for the slash rule of a steer.
+   * Empty for any other run. When `open` could not read the list, it reads
+   * the list again, as the menu may show it. Empty when that read fails, so
+   * the slash rule escapes every `/`. Never throws.
+   */
+  names(runId: string): Promise<ReadonlySet<string>>
   /** Forgets the list of a run whose stream ended. */
   close(runId: string): void
 }
@@ -61,7 +63,15 @@ const ROUTE_WAIT_MS = 45_000
 // default branch can hold the turn lock of the mirror.
 const OPEN_WAIT_MS = 30_000
 
+// The longest wait of a steer that starts with `/` for a list that its run
+// could not read at the open.
+const STEER_WAIT_MS = 10_000
+
 const none: ReadonlySet<string> = new Set()
+
+function namesOf(list: SkillList): ReadonlySet<string> {
+  return new Set(list.skills.map((skill) => skill.name))
+}
 
 export function createSkillLists(deps: {
   db: Db
@@ -71,8 +81,32 @@ export function createSkillLists(deps: {
 }): SkillLists {
   const { db, registry, mirrors, log = () => undefined } = deps
   const live = new Map<string, SkillList>()
-  // The live runs whose list `open` could not read.
-  const unread = new Set<string>()
+  // The live runs whose list `open` could not read, and their repository.
+  const unread = new Map<string, string>()
+
+  // The list of a run at its base commit, within `ms`.
+  async function readRun(
+    runId: string,
+    repository: string,
+    ms: number
+  ): Promise<SkillList> {
+    const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
+    if (commit === null) throw new Error("The run has no base commit.")
+    const skills = await within(
+      atCommit(`${repository}@${commit}`),
+      ms,
+      "The repository mirror did not answer in time."
+    )
+    return { commit, skills }
+  }
+
+  // Keeps the list of a run whose open could not read it, unless its
+  // stream ended or opened again during the read.
+  function keepLate(runId: string, repository: string, list: SkillList) {
+    if (unread.get(runId) !== repository) return
+    unread.delete(runId)
+    live.set(runId, list)
+  }
 
   const atCommit = remember(async (key: string) => {
     const at = key.lastIndexOf("@")
@@ -149,7 +183,7 @@ export function createSkillLists(deps: {
         skills: await atCommit(`${repository}@${commit}`),
       }))
       // The open of the run could not read the list, and the read works now.
-      if (unread.delete(runId)) live.set(runId, list)
+      keepLate(runId, repository, list)
       return list
     },
 
@@ -159,32 +193,34 @@ export function createSkillLists(deps: {
       const repository = agent.workspace?.repository
       if (repository === undefined || mirrors === undefined) return none
       try {
-        const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
-        if (commit === null) {
-          unread.add(runId)
-          return null
-        }
-        const skills = await within(
-          atCommit(`${repository}@${commit}`),
-          OPEN_WAIT_MS,
-          "The repository mirror did not answer in time."
-        )
-        live.set(runId, { commit, skills })
-        return new Set(skills.map((skill) => skill.name))
+        const list = await readRun(runId, repository, OPEN_WAIT_MS)
+        live.set(runId, list)
+        return namesOf(list)
       } catch (error) {
         log(
           `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`
         )
-        unread.add(runId)
+        unread.set(runId, repository)
         return null
       }
     },
 
-    names(runId) {
+    async names(runId) {
       const kept = live.get(runId)
-      return kept === undefined
-        ? none
-        : new Set(kept.skills.map((skill) => skill.name))
+      if (kept !== undefined) return namesOf(kept)
+      const repository = unread.get(runId)
+      if (repository === undefined) return none
+      try {
+        keepLate(
+          runId,
+          repository,
+          await readRun(runId, repository, STEER_WAIT_MS)
+        )
+      } catch {
+        // The open logged the first failure of this list.
+      }
+      const late = live.get(runId)
+      return late === undefined ? none : namesOf(late)
     },
 
     close(runId) {

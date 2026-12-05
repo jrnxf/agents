@@ -149,7 +149,7 @@ test("the pinned claude has the built-in names of the slash rule, and runs a ski
   })
   const run = await settled(submitted.id)
   expect(run.state).toBe("succeeded")
-  // The skill passed the slash rule, so the input stays as the owner wrote it.
+  // The rule stored no escaped text. The marker below shows the skill call.
   expect(run.input).toBe(input)
 
   const init = inits[0]
@@ -161,8 +161,10 @@ test("the pinned claude has the built-in names of the slash rule, and runs a ski
   console.log("init names", JSON.stringify([...names].sort()))
   expect([...names].sort()).toEqual([...builtinCommands].sort())
 
-  // `claude` expanded the skill before the model call.
-  const first = api.messages()[0]
-  expect(first).toBeDefined()
-  expect(JSON.stringify(first!.body.messages)).toContain(marker)
+  // `claude` expanded the skill before the model call. A side request of
+  // `claude`, such as a title call, can come first.
+  const call = api
+    .messages()
+    .find((request) => JSON.stringify(request.body.messages).includes(marker))
+  expect(call).toBeDefined()
 }, 300_000)
