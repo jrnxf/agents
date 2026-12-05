@@ -396,7 +396,7 @@ describe("the workspace of a run", () => {
       create: async () => {
         throw new SandboxError(
           "no_image",
-          "The sandbox image agents-sandbox:1 is not on this machine. Build it with: agents sandbox build"
+          "The sandbox image agents-sandbox:2 is not on this machine. Build it with: agents sandbox build"
         )
       },
     }
