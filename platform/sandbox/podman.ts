@@ -36,7 +36,9 @@
 
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
+import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
+import { resolve } from "node:path"
 
 import { readDisk } from "../disk"
 import { inVolume, WORK } from "./paths"
@@ -185,6 +187,12 @@ function podmanEnv(): Record<string, string> {
 }
 
 type Container = { pid: number; image: string }
+
+// Podman can name a mount by the resolved path of its source.
+async function samePath(one: string, other: string): Promise<boolean> {
+  const real = (path: string) => realpath(path).catch(() => resolve(path))
+  return (await real(one)) === (await real(other))
+}
 
 export type PodmanSandboxOptions = {
   /**
@@ -481,7 +489,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       )
       return spec.model === undefined
         ? mount === undefined && !relayed
-        : mount?.Source === spec.model.socketDir && relayed
+        : mount?.Source !== undefined &&
+            (await samePath(mount.Source, spec.model.socketDir)) &&
+            relayed
     },
 
     async stop(runId) {

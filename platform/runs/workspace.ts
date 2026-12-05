@@ -32,6 +32,7 @@
 // volume.
 
 import type { Agent, ToolSandbox } from "../define"
+import { defaultImage } from "../define/agent"
 import type { Db } from "../db/pool"
 import {
   getWorkspace,
@@ -224,12 +225,16 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     return expected
   }
 
-  async function checkClaude(box: Sandbox, runId: string) {
+  async function checkClaude(box: Sandbox, runId: string, image: string) {
     const expected = expectedClaude()
     const found = await box.claudeVersion(runId)
     if (found !== expected) {
+      // The label of a custom image comes from the default image it is
+      // built from.
       throw new Error(
-        `The sandbox image holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build it with: agents sandbox build`
+        image === defaultImage
+          ? `The sandbox image holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build it with: agents sandbox build`
+          : `The sandbox image ${image} holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build ${defaultImage} with: agents sandbox build, then build ${image} again from it.`
       )
     }
   }
@@ -341,7 +346,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // kill comes before the check: the proxy is open again, and a check
         // that fails must not leave the old one with it.
         if (started) await sandbox.kill(run.id)
-        await checkClaude(sandbox, run.id)
+        await checkClaude(sandbox, run.id, workspace.image)
       }
       const bound = bindSandbox(sandbox, run.id, workspace.limits.commandSec)
       let baseCommit = row.baseCommit
