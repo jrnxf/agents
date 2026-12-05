@@ -41,6 +41,7 @@ import {
   MessageScrollerProvider,
   useMessageScroller,
 } from "@/components/ui/message-scroller"
+import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { useNow } from "@/hooks/use-now"
 import { Composer } from "./composer"
 import { RunControlsProvider } from "./controls"
@@ -356,7 +357,8 @@ function RunViewInner({
   connection,
   className,
 }: RunViewProps) {
-  const now = useNow()
+  // The times of the stream are times of the service. So is `now`.
+  const now = useNow() + view.clockOffsetMs
   const { scrollToMessage } = useMessageScroller()
   const state = runStateOf(run, view)
   const model = view.model ?? agentModel
@@ -529,7 +531,9 @@ export function RunView(props: RunViewProps) {
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <RunControlsProvider runId={props.run.id} steps={props.view.steps}>
-        <RunViewInner {...props} />
+        <ClockOffsetContext value={props.view.clockOffsetMs}>
+          <RunViewInner {...props} />
+        </ClockOffsetContext>
       </RunControlsProvider>
     </MessageScrollerProvider>
   )

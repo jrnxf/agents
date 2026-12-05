@@ -791,15 +791,30 @@ export async function appendEvents(
   runId: string,
   events: readonly StoredEvent[]
 ): Promise<number> {
-  return appendEventsWith(db.orm, runId, events)
+  return (await appendEventsWith(db.orm, runId, events)).size
 }
 
+/**
+ * Appends one stored event and returns the time that the log took it: the
+ * time that a replay of the event gives too. Null when the log had the
+ * event already.
+ */
+export async function appendEvent(
+  db: Db,
+  runId: string,
+  event: StoredEvent
+): Promise<Date | null> {
+  const logged = await appendEventsWith(db.orm, runId, [event])
+  return logged.get(event.seq) ?? null
+}
+
+// The time of each new row by its seq.
 async function appendEventsWith(
   orm: Orm,
   runId: string,
   events: readonly StoredEvent[]
-): Promise<number> {
-  if (events.length === 0) return 0
+): Promise<Map<number, Date>> {
+  if (events.length === 0) return new Map()
   const sorted = [...events].sort((a, b) => a.seq - b.seq)
   for (const [index, event] of sorted.entries()) {
     if (!Number.isInteger(event.seq) || event.seq < 1) {
@@ -817,17 +832,19 @@ async function appendEventsWith(
   const types = sql.param(sorted.map((event) => event.type))
   const bodies = sql.param(sorted.map((event) => JSON.stringify(event)))
   const inserted = await run(
-    orm.execute<{ seq: number }>(
+    orm.execute<{ seq: number; created_at: Date | string }>(
       sql`INSERT INTO ${runEvents} (run_id, seq, type, event)
         SELECT ${runId}, t.seq, t.type, t.event::json
         FROM unnest(${seqs}::int[], ${types}::text[], ${bodies}::text[])
           AS t(seq, type, event)
         ORDER BY t.seq
         ON CONFLICT (run_id, seq) DO NOTHING
-        RETURNING seq`
+        RETURNING seq, created_at`
     )
   )
-  return inserted.rows.length
+  return new Map(
+    inserted.rows.map((row) => [Number(row.seq), new Date(row.created_at)])
+  )
 }
 
 /**
