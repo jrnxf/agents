@@ -133,6 +133,9 @@ describe("cancel of a live run", () => {
     expect(tookMs).toBeLessThan(5_000)
     expect(cancelled.state).toBe("cancelled")
     expect(cancelled.endedAt).not.toBeNull()
+    const read = await getRunWithSteps(db, run.id)
+    expect(read?.run.failureMessage).toBeNull()
+    expect(read?.steps.every((step) => step.status !== "running")).toBe(true)
     const stored = await storedEvents(run.id)
     const stopped = stored.find(
       (event) => event.type === "step.end" && event.status === "stopped"

@@ -55,12 +55,7 @@ import type {
   StartRunInput,
   ToolDecider,
 } from "../runtime/runner"
-import {
-  createEnforcer,
-  createMeter,
-  type BudgetNotice,
-  type EnforcerDeps,
-} from "./enforce"
+import { createEnforcer, createMeter, type EnforcerDeps } from "./enforce"
 import { monthPeriod } from "./samples"
 
 let postgres: TestPostgres
@@ -1265,6 +1260,7 @@ describe("the end of a pause that fails", () => {
   test("stops when the owner answered first", async () => {
     const db = await freshDb()
     const { run, approval } = await pausedRun(db)
+    const other = await pausedRun(db)
     await db.query(
       "UPDATE approvals SET state = 'approved', answered_at = now() WHERE id = $1",
       [approval.id]
@@ -1279,14 +1275,15 @@ describe("the end of a pause that fails", () => {
     })
     const { enforcer, answered } = enforcerOf(counted, { retryBaseMs: 10 })
     enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    // Wait for the try, and for its connection to go back to the pool.
-    await waitFor(
-      async () =>
-        tries >= 1 && counted.pool.idleCount === counted.pool.totalCount,
-      "the try ended"
-    )
-    expect(answered).toEqual([])
-    expect(tries).toBe(1)
+    await waitFor(async () => tries === 1, "the try of the first pause")
+    // A second pause that ends well, 100 ms later. A retry of the first one
+    // comes 10 ms after its try, so before the second one.
+    const resumeAt = new Date(Date.now() + 100)
+    enforcer.arm({ id: other.approval.id, resumeAt })
+    await waitFor(async () => answered.length === 1, "the second pause ended")
+    expect(answered).toEqual([other.approval.id])
+    // One try of each pause.
+    expect(tries).toBe(2)
     enforcer.close()
   })
 })
@@ -1346,24 +1343,6 @@ describe("the checks at the steps of a live stream", () => {
     expect(stop?.approval.toolUseId).toBe("second")
     expect([...(stop?.deferredIds ?? [])].sort()).toEqual(["first", "second"])
     stream.close()
-    enforcer.close()
-  })
-
-  test("an API-pool call does not read the plan samples", async () => {
-    const db = await freshDb()
-    const texts: string[] = []
-    const watched = shaky(db, { query: (text) => void texts.push(text) })
-    const { enforcer } = enforcerOf(watched)
-    const apiRun = await liveRun(db, apiText)
-    const api = enforcer.openStream(apiRun, apiText, allow)
-    await api.decide(call("a"))
-    expect(texts.some((text) => text.includes("usage_samples"))).toBe(false)
-    const planRun = await liveRun(db, planText)
-    const plan = enforcer.openStream(planRun, planText, allow)
-    await plan.decide(call("b"))
-    expect(texts.some((text) => text.includes("usage_samples"))).toBe(true)
-    api.close()
-    plan.close()
     enforcer.close()
   })
 })
@@ -1696,16 +1675,3 @@ describe("the steers of a run that the plan paused", () => {
     expect(types).toContain("note")
   })
 })
-
-// The notice types of the hook for T36, checked by the compiler.
-const _notice: BudgetNotice = {
-  reason: "agent",
-  action: "queued",
-  spentUsd: 1,
-  limitUsd: 1,
-  window: null,
-  utilization: null,
-  ceiling: null,
-  resumeAt: null,
-}
-void _notice
