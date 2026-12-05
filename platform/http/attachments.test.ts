@@ -33,6 +33,7 @@ import {
   setRunSession,
 } from "../db/runs"
 import type { Registry } from "../registry"
+import { TOO_LARGE_MESSAGE } from "../model-proxy"
 import { createExecutor, type Executor } from "../runs/executor"
 import type { RunState } from "../runs/lifecycle"
 import type { PlatformEvent } from "../runtime/events"
@@ -50,6 +51,7 @@ import type {
   AllRunsResponse,
   ApiAttachment,
   ApiError,
+  FollowUpResponse,
   RunResponse,
   SteerRunResponse,
   UploadAttachmentResponse,
@@ -550,5 +552,49 @@ describe("the file of a steer", () => {
     expect(await sandbox.readFile(run.id, path)).toBeUndefined()
     expect((await getAttachment(db, file.id))?.runId).toBeNull()
     await reachState(run.id, "succeeded")
+  }, 20_000)
+})
+
+describe("a follow-up", () => {
+  async function endedEcho(): Promise<string> {
+    const started = await postJson("/api/runs", {
+      agentId: "echo",
+      input: "plan",
+    })
+    const { run } = (await started.json()) as RunResponse
+    await reachState(run.id, "succeeded")
+    return run.id
+  }
+
+  test("sends its image in the first message of its fork", async () => {
+    // Bug: the follow-up route refuses attachments, and the fork of a
+    // follow-up starts with no image.
+    const source = await endedEcho()
+    const picture = png(10, 10, 256)
+    const uploaded = await upload(picture, "chart.png")
+    const response = await postJson(`/api/runs/${source}/follow-up`, {
+      text: "",
+      attachments: [uploaded.id],
+    })
+    expect(response.status).toBe(201)
+    const { run } = (await response.json()) as FollowUpResponse
+    expect((await getAttachment(db, uploaded.id))?.runId).toBe(run.id)
+    await waitFor(() => resumes.has(run.id), "the fork of the follow-up")
+    expect(resumes.get(run.id)?.attachments?.images).toEqual([block(picture)])
+  }, 20_000)
+
+  test("of a run that failed for size is refused with too_large", async () => {
+    // Bug: a follow-up of a chat over the cap of the model proxy queues, and
+    // fails again with the same history.
+    const source = await endedEcho()
+    await db.query(
+      "UPDATE runs SET state = 'failed', failure_message = $2 WHERE id = $1",
+      [source, TOO_LARGE_MESSAGE]
+    )
+    expect(
+      await errorOf(
+        await postJson(`/api/runs/${source}/follow-up`, { text: "Go on." })
+      )
+    ).toEqual([409, "too_large"])
   }, 20_000)
 })

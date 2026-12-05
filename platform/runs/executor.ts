@@ -2054,9 +2054,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           resume === null
             ? "start"
-            : resume.forkSession === true
-              ? "fork"
-              : "resume"
+            : resume.forkSession !== true
+              ? "resume"
+              : isFollowUpKind(run)
+                ? "follow-up"
+                : "fork"
         )
         const input = {
           agent: entry,

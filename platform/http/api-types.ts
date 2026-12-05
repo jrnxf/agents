@@ -48,6 +48,7 @@ export type ApiErrorCode =
   | "not_newest"
   | "repository_changed"
   | "no_session"
+  | "too_large"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
