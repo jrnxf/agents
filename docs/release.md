@@ -7,6 +7,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 1. Run `bun run check`. It must pass with no warning (criteria 28 and 68). It runs typecheck, lint, format check, `bun test` (with the tests of `relay/`), the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `agents check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
 2. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
    - `CLAUDE_CODE_OAUTH_TOKEN` for the plan-pool tests. With none, those tests use the stored login of the machine.
+   - `AGENTS_LIVE_PLAN_TOKEN_FILE` for the sandbox tests (`bun run test:live sandbox`): the path of a file that holds the plan token. The test reads the file itself, so the token is not on the command line. With no such file, these tests use `CLAUDE_CODE_OAUTH_TOKEN`, and with neither they skip.
    - `ANTHROPIC_API_KEY` for the API-pool tests.
 
    Run one file with `bun run test:live <part of the name>`, for example `bun run test:live steer`. Run all files before a release. Also run it before a change of the Agent SDK version.
