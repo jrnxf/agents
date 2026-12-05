@@ -59,6 +59,21 @@ export const CLAUDE_LABEL = "agents.claude"
  * fails every Bash call.
  */
 export const LIVE_OUTPUT_LABEL = "agents.live-output"
+/**
+ * The label of an image that holds the hash of its build files: the
+ * Containerfile and each file that it copies (image-fit.ts). The service
+ * refuses an image whose hash is not the hash of its own build files.
+ */
+export const BUILD_LABEL = "agents.build"
+
+/** The labels of an image that the fit check (image-fit.ts) reads. */
+export type ImageLabels = {
+  /** The `claude` version, or null when the image has no such label. */
+  claude: string | null
+  liveOutput: boolean
+  /** The hash of the build files, or null when the image has none. */
+  build: string | null
+}
 
 /**
  * One process in the container, with its standard input and output open to
@@ -149,7 +164,7 @@ export interface Sandbox {
   /**
    * True when the container of a run has the mount and the relay of the
    * model proxy of `spec`, or none when `spec` has no model. False when the
-   * run has no container. The image of the container is for `claudeVersion`
+   * run has no container. The image of the container is for `imageLabels`
    * to check.
    */
   fits(runId: string, spec: SandboxSpec): Promise<boolean>
@@ -181,12 +196,10 @@ export interface Sandbox {
     options: AttachOptions
   ): AttachedProcess
   /**
-   * The value of the `CLAUDE_LABEL` of the image of the container of a run,
-   * or null when the image has none (M4 6.12). An image with no
-   * `LIVE_OUTPUT_LABEL` gives the value with " without live-output" after
-   * it, so it fits no version. The container need not run.
+   * The labels of the image of the container of a run that the fit check
+   * reads (M4 6.12, image-fit.ts). The container need not run.
    */
-  claudeVersion(runId: string): Promise<string | null>
+  imageLabels(runId: string): Promise<ImageLabels>
   /**
    * The bytes of a file in the volume, or undefined when it does not exist. A
    * file over `maxBytes` is a `too_large` error, and the service takes no more
