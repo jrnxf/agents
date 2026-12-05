@@ -512,9 +512,15 @@ function RunViewInner({
                   // The owner can close the timeline that holds the buttons.
                   // The find of the browser opens a closed panel with this
                   // event, with no animation, so the jump lands on the
-                  // buttons in the next frame.
-                  const closed = [...anchors.values()]
-                    .map((el) => el.closest("[hidden=until-found]"))
+                  // buttons in the next frame. Only the anchors of the
+                  // pinned item count.
+                  const closed = [...anchors]
+                    .filter(
+                      ([key]) =>
+                        key === pinned.itemId ||
+                        key.startsWith(`${pinned.itemId}#`)
+                    )
+                    .map(([, el]) => el.closest("[hidden=until-found]"))
                     .find((panel) => panel !== null)
                   closed?.dispatchEvent(new Event("beforematch"))
                   requestAnimationFrame(() =>

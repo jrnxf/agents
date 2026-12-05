@@ -185,7 +185,6 @@ function Summary({ step }: { step: StreamStep }) {
   )
 }
 
-/** The short note at the end of the line: counts, an exit, a state. */
 /** What the line says after the call: its count, note or result, then its time. */
 function callMeta(group: CallGroup, state: ToolState): React.ReactNode {
   const what = metaOf(group, state)
