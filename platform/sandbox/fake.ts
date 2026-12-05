@@ -128,8 +128,6 @@ export type FakeSandbox = Sandbox & {
   ): void
   /** Marks a command lost, as when the host stopped during it. */
   lose(runId: string, callId: string): void
-  /** Every command of a run, in the order of exec. */
-  commands(runId: string): string[]
   /** The state of the container of a run, or undefined with no volume. */
   state(runId: string): FakeRun["container"] | undefined
   /** Adds bytes to a volume with no file, as the output of a command does. */
@@ -145,7 +143,7 @@ type FakeRun = {
   createdAt: Date
   container: "running" | "stopped" | "removed"
   files: Map<string, Uint8Array>
-  calls: Map<string, { command: string; status: CommandStatus }>
+  calls: Map<string, { status: CommandStatus }>
   attaches: FakeAttach[]
   /** The bytes of the volume that no file in `files` holds. */
   grown: number
@@ -276,7 +274,7 @@ export function createFakeSandbox(
         "exitCode" in result
           ? ended(result.exitCode, output, result)
           : { state: result.state, output }
-      run.calls.set(callId, { command, status })
+      run.calls.set(callId, { status })
     },
 
     async status(runId, callId) {
@@ -348,9 +346,8 @@ export function createFakeSandbox(
       // The copy has the records and no process, so a command that ran at
       // the copy is lost in it.
       const calls: FakeRun["calls"] = new Map()
-      for (const [callId, { command, status }] of from.calls) {
+      for (const [callId, { status }] of from.calls) {
         calls.set(callId, {
-          command,
           status:
             status.state === "running"
               ? { state: "lost", output: status.output }
@@ -445,10 +442,6 @@ export function createFakeSandbox(
 
     state(runId) {
       return runs.get(runId)?.container
-    },
-
-    commands(runId) {
-      return [...volume(runId).calls.values()].map((call) => call.command)
     },
   }
 }

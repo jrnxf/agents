@@ -1,6 +1,6 @@
 // The agents of the live checks of the sandbox path (tests/live/sandbox.live.ts).
-// Each has a workspace and no tool of design A, so `claude` runs in its
-// Podman sandbox with its built-in tools. The limits of the workspace are the
+// Each has a workspace, so `claude` runs in its Podman sandbox with its
+// built-in tools. The limits of the workspace are the
 // defaults of the spec: 2 GiB, 2 processors and 512 processes (M4 6.9).
 // Each run has a low spend cap, so the checks together cost little.
 

@@ -62,9 +62,9 @@ export type EventMapper = {
    */
   seal(): void
   /**
-   * The live output of a tool call as a delta of its step. Null when no
-   * step of the call is open: the call has its result, or the stream never
-   * started its step. Its result then holds the output.
+   * The live output of a Bash call as a delta of its step (M4 8, E2). Null
+   * when no step of the call is open: the call has its result, or the
+   * stream never started its step. Its result then holds the output.
    */
   toolOutput(toolUseId: string, text: string): ToolOutputEvent | null
 }
