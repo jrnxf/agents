@@ -3,14 +3,17 @@
 // plays recorded runs with the fake runner. No model runs and no real key is
 // used.
 //
-// Two fixture agents play their own recordings, for the controls of the run
-// view:
+// Three fixture agents play their own recordings, for the controls and the
+// steps of the run view:
 // - `ask-agent` asks before it saves a note. An approval plays the recorded
 //   run of an approval, and a denial plays the recorded run of a denial. With
 //   the input "two" it asks for two calls in one turn.
 // - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
 //   from that step plays echo-read. With the input "no-result" it plays a run
 //   that ends with no valid result.
+// - `workspace-agent` runs its tool handlers in the sandbox of the options:
+//   two commands, a search, a read and an edit, then a result with the link
+//   of a pull request. A service with no sandbox leaves this agent out.
 // Every other agent plays the recording of the options.
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -22,7 +25,7 @@ import { createDb, type Db } from "../platform/db/pool"
 import { listenTicketChanges } from "../platform/db/ticket-changes"
 import { migrate } from "../platform/db/migrate"
 import { startServer } from "../platform/http/server"
-import { loadRegistry } from "../platform/registry"
+import { loadRegistry, type Registry } from "../platform/registry"
 import { createExecutor } from "../platform/runs/executor"
 import {
   createFakeRunner,
@@ -34,10 +37,13 @@ import {
   type RunHandle,
   type Runner,
 } from "../platform/runtime/runner"
+import type { Sandbox } from "../platform/sandbox"
 import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
 
 import { startPostgres } from "../platform/testing/postgres"
+import { workspaceFiles } from "../tests/fixtures/workspace-repo"
+import { fakeMirrors } from "../tests/support/mirrors"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
@@ -53,6 +59,11 @@ export type FakeServiceOptions = {
   deltaDelayMs?: number
   /** The built UI. The default is web/dist. */
   staticDir?: string
+  /**
+   * The sandbox of the agents with a workspace. With none, the service leaves
+   * those agents out, as their runs cannot start.
+   */
+  sandbox?: Sandbox
 }
 
 export type FakeService = {
@@ -150,6 +161,64 @@ async function writeNoResult(dir: string): Promise<void> {
   await writeFile(join(dir, `${noResult}.jsonl`), `${body.join("\n")}\n`)
 }
 
+// The run of workspace-agent, joined from three recordings, as no one
+// recording holds all of it: the two commands of workspace-shell, the search,
+// the read and the edit of workspace-files, and the result of
+// structured-output, here with the link of a pull request. No recording calls
+// `pr.open` yet. Each recording numbers its tool calls and its messages from
+// 01, so the later parts get ids of their own.
+const workspaceFlow = "workspace-flow"
+export const workspaceResult = {
+  sentence: "The greeting says Hi now.",
+  foldLabel: "pull request opened",
+  url: "https://github.com/example/harbor/pull/7",
+}
+
+type ResultPart = {
+  type: string
+  event?: { delta?: { type: string; partial_json?: string } }
+  message?: { content: { type: string; input?: unknown }[] }
+  structured_output?: unknown
+}
+
+async function writeWorkspaceFlow(dir: string): Promise<void> {
+  const [init = "", ...shell] = (
+    await recordedLines(dir, "workspace-shell")
+  ).slice(0, 25)
+  // From the first model call to the status after the result of the edit.
+  const files = (await recordedLines(dir, "workspace-files")).slice(3, 45)
+  const result = (await recordedLines(dir, "structured-output")).slice(2)
+  const withOwnIds = (lines: string[], part: string) =>
+    lines.map((line) => line.replaceAll("_fixture_", `_${part}_`))
+
+  const first = JSON.parse(init) as { tools: string[] }
+  first.tools.push("StructuredOutput")
+  // The input of the result call comes as deltas, as a whole and in the
+  // result message. One delta takes the place of all of them.
+  let sent = false
+  const end = withOwnIds(result, "result").flatMap((line) => {
+    const message = JSON.parse(line) as ResultPart
+    const delta = message.event?.delta
+    if (delta?.type === "input_json_delta") {
+      if (sent) return []
+      sent = true
+      delta.partial_json = JSON.stringify(workspaceResult)
+    }
+    for (const content of message.message?.content ?? []) {
+      if (content.type === "tool_use") content.input = workspaceResult
+    }
+    if (message.type === "result") message.structured_output = workspaceResult
+    return [JSON.stringify(message)]
+  })
+  const body = [
+    JSON.stringify(first),
+    ...shell,
+    ...withOwnIds(files, "files"),
+    ...end,
+  ]
+  await writeFile(join(dir, `${workspaceFlow}.jsonl`), `${body.join("\n")}\n`)
+}
+
 // A handle for a stream that starts after a read of the database. The run
 // takes no steer before its stream starts.
 function lateHandle(runId: string, ready: Promise<RunHandle>): RunHandle {
@@ -191,6 +260,8 @@ function fixtureRunner(
   const askTwo = play("ask-two.start", [twoApproved])
   const askApproved = play("defer-allow.start", ["defer-allow.resume"])
   const askDenied = play("defer-allow.start", ["defer-deny.resume"])
+  // Its tools need no approval, so its run has no resume.
+  const workspace = play(workspaceFlow, [], true)
   // The runs that started with two calls in one turn.
   const twoCalls = new Set<string>()
 
@@ -201,6 +272,7 @@ function fixtureRunner(
           ? failingNoResult.start(input)
           : failing.start(input)
       }
+      if (input.agent.id === "workspace-agent") return workspace.start(input)
       if (input.agent.id !== "ask-agent") return fallback.start(input)
       if (input.context.input !== "two") return askApproved.start(input)
       twoCalls.add(input.run.id)
@@ -221,6 +293,31 @@ function fixtureRunner(
         denied.then((yes) => (yes ? askDenied : askApproved).resume(input))
       )
     },
+  }
+}
+
+function withoutWorkspaces(registry: Registry): Registry {
+  const hidden = new Set(
+    registry
+      .agents()
+      .filter((agent) => agent.workspace !== undefined)
+      .map((agent) => agent.id)
+  )
+  const shown = (entry: { id: string }) => !hidden.has(entry.id)
+  const list = registry.list().filter(shown)
+  const agents = registry.agents().filter(shown)
+  const unlessHidden =
+    <T>(read: (id: string) => T | undefined) =>
+    (id: string) =>
+      hidden.has(id) ? undefined : read(id)
+  // The rest, such as the folder and the missing env of an agent, stays.
+  return {
+    ...registry,
+    list: () => list,
+    agents: () => agents,
+    get: unlessHidden(registry.get),
+    getAgent: unlessHidden(registry.getAgent),
+    source: unlessHidden(registry.source),
   }
 }
 
@@ -251,9 +348,12 @@ async function startApp(
       AGENT_PLAN_USD_PER_WEEK: "20",
     })
     await migrate(config.databaseUrl)
-    const registry = await loadRegistry(
+    const { sandbox } = options
+    const fixtures = await loadRegistry(
       join(import.meta.dir, "../tests/fixtures/agents")
     )
+    const registry =
+      sandbox === undefined ? withoutWorkspaces(fixtures) : fixtures
     db = createDb(config.databaseUrl)
     executor = createExecutor({
       db,
@@ -268,10 +368,12 @@ async function startApp(
         options.recording
       ),
       liveRunLimit: config.liveRunLimit,
+      sandbox,
+      mirrors: fakeMirrors({ files: workspaceFiles }).mirrors,
     })
     server = startServer({
       config,
-      deps: { registry, db, executor },
+      deps: { registry, db, executor, sandbox },
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
     triggers = await startTriggers({
@@ -320,6 +422,7 @@ export async function startFakeService(
     await cp(defaultFixtureDir, fixtureDir, { recursive: true })
     await writeTwoApproved(fixtureDir)
     await writeNoResult(fixtureDir)
+    await writeWorkspaceFlow(fixtureDir)
     app = await startApp(postgres.url, port, fixtureDir, options)
   } catch (error) {
     await postgres.stop()

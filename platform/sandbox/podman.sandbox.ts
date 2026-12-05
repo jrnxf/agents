@@ -118,6 +118,25 @@ test(
   TIMEOUT_MS
 )
 
+// The Workspace card and the Sandboxes card read these (M4 8, E3 and E5).
+// The bugs: "the card shows no tools for an image that has the label", "an
+// absent image breaks the agent page", and "the storage shows as empty".
+test(
+  "reads the tools of an image from its label, and the disk of the storage",
+  async () => {
+    const tools = await sandbox.imageTools(image)
+    expect(tools).toEqual(expect.arrayContaining(["git", "ripgrep", "bun"]))
+    expect(await sandbox.imageTools("agents-sandbox:absent")).toBeUndefined()
+
+    const storage = await sandbox.storage()
+    // The storage holds at least the image of the sandboxes.
+    expect(storage.usedBytes).toBeGreaterThan(100 * 1024 * 1024)
+    expect(storage.totalBytes).toBeGreaterThan(storage.freeBytes)
+    expect(storage.freeBytes).toBeGreaterThan(0)
+  },
+  TIMEOUT_MS
+)
+
 // The file tools write through writeFile. The bugs: "an edit of a script
 // takes away its execute bit", "an edit of CLAUDE.md turns the link to
 // AGENTS.md into a second file", and "a link writes outside the volume".
@@ -963,6 +982,12 @@ for (;;) {
       expect(status.output).toStartWith("first\naaa")
       expect(status.output).toEndWith("aaa\nlast\n")
       expect(status.output).toContain("/work/logs/call_flood/output")
+      // The live view goes on at an exact byte of the log.
+      expect(status.log?.from).toBe(5_000_012 - 262_144)
+      expect(status.log?.bytes.length).toBe(262_144)
+      expect(new TextDecoder().decode(status.log?.bytes)).toEndWith(
+        "aaa\nlast\n"
+      )
       const log = await sandbox.readFile(runId, "logs/call_flood/output")
       expect(log?.length).toBe(5_000_012)
     },

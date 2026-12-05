@@ -27,6 +27,7 @@ import type {
   StoredEvent,
   StoredEventBody,
   TokenCounts,
+  ToolOutputEvent,
 } from "./events"
 import { toJsonObject } from "./policy"
 
@@ -54,6 +55,12 @@ export type EventMapper = {
    * nothing, so a run that stops on a failure holds no step after it.
    */
   seal(): void
+  /**
+   * The live output of a tool call as a delta of its step. Null when no
+   * step of the call is open: the call has its result, or the stream never
+   * started its step. Its result then holds the output.
+   */
+  toolOutput(toolUseId: string, text: string): ToolOutputEvent | null
 }
 
 export type WeightedTokens = {
@@ -533,7 +540,19 @@ export function createEventMapper(options: {
     }
   }
 
-  return { map, record, state, seal }
+  function toolOutput(toolUseId: string, text: string): ToolOutputEvent | null {
+    const step = tools.get(toolUseId)
+    if (step === undefined || text === "") return null
+    return {
+      type: "tool.output",
+      step: step.step,
+      toolUseId,
+      text,
+      stored: false,
+    }
+  }
+
+  return { map, record, state, seal, toolOutput }
 }
 
 function runUsage(result: SDKResultMessage): TokenCounts {

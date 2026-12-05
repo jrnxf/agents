@@ -13,12 +13,14 @@ import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
 import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
+import { remember } from "./remember"
 import { agentRoutes } from "./routes/agents"
 import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { machineRoutes } from "./routes/machine"
 import { pushRoutes } from "./routes/push"
+import { createRunExtras } from "./routes/run-extras"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
 import { ticketRoutes } from "./routes/tickets"
@@ -92,12 +94,30 @@ export function defaultRoutes(
     | "dataDir"
     | "liveRunLimit"
     | "push"
+    | "sandbox"
   >,
   streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
 ): Route[] {
+  const { sandbox } = deps
+  // Each is one Podman command, and a screen asks again and again.
+  const imageTools = remember(
+    async (image: string) => (await sandbox?.imageTools(image)) ?? null,
+    PODMAN_READ_MS
+  )
+  const storage = remember(async () => {
+    if (sandbox === undefined) throw new Error("The service has no sandbox.")
+    return sandbox.storage()
+  }, PODMAN_READ_MS)
   return [
-    ...agentRoutes(deps),
-    ...runRoutes(deps),
+    ...agentRoutes({
+      ...deps,
+      workspaceFacts: {
+        keepDays: config.sandbox.keepDays,
+        // An agent page must show also when Podman does not answer.
+        tools: (image) => imageTools(image).catch(() => null),
+      },
+    }),
+    ...runRoutes({ ...deps, runExtras: createRunExtras(deps) }),
     ...controlRoutes(deps),
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
@@ -109,6 +129,19 @@ export function defaultRoutes(
       dataDir: config.dataDir,
       liveRunLimit: config.liveRunLimit,
       version: deps.version ?? null,
+      sandboxes: {
+        memoryTotalMb: config.sandbox.memoryTotalMb,
+        agentMemoryMb: () =>
+          deps.registry
+            .list()
+            .flatMap((entry) =>
+              entry.kind === "agent" && entry.workspace
+                ? [entry.workspace.limits.memoryMb]
+                : []
+            ),
+        live: () => deps.executor.liveSandboxes(),
+        storage: () => storage(""),
+      },
       relay: deps.relay,
     }),
     ...usageRoutes({
@@ -121,6 +154,11 @@ export function defaultRoutes(
     }),
   ]
 }
+
+// How long the answer of a Podman read stays: the tools of an image and the
+// size of the container storage. Both change only with a build or with the
+// work of a run, and `system df` walks every volume.
+const PODMAN_READ_MS = 60_000
 
 // A proxy or a client that waits for data drops a connection that is quiet
 // for a minute or more. 15 s is well under that.
@@ -292,6 +330,10 @@ export function startServer(options: ServerOptions): HttpServer {
     // A hard cap for every route, before a handler reads the body. The run
     // routes and the webhook route set 64 KiB inside.
     maxRequestBodySize: 1024 * 1024,
+    // The seconds that a quiet request stays open. A route can wait 15 s for
+    // Podman (the storage read of the Machine screen), and the default of 10 s
+    // cuts that request before its answer.
+    idleTimeout: 60,
     async fetch(request, bunServer) {
       try {
         return withSecurityHeaders(await handle(request, bunServer))

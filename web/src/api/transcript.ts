@@ -11,7 +11,7 @@ import type {
 } from "@platform/http/api-types"
 
 import type { ApiJsonObject, RunView, StreamStep } from "./sse"
-import { formatCost } from "./view"
+import { formatCost, resultLink, type ResultLink } from "./view"
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
@@ -191,6 +191,17 @@ export type TranscriptItem =
   | { type: "step"; id: string; step: StreamStep; failed: boolean }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
+  /**
+   * The end card of a run whose result has a link (M4 8, E4): the result
+   * sentence, the numbers of the run, and the link as a button.
+   */
+  | {
+      type: "result"
+      id: string
+      sentence: string
+      meta: string
+      link: ResultLink
+    }
 
 export type RunLink = { runId: string; number: number }
 
@@ -439,12 +450,28 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
     items.push({ type: "failure", id: "failure", message: run.failureMessage })
   }
-  const end = endMarker(
-    run,
-    liveTotals(run, view).costUsd,
-    view.cancelledAtStep,
-    now
-  )
+  const costUsd = liveTotals(run, view).costUsd
+  const link = run.state === "succeeded" ? resultLink(run.resultUrl) : null
+  if (link !== null && run.endedAt !== null) {
+    // The card stands in place of the end marker, and says what it said.
+    const steps = view.steps.at(-1)?.step ?? 0
+    items.push({
+      type: "result",
+      id: "end",
+      sentence: run.resultSentence ?? run.title,
+      meta: [
+        "Passed",
+        steps > 0 ? `${steps} ${steps === 1 ? "step" : "steps"}` : null,
+        runDuration(run),
+        formatAmount(costUsd),
+      ]
+        .filter((part) => part !== null)
+        .join(" · "),
+      link,
+    })
+    return items
+  }
+  const end = endMarker(run, costUsd, view.cancelledAtStep, now)
   if (end !== null) items.push({ type: "marker", id: "end", text: end })
   return items
 }
