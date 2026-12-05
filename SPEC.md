@@ -388,6 +388,8 @@ Rules:
 - The UI reads trigger, policy, model, pool, budget and tools from the definition. The UI does not edit them.
 - The UI shows a tool as `server.tool`. The platform maps that name to the SDK form `mcp__server__tool`.
 - The platform supplies the built-in tools: the key-value store of the agent (`kv.get`, `kv.set`) and `fetch`.
+- `limits.maxTurns` is the most turns of the model in one run. `limits.maxMinutes` is the most minutes of a run, from 1 to 60, with a default of 60. `limits.maxUsd` is the model spend cap of one run, in USD at API prices. Only an agent with a `workspace` takes it, and its default is 5.
+- `workspace` gives each run a sandbox with a clone of one repository, as `owner/name`. It also takes an image, an egress list, the limits of the sandbox and more models for subagents. The [M4 spec](docs/specs/m4-coding-agent.md) gives the design, and `docs/agents.md` gives the fields.
 - `fetch` and `rss.fetch` refuse a URL whose host is a private, loopback or link-local address, and they check each redirect hop (at most 5). An agent allows a host with `createFetchTool({ allowHosts: [...] })` or `createRssFetchTool({ allowHosts: [...] })`. The default tools allow none.
 
 ## 7. UI
@@ -596,10 +598,14 @@ Ask first:
 - A change to the default approval rule, or an `auto` rule for a `write` tool.
 - A delete of run history or store data.
 - A production database write by hand.
+- A new host on an egress list.
+- A change to the mounts, the network or the capabilities of the sandbox.
+- A new host tool for an agent with a workspace.
 
 Never:
 
-- Give an agent a shell tool, a file tool or a built-in SDK tool in V1.
+- Give an agent a built-in SDK tool outside a sandbox.
+- Run a git command of the service in a workspace. Put a credential into a sandbox. Act on a message of a sandbox without a check in the service.
 - Read a secret file or print a secret. Commit a secret.
 - Run a `write` tool two times for one tool call.
 - Call a model provider other than Anthropic.
@@ -680,7 +686,6 @@ Engineering:
 - The embedding model. Anthropic's docs say that Anthropic offers no embedding model. So embeddings need a model from another provider or a self-hosted model, and the "Claude only" rule needs a decision at that time.
 - Fork from any step. V1 has only retry from the failed step.
 - An observability product. The run history is enough.
-- Shell tools and a sandbox. They arrive with M4. The first M4 build gave agents a shell tool and file tools of the platform. On 2026-12-04 the owner chose to run `claude` inside the sandbox with its built-in tools in their place (`docs/decisions/0003-claude-in-the-sandbox.md`).
 - A second runner. The boundary exists and V1 has one runner.
 - A web search tool. It arrives with M3. Its cost under the subscription is not checked.
 - The Plan and Sources parts of the transcript. No V1 agent makes them. They arrive with M3.
