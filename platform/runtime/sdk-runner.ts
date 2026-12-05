@@ -361,6 +361,13 @@ function launch(
         // No interrupted mark: the tool failure stays the reason.
         if (!interrupting) interrupting = stop(false)
       },
+      // The mapper knows the step of the call. The channel takes no event
+      // after the end of the stream.
+      onToolOutput: (toolUseId: string, chunk: string) => {
+        if (ended) return
+        const event = mapper.toolOutput(toolUseId, chunk)
+        if (event !== null) channel.push(event)
+      },
       hooks: policyHooks(agent, {
         gate,
         decide,

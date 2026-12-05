@@ -14,8 +14,14 @@ import {
   manual,
   type AgentDefinition,
 } from "@/platform/define"
+import { toolSandbox } from "../../tests/support/sandbox"
+import {
+  createWorkspaceSandbox,
+  workspaceAgent,
+} from "../../tests/fixtures/workspace-repo"
 
 import type { PlatformEvent } from "./events"
+import { memoryLedger, type ToolLedger } from "./ledger"
 import {
   createFakeRunner,
   type FakeRecordings,
@@ -147,6 +153,61 @@ describe("FakeRunner", () => {
         input: { name: "groceries" },
       },
     ])
+  })
+
+  // Bug: a long command shows nothing in the run view until it ends.
+  test("the output that a tool emits while it runs comes as deltas of its step, before its result", async () => {
+    const reader = defineTool({
+      name: "demo.read_note",
+      description: "Reads a note, and tells what it does.",
+      effect: "read",
+      input: z.object({ name: z.string() }),
+      handler: async ({ name }, context) => {
+        context.emit?.(`opening ${name}\n`)
+        context.emit?.("done\n")
+        return "milk"
+      },
+    })
+    const agent = defineAgent({
+      ...base,
+      tools: base.tools.map((tool) =>
+        tool.name === "demo.read_note" ? reader : tool
+      ),
+    })
+    const { events } = await drain(
+      runner({ recordings: "tool-call", runTools: true }).start({
+        agent,
+        run: { id: "run-0013" },
+        context,
+        decide: () => ({ decision: "allow" }),
+      })
+    )
+    const start = events.findIndex(
+      (event) => event.type === "step.start" && event.kind === "tool"
+    )
+    const step = events[start]
+    if (step?.type !== "step.start") throw new Error("no tool step")
+    const outputs = events.filter((event) => event.type === "tool.output")
+    expect(outputs).toEqual([
+      {
+        type: "tool.output",
+        step: step.step,
+        toolUseId: "toolu_fixture_01",
+        text: "opening groceries\n",
+        stored: false,
+      },
+      {
+        type: "tool.output",
+        step: step.step,
+        toolUseId: "toolu_fixture_01",
+        text: "done\n",
+        stored: false,
+      },
+    ])
+    const first = events.indexOf(outputs[0]!)
+    const result = events.findIndex((event) => event.type === "tool.result")
+    expect(first).toBeGreaterThan(start)
+    expect(first).toBeLessThan(result)
   })
 
   test("each resume of a run plays the next recording of its list", async () => {
@@ -281,6 +342,58 @@ describe("FakeRunner", () => {
       if (event.type === "run.start") void handle.interrupt()
     })
     expect(outcome.status).toBe("interrupted")
+  })
+
+  // Bug: a tool changes its input, and a run plays the recorded success of a
+  // workspace recording while no handler ran.
+  test("each call of the workspace recordings runs its handler on the sandbox", async () => {
+    const ends: string[] = []
+    const memory = memoryLedger()
+    const ledger: ToolLedger = {
+      ...memory,
+      finish: async (...args) => {
+        const call = await memory.finish(...args)
+        const result = call?.isError ? "an error" : "a result"
+        ends.push(`${call?.toolName} ${call?.state} with ${result}`)
+        return call
+      },
+    }
+    const play = async (recording: string) => {
+      const run = { id: `run-${recording}` }
+      const sandbox = await createWorkspaceSandbox(run.id)
+      const { outcome } = await drain(
+        runner({ recordings: recording, runTools: true }).start({
+          agent: workspaceAgent,
+          run,
+          context,
+          ledger,
+          sandbox: toolSandbox(sandbox, run.id, 120),
+        })
+      )
+      expect(outcome.status).toBe("finished")
+      const file = async (path: string) =>
+        new TextDecoder().decode(await sandbox.readFile(run.id, path))
+      return { commands: sandbox.commands(run.id), file }
+    }
+
+    const shell = await play("workspace-shell")
+    expect(shell.commands).toEqual([
+      "cd /work/repo || exit\nls -1 src",
+      "cd /work/repo || exit\nbun test",
+    ])
+    const files = await play("workspace-files")
+    expect(await files.file("repo/src/greet.ts")).toContain("Hi, ${name}.")
+    expect(await files.file("repo/NOTES.md")).toBe("The greeting is Hi.")
+    expect(ends).toEqual(
+      [
+        "shell.run",
+        "shell.run",
+        "fs.search",
+        "fs.read",
+        "fs.edit",
+        "fs.write",
+      ].map((tool) => `${tool} done with a result`)
+    )
   })
 
   test("the module loads no part of the Agent SDK", () => {

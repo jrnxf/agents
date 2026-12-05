@@ -17,7 +17,11 @@
 
 import type { AtBudget, Pool } from "../define"
 import type { TokenCounts } from "../runtime/events"
-import { costWeight } from "../runtime/map-events"
+import {
+  costWeight,
+  highestInputPrice as highestPrice,
+  priceOf,
+} from "./prices"
 import {
   monthPeriod,
   planPeriod,
@@ -34,56 +38,6 @@ export type BudgetReason = "agent" | "ceiling" | "agent-share" | "api-cap"
 /** The reason of the pool cap that applies to a pool. */
 export function poolCapReason(pool: Pool): "agent-share" | "api-cap" {
   return pool === "plan" ? "agent-share" : "api-cap"
-}
-
-type Price = {
-  /** USD for each million input tokens. */
-  input: number
-  /** A higher input price for a long prompt. */
-  longPrompt?: { aboveTokens: number; input: number }
-}
-
-/**
- * The input prices of the Anthropic price list, cached by the claude-api
- * skill on 2026-11-03. The other token kinds follow from the ratios of
- * costWeight. Only the estimate of an open query uses them: the cost of a
- * finished query is the `total_cost_usd` of the SDK.
- */
-const inputPrices: Record<string, Price> = {
-  "claude-fable-5-2": { input: 8 },
-  "claude-fable-5-1": { input: 10 },
-  "claude-fable-5": { input: 10 },
-  "claude-mythos-5-2": { input: 8 },
-  "claude-mythos-5-1": { input: 10 },
-  "claude-opus-5-5": { input: 4 },
-  "claude-opus-5": { input: 5 },
-  "claude-opus-4-8": { input: 5 },
-  "claude-opus-4-7": { input: 5 },
-  "claude-opus-4-6": { input: 5 },
-  "claude-sonnet-5-5": { input: 2 },
-  "claude-sonnet-5": { input: 2 },
-  "claude-sonnet-4-6": { input: 3 },
-  "claude-haiku-5-5": {
-    input: 0.1,
-    longPrompt: { aboveTokens: 100_000, input: 0.5 },
-  },
-  "claude-haiku-4-5": { input: 1 },
-}
-
-const highestPrice = Math.max(
-  ...Object.values(inputPrices).map((price) => price.input)
-)
-
-// The longest id that the model starts with, so a dated id such as
-// claude-haiku-4-5-20251001 takes the price of its family.
-function priceOf(model: string): Price | null {
-  let best: [string, Price] | null = null
-  for (const entry of Object.entries(inputPrices)) {
-    const [id] = entry
-    if (model !== id && !model.startsWith(`${id}-`)) continue
-    if (best === null || id.length > best[0].length) best = entry
-  }
-  return best?.[1] ?? null
 }
 
 /**

@@ -61,9 +61,36 @@ export type Run = {
   liveSince: number | null
   /** Runs with the same fold label fold into one line in the feed. */
   fold?: string
-  /** Why a failed run failed. The step is null when it failed before step 1. */
-  fail?: { step: number | null; message: string; kind: ApiRun["failureKind"] }
+  /**
+   * Why a failed run failed. The step is null when it failed before step 1.
+   * `copy` says if a retry from the step can copy the workspace of the run.
+   */
+  fail?: {
+    step: number | null
+    message: string
+    kind: ApiRun["failureKind"]
+    copy?: WorkspaceCopy
+  }
+  /** The link of the result, such as a pull request. */
+  link?: ResultLink
   transcript: string
+}
+
+export type WorkspaceCopy = NonNullable<ApiRun["workspace"]>["copy"]
+
+/** The link of a result (M4 8, E4), with the words of its chip and button. */
+export type ResultLink = { url: string; chip: string; open: string }
+
+const pullRequest =
+  /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/
+
+/** A pull request says its number. Any other link is a plain link. */
+export function resultLink(url: string | null): ResultLink | null {
+  if (url === null) return null
+  const number = pullRequest.exec(url)?.[1]
+  return number === undefined
+    ? { url, chip: "Link", open: "Open link" }
+    : { url, chip: `PR #${number}`, open: `Open PR #${number}` }
 }
 
 /** One bar of the strip of recent runs. */
@@ -198,6 +225,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
     run.tokens.cacheReadTokens +
     run.tokens.cacheCreationTokens
   const message = run.failureMessage ?? ""
+  const link = run.state === "succeeded" ? resultLink(run.resultUrl) : null
   return {
     id: run.id,
     agent: run.agentId,
@@ -219,8 +247,16 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
         : null,
     ...(run.foldLabel ? { fold: run.foldLabel } : {}),
     ...(run.state === "failed"
-      ? { fail: { step: run.failedStep, message, kind: run.failureKind } }
+      ? {
+          fail: {
+            step: run.failedStep,
+            message,
+            kind: run.failureKind,
+            ...(run.workspace ? { copy: run.workspace.copy } : {}),
+          },
+        }
       : {}),
+    ...(link ? { link } : {}),
     transcript: "",
   }
 }
