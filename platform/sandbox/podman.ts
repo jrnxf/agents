@@ -584,6 +584,17 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const relayed = (container?.Config?.Cmd ?? []).some((part) =>
         part.includes(`TCP-LISTEN:${MODEL_PORT},`)
       )
+      // The host list lives in the egress proxy, which starts again on a
+      // change. The container holds only the way to it, or none.
+      const way = container?.Mounts?.find(
+        (one) => one.Destination === EGRESS_DIR
+      )
+      const sameWay =
+        spec.egress === undefined
+          ? way === undefined
+          : way?.Source !== undefined &&
+            (await samePath(way.Source, spec.egress.socketDir))
+      if (!sameWay) return false
       return spec.model === undefined
         ? mount === undefined && !relayed
         : mount?.Source !== undefined &&

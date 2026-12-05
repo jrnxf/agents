@@ -112,7 +112,8 @@ export type RunResult = {
   subtype: string
   text: string | null
   errors: string[]
-  totalCostUsd: number
+  /** Null for a run in the sandbox: its cost comes from the model proxy. */
+  totalCostUsd: number | null
   usage: ApiTokens
 }
 
@@ -130,6 +131,16 @@ export type RunSteer = {
    * queued steer (`removed`). `dropped`: the run gave its last answer first.
    */
   status: "queued" | "read" | "removed" | "dropped"
+}
+
+/**
+ * A model request of the sandbox that the model proxy refused (M4 6.11). It
+ * shows after the newest step when it came.
+ */
+export type RunRefusal = {
+  reason: "endpoint" | "model" | "feature" | "cap" | "busy"
+  message: string
+  afterStep: number | null
 }
 
 /** A message for a waiting run. It goes with the coming answer of the owner. */
@@ -151,6 +162,8 @@ export type RunView = {
   totalCostUsd: number
   /** The messages that the owner steered in, in order. */
   steers: RunSteer[]
+  /** The model requests that the proxy refused, in order. */
+  refusals: RunRefusal[]
   /** The notes for the coming answer, in order. A result takes them. */
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
@@ -169,6 +182,7 @@ export function initialRunView(): RunView {
     result: null,
     totalCostUsd: 0,
     steers: [],
+    refusals: [],
     notes: [],
     cancelledAtStep: null,
     ended: false,
@@ -491,7 +505,7 @@ function applyStored(
           totalCostUsd: event.totalCostUsd,
           usage: event.usage,
         },
-        totalCostUsd: event.totalCostUsd,
+        totalCostUsd: event.totalCostUsd ?? view.totalCostUsd,
         state: event.status === "deferred" ? "waiting" : view.state,
         // The notes before a result went with an earlier answer. The server
         // reads the pending notes in the same way.
@@ -525,6 +539,18 @@ function applyStored(
         steers: view.steers.filter((s) => s.id !== event.id),
         notes: [...view.notes, { id: event.id, text: event.text }],
       }
+    case "model.refusal": {
+      const refusal: RunRefusal = {
+        reason: event.reason,
+        message: event.message,
+        afterStep: view.steps.at(-1)?.step ?? null,
+      }
+      return { ...view, refusals: [...view.refusals, refusal] }
+    }
+    case "model.spend":
+      // The cost of a run in the sandbox, from the records of its model
+      // proxy and the replies that are still open.
+      return { ...view, totalCostUsd: event.usd }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "rate_limit.sample":
@@ -664,6 +690,8 @@ const runEventNames = [
   "steer.remove",
   "steer.drop",
   "note",
+  "model.refusal",
+  "model.spend",
   "run.cancel",
   "text.delta",
   "thinking.delta",
