@@ -15,12 +15,13 @@ import {
   type ToolRepository,
 } from "../define"
 import { githubAppVariables } from "../config"
+import { bundleLimits } from "../repo/intake"
 import { SandboxError } from "../sandbox/types"
 import { follow, logFolder, REPO, sandboxOf } from "./sandbox"
 
 export const prLimits = {
-  /** The largest bundle of the work. No data supports the value (M4 6.7). */
-  maxBundleBytes: 50 * 1024 * 1024,
+  /** The largest bundle of the work. The read from the sandbox stops there. */
+  maxBundleBytes: bundleLimits.maxBytes,
   /** The time limit of the bundle command in the sandbox. */
   bundleSec: 120,
   /** The most files that the approval card lists. */
@@ -28,7 +29,6 @@ export const prLimits = {
 } as const
 
 const NAME = "pr.open"
-const COMMIT_FIELD = "Workspace commit"
 
 const input = z.object({
   title: z
@@ -140,7 +140,7 @@ async function bundleOf(
   } catch (error) {
     if (error instanceof SandboxError && error.code === "too_large") {
       throw new ToolError(
-        `The commits are larger than ${prLimits.maxBundleBytes / 1024 / 1024} MB as a bundle. Make the change smaller.`
+        `The commits are larger than ${prLimits.maxBundleBytes / 1024 / 1024} MiB as a bundle. Make the change smaller.`
       )
     }
     throw error
@@ -151,18 +151,64 @@ async function bundleOf(
   return bytes
 }
 
-// The keyword check, then steps 1 to 3.
+// What the handler refuses. Nothing was written to GitHub then.
+function refuseCall(reason: string): never {
+  throw new ToolError(
+    `${reason} Nothing was written to GitHub. Call ${NAME} again so the owner can review the current commit.`
+  )
+}
+
+/**
+ * The commit that the owner approved for this call, with the text of its
+ * card. The sandbox can call the tool with no hook before it (M4 6.7, design
+ * B), so the handler checks the approval itself and trusts no other input.
+ */
+function approvedWork(
+  text: { title: string; body: string },
+  context: ToolContext
+): { commit: string } {
+  const approval = context.approvedCall
+  if (approval === undefined) {
+    // Also with the `auto` policy: no rule of the agent can skip the owner.
+    refuseCall(
+      `${NAME} has no approval of the owner for this call, and it runs only with one, whatever the policy of the agent says.`
+    )
+  }
+  if (approval.commit === null) {
+    refuseCall("The approval of this call names no imported commit.")
+  }
+  const card = input.safeParse(approval.input)
+  if (
+    !card.success ||
+    card.data.title !== text.title ||
+    card.data.body !== text.body
+  ) {
+    refuseCall(
+      "The title or the body of this call differs from the approved card."
+    )
+  }
+  return { commit: approval.commit }
+}
+
+// The keyword check, then steps 1 to 3. The card of a rerun after a crash
+// has the approval of its call: it reads that commit in the mirror, and
+// never the workspace, so a commit after the first card changes nothing.
 async function prepare(
   text: { title: string; body: string },
   context: ToolContext
 ): Promise<{ repository: ToolRepository; work: Received }> {
+  const approved =
+    context.approvedCall === undefined ? null : approvedWork(text, context)
   const repository = repositoryOf(context)
   refuseClosingKeywords(text)
-  const work = await repository.receive(
-    context.toolCall.id,
-    await bundleOf(context, repository.baseCommit),
-    context.signal
-  )
+  const work =
+    approved === null
+      ? await repository.receive(
+          context.toolCall.id,
+          await bundleOf(context, repository.baseCommit),
+          context.signal
+        )
+      : await repository.imported(approved.commit, context.signal)
   if (work.files.length === 0) {
     throw new ToolError(
       "The commits of the workspace change no file, so there is nothing to open a pull request for."
@@ -198,6 +244,7 @@ export function createPrOpenTool() {
     description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
     effect: "write",
     needsSandbox: true,
+    alwaysAsk: true,
     requires: githubAppVariables,
     input,
     // Steps 1 to 3 run when the card is made, so the card shows the files
@@ -211,37 +258,54 @@ export function createPrOpenTool() {
           { label: "Repository", value: repository.name },
           { label: "Branch", value: repository.branch },
           { label: "Title", value: text.title },
-          { label: COMMIT_FIELD, value: work.head },
+          { label: "Commit", value: work.head.slice(0, 12) },
           { label: "Files changed", value: String(work.files.length) },
           { label: "Lines", value: lineCount(work.files) },
         ],
         body: `${fileList(work.files)}\n\n${text.body}`,
+        // The approval row keeps it, and the handler publishes only it.
+        commit: work.head,
       }
     },
-    // A pull request from the branch means that the call took effect. With
-    // none, the call runs again: it finds its own branch if it made one.
-    reconcile: async (context) => repositoryOf(context).findPullRequest(),
-    handler: async (text, context) => {
-      const approval = context.approvedCall
-      if (approval === undefined) {
-        const { repository, work } = await prepare(text, context)
-        return repository.openPullRequest(work, text, context.signal)
-      }
+    // A pull request from the branch means that the call took effect. A
+    // branch with no pull request means that the call stopped after the
+    // branch: the result is not known, so the owner decides on a rerun, and
+    // the rerun takes that branch (M4 6.5). With neither, nothing was
+    // written that anyone sees.
+    reconcile: async (context) => {
       const repository = repositoryOf(context)
-      refuseClosingKeywords(text)
-      const commit = approval.fields.find(
-        ({ label }) => label === COMMIT_FIELD
-      )?.value
-      const work =
-        commit === undefined
-          ? null
-          : await repository.kept(approval.toolUseId, context.signal)
-      if (work === null || work.head !== commit) {
-        throw new ToolError(
-          "The service could not find the workspace commit shown on the approval card. Call pr.open again so the owner can review the current commit."
+      const found = await repository.findPullRequest()
+      if (found !== null) return found
+      if (await repository.hasBranch()) {
+        throw new Error(
+          `The branch ${repository.branch} exists with no pull request.`
         )
       }
-      return repository.openPullRequest(work, text, context.signal)
+      return null
+    },
+    // Step 4 and 5 read only the approved commit in the mirror. The
+    // workspace is never read again, so a commit after the card changes
+    // nothing (M4 6.7).
+    handler: async (text, context) => {
+      const { commit } = approvedWork(text, context)
+      const repository = repositoryOf(context)
+      refuseClosingKeywords(text)
+      try {
+        const work = await repository.imported(commit, context.signal)
+        return await repository.openPullRequest(work, text, context.signal)
+      } catch (error) {
+        // The stop itself is thrown only before the branch is made (M4 6.7),
+        // so nothing was written. A stop for a deploy then does not fail the
+        // run. Any other error keeps its own message: after the branch, a
+        // failure of GitHub can leave a branch with no pull request.
+        if (
+          context.signal?.aborted === true &&
+          error === context.signal.reason
+        ) {
+          refuseCall("The service stopped before it made the branch.")
+        }
+        throw error
+      }
     },
   })
 }

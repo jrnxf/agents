@@ -309,11 +309,11 @@ function play(
     agent: { id: agent.id },
     store: input.store,
     sandbox: input.sandbox,
+    approvals: input.approvals,
     onOutput: (toolUseId, chunk) => {
       const event = mapper.toolOutput(toolUseId, chunk)
       if (event !== null) push([event])
     },
-    approvedCalls: input.approvedCalls,
   })
 
   // Runs one allowed call through the ledger, as wrap-tools does. Returns
