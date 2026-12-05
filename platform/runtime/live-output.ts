@@ -200,7 +200,7 @@ export type OpenCall = { toolUseId: string; command: string; at: number }
 export function matchCall(
   shell: string,
   calls: readonly OpenCall[],
-  alone = false
+  mode: "exact" | "loose" | "alone" = "loose"
 ): string | undefined {
   const forms = commandForms(shell)
   const oldest = (match: (call: OpenCall) => boolean) =>
@@ -209,9 +209,13 @@ export function matchCall(
       .sort((a, b) => a.at - b.at)[0]
   const found =
     oldest((call) => forms.includes(call.command)) ??
-    oldest((call) => forms.some((form) => form.includes(call.command)))
+    (mode === "exact"
+      ? undefined
+      : oldest((call) => forms.some((form) => form.includes(call.command))))
   if (found !== undefined) return found.toolUseId
-  return alone && calls.length === 1 ? calls[0]?.toolUseId : undefined
+  return mode === "alone" && calls.length === 1
+    ? calls[0]?.toolUseId
+    : undefined
 }
 
 /** The forms of the command of a shell string, with its quotes out zero, one and two times. */
@@ -390,9 +394,13 @@ export function createLiveOutputFollower(deps: {
         (call) =>
           call.file === undefined && file.startedMs >= call.at - EARLY_MS
       )
-      const toolUseId =
-        matchCall(file.shell, open) ??
-        (file.misses >= 2 ? matchCall(file.shell, open, true) : undefined)
+      // The call of the same command can come a poll late, so a command
+      // that only holds the command of a call waits one poll for it.
+      const toolUseId = matchCall(
+        file.shell,
+        open,
+        file.misses >= 2 ? "alone" : file.misses >= 1 ? "loose" : "exact"
+      )
       const call = toolUseId === undefined ? undefined : calls.get(toolUseId)
       if (call !== undefined) {
         call.file = id
