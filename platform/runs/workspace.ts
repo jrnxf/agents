@@ -66,7 +66,11 @@ import {
   type SandboxSpec,
 } from "../sandbox"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
-import { bundledCliVersion, cliVersionOnDisk } from "../runtime/child-detail"
+import {
+  bundledCli,
+  type CliVersion,
+  cliVersionOnDisk,
+} from "../runtime/child-detail"
 import {
   expectedImage,
   buildFilesHash,
@@ -233,7 +237,7 @@ export type WorkspaceDeps = {
    * The `claude` version that the image must hold (M4 6.12). The default is
    * the version that ships with the pinned SDK.
    */
-  claudeVersion?: string | null
+  claudeVersion?: string
 }
 
 function describeError(error: unknown): string {
@@ -273,14 +277,17 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   // read now, at the start of the service. A deploy that writes new files
   // into this folder before the restart must not change what this version
   // accepts: the SDK that this process loaded speaks to the `claude` of its
-  // own version. A service with no build files still starts: each run with
-  // a sandbox reports the error.
-  const claudeVersion =
-    deps.claudeVersion === undefined ? bundledCliVersion() : deps.claudeVersion
+  // own version. A service with no build files or no SDK version still
+  // starts: `sandboxStartProblems` logs why once, and each run with a
+  // sandbox reports it.
+  const cli: CliVersion =
+    deps.claudeVersion === undefined
+      ? bundledCli()
+      : { version: deps.claudeVersion }
   try {
     sandboxBuildHash()
-  } catch (error) {
-    log(describeError(error))
+  } catch {
+    // Each run with a sandbox throws it again.
   }
 
   // What a service started now would expect, from the build files and the
@@ -299,7 +306,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   // and the binary speak one protocol. It must also come from the build
   // files of this service. `agents sandbox ensure` uses the same check.
   function expected(): ExpectedImage {
-    return expectedImage(claudeVersion)
+    if ("error" in cli) {
+      throw new Error(
+        `The service could not read the claude version of its Agent SDK at its start: ${cli.error}. Install the dependencies of the service again, then restart the service.`
+      )
+    }
+    return expectedImage(cli.version)
   }
 
   async function fitsImage(box: Sandbox, runId: string): Promise<boolean> {

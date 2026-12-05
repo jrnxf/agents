@@ -7,7 +7,8 @@ import { createHash } from "node:crypto"
 import { lstatSync, readdirSync, readFileSync } from "node:fs"
 import { join, resolve, sep } from "node:path"
 
-import { bundledCliVersion } from "../runtime/child-detail"
+import { bundledCli } from "../runtime/child-detail"
+
 import {
   BUILD_LABEL,
   CLAUDE_LABEL,
@@ -96,16 +97,33 @@ export function buildFilesHash(): string {
 
 /**
  * What the image of this service must hold: the `claude` of its SDK, and the
- * hash of its build files. Throws when the SDK names no version, which a
- * build of the image cannot fix.
+ * hash of its build files. The caller reads the version: only it knows the
+ * fix when the SDK names none, which a build of the image cannot fix.
  */
-export function expectedImage(claude = bundledCliVersion()): ExpectedImage {
-  if (claude === null) {
-    throw new Error(
-      "The service cannot read the claude version of its SDK. Install the dependencies of the service again."
+export function expectedImage(claude: string): ExpectedImage {
+  return { claude, build: sandboxBuildHash() }
+}
+
+/**
+ * Why no run with a sandbox can start, one line each for the log, or none.
+ * The service reads its SDK version and its build files at its start and
+ * keeps them, so an install alone does not fix either: the service must
+ * restart. Call it at the start of the service.
+ */
+export function sandboxStartProblems(): string[] {
+  const problems: string[] = []
+  const cli = bundledCli()
+  if ("error" in cli) {
+    problems.push(
+      `The service cannot read the claude version of its Agent SDK: ${cli.error}. Each run with a sandbox fails until you install the dependencies of the service again and restart it.`
     )
   }
-  return { claude, build: sandboxBuildHash() }
+  try {
+    sandboxBuildHash()
+  } catch (error) {
+    problems.push(error instanceof Error ? error.message : String(error))
+  }
+  return problems
 }
 
 /**
