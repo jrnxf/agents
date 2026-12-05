@@ -14,6 +14,7 @@ import {
   test,
 } from "bun:test"
 
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { toSdkName } from "@/platform/define/names"
 import askAgent from "@/tests/fixtures/agents/ask-agent"
 import writeAgent, {
@@ -61,7 +62,7 @@ import {
   createToolCaller,
   forgetRunningCalls,
 } from "../runtime/ledger"
-import type { MapperState } from "../runtime/map-events"
+import { createEventMapper, type MapperState } from "../runtime/map-events"
 import type {
   ResumeRunInput,
   RunHandle,
@@ -463,6 +464,85 @@ describe("the rebuild of a stream from its log", () => {
     // The notes before the second run.start are in its transcript.
     expect(rebuilt.carriedNotes).toEqual(["Go on."])
     expect(rebuilt.openSteers).toEqual([])
+  })
+
+  // Bug: after a restart, the resumed `claude` went on with a background
+  // subagent, and none of its calls showed on the run page.
+  test("keeps a background Agent call as a parent for the frames of the next stream", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 },
+      {
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "Agent",
+        toolUseId: "toolu_agent",
+        turn: 1,
+        seq: 2,
+      },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_agent",
+        input: { prompt: "go", run_in_background: true },
+        seq: 3,
+      },
+      {
+        type: "tool.result",
+        step: 1,
+        toolUseId: "toolu_agent",
+        isError: false,
+        output: "Async agent launched successfully.",
+        seq: 4,
+      },
+      {
+        type: "step.end",
+        step: 1,
+        kind: "tool",
+        status: "done",
+        durationMs: 600,
+        seq: 5,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+    const { mapperState } = rebuildStream(log, null)
+    const mapper = createEventMapper({
+      now: () => 0,
+      state: mapperState,
+      trusted: false,
+    })
+
+    const mapped = mapper.map({
+      type: "assistant",
+      message: {
+        id: "msg_sub",
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-5-5",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_sub_bash",
+            name: "Bash",
+            input: { command: "ls" },
+          },
+        ],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      parent_tool_use_id: "toolu_agent",
+      uuid: "00000000-0000-4000-8000-0000000000b1",
+      session_id: sessionId,
+    } as unknown as SDKMessage)
+
+    expect(mapped.filter((event) => event.type === "step.start")).toEqual([
+      expect.objectContaining({
+        toolUseId: "toolu_sub_bash",
+        parentToolUseId: "toolu_agent",
+      }),
+    ])
   })
 
   test("keeps a newer cost baseline of the saved state, and has no session with no run.start", () => {

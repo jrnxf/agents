@@ -46,6 +46,12 @@ export type MapperState = {
     /** The Agent call of a call of a subagent. */
     parentToolUseId?: string
   }[]
+  /**
+   * The background Agent calls whose subagent may still run. A resumed
+   * `claude` can resume such a subagent, and its frames then name the call.
+   * Absent in a state saved before the field.
+   */
+  backgroundAgents?: string[]
 }
 
 export type EventMapper = {
@@ -140,12 +146,16 @@ export function createEventMapper(options: {
 
   // The ids of the tool calls of this mapper, open or ended. Only a frame
   // whose parent is one of them maps to a step of a subagent.
-  const seen = new Set(tools.keys())
+  const savedBackground = saved.backgroundAgents ?? []
+  const seen = new Set([...tools.keys(), ...savedBackground])
   // The messages of subagents that this mapper mapped, by uuid.
   const subagentMessages = new Set<string>()
   // The calls with run_in_background. A background Agent call gives its
-  // result at the start, while its subagent still runs.
-  const background = new Set<string>()
+  // result at the start, while its subagent still runs. Its subagent ends
+  // at the task_notification of the call.
+  const background = new Set<string>(savedBackground)
+  // The background Agent calls whose subagent has not ended.
+  const backgroundAgents = new Set<string>(savedBackground)
 
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
@@ -286,7 +296,10 @@ export function createEventMapper(options: {
         const step = known ?? openStep("tool", content.name, content.id)
         const input = toJsonObject(content.input)
         step.size = Math.max(1, JSON.stringify(input).length)
-        if (input.run_in_background === true) background.add(content.id)
+        if (input.run_in_background === true) {
+          background.add(content.id)
+          if (isAgentTool(content.name)) backgroundAgents.add(content.id)
+        }
         emit({
           type: "tool.input",
           step: step.step,
@@ -322,7 +335,10 @@ export function createEventMapper(options: {
         if (seen.has(content.id)) continue
         const step = openStep("tool", content.name, content.id, parentToolUseId)
         const input = toJsonObject(content.input)
-        if (input.run_in_background === true) background.add(content.id)
+        if (input.run_in_background === true) {
+          background.add(content.id)
+          if (isAgentTool(content.name)) backgroundAgents.add(content.id)
+        }
         emit({
           type: "tool.input",
           step: step.step,
@@ -351,6 +367,17 @@ export function createEventMapper(options: {
       if (step) endStep(step, isError ? "error" : "done")
       if (!background.has(part.tool_use_id)) endSubagentCalls(part.tool_use_id)
     }
+  }
+
+  // The end of a background task. For a background Agent call, its subagent
+  // ended, so its open calls stop as at the end of a foreground Agent call.
+  function onTaskNotification(message: SDKMessage): void {
+    const toolUseId = field(message, "tool_use_id")
+    if (typeof toolUseId !== "string" || !backgroundAgents.has(toolUseId)) {
+      return
+    }
+    backgroundAgents.delete(toolUseId)
+    endSubagentCalls(toolUseId)
   }
 
   // A subagent that its Agent call cut gives no result for its open calls.
@@ -584,6 +611,8 @@ export function createEventMapper(options: {
             sessionId: message.session_id,
             resumed,
           })
+        } else if (message.subtype === "task_notification") {
+          onTaskNotification(message)
         } else if (message.subtype === "mirror_error") {
           emit({
             type: "mirror_error",
@@ -634,6 +663,9 @@ export function createEventMapper(options: {
           ? {}
           : { parentToolUseId: tool.parentToolUseId }),
       })),
+      ...(backgroundAgents.size === 0
+        ? {}
+        : { backgroundAgents: [...backgroundAgents] }),
     }
   }
 
@@ -650,6 +682,12 @@ export function createEventMapper(options: {
   }
 
   return { map, record, state, seal, toolOutput }
+}
+
+// The tool that starts a subagent. `claude` 2.1.332 names it Agent, and an
+// older one Task.
+export function isAgentTool(name: string): boolean {
+  return name === "Agent" || name === "Task"
 }
 
 function noTokens(): TokenCounts {
