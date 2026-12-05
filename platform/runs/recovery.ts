@@ -142,6 +142,7 @@ export function rebuildStream(
   // The calls of subagents. The main model never saw their ids.
   const subagentCalls = new Set<string>()
   const steers: RebuiltStream["openSteers"] = []
+  const readSteers = new Set<string>()
   const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
 
@@ -225,6 +226,9 @@ export function rebuildStream(
         endedSteers.add(event.id)
         break
       case "steer.read":
+        readSteers.add(event.id)
+        endedSteers.add(event.id)
+        break
       case "steer.remove":
       case "steer.drop":
         endedSteers.add(event.id)
@@ -293,7 +297,13 @@ export function rebuildStream(
           }),
     },
     stepEnds,
-    openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
+    openSteers: steers
+      .filter((steer) => !endedSteers.has(steer.id))
+      .map(({ attachments, ...steer }) =>
+        attachments && !readSteers.has(steer.id)
+          ? { ...steer, attachments }
+          : steer
+      ),
     carriedNotes: notes
       .filter((note) => note.seq > lastRunStartSeq)
       .map((note) => note.text),
@@ -477,12 +487,14 @@ async function refork(
     }
   }
   const texts = new Map<string, string>()
+  const refs = new Map<string, AttachmentRef[]>()
   const closed = new Set<string>()
   const gone = new Set<string>()
   for (const { event } of log) {
     switch (event.type) {
       case "steer":
         texts.set(event.id, event.text)
+        if (event.attachments) refs.set(event.id, event.attachments)
         break
       case "note":
         texts.set(event.id, event.text)
@@ -507,7 +519,15 @@ async function refork(
     await appendServiceEvents(
       db,
       run.id,
-      open.map(([id, text]) => ({ type: "note" as const, id, text }))
+      open.map(([id, text]) => {
+        const attachments = refs.get(id)
+        return {
+          type: "note" as const,
+          id,
+          text,
+          ...(attachments && { attachments }),
+        }
+      })
     )
   }
   const events = await readEventsAfter(db, run.id, maxSeq)
