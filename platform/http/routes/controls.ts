@@ -18,10 +18,19 @@ import type {
   SteerRunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
-import { parseBody, readBody, toApiRun, uuidPattern } from "./runs"
+import {
+  parseBody,
+  readBody,
+  runModelFields,
+  toApiRun,
+  uuidPattern,
+} from "./runs"
 
 const steerBody = z.strictObject({ text: z.string() })
-const retryBody = z.strictObject({ from: z.enum(["step", "start"]) })
+const retryBody = z.strictObject({
+  from: z.enum(["step", "start"]),
+  ...runModelFields,
+})
 const answerBody = z.strictObject({
   decision: z.enum(["approve", "deny"]),
   note: z.string().optional(),
@@ -136,15 +145,21 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/retry",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { from } = parseBody(retryBody, await readBody(request))
+        const { from, ...choice } = parseBody(
+          retryBody,
+          await readBody(request)
+        )
         try {
-          const run = await retrier.retry(id, from)
+          const run = await retrier.retry(id, from, choice)
           const body: RetryRunResponse = { run: toApiRun(run) }
           return json(body, { status: 201 })
         } catch (error) {
           if (error instanceof RetryError) {
             if (error.reason === "unavailable") {
               throw new HttpError(503, "unavailable", error.message)
+            }
+            if (error.reason === "bad_request") {
+              throw new HttpError(400, "bad_request", error.message)
             }
             throw error.reason === "not_found"
               ? new HttpError(404, "not_found", error.message)

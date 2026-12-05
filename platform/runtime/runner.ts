@@ -5,6 +5,7 @@
 
 import type {
   Agent,
+  Effort,
   PromptContext,
   ToolName,
   ToolSandbox,
@@ -42,9 +43,21 @@ export type ToolDecider = (
   call: ToolCall
 ) => ToolDecision | Promise<ToolDecision>
 
+/**
+ * The run of a stream. `model` and `effort` are the stored ones of the run
+ * (interactive session spec 5.6). With no model, the stream takes the model
+ * of the agent. With no effort, it sends none.
+ */
+export type StreamRun = {
+  id: string
+  number?: number
+  model?: string
+  effort?: Effort | null
+}
+
 export type StartRunInput = {
   agent: Agent
-  run: { id: string; number?: number }
+  run: StreamRun
   context: PromptContext
   decide?: ToolDecider
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */

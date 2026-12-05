@@ -643,7 +643,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
     },
 
     openStream(run, agent, inner, options = {}) {
-      const streamMeter = createMeter(agent.model)
+      const streamMeter = createMeter(run.model ?? agent.model)
       const meter: Meter =
         options.costFromProxy === true
           ? { ...streamMeter, usd: () => 0, settledUsd: () => 0 }

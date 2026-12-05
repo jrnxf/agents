@@ -2,7 +2,13 @@ import { isAbsolute, relative, sep } from "node:path"
 
 import { z } from "zod"
 
-import type { Agent, AgentEntry, Trigger } from "../../define"
+import {
+  efforts,
+  runModels,
+  type Agent,
+  type AgentEntry,
+  type Trigger,
+} from "../../define"
 import type { Registry } from "../../registry"
 import { defaultMaxUsd } from "../../define/agent"
 import { ticketRepositories } from "../../define/triggers"
@@ -168,6 +174,8 @@ function toApiAgent(
     description: agent.description,
     file,
     model: agent.model,
+    models: runModels(agent),
+    efforts: [...efforts],
     triggers: agent.triggers.map(toApiTrigger),
     tools: agent.tools.map((tool) => ({
       name: tool.name,
