@@ -671,6 +671,38 @@ describe("a subagent in the sandbox", () => {
     expect(starts(fresh.map(said))).toEqual([])
   })
 
+  // Bug: a background Agent call of a subagent was in the saved list, so
+  // the resume told the main model about an Agent call that it never made.
+  test("the saved state lists no background Agent call of a subagent", () => {
+    const nested = load("sandbox-builtins").map((m) =>
+      m.type === "assistant" && m.parent_tool_use_id === agentCall
+        ? ({
+            ...m,
+            message: {
+              ...m.message,
+              content: m.message.content.map((c) =>
+                c.type === "tool_use"
+                  ? {
+                      ...c,
+                      name: "Agent",
+                      input: { prompt: "go", run_in_background: true },
+                    }
+                  : c
+              ),
+            },
+          } as SDKMessage)
+        : m
+    )
+    const fresh = createEventMapper({ now: () => 0, trusted: false })
+    const mapped = nested.flatMap((message) => fresh.map(message))
+    expect(
+      ofType(mapped, "tool.input").some(
+        (e) => e.toolName === "Agent" && e.input.run_in_background === true
+      )
+    ).toBe(true)
+    expect(fresh.state().backgroundAgents).toBeUndefined()
+  })
+
   // Maps the fixture up to the first result of a call of the subagent, then
   // the result of the Agent call. Gives the status of the open child call.
   function cutChild(opts: {

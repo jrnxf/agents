@@ -127,6 +127,8 @@ export function rebuildStream(
   // bring it back (spec M4 4.4), so the first message of the resume names it.
   const savedNextSeq = saved?.nextSeq ?? 1
   const backgroundAgents = new Set(saved?.backgroundAgents ?? [])
+  // The calls of subagents. The main model never saw their ids.
+  const subagentCalls = new Set<string>()
   const steers: { id: string; text: string }[] = []
   const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
@@ -154,7 +156,12 @@ export function rebuildStream(
           sub: event.parentToolUseId !== undefined,
           at,
         })
-        if (event.kind === "tool") stepOfTool.set(event.toolUseId, event.step)
+        if (event.kind === "tool") {
+          stepOfTool.set(event.toolUseId, event.step)
+          if (event.parentToolUseId !== undefined) {
+            subagentCalls.add(event.toolUseId)
+          }
+        }
         break
       case "step.end":
         open.delete(event.step)
@@ -163,7 +170,8 @@ export function rebuildStream(
         if (
           isAgentTool(event.toolName) &&
           event.input.run_in_background === true &&
-          event.seq >= savedNextSeq
+          event.seq >= savedNextSeq &&
+          !subagentCalls.has(event.toolUseId)
         ) {
           backgroundAgents.add(event.toolUseId)
         }
