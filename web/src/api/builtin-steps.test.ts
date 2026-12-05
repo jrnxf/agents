@@ -86,6 +86,8 @@ describe("bashView", () => {
   })
 })
 
+// Bug: an Edit or Write of `claude` showed no diff, because its result
+// holds only a sentence and not the change.
 describe("builtinDiff", () => {
   test("an Edit diffs its strings, with no line numbers", () => {
     const diff = builtinDiff(
