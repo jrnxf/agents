@@ -1003,12 +1003,8 @@ describe("recovery at start", () => {
 
       expect(script.resumes).toHaveLength(1)
       const resume = script.resumes[0]
-      // After a crash, the log cannot show that the subagent ended, so the
-      // recovery says only that a report that did not come will not come.
       expect(resume?.prompt).toContain(
-        path === "the answer"
-          ? "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
-          : "The run stopped the background subagent of your Agent call toolu_agent if it still ran. If you got no report from it, none will come."
+        "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
       )
       expect(resume?.prompt).toContain("start it again")
       // The new stream starts with no live subagent, so the end of its
@@ -1017,6 +1013,39 @@ describe("recovery at start", () => {
       expect((await getRun(db, runId))?.state).toBe("succeeded")
     }
   )
+})
+
+// Bug: a recovery stored the list that it rebuilt from the log, which can
+// hold a subagent whose report came. A later resume read it as sure and told
+// the model that no report came, so the model did the work again.
+test("a resume of a list that a recovery rebuilt says only that a report that did not come will not come", async () => {
+  await freshDb()
+  const log = [
+    { ...runStart(), seq: 1 },
+    {
+      type: "tool.input",
+      step: 1,
+      toolName: "Agent",
+      toolUseId: "toolu_agent",
+      input: { prompt: "go", run_in_background: true },
+      seq: 2,
+    },
+  ].map((event) => ({ event: event as StoredEvent, at: at(event.seq * 100) }))
+  const rebuilt = rebuildStream(log, null).mapperState
+  const runId = await answeredRun({
+    backgroundAgents: rebuilt.backgroundAgents,
+    backgroundAgentsUnsure: rebuilt.backgroundAgentsUnsure,
+  })
+  const script = scriptedRunner()
+  const executor = executorWith(script.runner)
+  executor.resume(runId)
+  await executor.idle()
+  await executor.close()
+
+  expect(script.resumes[0]?.prompt).toContain(
+    "The run stopped the background subagent of your Agent call toolu_agent if it still ran. If you got no report from it, none will come."
+  )
+  expect(script.resumes[0]?.mapperState.backgroundAgentsUnsure).toBeUndefined()
 })
 
 // Bug: a retry from the failed step forked the session with the Agent call

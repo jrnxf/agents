@@ -127,6 +127,7 @@ export function rebuildStream(
   // bring it back (spec M4 4.4), so the first message of the resume names it.
   const savedNextSeq = saved?.nextSeq ?? 1
   const backgroundAgents = new Set(saved?.backgroundAgents ?? [])
+  let unsure = saved?.backgroundAgentsUnsure === true
   // The calls of subagents. The main model never saw their ids.
   const subagentCalls = new Set<string>()
   const steers: { id: string; text: string }[] = []
@@ -140,7 +141,10 @@ export function rebuildStream(
         // A stream after the saved state is a resume or a fork, and its
         // first message named the subagents that the stop before it ended.
         // Its own background calls come after it in the log.
-        if (event.seq >= savedNextSeq) backgroundAgents.clear()
+        if (event.seq >= savedNextSeq) {
+          backgroundAgents.clear()
+          unsure = false
+        }
         sessionId = event.sessionId
         lastRunStart = at
         lastRunStartSeq = event.seq
@@ -174,6 +178,7 @@ export function rebuildStream(
           !subagentCalls.has(event.toolUseId)
         ) {
           backgroundAgents.add(event.toolUseId)
+          unsure = true
         }
         break
       case "tool.result": {
@@ -261,7 +266,10 @@ export function rebuildStream(
       waitingTools,
       ...(backgroundAgents.size === 0
         ? {}
-        : { backgroundAgents: [...backgroundAgents] }),
+        : {
+            backgroundAgents: [...backgroundAgents],
+            ...(unsure ? { backgroundAgentsUnsure: true } : {}),
+          }),
     },
     stepEnds,
     openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
@@ -389,11 +397,7 @@ async function promptOf(
         ]
       )
     : await answeredPrompt(db, runId)
-  return [
-    notes,
-    stoppedSubagentsPrompt(mapperState, { sure: false }),
-    recoveryPrompt,
-  ]
+  return [notes, stoppedSubagentsPrompt(mapperState), recoveryPrompt]
     .filter((part) => part !== "")
     .join("\n\n")
 }
