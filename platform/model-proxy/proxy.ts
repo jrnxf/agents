@@ -261,14 +261,14 @@ function count(value: unknown): number {
     : 0
 }
 
+/** The largest cache-write counts that the usage of one reply gave. */
+type CacheWrites = { total: number; fiveMinutes: number; oneHour: number }
+
 /**
  * Adds one usage object of the model API to `tokens`. The counts of a
  * stream are running totals, so the largest value of each field wins. A
  * cache write with no split counts as a 1-hour write, the dearer kind.
  */
-/** The largest cache-write counts that the usage of one reply gave. */
-type CacheWrites = { total: number; fiveMinutes: number; oneHour: number }
-
 function takeUsage(
   tokens: ReplyTokens,
   writes: CacheWrites,
@@ -413,12 +413,6 @@ const CLIENT_TOOL_TYPE = /^(custom|(bash|text_editor|computer|memory)_\d{8})$/
 const BLOCKED_BETAS = ["context-1m", "fast-mode", "mcp-client"]
 
 /**
- * The first feature of a request that the proxy does not allow, or null.
- * These are the body fields and the beta headers that let the model API
- * reach the network for the sandbox, or that bill a reply at a rate that
- * the price table does not hold.
- */
-/**
  * The query of a request to the model API. Only `beta`, which `claude`
  * sends, passes. The rules check no other key.
  */
@@ -427,6 +421,12 @@ function query(url: URL): string {
   return beta === null ? "" : `?${new URLSearchParams({ beta })}`
 }
 
+/**
+ * The first feature of a request that the proxy does not allow, or null.
+ * These are the body fields and the beta headers that let the model API
+ * reach the network for the sandbox, or that bill a reply at a rate that
+ * the price table does not hold.
+ */
 function blockedFeature(
   body: Record<string, unknown>,
   betas: readonly string[]
@@ -724,7 +724,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
     // The proxy sends the object that its rules read, not the bytes of the
     // sandbox. A body with a key twice would show the rules one value and
-    // could show the model API the other.
+    // could show the model API the other. A whole number past 2^53 loses
+    // its last digits, and that cost is taken on purpose.
     const sent = JSON.stringify(fields)
 
     const headers = new Headers()
