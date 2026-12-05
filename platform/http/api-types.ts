@@ -85,7 +85,8 @@ type ApiAgentBase = {
 export type ApiWorkspace = {
   // "owner/name".
   repository: string
-  // The branch of a run, with `<run>` in place of the run number.
+  // The branch of a run, with `<run>` in place of the run number. An agent
+  // with a tickets trigger also names the branch of a ticket run.
   branch: string
   // The rule of the call that opens the pull request of a run. Null for an
   // agent that opens none.
@@ -93,7 +94,8 @@ export type ApiWorkspace = {
   // The hosts that the sandbox can reach. Empty: no outbound connection.
   egress: string[]
   // The tools in the image, from the label that the image build writes.
-  // Null when the image is not on the machine or has no label.
+  // Null when the image is not on the machine, has no label, or Podman does
+  // not answer.
   tools: string[] | null
   limits: {
     memoryMb: number

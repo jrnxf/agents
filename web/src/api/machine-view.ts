@@ -281,7 +281,7 @@ export function uptimeLine(
 ------------------------------------------------------------------ */
 
 export type SandboxCard = {
-  /** "4 GiB of memory each", or "2 to 4 GiB of memory each". */
+  /** "4 GiB of memory each", or "2 GiB to 4 GiB of memory each". */
   meta: string
   live: number
   /** "of 2 running" */

@@ -23,3 +23,27 @@ test("keeps a failed read for its shorter time, then reads again", async () => {
   await expect(read("")).rejects.toThrow()
   expect(reads).toBe(2)
 })
+
+// The bug: the time of an answer started with its read, so a read that waited
+// in a queue past that time started a second read of the same key.
+test("starts no second read while the first has no answer", async () => {
+  let time = 0
+  let reads = 0
+  const answer = Promise.withResolvers<number>()
+  const read = remember(
+    () => {
+      reads += 1
+      return answer.promise
+    },
+    60_000,
+    { now: () => time }
+  )
+  const first = read("")
+  time = 120_000
+  expect(read("")).toBe(first)
+  answer.resolve(1)
+  await first
+  time = 179_000
+  expect(read("")).toBe(first)
+  expect(reads).toBe(1)
+})

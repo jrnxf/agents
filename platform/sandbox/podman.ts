@@ -194,7 +194,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       late.reject(
         new SandboxError(
           "no_answer",
-          `podman ${args[0]} did not answer in ${timeLimitMs} ms, so it was killed.`
+          `podman ${args[0]} did not answer in ${timeLimitMs / 1000}s, so it was killed.`
         )
       )
     }, timeLimitMs)
@@ -634,17 +634,23 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     // The agent owns the files, and it can close a folder to the account of
     // the service. In the user namespace of Podman, the account reads all of
     // them, so the agent cannot hide a part of its volume.
-    async volumeBytes(runId, options) {
+    // The time limit holds for the two commands together.
+    async volumeBytes(runId, options = {}) {
+      const { timeLimitMs } = options
+      const deadline =
+        timeLimitMs === undefined ? undefined : Date.now() + timeLimitMs
       const found = await ok(
         runId,
         ["volume", "inspect", "--format={{.Mountpoint}}", sandboxName(runId)],
-        options
+        { timeLimitMs }
       )
       const mountpoint = new TextDecoder().decode(found.stdout).trim()
-      const used = await podman(
-        ["unshare", "du", "-sk", "--", mountpoint],
-        options
-      )
+      const used = await podman(["unshare", "du", "-sk", "--", mountpoint], {
+        timeLimitMs:
+          deadline === undefined
+            ? undefined
+            : Math.max(1, deadline - Date.now()),
+      })
       // A file that goes during the walk makes du exit 1, and its total still
       // counts all the rest.
       const kib = /^(\d+)\s/.exec(new TextDecoder().decode(used.stdout))?.[1]

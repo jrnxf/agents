@@ -7,6 +7,10 @@ ALTER TABLE runs ADD COLUMN result_url text;
 -- The runs that ended before this column: the url of the last result event
 -- of each run that passed, as the model wrote it. The API checks each value
 -- before it sends it, as it did when it read the events.
+-- SQL cannot read the result schema of an agent. So this also copies a url
+-- from a run whose schema has no url field, or whose output failed its
+-- schema. Such a run can show a link that it did not show before. The link
+-- still passes the https check of the API.
 UPDATE runs
 SET result_url = last.url
 FROM (

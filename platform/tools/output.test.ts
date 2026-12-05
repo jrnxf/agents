@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test"
 
-import { cleanText, cutOutput, liveOutput, outputLimits } from "./output"
+import {
+  cleanText,
+  cutOutput,
+  liveOutput,
+  outputLimits,
+  skippedLine,
+} from "./output"
 
 const log = "/work/logs/toolu_1/output"
 
@@ -100,6 +106,24 @@ describe("liveOutput", () => {
     live.update({ output: "a\n" })
     live.update(endOf("a\na\na\na\n", 4))
     live.end(endOf("a\na\na\na\nd\n", 4))
-    expect(chunks).toEqual(["a\n", expect.stringContaining("skipped"), "d\n"])
+    expect(chunks).toEqual(["a\n", skippedLine, "a\n", "d\n"])
+  })
+
+  // The bug: after a skip, the follower sent only the skipped line, so the
+  // whole lines of that status, and the end of the log, never reached the view.
+  test("sends the lines of a status after a skip, from its first whole line", () => {
+    const chunks: string[] = []
+    const live = liveOutput((chunk) => chunks.push(chunk))
+    live.update({ output: "start\n" })
+    live.update(endOf("start\nskip\nhalf-cut\nb\nc\n", 15))
+    live.update(endOf("start\nskip\nhalf-cut\nb\nc\nd\nla", 26))
+    live.end(endOf("start\nskip\nhalf-cut\nb\nc\nd\nlast", 26))
+    expect(chunks).toEqual([
+      "start\n",
+      skippedLine,
+      "b\nc\n",
+      skippedLine,
+      "last",
+    ])
   })
 })

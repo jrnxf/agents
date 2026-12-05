@@ -130,8 +130,7 @@ export interface Sandbox {
   /**
    * The bytes that the volume of a run holds on the disk, for its disk limit
    * (M4 6.9). The volume needs no container. With `timeLimitMs`, for a caller
-   * that must not wait, a command that takes longer is killed and the read
-   * fails.
+   * that must not wait, a read that takes longer is killed and fails.
    */
   volumeBytes(
     runId: string,

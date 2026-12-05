@@ -507,7 +507,8 @@ export function WorkspacePanel({ card }: { card: WorkspaceCard }) {
         >
           {tools === null ? (
             <span className="text-muted-foreground">
-              Not known: the image of the sandbox is not on this machine.
+              Not known: the service could not read the tool list of the sandbox
+              image.
             </span>
           ) : tools.length === 0 ? (
             <span className="text-muted-foreground">None</span>
@@ -526,9 +527,9 @@ export function WorkspacePanel({ card }: { card: WorkspaceCard }) {
         ))}
       </div>
       <p className="border-t px-3.5 py-2 text-xs leading-5 text-muted-foreground">
-        A failed run keeps its workspace for{" "}
-        <span className="text-foreground num">{card.keep}</span>, for a retry
-        from the failed step.
+        A failed or cancelled run keeps its workspace for{" "}
+        <span className="text-foreground num">{card.keep}</span>. A failed run
+        can retry from the failed step in it.
       </p>
     </Panel>
   )
