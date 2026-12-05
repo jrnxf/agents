@@ -22,6 +22,11 @@ export const keys = {
   allFeeds: ["runs", "feed"] as const,
   allFeed: (filter: ApiFeedFilter, agent: string, trigger: string) =>
     ["runs", "feed", filter, agent, trigger] as const,
+  // The skills of a repository (interactive session spec 5.4). Apart from
+  // the run keys, so a refresh of a run does not read its list again: the
+  // list of a run is fixed at the base commit of its chat.
+  agentSkills: (id: string) => ["skills", "agent", id] as const,
+  runSkills: (id: string) => ["skills", "run", id] as const,
   machine: ["machine"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,

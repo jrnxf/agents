@@ -1,0 +1,77 @@
+import type { StreamStep } from "@/api/sse"
+import { diffView, terminalView, type DiffView } from "@/api/steps"
+import { bashView, builtinDiff, isBuiltinStep } from "@/api/builtin-steps"
+import { formatStepDuration } from "@/api/transcript"
+import { DiffBlock } from "./diff-block"
+import { IoBlock, inputText, showsError } from "./steps"
+import { TerminalBlock } from "./terminal-block"
+
+/** The time of a call. A call of a few milliseconds must not read as no time. */
+export function callDuration(ms: number | null): string {
+  if (ms === null) return ""
+  return ms < 50 ? "<0.1s" : formatStepDuration(ms)
+}
+
+/**
+ * The diff of a call with the diff format: from its result, or from the
+ * input of an Edit or Write of `claude`. A failed Edit or Write changed
+ * nothing, so it has no diff and shows its error.
+ */
+export function callDiff(
+  step: StreamStep
+): { view: DiffView; text: string | null } | null {
+  if (step.format !== "diff") return null
+  if (isBuiltinStep(step)) return showsError(step) ? null : builtinDiff(step)
+  const view = diffView(step)
+  return view === null ? null : { view, text: step.output }
+}
+
+/** The terminal of a call with the terminal format, as `claude` or a tool wrote it. */
+export function callTerminal(step: StreamStep) {
+  return isBuiltinStep(step) ? bashView(step) : terminalView(step)
+}
+
+/**
+ * True when the call shows in its terminal block: live, then with its
+ * result, and with what came when the run ended before it. A failed call
+ * and a dropped call have no command result, so they show as any tool.
+ */
+export function inTerminal(step: StreamStep): boolean {
+  return (
+    step.format === "terminal" &&
+    !showsError(step) &&
+    (step.output !== null ||
+      step.status === "running" ||
+      step.status === "stopped")
+  )
+}
+
+/** What the call sent and got: its diff, its terminal or its input and output. */
+export function CallDetail({ step }: { step: StreamStep }) {
+  if (inTerminal(step)) {
+    return (
+      <TerminalBlock
+        view={callTerminal(step)}
+        startedAt={step.callStartedAt}
+        limitSec={step.limitSec}
+      />
+    )
+  }
+  const diff = callDiff(step)
+  if (diff !== null && diff.text !== null) {
+    return <DiffBlock view={diff.view} text={diff.text} />
+  }
+  const input = inputText(step)
+  return (
+    <div className="flex flex-col gap-2">
+      {input && <IoBlock label="Input" value={input} />}
+      {step.output !== null && (
+        <IoBlock
+          label="Output"
+          value={step.output}
+          destructive={showsError(step)}
+        />
+      )}
+    </div>
+  )
+}
