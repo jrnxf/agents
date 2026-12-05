@@ -135,6 +135,15 @@ export function policyHooks(
     if (control.builtins === true && isBuiltinCall(input.tool_name)) {
       return decision("allow")
     }
+    // A call of an agent tool can wait for the owner or for the budget. The
+    // wait ends the stream, and a resume cannot go back into a subagent, so
+    // its Agent call would get no result. Only the main agent calls them.
+    if (typeof input.agent_id === "string" && input.agent_id !== "") {
+      return decision(
+        "deny",
+        `${input.tool_name} is a tool of the main agent. A subagent cannot call it.`
+      )
+    }
     const toolName = agentToolName(agent, input.tool_name)
     if (toolName === null) {
       return decision(
