@@ -61,7 +61,6 @@ import {
   CLAUDE_CONFIG_DIR,
   CLAUDE_HOME,
   isSessionId,
-  runsInSandbox,
   type RunContainer,
 } from "../runtime/sandboxed"
 
@@ -121,8 +120,8 @@ export type OpenWorkspace = {
    */
   fresh: boolean
   /**
-   * The container in which `claude` runs, for an agent of design B (M4 6.3).
-   * Undefined for an agent whose `claude` runs on the host.
+   * The container in which `claude` runs (M4 6.3). Undefined with no model
+   * proxy, where `claude` runs on the host.
    */
   container?: RunContainer
   /**
@@ -202,7 +201,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
   // True when `claude` of the agent runs in its sandbox.
   const inSandbox = (agent: Agent) =>
-    modelProxy !== undefined && runsInSandbox(agent)
+    modelProxy !== undefined && agent.workspace !== undefined
 
   // A failure of a cleanup must not change how the run ended. The sweeper
   // finds what is left.

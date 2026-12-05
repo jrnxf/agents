@@ -1,5 +1,5 @@
 // The built-in tools of the platform (spec 6). An agent file imports them
-// from here: `import { fetchPage, fs, shellRun } from "@jrnxf/agents/tools"`.
+// from here: `import { fetchPage, kv, prOpen } from "@jrnxf/agents/tools"`.
 
 import { createCheckTools, githubChecks } from "./github/checks"
 import {
@@ -24,10 +24,8 @@ export {
   type FetchFunction,
   type FetchToolOptions,
 } from "./fetch"
-export { createFsTools, fs, fsLimits } from "./fs"
 export { kv, kvLimits, memoryStore } from "./kv"
 export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
-export { createShellTool, shellLimits, shellRun } from "./shell"
 
 /** The GitHub tools. They share one client, so also its tokens. */
 export const github = { ...githubChecks, ...githubContent }

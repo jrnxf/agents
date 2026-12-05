@@ -119,7 +119,7 @@ const demoTool = (name: string, effect: "read" | "write") =>
     handler: async () => "done",
   })
 
-// No tool of design A, so `claude` runs in the container.
+// An agent with a workspace, so `claude` runs in the container.
 const coderDefinition = {
   id: "sb-coder",
   description: "An agent for the sandbox tests.",

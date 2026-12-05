@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test"
 
-import { cutOutput } from "@platform/tools/output"
-
 import { LIVE_OUTPUT_CHARS, type StreamStep } from "./sse"
 import { commandLine, diffView, formatLimit, terminalView } from "./steps"
+
+// A long output as the block reads it: the first 10 000 and the last 20 000
+// characters, with the cut line between them.
+function cutOutput(text: string, log: string): string {
+  return `${text.slice(0, 10_000)}\n[The middle of the output is cut here. The full output is in ${log}]\n${text.slice(-20_000)}`
+}
 
 function tool(over: Partial<StreamStep> = {}): StreamStep {
   return {
@@ -32,7 +36,7 @@ function tool(over: Partial<StreamStep> = {}): StreamStep {
 
 describe("terminalView", () => {
   // Bug: a command that failed, or that was killed, shows the pill of a
-  // command that passed. The texts are those of platform/tools/shell.ts.
+  // command that passed. The texts are those that `shell.run` wrote.
   test("reads how the command ended from the first sentence of its result", () => {
     const ends = [
       "Exit code 0 after 2.3 s.\n 6 pass\n",

@@ -45,28 +45,6 @@ export function isBuiltinCall(toolName: string): boolean {
   return builtinCalls.has(toolName)
 }
 
-// The tools of design A, which run each command and file call in the
-// service (M4 6.3). They go with the removal task.
-const designATools: ReadonlySet<string> = new Set([
-  "shell.run",
-  "fs.read",
-  "fs.search",
-  "fs.write",
-  "fs.edit",
-])
-
-/**
- * True when `claude` runs in the sandbox: the agent has a workspace and none
- * of the tools of design A. An agent of design A keeps its `claude` on the
- * host until the removal task.
- */
-export function runsInSandbox(agent: Agent): boolean {
-  return (
-    agent.workspace !== undefined &&
-    !agent.tools.some((tool) => designATools.has(tool.name))
-  )
-}
-
 /** Where the repository of a run is in its container. */
 export const REPO_DIR = "/work/repo"
 /** The `claude` binary of the image (M4 6.12). */
