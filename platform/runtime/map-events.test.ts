@@ -673,7 +673,12 @@ describe("a subagent in the sandbox", () => {
 
   // Maps the fixture up to the first result of a call of the subagent, then
   // the result of the Agent call. Gives the status of the open child call.
-  function cutChild(opts: { resume?: boolean; background?: boolean }) {
+  function cutChild(opts: {
+    resume?: boolean
+    background?: boolean
+    /** Ends the subagent with its task_notification, not the Agent result. */
+    notified?: boolean
+  }) {
     let frames = load("sandbox-builtins")
     if (opts.background === true) {
       frames = frames.map((m) =>
@@ -729,8 +734,24 @@ describe("a subagent in the sandbox", () => {
         state: fresh.state(),
       })
     }
-    return ends(fresh.map(agentResult)).find((e) => e.step === child?.step)
-      ?.status
+    const end = opts.notified === true ? notification(agentCall) : agentResult
+    return ends(fresh.map(end)).find((e) => e.step === child?.step)?.status
+  }
+
+  // The frame of `claude` 2.1.332 at the end of a background task, as the
+  // live check recorded it (tests/live/background-subagent.live.ts).
+  function notification(toolUseId: string): SDKMessage {
+    return {
+      type: "system",
+      subtype: "task_notification",
+      task_id: "a93def8896c0afa76",
+      tool_use_id: toolUseId,
+      status: "completed",
+      output_file: "",
+      summary: "done",
+      uuid: "00000000-0000-4000-8000-0000000000aa",
+      session_id: "00000000-0000-4000-8000-000000000001",
+    } as SDKMessage
   }
 
   // Bug: an Agent call that ended before a call of its subagent had its
@@ -749,6 +770,21 @@ describe("a subagent in the sandbox", () => {
   // subagent still runs, so its result must not stop the calls under it.
   test("the result of a background Agent call stops no call of its subagent", () => {
     expect(cutChild({ background: true })).toBeUndefined()
+  })
+
+  // Bug: the open calls of a background subagent ran on under it after the
+  // subagent ended, and at a pause they waited.
+  test("the end of a background subagent stops its open calls", () => {
+    expect(cutChild({ background: true, notified: true })).toBe("stopped")
+  })
+
+  // Bug: after a resume, the frames of a background subagent mapped to no
+  // step, as the mapper did not know its Agent call.
+  test("after a resume, the calls of a background subagent still map", () => {
+    expect(cutChild({ background: true, resume: true })).toBeUndefined()
+    expect(cutChild({ background: true, resume: true, notified: true })).toBe(
+      "stopped"
+    )
   })
 
   test("the steps of the main loop have no parent, and each step ends", () => {

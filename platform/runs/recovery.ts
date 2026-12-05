@@ -26,7 +26,7 @@ import {
   type RunRecord,
 } from "../db/runs"
 import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
-import type { MapperState } from "../runtime/map-events"
+import { isAgentTool, type MapperState } from "../runtime/map-events"
 import { answeredPrompt, resumePrompt, savedMapperState } from "./approvals"
 
 /**
@@ -114,6 +114,10 @@ export function rebuildStream(
   let cost: { totalUsd: number; seq: number } | null = null
   const open = new Map<number, OpenStep>()
   const stepOfTool = new Map<string, number>()
+  // Every background Agent call of the log. The log does not show the end of
+  // its subagent, and a resumed `claude` can resume the subagent, so each one
+  // stays a parent that the frames of the next stream may name.
+  const backgroundAgents = new Set(saved?.backgroundAgents ?? [])
   const steers: { id: string; text: string }[] = []
   const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
@@ -141,6 +145,14 @@ export function rebuildStream(
         break
       case "step.end":
         open.delete(event.step)
+        break
+      case "tool.input":
+        if (
+          isAgentTool(event.toolName) &&
+          event.input.run_in_background === true
+        ) {
+          backgroundAgents.add(event.toolUseId)
+        }
         break
       case "tool.result": {
         const step = event.step ?? stepOfTool.get(event.toolUseId)
@@ -226,6 +238,9 @@ export function rebuildStream(
           ? cost.totalUsd
           : (saved?.costBaselineUsd ?? 0),
       waitingTools,
+      ...(backgroundAgents.size === 0
+        ? {}
+        : { backgroundAgents: [...backgroundAgents] }),
     },
     stepEnds,
     openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
