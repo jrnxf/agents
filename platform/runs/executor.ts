@@ -80,6 +80,7 @@ import {
   openApprovals,
 } from "../db/approvals"
 import { releaseAttachments } from "../db/attachments"
+import { readSteerIds } from "../db/steers"
 import {
   addStepMetrics,
   appendCancelMarker,
@@ -1233,8 +1234,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       !sizeFails
     if (outcome.undeliveredSteers.length > 0) {
       // A note keeps the attachments of its steer for the resume, and a
-      // dropped steer gives them back (spec 5.5).
+      // dropped steer gives them back (spec 5.5). A steer that Send now
+      // pushed again does neither: the session holds its first message.
       const asNotes = outcome.status === "deferred" || staysRunning || pauses
+      const read = await readSteerIds(
+        db,
+        run.id,
+        outcome.undeliveredSteers.map((steer) => steer.id)
+      )
       const ended = await appendServiceEvents(
         db,
         run.id,
@@ -1244,14 +1251,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
                 type: "note" as const,
                 id,
                 text,
-                ...(attachments && { attachments }),
+                ...(attachments && !read.has(id) && { attachments }),
               }
             : { type: "steer.drop" as const, id }
         )
       )
       for (const event of ended) notifyEvent(run, event)
       if (!asNotes) {
-        const ids = outcome.undeliveredSteers.map((steer) => steer.id)
+        const ids = outcome.undeliveredSteers
+          .map((steer) => steer.id)
+          .filter((id) => !read.has(id))
         await releaseAttachments(db, run.id, ids)
       }
     }

@@ -15,7 +15,7 @@ import {
   type RunRecord,
 } from "../db/runs"
 import type { Db } from "../db/pool"
-import { readHeldSteer } from "../db/steers"
+import { readHeldSteer, readSteerIds } from "../db/steers"
 import type { Executor } from "../runs/executor"
 import { isTerminalState } from "../runs/lifecycle"
 import type { NoteEvent } from "../runtime/events"
@@ -227,7 +227,11 @@ export function createSteerer(deps: {
       switch (removal) {
         case "removed":
           // Its uploads are unsent again, and its files are gone (spec 5.5).
-          await release(runId, { id: steerId })
+          // A steer that Send now pushed again keeps them: the session
+          // holds its first message.
+          if (!(await readSteerIds(db, runId, [steerId])).has(steerId)) {
+            await release(runId, { id: steerId })
+          }
           return
         case "read":
           throw new SteerError("read", "The model has read the message.")

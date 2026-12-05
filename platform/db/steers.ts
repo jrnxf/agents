@@ -1,7 +1,7 @@
 // The queries of steers in the event log of a run (interactive session spec
 // 5.3).
 
-import { and, asc, eq, inArray } from "drizzle-orm"
+import { and, asc, eq, inArray, sql } from "drizzle-orm"
 
 import type { AttachmentRef, StoredEvent } from "../runtime/events"
 import { run, type Db } from "./pool"
@@ -68,4 +68,32 @@ export async function readHeldSteer(
     }
   }
   return held ? steer : null
+}
+
+/**
+ * The steers among `steerIds` that the model read once. A Send now that cut
+ * their turn pushes them again, but the session holds their first message
+ * with its images and the files are in the sandbox (spec 5.5). So a remove,
+ * a drop or a note of such a steer keeps its attachments.
+ */
+export async function readSteerIds(
+  db: Db,
+  runId: string,
+  steerIds: readonly string[]
+): Promise<Set<string>> {
+  if (steerIds.length === 0) return new Set()
+  const id = sql<string>`${runEvents.event}->>'id'`
+  const rows = await run(
+    db.orm
+      .selectDistinct({ id })
+      .from(runEvents)
+      .where(
+        and(
+          eq(runEvents.runId, runId),
+          eq(runEvents.type, "steer.read"),
+          inArray(id, [...steerIds])
+        )
+      )
+  )
+  return new Set(rows.map((row) => row.id))
 }
