@@ -4,8 +4,8 @@
 // two cannot disagree.
 
 import { createHash } from "node:crypto"
-import { readdirSync, readFileSync, statSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { lstatSync, readdirSync, readFileSync } from "node:fs"
+import { join, resolve, sep } from "node:path"
 
 import { bundledCliVersion } from "../runtime/child-detail"
 import {
@@ -51,22 +51,35 @@ let cachedHash: string | undefined
  * The hash of every file in the build folder: its path and its bytes. The
  * build writes it into `BUILD_LABEL`, so a change of the Containerfile, or
  * of a file that it copies, makes the image stale. The `claude` binary is
- * not in it: `CLAUDE_LABEL` covers it.
+ * not in it: `CLAUDE_LABEL` covers it. The first call fixes the hash for
+ * the life of the process.
  */
 export function sandboxBuildHash(): string {
-  if (cachedHash !== undefined) return cachedHash
+  cachedHash ??= buildFilesHash()
+  return cachedHash
+}
+
+/**
+ * The hash of the build files on disk now. It differs from
+ * `sandboxBuildHash` when a deploy changed the files after the start.
+ * A hidden file, such as `.DS_Store`, and a link are not build files.
+ */
+export function buildFilesHash(): string {
   const hash = createHash("sha256")
   const files = readdirSync(sandboxContextDir, { recursive: true })
     .map(String)
-    .filter((path) => statSync(join(sandboxContextDir, path)).isFile())
+    .filter(
+      (path) =>
+        !path.split(sep).some((part) => part.startsWith(".")) &&
+        lstatSync(join(sandboxContextDir, path)).isFile()
+    )
     .sort()
   for (const path of files) {
     const bytes = readFileSync(join(sandboxContextDir, path))
     hash.update(`${path}\0${bytes.length}\0`)
     hash.update(bytes)
   }
-  cachedHash = hash.digest("hex")
-  return cachedHash
+  return hash.digest("hex")
 }
 
 /**

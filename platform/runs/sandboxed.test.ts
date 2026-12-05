@@ -588,8 +588,8 @@ describe("a run whose claude runs in its sandbox", () => {
   })
 
   // Bug: a run whose container was made before the model proxy, or from an
-  // image of an older SDK, fails with "Build it with: agents sandbox build"
-  // at each resume, and a build cannot fix it.
+  // image of an older SDK, failed with "Build it with: agents sandbox build"
+  // (now "agents sandbox ensure") at each resume, and a build cannot fix it.
   test.each([
     ["was made with no model mount", "host"],
     ["holds the claude of an older SDK", "older"],

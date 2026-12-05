@@ -13,6 +13,8 @@
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 
+import type { Agent } from "./define"
+
 const usage = `Usage: agents <command>
 
 Commands:
@@ -154,7 +156,17 @@ async function sandboxEnsure(): Promise<number> {
   // The custom images of the agents go stale with the sandbox image. A
   // folder with no agents folder, such as this package, has none.
   const dir = agentsDirOf(process.cwd())
-  const agents = existsSync(dir) ? (await loadRegistry(dir)).agents() : []
+  let agents: readonly Agent[] = []
+  if (existsSync(dir)) {
+    try {
+      agents = (await loadRegistry(dir)).agents()
+    } catch (error) {
+      console.error(
+        `The load of the agents failed: ${error instanceof Error ? error.message : String(error)}. Run it by hand: agents check`
+      )
+      return 1
+    }
+  }
   const customImages = agents.flatMap((agent) =>
     agent.workspace === undefined || agent.workspace.image === defaultImage
       ? []

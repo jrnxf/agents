@@ -58,6 +58,7 @@ import {
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import {
   expectedImage,
+  buildFilesHash,
   imageMismatch,
   sandboxBuildHash,
   type ExpectedImage,
@@ -246,8 +247,20 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   }
 
   async function checkClaude(box: Sandbox, runId: string, image: string) {
-    const why = imageMismatch(await box.imageLabels(runId), expected())
+    const labels = await box.imageLabels(runId)
+    const why = imageMismatch(labels, expected())
     if (why !== undefined) {
+      // A deploy in this folder built the image of the next version, and
+      // the service has not restarted yet. A new build cannot fix it.
+      if (
+        labels.build !== null &&
+        labels.build !== sandboxBuildHash() &&
+        labels.build === buildFilesHash()
+      ) {
+        throw new Error(
+          `The sandbox image ${image} was built for the build files that are now on disk, and this service started with others. Restart the service.`
+        )
+      }
       // The labels of a custom image come from the default image it is
       // built from.
       throw new Error(
@@ -337,11 +350,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       }
       // A container from before the model proxy, or from an image with
       // another `claude` than the SDK (M4 6.12) or from other build files,
-      // cannot run this run, and a
-      // start does not change it. The workspace and the session live in the
-      // volume (M4 6.5, 6.6), so a new container on it loses nothing. The
-      // remove kills every process of the old container, and keeps the
-      // volume. The check is the label, not the image id: an image built for
+      // cannot run this run, and a start does not change it. The workspace
+      // and the session live in the volume (M4 6.5, 6.6), so a new
+      // container on it loses nothing. The remove kills every process of the
+      // old container, and keeps the volume. The check is the label, not the image id: an image built for
       // the next SDK before its deploy must not take the runs of this one.
       if (
         !copying &&
