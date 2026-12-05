@@ -7,6 +7,7 @@ import type { Registry } from "../registry"
 import type { Db } from "../db/pool"
 import type { NotificationChannel } from "../notify/channel"
 import type { Executor } from "../runs/executor"
+import { createSkillLists, type SkillLists } from "../runs/skills"
 import type { Sandbox } from "../sandbox"
 import type { TicketReader } from "../tickets/github"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
@@ -23,6 +24,7 @@ import { pushRoutes } from "./routes/push"
 import { createRunExtras } from "./routes/run-extras"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
+import { skillRoutes } from "./routes/skills"
 import { ticketRoutes } from "./routes/tickets"
 import { usageRoutes } from "./routes/usage"
 import {
@@ -54,6 +56,9 @@ export type ServerDeps = {
   ticketReader?: TicketReader
   // The push of a proposed ticket list. With none, push is off.
   channel?: NotificationChannel
+  // The skill lists, shared with the executor for the lists of live runs.
+  // With none, the routes have no mirror and answer 503.
+  skills?: SkillLists
 }
 
 export type ServerOptions = {
@@ -119,6 +124,11 @@ export function defaultRoutes(
     }),
     ...runRoutes({ ...deps, runExtras: createRunExtras(deps) }),
     ...controlRoutes(deps),
+    ...skillRoutes({
+      skills:
+        deps.skills ??
+        createSkillLists({ db: deps.db, registry: deps.registry }),
+    }),
     ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),

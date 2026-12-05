@@ -1,12 +1,15 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { TriangleAlertIcon } from "lucide-react"
 import type {
+  PushDevicesResponse,
   PushKeyResponse,
   PushSubscribeResponse,
   PushUnsubscribeResponse,
 } from "@platform/http/api-types"
 
 import { api } from "@/api/client"
+import { refresh } from "@/api/refresh"
 import { SettingRow } from "@/components/settings-row"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
@@ -36,6 +39,8 @@ const keyQuery = {
     api.get<PushKeyResponse>("/api/push/key", signal),
   staleTime: Infinity,
 }
+
+const devicesKey = ["push", "devices"] as const
 
 // How long the page waits for the service worker. `ready` never settles when
 // the registration failed, so the wait has a bound.
@@ -129,6 +134,8 @@ function failed(title: string) {
 
 const title = "Push notifications"
 const what = "An alert on this device when a run waits for you."
+const noDeviceText =
+  "No device gets alerts. Turn them on here or on your phone."
 
 /**
  * The switch for the notifications of spec 5.12, a row of the settings page.
@@ -138,6 +145,21 @@ const what = "An alert on this device when a run waits for you."
 export function NotificationsSetting() {
   const client = useQueryClient()
   const { key, supported, subscription } = usePushState()
+  // How many devices take a push. At 0 every alert is lost, and nothing
+  // else shows it (host test, 2026-12-04).
+  const devices = useQuery({
+    queryKey: devicesKey,
+    queryFn: ({ signal }) =>
+      api.get<PushDevicesResponse>("/api/push/devices", signal),
+    // readState posts the subscription that this browser holds again, so
+    // the count waits for it. Else a first count of 0 shows the warning for
+    // a device that the post adds a moment later.
+    enabled:
+      key.data?.publicKey != null && (!supported || !subscription.isPending),
+    // A push service can drop a device at any send.
+    refetchInterval: 60_000,
+    retry: false,
+  })
   const [denied, setDenied] = React.useState(
     () => supported && Notification.permission === "denied"
   )
@@ -166,8 +188,10 @@ export function NotificationsSetting() {
       await postSubscription(made)
     },
     onError: () => failed("Notifications did not turn on"),
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: ["push", "subscription"] }),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["push", "subscription"] })
+      await refresh(client, devicesKey)
+    },
   })
 
   const turnOff = useMutation({
@@ -181,8 +205,10 @@ export function NotificationsSetting() {
       await current.unsubscribe()
     },
     onError: () => failed("Notifications did not turn off"),
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: ["push", "subscription"] }),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["push", "subscription"] })
+      await refresh(client, devicesKey)
+    },
   })
 
   const publicKey = key.data?.publicKey
@@ -198,6 +224,21 @@ export function NotificationsSetting() {
             ? "They could not start. Reload the page to try again."
             : null
 
+  // A failed count, or a failed refetch that keeps the old data, shows no
+  // warning: the warning must not be a guess.
+  const noDevice =
+    publicKey != null && !devices.isError && devices.data?.count === 0
+  const warning = noDevice ? (
+    <span
+      role="status"
+      data-slot="notifications-no-device"
+      className="flex items-start gap-1.5 text-attn"
+    >
+      <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+      {noDeviceText}
+    </span>
+  ) : null
+
   // A failed read is "off": the owner can turn it on, which tries again.
   const on = subscription.data?.kind === "ready" && subscription.data.on
   // While the key or the state loads, the row keeps its shape with a
@@ -208,15 +249,23 @@ export function NotificationsSetting() {
       data-slot="notifications-setting"
       title={title}
       description={
-        blocked ??
-        (subscription.isError ? (
+        blocked !== null ? (
+          // Why this browser cannot act, and the warning under it: the
+          // phone may still be the device that should take the alerts.
+          <>
+            {blocked}
+            {warning}
+          </>
+        ) : subscription.isError ? (
           <span role="alert" className="text-destructive">
             The service did not take the subscription. Turn them on to try
             again.
           </span>
         ) : (
-          what
-        ))
+          // The warning takes the place of the line of what the switch
+          // does, so the row keeps its height when the count comes.
+          (warning ?? what)
+        )
       }
     >
       <Switch
