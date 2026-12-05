@@ -104,13 +104,15 @@ describe("the Envoy config of a run", () => {
   })
 
   // Envoy reads `*` and `*.example.com` as patterns, and a port as its own
-  // domain.
-  test.each(["*", "*.npmjs.org", "registry.npmjs.org:8443"])(
-    "refuses %p on an egress list",
-    (host) => {
-      expect(() => envoyConfig([host])).toThrow(/egress/i)
-    }
-  )
+  // domain. The model API host would open a path past the model proxy.
+  test.each([
+    "*",
+    "*.npmjs.org",
+    "registry.npmjs.org:8443",
+    "API.anthropic.com",
+  ])("refuses %p on an egress list", (host) => {
+    expect(() => envoyConfig([host])).toThrow(/egress/i)
+  })
 })
 
 // Envoy connects to an address in a request with no DNS lookup, so the
