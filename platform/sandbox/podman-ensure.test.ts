@@ -127,9 +127,9 @@ describe("agents sandbox ensure", () => {
 
   // Bug: "a failed build let the deploy restart the service", which then
   // failed late, at the first run with a workspace.
-  test("exits non-zero with the hand command when the build fails", async () => {
+  test("exits non-zero with the next command when the build fails", async () => {
     const podman = fakePodman(undefined, { buildCode: 125 })
     expect(await run(podman.deps)).toBe(1)
-    expect(podman.err.join("\n")).toContain("agents sandbox build")
+    expect(podman.err.join("\n")).toContain("agents sandbox ensure")
   })
 })

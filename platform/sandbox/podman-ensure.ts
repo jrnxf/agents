@@ -180,11 +180,13 @@ async function buildAndTag(
   image: string,
   expected: ExpectedImage
 ): Promise<number> {
-  const build = `agents sandbox build`
   const unchanged = `The sandbox image ${image} did not change`
-  const failed = (step: string, why: string, command: string) => {
+  // The new image is gone after a failure, so the next step is a new run of
+  // this command, which checks its build again. A plain `agents sandbox
+  // build` would move the tag with no check.
+  const failed = (step: string, why: string) => {
     deps.printError(
-      `${step} failed: ${why}. ${unchanged}. Run it by hand: ${command}`
+      `${step} failed: ${why}. ${unchanged}. Fix the cause, then run: agents sandbox ensure`
     )
     return 1
   }
@@ -205,18 +207,14 @@ async function buildAndTag(
   })
   if (code !== 0) {
     await removeCandidate()
-    return failed("The build of the sandbox image", `exit ${code}`, build)
+    return failed("The build of the sandbox image", `exit ${code}`)
   }
   let built: ImageLabels | undefined
   try {
     built = await deps.readLabels(candidate)
   } catch (error) {
     await removeCandidate()
-    return failed(
-      "The check of the new sandbox image",
-      message(error),
-      `podman image inspect ${image}`
-    )
+    return failed("The check of the new sandbox image", message(error))
   }
   const still =
     built === undefined
@@ -224,17 +222,13 @@ async function buildAndTag(
       : imageMismatch(built, expected)
   if (still !== undefined) {
     await removeCandidate()
-    return failed(
-      "The build of the sandbox image",
-      `the new image ${still}`,
-      build
-    )
+    return failed("The build of the sandbox image", `the new image ${still}`)
   }
   try {
     await deps.tag(candidate, image)
   } catch (error) {
     await removeCandidate()
-    return failed("The tag of the new sandbox image", message(error), build)
+    return failed("The tag of the new sandbox image", message(error))
   }
   await removeCandidate()
   return 0
