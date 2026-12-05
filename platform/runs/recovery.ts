@@ -214,6 +214,12 @@ export function rebuildStream(
       case "steer.drop":
         endedSteers.add(event.id)
         break
+      case "steer.now":
+        // A steer that the runner pushed again is open until its next
+        // read. A held steer is in the session history, and stays read
+        // (interactive session spec 5.3).
+        for (const id of event.resent) endedSteers.delete(id)
+        break
       default:
         break
     }

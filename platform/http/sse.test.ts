@@ -104,6 +104,7 @@ function createHub() {
     settleCancelled: unused,
     steer: unused,
     removeSteer: unused,
+    sendNow: unused,
     addNote: unused,
     resume: unused,
     announce: unused,

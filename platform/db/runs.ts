@@ -23,7 +23,7 @@ import {
 import type { PoolClient } from "pg"
 import type { z } from "zod"
 
-import type { AgentResult, ResultLevel } from "../define"
+import type { AgentResult, Effort, ResultLevel } from "../define"
 import {
   deriveResult,
   isRunState,
@@ -69,6 +69,10 @@ export type NewRun = {
   fork?: RunFork
   /** The ticket of a ticket run. Only the claim code of the service sets it. */
   ticket?: RunTicket
+  /** The model of the run, from the allowed list of its agent (interactive session spec 5.6). */
+  model?: string
+  /** The effort of the run. None: `claude` picks its default. */
+  effort?: Effort
 }
 
 /**
@@ -110,6 +114,9 @@ export type RunRecord = {
   ticket: RunTicket | null
   resultSentence: string | null
   label: string | null
+  /** Null when the run picked no model: it uses the model of its agent. */
+  model: string | null
+  effort: Effort | null
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
   resultLevel: ResultLevel | null
@@ -198,6 +205,8 @@ function toRun(row: RunRow): RunRecord {
         : { issue: row.ticketIssue, attempt: row.ticketAttempt },
     resultSentence: row.resultSentence,
     label: row.label,
+    model: row.model,
+    effort: row.effort as Effort | null,
     resultUrl: row.resultUrl,
     resultLevel: row.resultLevel as ResultLevel | null,
     failedStep: row.failedStep,
@@ -332,6 +341,8 @@ export async function createRunIn(
         groupKey: newRun.groupKey ?? null,
         ticketIssue: newRun.ticket?.issue ?? null,
         ticketAttempt: newRun.ticket?.attempt ?? null,
+        model: newRun.model ?? null,
+        effort: newRun.effort ?? null,
       })
       .returning()
   )

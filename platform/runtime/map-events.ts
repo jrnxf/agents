@@ -22,6 +22,7 @@ import type {
   SteerEvent,
   SteerReadEvent,
   SteerRemoveEvent,
+  SteerNowEvent,
   ServiceLineEvent,
   StepKind,
   StepStatus,
@@ -73,7 +74,12 @@ export type EventMapper = {
    * the same way.
    */
   record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
+    body:
+      | SteerEvent
+      | SteerReadEvent
+      | SteerRemoveEvent
+      | SteerNowEvent
+      | ServiceLineEvent
   ): StoredEvent
   state(): MapperState
   /**
@@ -714,7 +720,12 @@ export function createEventMapper(options: {
   }
 
   function record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
+    body:
+      | SteerEvent
+      | SteerReadEvent
+      | SteerRemoveEvent
+      | SteerNowEvent
+      | ServiceLineEvent
   ): StoredEvent {
     return { ...body, seq: nextSeq++ }
   }
