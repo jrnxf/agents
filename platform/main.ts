@@ -39,7 +39,7 @@ import {
 import { createSdkRunner } from "./runtime/sdk-runner"
 import { createGitHubClient } from "./github/app"
 import { createMirrors } from "./repo/mirror"
-import { createModelProxy } from "./model-proxy"
+import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
@@ -313,6 +313,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay,
       sweeper,
       ticketChanges,
+      modelProxy,
       recovered: report.recovered,
     })
   } catch (error) {
@@ -358,6 +359,7 @@ export function serviceOf(parts: {
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
+  modelProxy?: Pick<ModelProxy, "flush">
   recovered: string[]
 }): Service {
   const {
@@ -370,6 +372,7 @@ export function serviceOf(parts: {
     relay,
     sweeper,
     ticketChanges,
+    modelProxy,
   } = parts
   let stopped: Promise<string[]> | undefined
   return {
@@ -405,6 +408,8 @@ export function serviceOf(parts: {
         // A sweep that is in flight reads the pool, so the pool closes after
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
+        // The cost records that wait in memory get one last write.
+        await attempt(async () => modelProxy?.flush())
         await attempt(() => db.close())
         if (errors.length > 0) throw errors[0]
         return held ?? []

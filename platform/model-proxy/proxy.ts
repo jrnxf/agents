@@ -222,7 +222,9 @@ export function planSamples(headers: Headers): RateLimitSampleEvent[] {
       window,
       utilization,
       resetsAt,
-      status: own ?? status ?? "allowed",
+      // The status of the reply belongs to the claim window alone (below),
+      // so a window with no status of its own is not rejected by it.
+      status: own ?? "allowed",
     })
   }
   if (claim !== null && claim !== "" && status !== null) {
@@ -325,6 +327,11 @@ export interface ModelProxy {
    * and waits for their records. A run with no socket is a no-op.
    */
   close(runId: string): Promise<ModelProxyEnd>
+  /**
+   * Tries once more to write the records that wait in memory, before the
+   * service stops. It logs the cost of a record that it could not write.
+   */
+  flush(): Promise<void>
 }
 
 /**
@@ -664,7 +671,11 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   // loop writes them again (M4 6.11).
   const queue: { record: ModelRequestRecord; written: () => void }[] = []
   let queueTimer: ReturnType<typeof setTimeout> | null = null
-  let queueBusy = false
+  // The loop that writes the queue now, or null.
+  let draining: Promise<void> | null = null
+  // While above 0, the loop stops after its current write and no new one
+  // starts: an open reads the records and the queue as one picture.
+  let drainHolds = 0
   let queueWaitMs = QUEUE_RETRY_MIN_MS
   // The record writes of each run that have not ended. close() waits for
   // them. A write that fails its tries ends when its record is in the queue.
@@ -794,46 +805,79 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   }
 
   function drainLater(): void {
-    if (queueTimer !== null || queueBusy || queue.length === 0) return
+    if (queueTimer !== null || draining !== null) return
+    if (drainHolds > 0 || queue.length === 0) return
     queueTimer = setTimeout(() => {
       queueTimer = null
-      void drain()
+      startDrain()
     }, queueWaitMs)
     queueTimer.unref?.()
+  }
+
+  function startDrain(): Promise<void> {
+    draining ??= drain().finally(() => {
+      draining = null
+      drainLater()
+    })
+    return draining
+  }
+
+  // Runs `work` while no queued record is written.
+  async function withDrainHeld<T>(work: () => Promise<T>): Promise<T> {
+    drainHolds += 1
+    try {
+      if (draining !== null) await draining
+      return await work()
+    } finally {
+      drainHolds -= 1
+      drainLater()
+    }
   }
 
   // Writes the queue in order. The first failure stops the loop, and it
   // waits twice as long before the next try.
   async function drain(): Promise<void> {
-    queueBusy = true
-    try {
-      while (queue.length > 0) {
-        const next = queue[0] as (typeof queue)[number]
-        try {
-          await insertModelRequest(db, next.record)
-        } catch (error) {
-          // One record that can never be written must not stop the others.
-          if (isPermanent(error)) {
-            queue.shift()
-            log(
-              `The cost of ${next.record.costUsd} USD of the run ${next.record.runId} is lost: ${describe(error)}`
-            )
-            next.written()
-            continue
-          }
-          queueWaitMs = Math.min(queueWaitMs * 2, QUEUE_RETRY_MAX_MS)
+    while (queue.length > 0 && drainHolds === 0) {
+      const next = queue[0] as (typeof queue)[number]
+      try {
+        await insertModelRequest(db, next.record)
+      } catch (error) {
+        // One record that can never be written must not stop the others.
+        if (isPermanent(error)) {
+          queue.shift()
           log(
-            `${queue.length} records of model requests wait for the database: ${describe(error)}`
+            `The cost of ${next.record.costUsd} USD of the run ${next.record.runId} is lost: ${describe(error)}`
           )
-          return
+          next.written()
+          continue
         }
-        queue.shift()
-        queueWaitMs = QUEUE_RETRY_MIN_MS
-        next.written()
+        queueWaitMs = Math.min(queueWaitMs * 2, QUEUE_RETRY_MAX_MS)
+        log(
+          `${queue.length} records of model requests wait for the database: ${describe(error)}`
+        )
+        return
       }
-    } finally {
-      queueBusy = false
-      drainLater()
+      queue.shift()
+      queueWaitMs = QUEUE_RETRY_MIN_MS
+      next.written()
+    }
+  }
+
+  // At the stop of the service: one last try to write the queue, as the
+  // queue lives in memory. A record that still fails is lost, and its cost
+  // goes into the log.
+  async function flush(): Promise<void> {
+    if (queueTimer !== null) {
+      clearTimeout(queueTimer)
+      queueTimer = null
+    }
+    if (draining !== null) await draining
+    if (queue.length > 0) await startDrain()
+    if (queue.length > 0) {
+      const usd = queue.reduce((sum, one) => sum + one.record.costUsd, 0)
+      log(
+        `${queue.length} records of model requests with ${usd} USD could not be written before the stop, so that cost is lost.`
+      )
     }
   }
 
@@ -1350,6 +1394,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       pool: (pool) => pendingOf((ledger) => ledger.pool === pool),
     },
     close: (runId) => inOrder(runId, () => closeNow(runId)),
+    flush,
   }
 
   async function openNow(
@@ -1393,11 +1438,13 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     // A record of the run that waits for its write counts with the records
-    // in the database. It is read first: a record that the queue writes
-    // between the two reads then counts twice for a moment, never not at all.
+    // in the database. No queued record is written during the two reads, so
+    // each one counts once. The close before waited for the other writes.
     const before = ledgers.get(runId)
-    const waitingUsd = before?.unwrittenUsd ?? 0
-    const { usd } = await readModelSpend(db, runId)
+    const { usd, waitingUsd } = await withDrainHeld(async () => ({
+      usd: (await readModelSpend(db, runId)).usd,
+      waitingUsd: before?.unwrittenUsd ?? 0,
+    }))
     const ledger: Ledger = before ?? {
       runId,
       agentId: input.agentId,
