@@ -305,9 +305,7 @@ export const webhookDeliveries = pgTable(
     agentId: text("agent_id").notNull(),
     deliveryId: text("delivery_id").notNull(),
     runId: uuid("run_id"),
-    // A missed slot stores 'infinity' here, which is no Date, so the column
-    // reads as the text that Postgres sends.
-    claimedAt: timestamp("claimed_at", { withTimezone: true, mode: "string" })
+    claimedAt: timestamp("claimed_at", { withTimezone: true, mode: "date" })
       .defaultNow()
       .notNull(),
     claimToken: uuid("claim_token").defaultRandom().notNull(),
