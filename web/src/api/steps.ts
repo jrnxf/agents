@@ -3,8 +3,20 @@
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
+import type { ApiJson } from "@platform/http/api-types"
+
 import type { ApiJsonObject, StreamStep } from "./sse"
-import { toolArgument } from "./transcript"
+
+function isPlain(value: ApiJson | undefined): value is string | number {
+  return typeof value === "string" || typeof value === "number"
+}
+
+/** What a tool line shows after the tool name: the first plain input value. */
+export function toolArgument(input: ApiJsonObject | null): string {
+  if (input === null) return ""
+  const value = Object.values(input).find(isPlain)
+  return value === undefined ? "" : String(value)
+}
 
 const pad = (n: number) => String(n).padStart(2, "0")
 
@@ -26,6 +38,12 @@ export type TerminalEnd =
   | { kind: "exit"; code: number }
   /** Killed at its time limit. It has no exit code. */
   | { kind: "timeout"; limitSec: number }
+  /**
+   * `claude` moved the command to the background: at its time limit
+   * (`limitSec`), or at its start. It goes on there, and writes its output
+   * to `log` in the container.
+   */
+  | { kind: "background"; limitSec: number | null; log: string }
   /** Killed when the host or its container stopped. It has no exit code. */
   | { kind: "interrupted" }
   /** The run ended before the command did, so the call has no result. */
@@ -42,6 +60,11 @@ export type TerminalCut =
    * got before and after the cut.
    */
   | { at: "middle"; log: string; headChars: number; tailChars: number }
+  /**
+   * A result that `claude` kept only the start of: its end is gone. `log`
+   * is the file with the full output.
+   */
+  | { at: "end"; log: string; headChars: number }
 
 export type TerminalView = {
   command: string
@@ -70,15 +93,15 @@ export function commandLine(command: string): string {
   return more.length > 0 ? `${first} …` : first
 }
 
-// The first sentence of the result of a command, as platform/tools/shell.ts
-// writes it. A text that fits none of them shows whole, with no pill.
+// The first sentence of the result of a command, as the `shell.run` tool wrote
+// it. A text that fits none of them shows whole, with no pill.
 const exitHead = /^Exit code (-?\d+) after [\d.]+ s\./
 const timeoutHead =
   /^The command was killed after (\d+) s, at its time limit\. Its output so far:/
 const lostHead =
   /^The command was killed when the host or its container stopped\.[^\n]* Its output so far:/
 const noOutput = " It wrote no output."
-// The line of cutOutput in platform/tools/output.ts.
+// The line where the middle of a long output was cut.
 const cutLine =
   /\n\[The middle of the output is cut here\. The full output is in ([^\]\n]+)\]\n/
 

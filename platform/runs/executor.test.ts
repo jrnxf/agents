@@ -19,6 +19,8 @@ import {
 import { githubAppVariables } from "../config"
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
 import { migrate } from "../db/migrate"
+import { hookedDb } from "@/tests/support/faulty-db"
+
 import { createDb, type Db } from "../db/pool"
 import type { Notification } from "../notify/channel"
 import { startNotifier } from "../notify/notifier"
@@ -90,7 +92,7 @@ const structuredAgent = defineAgent({
   tools: [],
   result: z.object({
     sentence: z.string().min(1),
-    foldLabel: z.string().optional(),
+    label: z.string().optional(),
   }),
 })
 const notifyingAgent = defineAgent({
@@ -277,11 +279,11 @@ describe("a finished run", () => {
     expect(stepCost).toBeCloseTo(run.costUsd, 4)
   })
 
-  test("takes the result sentence and fold label from structured output", async () => {
+  test("takes the result sentence and label from structured output", async () => {
     const executor = makeExecutor(fakeRunner())
     const { run } = await finished(executor, "structured")
     expect(run.state).toBe("succeeded")
-    expect(run.foldLabel).toBe("Sea weather")
+    expect(run.label).toBe("Sea weather")
     expect(run.resultSentence).toContain("sea weather")
   })
 
@@ -390,15 +392,11 @@ describe("a store failure", () => {
   test("sends no event that is not stored, and fails the run", async () => {
     // The third insert into the log fails, as when the database drops.
     let inserts = 0
-    const flaky: Db = {
-      ...db,
-      query: (text, values) => {
-        if (text.includes("INSERT INTO run_events") && (inserts += 1) === 3) {
-          return Promise.reject(new Error("disk full"))
-        }
-        return db.query(text, values)
-      },
-    }
+    const flaky = hookedDb(db, (text) => {
+      if (/insert into "run_events"/i.test(text) && (inserts += 1) === 3) {
+        throw new Error("disk full")
+      }
+    })
     const executor = createExecutor({
       db: flaky,
       runner: fakeRunner(),

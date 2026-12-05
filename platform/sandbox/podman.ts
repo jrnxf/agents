@@ -42,6 +42,7 @@ import { resolve } from "node:path"
 
 import { readDisk } from "../disk"
 import { inVolume, WORK } from "./paths"
+import { runPodman, type PodmanResult } from "./podman-run"
 import {
   badPath,
   tooLarge,
@@ -52,6 +53,7 @@ import {
   CLAUDE_LABEL,
   hasInstance,
   INSTANCE_LABEL,
+  LIVE_OUTPUT_LABEL,
   MODEL_PORT,
   MODEL_SOCKET,
   SANDBOX_PREFIX,
@@ -162,7 +164,7 @@ cat > "$tmp"
 [ ! -f "$target" ] || chmod --reference="$target" -- "$tmp"
 mv -fT -- "$tmp" "$target"`
 
-type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
+type Result = PodmanResult
 
 // The env of an attached `podman exec` on the host side: what rootless
 // Podman reads to find its runtime and its storage. `podman exec` passes no
@@ -228,50 +230,11 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
   const readLimits = options.readLimits ?? READ_LIMITS
 
-  async function podman(
+  function podman(
     args: string[],
-    { stdin, timeLimitMs }: { stdin?: Uint8Array; timeLimitMs?: number } = {}
+    options?: { stdin?: Uint8Array; timeLimitMs?: number }
   ): Promise<Result> {
-    const child = Bun.spawn([binary, ...args], {
-      // The monitor of an exec writes the file `oom` into this folder when
-      // the kernel kills a command for memory.
-      cwd: tmpdir(),
-      stdin: stdin ?? "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      // A process group of its own, so a kill at the time limit takes all of
-      // the command.
-      detached: timeLimitMs !== undefined,
-    })
-    const ended = Promise.all([
-      new Response(child.stdout).bytes(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]).then(([stdout, stderr, exitCode]) => ({ exitCode, stdout, stderr }))
-    if (timeLimitMs === undefined) return ended
-
-    const late = Promise.withResolvers<never>()
-    const timer = setTimeout(() => {
-      // `podman unshare` runs its command in a child. A kill of Podman alone
-      // leaves that child, and the child holds the pipes open.
-      try {
-        process.kill(-child.pid, "SIGKILL")
-      } catch {
-        // The whole group has ended already.
-      }
-      // A process that the kernel cannot kill yet must not hold the reader.
-      late.reject(
-        new SandboxError(
-          "no_answer",
-          `podman ${args[0]} did not answer in ${timeLimitMs / 1000}s, so it was killed.`
-        )
-      )
-    }, timeLimitMs)
-    try {
-      return await Promise.race([ended, late.promise])
-    } finally {
-      clearTimeout(timer)
-    }
+    return runPodman(binary, args, options)
   }
 
   /** The disk that holds the volumes of the container storage. */
@@ -584,6 +547,17 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const relayed = (container?.Config?.Cmd ?? []).some((part) =>
         part.includes(`TCP-LISTEN:${MODEL_PORT},`)
       )
+      // The host list lives in the egress proxy, which starts again on a
+      // change. The container holds only the way to it, or none.
+      const way = container?.Mounts?.find(
+        (one) => one.Destination === EGRESS_DIR
+      )
+      const sameWay =
+        spec.egress === undefined
+          ? way === undefined
+          : way?.Source !== undefined &&
+            (await samePath(way.Source, spec.egress.socketDir))
+      if (!sameWay) return false
       return spec.model === undefined
         ? mount === undefined && !relayed
         : mount?.Source !== undefined &&
@@ -699,11 +673,15 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         "image",
         "inspect",
         "--format",
-        `{{index .Labels "${CLAUDE_LABEL}"}}`,
+        `{{index .Labels "${CLAUDE_LABEL}"}}|{{index .Labels "${LIVE_OUTPUT_LABEL}"}}`,
         container.image,
       ])
-      const version = new TextDecoder().decode(result.stdout).trim()
-      return version === "" || version === "<no value>" ? null : version
+      const [version = "", live = ""] = new TextDecoder()
+        .decode(result.stdout)
+        .trim()
+        .split("|")
+      if (version === "" || version === "<no value>") return null
+      return live === "1" ? version : `${version} without live-output`
     },
 
     async readFile(runId, path, maxBytes) {

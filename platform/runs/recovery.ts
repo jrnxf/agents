@@ -85,6 +85,8 @@ type OpenStep = {
   kind: StepKind
   toolName?: string
   toolUseId?: string
+  /** The step is a step of a subagent. */
+  sub: boolean
   at: Date
   result?: { isError: boolean; at: Date }
 }
@@ -132,6 +134,7 @@ export function rebuildStream(
           kind: event.kind,
           toolName: event.toolName,
           toolUseId: event.toolUseId,
+          sub: event.parentToolUseId !== undefined,
           at,
         })
         if (event.kind === "tool") stepOfTool.set(event.toolUseId, event.step)
@@ -148,8 +151,14 @@ export function rebuildStream(
         break
       }
       case "cost":
-      case "result":
         cost = { totalUsd: event.totalCostUsd, seq: event.seq }
+        break
+      case "result":
+        // A sandbox stream gives no cost: its cost is in the records of the
+        // model proxy (M4 6.11).
+        if (event.totalCostUsd !== null) {
+          cost = { totalUsd: event.totalCostUsd, seq: event.seq }
+        }
         break
       case "approval.update":
         lastAnswerSeq = event.seq
@@ -180,7 +189,9 @@ export function rebuildStream(
   const stepEnds: CutStep[] = []
   const waitingTools: MapperState["waitingTools"] = []
   for (const step of [...open.values()].sort((a, b) => a.step - b.step)) {
-    if (step.kind !== "tool") {
+    // The subagent of a call that a stop cut is gone, and no result comes
+    // for its calls. The Agent call above it waits as a call of the model.
+    if (step.kind !== "tool" || (step.sub && step.result === undefined)) {
       stepEnds.push({
         step: step.step,
         kind: step.kind,

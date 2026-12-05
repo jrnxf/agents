@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
+import { resolveModel } from "../budget/prices"
 import type { Agent } from "../define"
 import type { AttachedProcess } from "../sandbox/types"
 import type { PlatformEvent, ResultEvent } from "./events"
@@ -212,11 +213,14 @@ function play(
   const mapper = createEventMapper({
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
+    trusted: input.container === undefined,
   })
   const decide: ToolDecider =
     input.decide ?? ((call) => policyDecision(agent, call.toolName))
 
   let live = true
+  // False after the pump: the channel takes no more event.
+  let streaming = true
   let interrupted = false
   let sessionId: string | null = resume?.sessionId ?? null
   // The SDK gives a fork a new session id. The recordings all have the one
@@ -310,10 +314,6 @@ function play(
     store: input.store,
     sandbox: input.sandbox,
     approvals: input.approvals,
-    onOutput: (toolUseId, chunk) => {
-      const event = mapper.toolOutput(toolUseId, chunk)
-      if (event !== null) push([event])
-    },
   })
 
   // Runs one allowed call through the ledger, as wrap-tools does. Returns
@@ -371,7 +371,7 @@ function play(
           {
             env: containerEnv(
               {},
-              fixedContainerEnv(commandSec, agent.model),
+              fixedContainerEnv(commandSec, resolveModel(agent.model)),
               container.proxyEnv
             ),
             cwd: REPO_DIR,
@@ -475,6 +475,7 @@ function play(
       return text.split("\n")[0] ?? text
     } finally {
       live = false
+      streaming = false
       // The input closes, and `claude` exits.
       if (child !== null && !childGone) child.kill("SIGTERM")
       channel.close()
@@ -498,6 +499,9 @@ function play(
   return {
     events: channel.iterable,
     outcome,
+    serviceLine(body) {
+      if (streaming) push([mapper.record(body)])
+    },
     steer(text) {
       if (!live) throw new RunNotLiveError(input.run.id)
       const id = randomUUID()

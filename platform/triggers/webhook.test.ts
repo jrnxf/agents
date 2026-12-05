@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test"
 
+import { hookedDb } from "@/tests/support/faulty-db"
 import { loadConfig } from "@/platform/config"
 import {
   defineAgent,
@@ -127,6 +128,32 @@ const grouped = defineAgent({
   title: () => "Grouped",
   prompt: () => "Grouped.",
 })
+// Two agents of one shared webhook, as the event watcher and the Dependabot
+// triage read the one webhook of a GitHub App. Each keeps its own kind.
+function sharedAgent(id: string, kind: string): Agent {
+  return defineAgent({
+    id,
+    description: "An agent of the shared webhook.",
+    model: "claude-haiku-5-5",
+    pool: "api",
+    budget: { usdPerMonth: 5, atBudget: "queue" },
+    triggers: [
+      webhook({
+        source: "shared",
+        select: ({ body }) => {
+          const seen = (body as { kind?: string }).kind
+          return seen === kind || seen === "both" ? { kind } : null
+        },
+      }),
+    ],
+    tools: [],
+    limits: { maxTurns: 3 },
+    title: () => "Shared",
+    prompt: () => "Shared.",
+  })
+}
+const sharedA = sharedAgent("shared-a", "a")
+const sharedB = sharedAgent("shared-b", "b")
 const placeholder = definePlaceholder({
   id: "later",
   description: "A placeholder.",
@@ -141,6 +168,8 @@ const agents: Agent[] = [
   anyBody,
   noEventHeader,
   grouped,
+  sharedA,
+  sharedB,
 ]
 const registry: Registry = {
   list: () => [...agents, placeholder],
@@ -156,6 +185,7 @@ const secrets = {
   "select-agent": "select-secret",
   "no-event-header": "filter-secret",
   grouped: "grouped-secret",
+  shared: "shared-secret",
 }
 
 let postgres: TestPostgres
@@ -295,13 +325,11 @@ describe("deliver", () => {
 
   test("a failed write of the run id keeps the claim, and a repeat finds the run", async () => {
     const before = await runCount("any-body")
-    const failing: Db = {
-      ...db,
-      query: ((text: string, values?: unknown[]) =>
-        text.includes("UPDATE webhook_deliveries")
-          ? Promise.reject(new Error("The database dropped the write."))
-          : db.query(text, values)) as Db["query"],
-    }
+    const failing = hookedDb(db, (text) => {
+      if (/^update "webhook_deliveries"/i.test(text)) {
+        throw new Error("The database dropped the write.")
+      }
+    })
     const logged: string[] = []
     const first = await deliver({
       db: failing,
@@ -403,11 +431,9 @@ describe("receiveDelivery", () => {
   // Bug: a database outage looks like a bad delivery, so the puller
   // acknowledges the message and the event is lost.
   test("a database that is down is an error, not an outcome", async () => {
-    const down: Db = {
-      ...db,
-      query: (() =>
-        Promise.reject(new Error("The database is down."))) as Db["query"],
-    }
+    const down = hookedDb(db, () => {
+      throw new Error("The database is down.")
+    })
     const logged: string[] = []
     await expect(
       receive(
@@ -549,6 +575,59 @@ describe("a group key from select", () => {
     await opened(gears)
     expect(await stateOf(widgets)).toBe("running")
     expect(await stateOf(gears)).toBe("running")
+  })
+})
+
+describe("a shared webhook source", () => {
+  const send = (
+    body: object,
+    delivery: string,
+    over?: { executor?: Executor }
+  ) =>
+    receive("shared", JSON.stringify(body), { "x-delivery-id": delivery }, over)
+
+  // Bug: a check suite on the one App webhook starts the event watcher but
+  // never the Dependabot triage, or starts an agent whose select dropped it.
+  test("one delivery starts a run for each agent whose select keeps it, and none for the others", async () => {
+    const [a, b] = [await runCount("shared-a"), await runCount("shared-b")]
+    expect((await send({ kind: "both" }, "s-both")).kind).toBe("started")
+    expect(await runCount("shared-a")).toBe(a + 1)
+    expect(await runCount("shared-b")).toBe(b + 1)
+
+    const rows = await deliveryRows("shared-b")
+    expect((await send({ kind: "a" }, "s-a")).kind).toBe("started")
+    expect(await runCount("shared-a")).toBe(a + 2)
+    expect(await runCount("shared-b")).toBe(b + 1)
+    expect(await deliveryRows("shared-b")).toBe(rows)
+  })
+
+  // Bug: one agent of the source that cannot start (a missing env key, say)
+  // drops the delivery for the other agent, or its retry runs the other twice.
+  test("an agent that cannot start does not keep the delivery from the other, and the retry starts only the one that failed", async () => {
+    const [a, b] = [await runCount("shared-a"), await runCount("shared-b")]
+    let refuse = true
+    const flaky: Executor = {
+      ...executor,
+      submit: async (request) => {
+        if (refuse && request.agentId === "shared-a") {
+          refuse = false
+          throw new Error("shared-a cannot start")
+        }
+        return executor.submit(request)
+      },
+    }
+    await expect(
+      send({ kind: "both" }, "s-retry", { executor: flaky })
+    ).rejects.toThrow("shared-a cannot start")
+    expect(await runCount("shared-a")).toBe(a)
+    expect(await runCount("shared-b")).toBe(b + 1)
+
+    // The sender tries again with the same delivery id.
+    expect(
+      (await send({ kind: "both" }, "s-retry", { executor: flaky })).kind
+    ).toBe("started")
+    expect(await runCount("shared-a")).toBe(a + 1)
+    expect(await runCount("shared-b")).toBe(b + 1)
   })
 })
 

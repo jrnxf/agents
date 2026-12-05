@@ -246,7 +246,12 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
   function handle(notice: ExecutorNotice): void {
     if (notice.type === "state") {
       send({ type: "run", run: toApiLiveRun(notice.run, liveBuffer) })
-    } else if (notice.type === "event" && notice.event.type === "step.start") {
+    } else if (
+      notice.type === "event" &&
+      notice.event.type === "step.start" &&
+      // A step of a subagent is not the step of the run, as in the buffer.
+      notice.event.parentToolUseId === undefined
+    ) {
       send({ type: "step", runId: notice.runId, step: notice.event.step })
     }
   }

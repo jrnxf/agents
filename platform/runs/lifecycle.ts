@@ -4,7 +4,7 @@
 
 import { z } from "zod"
 
-import type { AgentResult } from "../define"
+import type { AgentResult, ResultLevel } from "../define"
 import { safeResultUrl } from "./result-url"
 
 export const runStates = [
@@ -137,14 +137,17 @@ export function transition(
 
 const defaultResultSchema: z.ZodType<AgentResult> = z.object({
   sentence: z.string().trim().min(1),
-  foldLabel: z.string().trim().min(1).optional(),
+  label: z.string().trim().min(1).optional(),
+  level: z.enum(["ok", "warn", "alert"]).optional(),
   notify: z.boolean().optional(),
   url: z.string().optional(),
 })
 
 export type DerivedResult = {
   sentence: string | null
-  foldLabel: string | null
+  label: string | null
+  /** What the agent found. Null when it gave no level. */
+  level: ResultLevel | null
   /** The result asks for a notification (M2 spec 5.5). Not stored. */
   notify: boolean
   /**
@@ -178,11 +181,11 @@ function firstLine(text: string | null): string | null {
 }
 
 /**
- * The result sentence and the fold label of a run (spec 5.3). The agent
+ * The result sentence and the label of a run (spec 5.3). The agent
  * gives them as structured output. Spec 5.3 does not say what a run shows
  * without them, so this is the rule: the failure message of a failed run,
  * else the first line of the final text, else nothing. A run that shows a
- * fallback has no fold label, so it never folds with other runs, and it
+ * fallback has no label, and it
  * never asks for a notification. The sentence of the agent and of the text
  * is cut to 200 characters, as a notification can carry it.
  */
@@ -200,7 +203,8 @@ export function deriveResult(input: {
     if (parsed.success) {
       return {
         sentence: clipSentence(parsed.data.sentence.trim()),
-        foldLabel: parsed.data.foldLabel?.trim() || null,
+        label: parsed.data.label?.trim() || null,
+        level: parsed.data.level ?? null,
         notify: parsed.data.notify === true,
         url: safeResultUrl(parsed.data.url),
         source: "structured",
@@ -208,7 +212,7 @@ export function deriveResult(input: {
     }
   }
   const failure = input.failureMessage?.trim()
-  const fallback = { foldLabel: null, notify: false, url: null }
+  const fallback = { label: null, level: null, notify: false, url: null }
   if (failure) return { ...fallback, sentence: failure, source: "failure" }
   const line = firstLine(input.text)
   if (line !== null) return { ...fallback, sentence: line, source: "text" }

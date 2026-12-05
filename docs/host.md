@@ -177,7 +177,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
      sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
    ```
 
-The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential`, `socat` and `claude`, each at a pinned version. The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential`, `socat` and `claude`, each at a pinned version. The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The image also holds `live-output`, the command prefix of the Bash tool of `claude`: it puts a link to the output file of a running command in the volume, so the run page shows the output as it comes. The label `agents.live-output` marks an image that has it, and the service refuses an image without the label: build it again with `agents sandbox build`. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. The sandbox tests of this repository need HTTPS to `registry.npmjs.org`.
 
@@ -341,6 +341,8 @@ The `event-watcher` agent starts a run when a check suite fails. GitHub cannot r
 3. The service pulls the queue over HTTPS. It checks the signature again. Then it starts the run.
 
 `hooks.example.com` is an example. Use your own host name. The [event watcher spec](specs/m2-event-watcher.md) gives the design.
+
+A GitHub App has one webhook URL. When a second agent needs the events of the same App, give each such agent `source: "github"` in its webhook trigger. Then set the App URL to `https://hooks.example.com/agents/github` and use the key `WEBHOOK_SECRET_GITHUB` in place of `WEBHOOK_SECRET_EVENT_WATCHER`. The relay accepts each name under `/agents/`, so the Worker needs no change, only the new secret.
 
 ### The keys
 
@@ -521,9 +523,9 @@ Do not use an allow list of GitHub addresses. GitHub does not recommend it, and 
 A second webhook agent needs no change in `platform/`, `web/` or `relay/`.
 
 1. Add its definition file to `agents/`.
-2. Add `WEBHOOK_SECRET_<AGENT_ID>` to the env of the service. `<AGENT_ID>` is the agent ID in capital letters, with `_` for each `-`.
+2. Add `WEBHOOK_SECRET_<AGENT_ID>` to the env of the service. `<AGENT_ID>` is the agent ID in capital letters, with `_` for each `-`. An agent with a `source` uses `WEBHOOK_SECRET_<SOURCE>` in its place, and the agents of one source share that secret.
 3. Give the Worker a secret with the same name and value.
-4. Send its events as JSON of 64 KiB or less to `https://hooks.example.com/agents/<agent id>`.
+4. Send its events as JSON of 64 KiB or less to `https://hooks.example.com/agents/<agent id>`, or to `https://hooks.example.com/agents/<source>` for an agent with a source.
 
 The relay forwards only these headers: `x-hub-signature-256` or `x-signature-256`, `x-github-delivery` or `x-delivery-id`, `x-github-event`, `x-github-hook-id` and `content-type`. The trigger of the agent must read the signature and the delivery ID from these names.
 

@@ -13,12 +13,21 @@ export type Pool = "plan" | "api"
 export type PolicyRule = "auto" | "ask"
 export type AtBudget = "ask" | "queue"
 
-// The structured output of a run (spec 5.3). The run feed shows `sentence`
-// and folds passed runs that share a `foldLabel`. T13 reads this. `url` is the
-// link of a result, such as a pull request (M4 7).
+/**
+ * What the agent found, apart from the state of the run: "ok", "warn" for a
+ * known problem that goes on, or "alert" for a new problem. The feed shows
+ * it as the icon of a passed run. A failed run always shows as failed.
+ */
+export type ResultLevel = "ok" | "warn" | "alert"
+
+// The structured output of a run (spec 5.3). The run feed shows `sentence`,
+// and `label` as a short tag in front of it. T13 reads this. `url` is the
+// link of a result, such as a pull request (M4 7). `level` sets the icon of
+// the run. With no level, the icon shows the state of the run.
 export type AgentResult = {
   sentence: string
-  foldLabel?: string
+  label?: string
+  level?: ResultLevel
   notify?: boolean
   url?: string
 }

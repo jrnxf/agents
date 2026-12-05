@@ -139,7 +139,7 @@ Run states:
 Rules:
 
 - Each run has a number that counts up for its agent, a trigger (`schedule`, `webhook`, `manual`, `retry` or `ticket`), an input, a title, and at its end a result sentence.
-- The agent gives the result sentence, and an optional fold label, as structured output. The run feed shows the result sentence first, and folds three or more passed runs in a row that have the same fold label.
+- The agent gives the result sentence, and an optional label, as structured output. The run feed shows the label as a short tag, then the result sentence. Each run has its own line.
 - A step is one model turn part (text or thinking) or one tool call. Steps have numbers that count up in the run.
 - The service stores each step with its duration, token counts and cost. Per-step cost is an estimate. See risk R8.
 - A tool call that fails after its retries ends the run as `failed` at that step. A tool can instead return the error to the model, if its definition says so.
@@ -420,7 +420,6 @@ Run feed:
 
 - Each entry shows the result sentence first, then state, number, start time and title, and the duration and cost at the right.
 - A failed run is open and shows the failed step with a retry button. A waiting run is open and shows Review.
-- Three or more passed runs in a row with the same fold label fold into one line.
 - A missed schedule slot is an entry with its reason.
 
 Run view:
@@ -457,7 +456,7 @@ Look:
 - It stores the ids of the items and the time of the mail.
 - Its tools: `rss.fetch`, `fetch`, `kv.get`, `kv.set`, `mail.send`. All run alone. `mail.send` can send only to the one address in the config.
 - Its pool is the API credits, with a small model and a budget for each month.
-- Result sentence: "Digest sent, N items". Fold label: "digest sent".
+- Result sentence: "Digest sent, N items". Label: "digest sent".
 - A second run for the same day does not send the same items again, because the store holds the ids.
 
 See assumptions A1 to A3.
@@ -473,6 +472,7 @@ See assumptions A1 to A3.
 | Job queue and cron | graphile-worker | 0.18.0 | Decision. Test T12 |
 | Push | `web-push` | 4.0.0 | Decision. The release is from 2026-11-06 (the npm registry, read 2026-11-27) |
 | Database client | `pg` | 8 | graphile-worker and the SDK reference session store both use `pg`. One client serves all three |
+| Query builder | `drizzle-orm` | 0.45.4, pinned exactly | Typed queries on the same `pg` pool (`db.orm`). The SQL migrations still own the tables, and `platform/db/schema.ts` only describes them. The release is from 2026-10-08 (the npm registry, read 2026-12-05) |
 | HTTP and SSE | `Bun.serve` | built in | Adds no dependency. No measurement compares it with a framework |
 | Address check | `ipaddr.js` | 2.5.0, pinned exactly | Parses IPv4 and IPv6 and matches ranges for the address guard of `fetch` and `rss.fetch`. The release is from 2026-08-04 (the npm registry, read 2026-11-28) |
 | Validation | Zod | 4 | The SDK `tool()` function takes Zod schemas |
@@ -558,7 +558,7 @@ Levels:
 
 | Level | Tool | What it covers |
 |---|---|---|
-| Unit | `bun test` | Pure logic: slot matching with time zones and DST, feed folding, budget rules, event mapping from recorded SDK messages |
+| Unit | `bun test` | Pure logic: slot matching with time zones and DST, budget rules, event mapping from recorded SDK messages |
 | Integration | `bun test` with a real Postgres 17 | Run lifecycle, queue and cron with catch-up, session store, approvals, ledger, HTTP routes, SSE replay. A fake runner plays scripted SDK messages |
 | Browser | Playwright against the service with the fake runner | Each screen, the four controls, the pinned bar, the phone approval at 390 px, reload in the middle of a stream |
 | Live | `bun run test:live`, by hand and before a release | The real SDK and model with a small model: start, stream, defer and resume, kill and resume, the tool list of `system:init` |

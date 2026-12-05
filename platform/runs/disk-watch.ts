@@ -6,6 +6,15 @@ import type { Sandbox } from "../sandbox"
 
 export const DISK_CHECK_MS = 60_000
 
+/**
+ * How long one measure may take. A hung Podman fails the measure, and the
+ * next one tries again, so the watch never stops at one call. Measured: `du`
+ * reads about 59,000 files a second (160,000 files in 2.7 s at a load of 26
+ * on 12 processors). So this covers about 3.5 million files, and a volume at
+ * the default limit of 4 GB holds about 1 million files of 4 KiB.
+ */
+export const DISK_MEASURE_LIMIT_MS = 60_000
+
 export type DiskWatch = { stop(): void }
 
 /**
@@ -29,7 +38,9 @@ export function watchDisk(options: {
   // has two measures of one volume.
   async function measure(): Promise<void> {
     try {
-      const bytes = await sandbox.volumeBytes(runId)
+      const bytes = await sandbox.volumeBytes(runId, {
+        timeLimitMs: DISK_MEASURE_LIMIT_MS,
+      })
       if (stopped) return
       if (bytes > limitBytes) {
         stopped = true

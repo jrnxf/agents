@@ -1,25 +1,35 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
-import { SquareIcon } from "lucide-react"
+import { RotateCcwIcon, SquareIcon } from "lucide-react"
 import type { ApiRun, ApiRunState } from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
-import type { Connection, RunView as RunStream, StreamStep } from "@/api/sse"
+import type { Connection, RunView as RunStream } from "@/api/sse"
 import {
   approvalCards,
   buildTranscript,
   contextTokens,
-  foldTarget,
   formatAmount,
   formatCount,
+  headLine,
+  itemIdOfStep,
   liveTotals,
+  metaLine,
+  minutesLabel,
   runStateOf,
+  runTurns,
   toolArgument,
+  workedMs,
   type ApprovalCardState,
 } from "@/api/transcript"
+import { runSplit, type Turn } from "@/api/turns"
 import { useCancelRun } from "@/api/queries"
 import { failureOf, failureView } from "@/api/failure"
-import { runStatusOf } from "@/api/view"
+import { type ResultLink, resultLink, runStatusOf } from "@/api/view"
+import {
+  type StartDialogApi,
+  useOptionalStartDialog,
+} from "@/app/start-dialog-state"
 import { SidebarButton } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import {
@@ -30,7 +40,6 @@ import {
 import {
   MessageScrollerProvider,
   useMessageScroller,
-  useMessageScrollerScrollable,
 } from "@/components/ui/message-scroller"
 import { useNow } from "@/hooks/use-now"
 import { Composer } from "./composer"
@@ -41,9 +50,10 @@ import {
   useLeftView,
   type PinnedTarget,
 } from "./pinned-bar"
-import { StatusBadge } from "./status"
-import type { FailureContext } from "./steps"
+import { ResultIcon } from "./status"
+import { ResultLinkButton, type FailureContext } from "./steps"
 import { Transcript } from "./transcript"
+import { CallSheetProvider } from "./turn-row"
 
 export type RunViewProps = {
   run: ApiRun
@@ -55,31 +65,15 @@ export type RunViewProps = {
   className?: string
 }
 
-const pad = (n: number) => String(n).padStart(2, "0")
-
-/** "22:34", for the clock of a live run. */
-function clock(ms: number) {
-  const seconds = Math.max(0, Math.floor(ms / 1000))
-  return `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`
-}
-
-/** "4m 12s", as the run feed writes it. */
-function minutes(ms: number) {
-  const seconds = Math.max(0, Math.round(ms / 1000))
-  return `${Math.floor(seconds / 60)}m ${pad(seconds % 60)}s`
-}
-
-function Stat({ value, label }: { value: React.ReactNode; label: string }) {
-  return (
-    <span className="whitespace-nowrap text-muted-foreground">
-      <span className="font-medium text-foreground num">{value}</span> {label}
-    </span>
-  )
+/** "41s" under a minute, "4m 12s" from there on. */
+function shortTime(ms: number) {
+  return ms < 59_500 ? `${Math.round(ms / 1000)}s` : minutesLabel(ms)
 }
 
 /** "1,664" below ten thousand, "44.9k" from there on. */
 function compactCount(n: number) {
-  return n < 10_000 ? formatCount(n) : `${(n / 1000).toFixed(1)}k`
+  if (n < 10_000) return formatCount(n)
+  return n < 100_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`
 }
 
 /**
@@ -113,51 +107,78 @@ function ContextChip({ tokens }: { tokens: number }) {
   )
 }
 
-function Elapsed({
-  run,
-  state,
-  steps,
-  now,
-}: {
-  run: ApiRun
-  state: ApiRunState
-  steps: StreamStep[]
-  now: number
-}) {
-  if (run.startedAt === null) return null
-  const started = Date.parse(run.startedAt)
-  if (state === "running") {
-    return <Stat value={clock(now - started)} label="elapsed" />
-  }
-  if (state === "waiting") {
-    // A waiting run has no process, so the time it worked is its steps.
-    const active = steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0)
-    return active > 0 ? <Stat value={minutes(active)} label="active" /> : null
-  }
-  const ended = run.endedAt === null ? now : Date.parse(run.endedAt)
-  return <Stat value={minutes(ended - started)} label="total" />
+/**
+ * Where the time of the run went: the model wrote, or the tools ran. The two
+ * add up to the time in the head line, because they are sums of the turns.
+ */
+function TimeBar({ turns }: { turns: readonly Turn[] }) {
+  const split = runSplit(turns)
+  const total = split.modelMs + split.toolMs
+  if (total <= 0) return null
+  const model = (split.modelMs / total) * 100
+  const tokens = split.inputTokens + split.outputTokens
+  return (
+    <div data-slot="time-bar" className="mt-2">
+      <div
+        role="img"
+        aria-label={`Model ${shortTime(split.modelMs)}, tools ${shortTime(split.toolMs)}`}
+        className="flex h-1.5 overflow-hidden rounded-[3px] bg-track"
+      >
+        <span className="bg-model" style={{ width: `${model}%` }} />
+        <span className="bg-tool" style={{ width: `${100 - model}%` }} />
+      </div>
+      <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-0.5 text-xs leading-5 text-muted-foreground num">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="size-2 rounded-[2px] bg-model" />
+          Model {shortTime(split.modelMs)}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="size-2 rounded-[2px] bg-tool" />
+          Tools {shortTime(split.toolMs)}
+        </span>
+        {tokens > 0 && (
+          <span>
+            ~{compactCount(split.inputTokens)} in ·{" "}
+            {compactCount(split.outputTokens)} out
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** The result sentence of a run that passed, else its title. */
+function headTitle(run: ApiRun, state: ApiRunState) {
+  return state === "succeeded" && run.resultSentence !== null
+    ? run.resultSentence
+    : run.title
 }
 
 function RunHeader({
   run,
   state,
   view,
+  turns,
+  model,
   now,
 }: {
   run: ApiRun
   state: ApiRunState
   view: RunStream
+  turns: readonly Turn[]
+  model: string | null
   now: number
 }) {
-  const totals = liveTotals(run, view)
   const context = contextTokens(view.steps)
   const cancel = useCancelRun(run.id)
-  const cost = formatAmount(totals.costUsd)
-  const costKnown =
-    totals.costUsd > 0 || !(state === "running" || state === "queued")
+  const head = headLine({ run, view, model, now })
+  const link = state === "succeeded" ? resultLink(run.resultUrl) : null
   return (
-    <header data-slot="run-header" className="shrink-0 border-b px-5 pt-3 pb-3">
-      <div className="@container/rh mx-auto w-full max-w-3xl">
+    <header
+      data-slot="run-header"
+      className="shrink-0 border-b px-4 py-2.5 md:px-5 md:pt-3 md:pb-3"
+    >
+      <div className="mx-auto w-full max-w-3xl">
         <div className="flex min-h-7 items-center gap-2">
           <SidebarButton />
           <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground">
@@ -174,7 +195,11 @@ function RunHeader({
             </span>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            {context !== null && <ContextChip tokens={context} />}
+            {context !== null && (
+              <span className="hidden md:contents">
+                <ContextChip tokens={context} />
+              </span>
+            )}
             {(state === "running" || state === "waiting") && (
               <Button
                 variant="ghost"
@@ -189,29 +214,136 @@ function RunHeader({
             )}
           </div>
         </div>
-        <h3 className="mt-1 text-[0.9375rem] leading-6 font-medium tracking-[-0.005em] text-foreground">
-          {run.title}
-        </h3>
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs leading-5">
-          <StatusBadge status={runStatusOf(state)}>
-            {state === "queued" ? "Queued" : undefined}
-          </StatusBadge>
-          <Elapsed run={run} state={state} steps={view.steps} now={now} />
-          {totals.tokens > 0 && (
-            <Stat value={formatCount(totals.tokens)} label="tokens" />
-          )}
-          {/* The cost comes with the result of a query, so a live run has
-              none before its first result. */}
-          {!costKnown ? null : run.pool === "api" ? (
-            <Stat value={cost} label="API credits" />
-          ) : (
-            // T32: show the share of the plan window, with its meter and its
-            // reset time. Until then this is the estimate at API prices.
-            <Stat value={cost} label="at API prices" />
-          )}
+        <div className="hidden md:block">
+          <div className="mt-1.5 flex items-start gap-2.5">
+            <span className="flex h-6 items-center">
+              <ResultIcon status={runStatusOf(state)} level={run.resultLevel} />
+            </span>
+            <h1 className="min-w-0 flex-1 text-base leading-6 font-semibold tracking-[-0.01em] text-foreground">
+              {headTitle(run, state)}
+            </h1>
+            {link !== null && <ResultLinkButton link={link} />}
+          </div>
+          <p className="mt-1 pl-[1.625rem] text-[0.8125rem] leading-5 text-muted-foreground num">
+            <span className="font-semibold text-foreground">{head.lead}</span>
+            {head.parts.map((part) => (
+              <React.Fragment key={part}>
+                {" · "}
+                {part}
+              </React.Fragment>
+            ))}
+          </p>
+          <div className="pl-[1.625rem]">
+            <TimeBar turns={turns} />
+          </div>
         </div>
       </div>
     </header>
+  )
+}
+
+function Stat({ value, label }: { value: string; label: string }) {
+  return (
+    <div className="flex flex-col">
+      <span className="text-sm font-semibold text-foreground num">{value}</span>
+      <span className="text-[0.6875rem] text-muted-foreground">{label}</span>
+    </div>
+  )
+}
+
+/** The top of the run on a phone: the result, four numbers and the bar. */
+function PhoneHero({
+  run,
+  state,
+  view,
+  turns,
+  model,
+  now,
+}: {
+  run: ApiRun
+  state: ApiRunState
+  view: RunStream
+  turns: readonly Turn[]
+  model: string | null
+  now: number
+}) {
+  const worked = workedMs(run, view, now)
+  const { costUsd } = liveTotals(run, view)
+  const calls = runSplit(turns).calls
+  const live = state === "running" || state === "queued"
+  return (
+    <section data-slot="run-hero">
+      <div className="flex items-start gap-2.5">
+        <span className="flex h-7 items-center">
+          <ResultIcon
+            status={runStatusOf(state)}
+            level={run.resultLevel}
+            className="size-5"
+          />
+        </span>
+        <h1 className="min-w-0 flex-1 text-lg leading-7 font-semibold tracking-[-0.01em] text-foreground">
+          {headTitle(run, state)}
+        </h1>
+      </div>
+      <p className="mt-1 pl-[1.875rem] text-xs text-muted-foreground num">
+        {/* The icon is hidden from a screen reader, so a run that did not
+            pass says its state in words. */}
+        {state !== "succeeded" && (
+          <span className="font-semibold text-foreground">
+            {headLine({ run, view, model, now }).lead}
+            {" · "}
+          </span>
+        )}
+        {metaLine({ run, model, now }).join(" · ")}
+      </p>
+      <div className="mt-3 grid grid-cols-4 gap-2">
+        <Stat
+          value={worked === null ? "–" : minutesLabel(worked)}
+          label="time"
+        />
+        <Stat
+          value={costUsd === 0 && live ? "–" : formatAmount(costUsd)}
+          label="cost"
+        />
+        <Stat value={String(turns.length)} label="turns" />
+        <Stat value={String(calls)} label="tool calls" />
+      </div>
+      <TimeBar turns={turns} />
+    </section>
+  )
+}
+
+/** The actions at the bottom of a phone screen, for a run that ended. */
+function PhoneDock({
+  run,
+  start,
+  link,
+}: {
+  run: ApiRun
+  start: StartDialogApi | null
+  link: ResultLink | null
+}) {
+  return (
+    <div
+      data-slot="run-dock"
+      className="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-background from-60% to-transparent px-4 pt-8 pb-[max(1rem,env(safe-area-inset-bottom))] md:hidden"
+    >
+      <div className="pointer-events-auto flex gap-2">
+        {start !== null && (
+          <Button
+            variant="outline"
+            className="h-11 flex-1"
+            onClick={() => start.openFor(run.agentId)}
+          >
+            <RotateCcwIcon />
+            Run again
+          </Button>
+        )}
+        {link !== null && (
+          <ResultLinkButton link={link} className="h-11 flex-1" />
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -225,24 +357,11 @@ function RunViewInner({
   className,
 }: RunViewProps) {
   const now = useNow()
-  const [unfolded, setUnfolded] = React.useState(false)
   const { scrollToMessage } = useMessageScroller()
   const state = runStateOf(run, view)
-
-  // The fold moves only while the view is at the newest step. For an owner
-  // who scrolled up to read, the steps in view stay where they are.
-  const atEnd = !useMessageScrollerScrollable().end
-  const target = unfolded ? 0 : foldTarget(run, view)
-  const [folded, setFolded] = React.useState(target)
-  if (folded !== target && (atEnd || target < folded)) setFolded(target)
-
-  const items = buildTranscript({
-    run,
-    view,
-    model: view.model ?? agentModel,
-    folded,
-    now,
-  })
+  const model = view.model ?? agentModel
+  const turns = runTurns({ run, view, now })
+  const items = buildTranscript({ run, view, now, turns })
 
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
   // The stream can say the run failed before the run row does.
@@ -254,7 +373,10 @@ function RunViewInner({
           failure: runFailure,
           saidAt:
             view.steps.findLast(
-              (s) => s.kind === "text" && s.text.trim() !== ""
+              (s) =>
+                s.parentToolUseId === null &&
+                s.kind === "text" &&
+                s.text.trim() !== ""
             )?.step ?? null,
           agentId: run.agentId,
         }
@@ -268,7 +390,7 @@ function RunViewInner({
       pinned = {
         kind: "approval",
         approvalId: approval.id,
-        itemId: `step-${asks.step}`,
+        itemId: itemIdOfStep(turns, asks.step),
         stepNumber: asks.step,
         title: approval.question ?? "Allow this call?",
         detail:
@@ -280,10 +402,16 @@ function RunViewInner({
     }
   } else if (state === "failed") {
     const failed = items.findLast(
-      (item) => item.type === "failure" || (item.type === "step" && item.failed)
+      (item) =>
+        item.type === "failure" ||
+        (item.type === "turn" && item.failedStep !== null)
     )
-    if (failed?.type === "step" && failure !== null) {
-      const n = failed.step.step
+    if (
+      failed?.type === "turn" &&
+      failed.failedStep !== null &&
+      failure !== null
+    ) {
+      const n = failed.failedStep
       const fv = failureView({ ...failure.failure, step: n })
       pinned = {
         kind: "failed",
@@ -316,10 +444,16 @@ function RunViewInner({
 
   const live = state === "running" || state === "waiting"
   const showBar = pinned !== null && leftView
+  // A phone shows the actions of an ended run at the bottom. The approval
+  // screen of a phone has no start dialog.
+  const start = useOptionalStartDialog()
+  const link = state === "succeeded" ? resultLink(run.resultUrl) : null
+  const docked =
+    !live && state !== "queued" && (start !== null || link !== null)
   // The line that says the agent works, between two steps of a live run.
   const thinking =
     state === "running" && view.openStep === null && !view.ended
-      ? (view.steps.at(-1)?.step ?? 0) + 1
+      ? turns.length + 1
       : null
 
   return (
@@ -332,16 +466,39 @@ function RunViewInner({
         className
       )}
     >
-      <RunHeader run={run} state={state} view={view} now={now} />
-      <Transcript
-        items={items}
-        cards={cards}
-        failure={failure}
-        thinking={thinking}
-        registerAnchor={register}
-        onUnfold={() => setUnfolded(true)}
-        className="min-h-0 flex-1"
+      <RunHeader
+        run={run}
+        state={state}
+        view={view}
+        turns={turns}
+        model={model}
+        now={now}
       />
+      <CallSheetProvider turns={turns}>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <Transcript
+            items={items}
+            cards={cards}
+            failure={failure}
+            thinking={thinking}
+            registerAnchor={register}
+            head={
+              <div className="pb-3 md:hidden">
+                <PhoneHero
+                  run={run}
+                  state={state}
+                  view={view}
+                  turns={turns}
+                  model={model}
+                  now={now}
+                />
+              </div>
+            }
+            className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
+          />
+          {docked && <PhoneDock run={run} start={start} link={link} />}
+        </div>
+      </CallSheetProvider>
       {(showBar || live) && (
         <div
           data-slot="composer-area"

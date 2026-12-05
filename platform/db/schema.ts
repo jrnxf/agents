@@ -1,0 +1,424 @@
+// The Drizzle schema of the tables that the queries in platform/db/ use.
+//
+// The SQL files in migrations/ own the tables. This file only describes them
+// for the query builder, and nothing makes a migration from it. It describes
+// every table, also the ones whose queries are still SQL, and not the view
+// usage_samples. It started as the output of `drizzle-kit pull` on a migrated
+// database, with these changes: a timestamp maps to a Date, as the `pg` driver
+// gives it (not schedule_slots.claimed_at, which can hold infinity), a
+// property has the name of its column, a cost is a number, and json and jsonb
+// use the columns below. schema.test.ts fails when a column or a primary key
+// differs.
+
+import { sql } from "drizzle-orm"
+import {
+  bigint,
+  customType,
+  bigserial,
+  boolean,
+  doublePrecision,
+  integer,
+  numeric,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core"
+
+// The `pg` driver parses json and jsonb itself. The json columns of Drizzle
+// parse a string value again, so a stored JSON string "42" would come back as
+// the number 42. These columns keep the value that the driver gives. A null
+// value writes SQL NULL, not JSON null.
+const json = customType<{ data: unknown; driverData: string }>({
+  dataType: () => "json",
+  toDriver: (value) => JSON.stringify(value),
+})
+const jsonb = customType<{ data: unknown; driverData: string }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => JSON.stringify(value),
+})
+
+export const sessionEntries = pgTable("session_entries", {
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+  projectKey: text("project_key").notNull(),
+  sessionId: text("session_id").notNull(),
+  subpath: text("subpath"),
+  uuid: text("uuid"),
+  entry: json("entry").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
+export const agentRunCounters = pgTable("agent_run_counters", {
+  agentId: text("agent_id").primaryKey(),
+  lastNumber: integer("last_number").notNull(),
+})
+
+export const serviceHeartbeat = pgTable("service_heartbeat", {
+  id: integer("id").primaryKey(),
+  beatAt: timestamp("beat_at", { withTimezone: true, mode: "date" }).notNull(),
+})
+
+export const approvals = pgTable("approvals", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  runId: uuid("run_id").notNull(),
+  wait: integer("wait").notNull(),
+  position: integer("position").notNull(),
+  step: integer("step"),
+  toolName: text("tool_name").notNull(),
+  toolUseId: text("tool_use_id").notNull(),
+  input: json("input").notNull(),
+  matchKey: text("match_key").notNull(),
+  reason: text("reason"),
+  question: text("question").notNull(),
+  effect: text("effect").notNull(),
+  fields: json("fields").notNull(),
+  body: text("body"),
+  calls: integer("calls").default(1).notNull(),
+  uses: integer("uses").default(0).notNull(),
+  state: text("state").default("pending").notNull(),
+  note: text("note"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  answeredAt: timestamp("answered_at", { withTimezone: true, mode: "date" }),
+  kind: text("kind").default("call").notNull(),
+  resumeAt: timestamp("resume_at", { withTimezone: true, mode: "date" }),
+  commitSha: text("commit_sha"),
+  takenBy: text("taken_by")
+    .array()
+    .default(sql`'{}'`)
+    .notNull(),
+})
+
+export const machineSamples = pgTable("machine_samples", {
+  at: timestamp("at", { withTimezone: true, mode: "date" }).primaryKey(),
+  load1: doublePrecision("load1").notNull(),
+  freeMemoryBytes: bigint("free_memory_bytes", { mode: "number" }).notNull(),
+  diskFreeBytes: bigint("disk_free_bytes", { mode: "number" }),
+  dbBytes: bigint("db_bytes", { mode: "number" }),
+  liveRuns: integer("live_runs").notNull(),
+  queuedRuns: integer("queued_runs").notNull(),
+})
+
+/** The Web Push subscriptions of the owner's devices (spec 5.12). */
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  endpoint: text("endpoint").primaryKey(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
+export const missedSlots = pgTable("missed_slots", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  agentId: text("agent_id").notNull(),
+  fromAt: timestamp("from_at", { withTimezone: true, mode: "date" }).notNull(),
+  toAt: timestamp("to_at", { withTimezone: true, mode: "date" }).notNull(),
+  slotCount: integer("slot_count").notNull(),
+  firstSlot: text("first_slot").notNull(),
+  lastSlot: text("last_slot").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  cause: text("cause").default("down").notNull(),
+})
+
+export const workspaces = pgTable("workspaces", {
+  runId: uuid("run_id").primaryKey(),
+  state: text("state").default("live").notNull(),
+  volume: text("volume").notNull(),
+  baseCommit: text("base_commit"),
+  branch: text("branch").notNull(),
+  keepUntil: timestamp("keep_until", { withTimezone: true, mode: "date" }),
+  copyPending: boolean("copy_pending").default(false).notNull(),
+  sessionId: text("session_id"),
+})
+
+export const ticketLists = pgTable("ticket_lists", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  repository: text("repository").notNull(),
+  specIssue: integer("spec_issue").notNull(),
+  state: text("state").default("pending").notNull(),
+  version: integer("version").default(1).notNull(),
+  answerNote: text("answer_note"),
+  answeredAt: timestamp("answered_at", { withTimezone: true, mode: "date" }),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  closedAt: timestamp("closed_at", { withTimezone: true, mode: "date" }),
+})
+
+export const ticketCards = pgTable("ticket_cards", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  listId: uuid("list_id").notNull(),
+  blockerNodeId: text("blocker_node_id").notNull(),
+  blockerRepository: text("blocker_repository").notNull(),
+  blockerNumber: integer("blocker_number").notNull(),
+  closeReason: text("close_reason").notNull(),
+  state: text("state").default("pending").notNull(),
+  version: integer("version").default(1).notNull(),
+  answer: text("answer"),
+  answerNote: text("answer_note"),
+  answeredAt: timestamp("answered_at", { withTimezone: true, mode: "date" }),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
+export const runs = pgTable("runs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  agentId: text("agent_id").notNull(),
+  number: integer("number").notNull(),
+  state: text("state").default("queued").notNull(),
+  triggerKind: text("trigger_kind").notNull(),
+  triggerDetail: json("trigger_detail"),
+  retryOf: uuid("retry_of"),
+  input: json("input"),
+  title: text("title").notNull(),
+  pool: text("pool").notNull(),
+  resultSentence: text("result_sentence"),
+  label: text("label"),
+  failedStep: integer("failed_step"),
+  failureMessage: text("failure_message"),
+  sessionId: text("session_id"),
+  mapperState: json("mapper_state"),
+  costUsd: numeric("cost_usd", { precision: 14, scale: 6, mode: "number" })
+    .default(0)
+    .notNull(),
+  inputTokens: bigint("input_tokens", { mode: "number" }).default(0).notNull(),
+  outputTokens: bigint("output_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  cacheReadTokens: bigint("cache_read_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  cacheCreationTokens: bigint("cache_creation_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  thinkingTokens: bigint("thinking_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true, mode: "date" }),
+  endedAt: timestamp("ended_at", { withTimezone: true, mode: "date" }),
+  failureKind: text("failure_kind"),
+  failureDetail: text("failure_detail"),
+  runningMs: bigint("running_ms", { mode: "number" }).default(0).notNull(),
+  runningSince: timestamp("running_since", {
+    withTimezone: true,
+    mode: "date",
+  }),
+  groupKey: text("group_key"),
+  ticketIssue: integer("ticket_issue"),
+  ticketAttempt: integer("ticket_attempt"),
+  resultUrl: text("result_url"),
+  resultLevel: text("result_level"),
+})
+
+export const modelRequests = pgTable("model_requests", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  requestId: uuid("request_id").notNull().unique(),
+  runId: uuid("run_id").notNull(),
+  at: timestamp("at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  path: text("path").notNull(),
+  model: text("model"),
+  status: integer("status").notNull(),
+  refusal: text("refusal"),
+  inputTokens: bigint("input_tokens", { mode: "number" }).default(0).notNull(),
+  outputTokens: bigint("output_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  cacheReadTokens: bigint("cache_read_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  cacheWriteTokens: bigint("cache_write_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  costUsd: numeric("cost_usd", { precision: 14, scale: 6, mode: "number" })
+    .default(0)
+    .notNull(),
+  durationMs: integer("duration_ms").default(0).notNull(),
+  error: text("error"),
+})
+
+export const scheduleControls = pgTable(
+  "schedule_controls",
+  {
+    agentId: text("agent_id").notNull(),
+    scheduleIndex: integer("schedule_index").notNull(),
+    paused: boolean("paused").default(false).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.agentId, table.scheduleIndex] })]
+)
+
+export const scheduleSkips = pgTable(
+  "schedule_skips",
+  {
+    agentId: text("agent_id").notNull(),
+    scheduleIndex: integer("schedule_index").notNull(),
+    slotKey: text("slot_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.agentId, table.scheduleIndex, table.slotKey],
+    }),
+  ]
+)
+
+export const runEvents = pgTable(
+  "run_events",
+  {
+    runId: uuid("run_id").notNull(),
+    seq: integer("seq").notNull(),
+    type: text("type").notNull(),
+    event: json("event").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.runId, table.seq] })]
+)
+
+export const scheduleSlots = pgTable(
+  "schedule_slots",
+  {
+    agentId: text("agent_id").notNull(),
+    slotKey: text("slot_key").notNull(),
+    runId: uuid("run_id"),
+    // A missed slot stores 'infinity' here, which is no Date, so the column
+    // reads as the text that Postgres sends.
+    claimedAt: timestamp("claimed_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    claimToken: uuid("claim_token").defaultRandom().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.agentId, table.slotKey] })]
+)
+
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    agentId: text("agent_id").notNull(),
+    deliveryId: text("delivery_id").notNull(),
+    runId: uuid("run_id"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+    claimToken: uuid("claim_token").defaultRandom().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.agentId, table.deliveryId] })]
+)
+
+export const agentStore = pgTable(
+  "agent_store",
+  {
+    agentId: text("agent_id").notNull(),
+    key: text("key").notNull(),
+    value: jsonb("value").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+    writtenBy: text("written_by"),
+  },
+  (table) => [primaryKey({ columns: [table.agentId, table.key] })]
+)
+
+export const ticketClaims = pgTable(
+  "ticket_claims",
+  {
+    repository: text("repository").notNull(),
+    issueNumber: integer("issue_number").notNull(),
+    listId: uuid("list_id").notNull(),
+    state: text("state").default("running").notNull(),
+    runId: uuid("run_id").notNull(),
+    attempt: integer("attempt").default(1).notNull(),
+    reason: text("reason"),
+    prUrl: text("pr_url"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.repository, table.issueNumber] })]
+)
+
+export const ticketListItems = pgTable(
+  "ticket_list_items",
+  {
+    listId: uuid("list_id").notNull(),
+    issueNumber: integer("issue_number").notNull(),
+    position: integer("position").notNull(),
+    nodeId: text("node_id").notNull(),
+    revision: text("revision").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    blockedBy: json("blocked_by").notNull(),
+    cancelledAt: timestamp("cancelled_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    stoppedAt: timestamp("stopped_at", { withTimezone: true, mode: "date" }),
+    stopReason: text("stop_reason"),
+  },
+  (table) => [primaryKey({ columns: [table.listId, table.issueNumber] })]
+)
+
+export const runSteps = pgTable(
+  "run_steps",
+  {
+    runId: uuid("run_id").notNull(),
+    step: integer("step").notNull(),
+    kind: text("kind").notNull(),
+    status: text("status").notNull(),
+    toolName: text("tool_name"),
+    toolUseId: text("tool_use_id"),
+    parentToolUseId: text("parent_tool_use_id"),
+    durationMs: integer("duration_ms"),
+    inputTokens: bigint("input_tokens", { mode: "number" }),
+    outputTokens: bigint("output_tokens", { mode: "number" }),
+    cacheReadTokens: bigint("cache_read_tokens", { mode: "number" }),
+    cacheCreationTokens: bigint("cache_creation_tokens", { mode: "number" }),
+    thinkingTokens: bigint("thinking_tokens", { mode: "number" }),
+    costUsd: numeric("cost_usd", { precision: 14, scale: 6, mode: "number" }),
+  },
+  (table) => [primaryKey({ columns: [table.runId, table.step] })]
+)
+
+export const toolCalls = pgTable(
+  "tool_calls",
+  {
+    runId: uuid("run_id").notNull(),
+    toolUseId: text("tool_use_id").notNull(),
+    toolName: text("tool_name").notNull(),
+    effect: text("effect").notNull(),
+    input: json("input").notNull(),
+    attempt: integer("attempt").default(1).notNull(),
+    state: text("state").default("started").notNull(),
+    source: text("source"),
+    output: text("output"),
+    isError: boolean("is_error").default(false).notNull(),
+    error: text("error"),
+    note: text("note"),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [primaryKey({ columns: [table.runId, table.toolUseId] })]
+)

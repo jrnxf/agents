@@ -17,6 +17,7 @@ import {
   type ToolSandbox,
   type ToolStore,
 } from "../define"
+import { resolveModel } from "../budget/prices"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
@@ -76,7 +77,6 @@ export type QueryOptionsInput = {
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
   approvals?: CallApprovals
   onToolFailure: (failure: ToolFailure) => void
-  onToolOutput?: (toolUseId: string, chunk: string) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
 }
@@ -134,6 +134,15 @@ export function policyHooks(
     // keeps an honest `claude` to the list. It is not the border.
     if (control.builtins === true && isBuiltinCall(input.tool_name)) {
       return decision("allow")
+    }
+    // A call of an agent tool can wait for the owner or for the budget. The
+    // wait ends the stream, and a resume cannot go back into a subagent, so
+    // its Agent call would get no result. Only the main agent calls them.
+    if (typeof input.agent_id === "string" && input.agent_id !== "") {
+      return decision(
+        "deny",
+        `${input.tool_name} is a tool of the main agent. A subagent cannot call it.`
+      )
     }
     const toolName = agentToolName(agent, input.tool_name)
     if (toolName === null) {
@@ -202,7 +211,6 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       sandbox: input.sandbox,
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,
-      onToolOutput: input.onToolOutput,
     }),
     hooks: input.hooks ?? policyHooks(agent),
     abortController: input.abortController,
@@ -246,9 +254,12 @@ export function buildSandboxQueryOptions(
   if (workspace === undefined) {
     throw new Error(`The agent ${agent.id} has no workspace.`)
   }
-  const fixed = fixedContainerEnv(workspace.limits.commandSec, agent.model)
+  // The model id, not an alias: `claude` and the model proxy each have an
+  // alias map, and the proxy allows the ids of its own (M4 6.11).
+  const model = resolveModel(agent.model)
+  const fixed = fixedContainerEnv(workspace.limits.commandSec, model)
   return {
-    model: agent.model,
+    model,
     maxTurns: agent.limits.maxTurns,
     cwd: REPO_DIR,
     env: { ...fixed, ...container.proxyEnv },
@@ -268,7 +279,6 @@ export function buildSandboxQueryOptions(
       sandbox: input.sandbox,
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,
-      onToolOutput: input.onToolOutput,
     }),
     hooks: input.hooks ?? policyHooks(agent, { builtins: true }),
     abortController: input.abortController,

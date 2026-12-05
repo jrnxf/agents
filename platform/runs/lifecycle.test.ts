@@ -86,30 +86,33 @@ describe("a failed run names its failed step", () => {
 })
 
 describe("deriveResult", () => {
-  test("takes the sentence and the fold label from structured output", () => {
+  test("takes the sentence and the label from structured output", () => {
     expect(
       deriveResult({
         structuredOutput: {
           sentence: "Digest sent, 4 items",
-          foldLabel: "digest sent",
+          label: "digest sent",
+          level: "warn",
         },
         text: "ignored",
       })
     ).toEqual({
       sentence: "Digest sent, 4 items",
-      foldLabel: "digest sent",
+      label: "digest sent",
+      level: "warn",
       notify: false,
       url: null,
       source: "structured",
     })
   })
 
-  test("the fold label is optional", () => {
+  test("the label is optional", () => {
     expect(
       deriveResult({ structuredOutput: { sentence: "Done" }, text: null })
     ).toEqual({
       sentence: "Done",
-      foldLabel: null,
+      label: null,
+      level: null,
       notify: false,
       url: null,
       source: "structured",
@@ -166,7 +169,8 @@ describe("deriveResult", () => {
       })
     ).toEqual({
       sentence: "Sent the mail.",
-      foldLabel: null,
+      label: null,
+      level: null,
       notify: false,
       url: null,
       source: "text",
@@ -184,7 +188,8 @@ describe("deriveResult", () => {
     expect(deriveResult({ structuredOutput: null, text: "All good." })).toEqual(
       {
         sentence: "All good.",
-        foldLabel: null,
+        label: null,
+        level: null,
         notify: false,
         url: null,
         source: "text",
@@ -210,7 +215,8 @@ describe("deriveResult", () => {
       })
     ).toEqual({
       sentence: "The run ended with error_max_turns.",
-      foldLabel: null,
+      label: null,
+      level: null,
       notify: false,
       url: null,
       source: "failure",
@@ -230,7 +236,8 @@ describe("deriveResult", () => {
   test("with nothing to show it returns no sentence", () => {
     expect(deriveResult({ structuredOutput: null, text: null })).toEqual({
       sentence: null,
-      foldLabel: null,
+      label: null,
+      level: null,
       notify: false,
       url: null,
       source: "none",
@@ -240,7 +247,7 @@ describe("deriveResult", () => {
   test("uses the schema of the agent when one is given", () => {
     const schema = z.object({
       sentence: z.string().startsWith("OK"),
-      foldLabel: z.string().optional(),
+      label: z.string().optional(),
     })
     expect(
       deriveResult({

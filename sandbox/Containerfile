@@ -106,3 +106,11 @@ RUN set -eu; \
     echo "${CLAUDE_SHA256}  /usr/local/bin/claude" | sha256sum -c -; \
     test "$(HOME=/tmp DISABLE_AUTOUPDATER=1 claude --version)" = "${CLAUDE_VERSION} (Claude Code)"
 LABEL agents.claude="${CLAUDE_VERSION}"
+
+# The command prefix of the Bash tool of `claude`, which links the output of
+# a running command for the transcript (M4 8, E2). The service sets it with
+# CLAUDE_CODE_SHELL_PREFIX, so an image without it fails every Bash call. The
+# service reads the label with the label of `claude`, and refuses an image
+# that has no label.
+COPY --chmod=0755 live-output /usr/local/bin/live-output
+LABEL agents.live-output="1"

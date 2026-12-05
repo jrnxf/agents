@@ -104,7 +104,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     title: "Daily",
     pool: "api",
     resultSentence: "Sent",
-    foldLabel: null,
+    label: null,
+    resultLevel: null,
     resultUrl: null,
     workspace: null,
     failedStep: null,
@@ -148,6 +149,7 @@ describe("triggerRows", () => {
         triggers: [
           {
             kind: "webhook",
+            source: null,
             signatureHeader: "x-sig",
             deliveryIdHeader: "x-id",
             checksInput: true,

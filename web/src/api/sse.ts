@@ -45,6 +45,11 @@ export type StreamStep = {
   /** Set on a tool step. */
   toolName: string | null
   toolUseId: string | null
+  /**
+   * The tool use id of the Agent call whose subagent made this step (M4 8,
+   * E6). Null for a step of the main loop.
+   */
+  parentToolUseId: string | null
   /** The text of a text or thinking step. It grows with the deltas. */
   text: string
   /** The input of a tool call. Null until `tool.input` arrives. */
@@ -71,16 +76,28 @@ export type StreamStep = {
   /**
    * The start of the step on the browser clock, for the duration of a step
    * that runs now: the time its frame came, less the age that the replay
-   * gives. Null when the frame had no time.
+   * gives. Null when the frame had no time. A resume after a wait moves it.
    */
   startedAt: number | null
   /**
-   * When the call can start to run, on the browser clock: the time of its
-   * tool.input frame, or of a resume after it. The model writes the input
-   * after the step starts, so the time bar of a command counts from here.
-   * Null until the input comes.
+   * The first step of the model call that holds this step: one model turn.
+   * Null for an event from before the service named it.
+   */
+  turn: number | null
+  /** When the step began. A resume does not move it. */
+  openedAt: number | null
+  /** When the input of a tool call was complete, so the tool could start. */
+  inputAt: number | null
+  /**
+   * When the call can start to run: `inputAt`, or a resume after it. The
+   * model writes the input after the step starts, and an approval holds the
+   * call, so the time bar of a command counts from here.
    */
   callStartedAt: number | null
+  /** When the tool returned. */
+  resultAt: number | null
+  /** When the usage of the step came: about the end of its model call. */
+  usageAt: number | null
   durationMs: number | null
   tokens: ApiTokens | null
   /** An estimate (spec risk R8). */
@@ -121,7 +138,8 @@ export type RunResult = {
   subtype: string
   text: string | null
   errors: string[]
-  totalCostUsd: number
+  /** Null for a run in the sandbox: its cost comes from the model proxy. */
+  totalCostUsd: number | null
   usage: ApiTokens
 }
 
@@ -139,6 +157,16 @@ export type RunSteer = {
    * queued steer (`removed`). `dropped`: the run gave its last answer first.
    */
   status: "queued" | "read" | "removed" | "dropped"
+}
+
+/**
+ * A model request of the sandbox that the model proxy refused (M4 6.11). It
+ * shows after the newest step when it came.
+ */
+export type RunRefusal = {
+  reason: "endpoint" | "model" | "feature" | "cap" | "busy"
+  message: string
+  afterStep: number | null
 }
 
 /** A message for a waiting run. It goes with the coming answer of the owner. */
@@ -160,12 +188,31 @@ export type RunView = {
   totalCostUsd: number
   /** The messages that the owner steered in, in order. */
   steers: RunSteer[]
+  /** The model requests that the proxy refused, in order. */
+  refusals: RunRefusal[]
   /** The notes for the coming answer, in order. A result takes them. */
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
   cancelledAtStep: number | null
   /** True after the `end` frame. The stream is closed and stays closed. */
   ended: boolean
+  /** When the first query began, on the browser clock. */
+  startedAt: number | null
+  /** When the last query gave its final result. Null while the run goes on. */
+  endedAt: number | null
+  /**
+   * The waits for the owner: from a deferred result to the resume. `to` is
+   * null while the run waits.
+   */
+  waits: { from: number; to: number | null }[]
+}
+
+/**
+ * The last step of the main loop. A steer, note or refusal sits after it, as
+ * the steps of a subagent show only under their Agent call.
+ */
+function lastMainStep(view: RunView): number | null {
+  return view.steps.findLast((s) => s.parentToolUseId === null)?.step ?? null
 }
 
 export function initialRunView(): RunView {
@@ -178,9 +225,13 @@ export function initialRunView(): RunView {
     result: null,
     totalCostUsd: 0,
     steers: [],
+    refusals: [],
     notes: [],
     cancelledAtStep: null,
     ended: false,
+    startedAt: null,
+    endedAt: null,
+    waits: [],
   }
 }
 
@@ -264,7 +315,8 @@ function newStep(
   toolName: string | null,
   toolUseId: string | null,
   startedAt: number | null,
-  reused = false
+  reused = false,
+  turn: number | null = null
 ): StreamStep {
   return {
     step,
@@ -272,6 +324,7 @@ function newStep(
     status: "running",
     toolName,
     toolUseId,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
@@ -281,7 +334,12 @@ function newStep(
     limitSec: null,
     isError: false,
     startedAt,
+    turn,
+    openedAt: startedAt,
+    inputAt: null,
     callStartedAt: null,
+    resultAt: null,
+    usageAt: null,
     durationMs: null,
     tokens: null,
     costUsd: null,
@@ -360,7 +418,19 @@ function applyStored(
               : s
           )
         : view.steps
-      return { ...view, steps, state: "running", model: event.model }
+      const open = view.waits.at(-1)
+      const waits =
+        event.resumed && open !== undefined && open.to === null && at !== null
+          ? [...view.waits.slice(0, -1), { ...open, to: at }]
+          : view.waits
+      return {
+        ...view,
+        steps,
+        waits,
+        state: "running",
+        model: event.model,
+        startedAt: view.startedAt ?? at,
+      }
     }
     case "step.start": {
       if (indexOfStep(view.steps, event.step) !== -1) return view
@@ -373,14 +443,17 @@ function applyStored(
             : definitionToolName(event.toolName),
           event.toolUseId ?? null,
           at,
-          event.reused === true
+          event.reused === true,
+          event.turn ?? null
         ),
         format: ("output" in event ? event.output : undefined) ?? null,
+        parentToolUseId: event.parentToolUseId ?? null,
       }
       return {
         ...view,
         steps: [...view.steps, step],
-        openStep: event.step,
+        // The deltas are of the main loop: a step of a subagent gets none.
+        openStep: step.parentToolUseId === null ? event.step : view.openStep,
       }
     }
     case "step.end": {
@@ -405,6 +478,7 @@ function applyStored(
         const step = {
           ...newStep(event.step, "tool", toolName, event.toolUseId, at),
           input: event.input,
+          inputAt: at,
           limitSec,
           callStartedAt: at,
         }
@@ -412,6 +486,7 @@ function applyStored(
       }
       return patchStep(view, index, {
         input: event.input,
+        inputAt: at,
         toolName,
         toolUseId: event.toolUseId,
         limitSec,
@@ -423,7 +498,12 @@ function applyStored(
         view,
         indexOfStep(view.steps, event.step, event.toolUseId),
         // The result holds the output, so the live copy goes.
-        { output: event.output, isError: event.isError, liveOutput: null }
+        {
+          output: event.output,
+          isError: event.isError,
+          liveOutput: null,
+          resultAt: at,
+        }
       )
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
@@ -489,7 +569,10 @@ function applyStored(
         cacheCreationTokens: event.cacheCreationTokens,
         thinkingTokens: event.thinkingTokens,
       }
-      return patchStep(view, indexOfStep(view.steps, event.step), { tokens })
+      return patchStep(view, indexOfStep(view.steps, event.step), {
+        tokens,
+        usageAt: at,
+      })
     }
     case "cost": {
       let next: RunView = { ...view, totalCostUsd: event.totalCostUsd }
@@ -511,8 +594,13 @@ function applyStored(
           totalCostUsd: event.totalCostUsd,
           usage: event.usage,
         },
-        totalCostUsd: event.totalCostUsd,
+        totalCostUsd: event.totalCostUsd ?? view.totalCostUsd,
         state: event.status === "deferred" ? "waiting" : view.state,
+        ...(at === null
+          ? {}
+          : event.status === "deferred"
+            ? { waits: [...view.waits, { from: at, to: null }] }
+            : { endedAt: at }),
         // The notes before a result went with an earlier answer. The server
         // reads the pending notes in the same way.
         notes: [],
@@ -521,7 +609,7 @@ function applyStored(
       const steer: RunSteer = {
         id: event.id,
         text: event.text,
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
         status: "queued",
       }
       return { ...view, steers: [...view.steers, steer] }
@@ -531,7 +619,7 @@ function applyStored(
       // after the steps that came before that call.
       return patchSteer(view, event.id, {
         status: "read",
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
       })
     case "steer.remove":
       return patchSteer(view, event.id, { status: "removed" })
@@ -545,6 +633,18 @@ function applyStored(
         steers: view.steers.filter((s) => s.id !== event.id),
         notes: [...view.notes, { id: event.id, text: event.text }],
       }
+    case "model.refusal": {
+      const refusal: RunRefusal = {
+        reason: event.reason,
+        message: event.message,
+        afterStep: lastMainStep(view),
+      }
+      return { ...view, refusals: [...view.refusals, refusal] }
+    }
+    case "model.spend":
+      // The cost of a run in the sandbox, from the records of its model
+      // proxy and the replies that are still open.
+      return { ...view, totalCostUsd: event.usd }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "rate_limit.sample":
@@ -690,6 +790,8 @@ const runEventNames = [
   "steer.remove",
   "steer.drop",
   "note",
+  "model.refusal",
+  "model.spend",
   "run.cancel",
   "text.delta",
   "thinking.delta",

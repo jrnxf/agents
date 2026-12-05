@@ -1,5 +1,5 @@
 // The built-in tools of the platform (spec 6). An agent file imports them
-// from here: `import { fetchPage, fs, shellRun } from "@jrnxf/agents/tools"`.
+// from here: `import { fetchPage, kv, prOpen } from "@jrnxf/agents/tools"`.
 
 import { createCheckTools, githubChecks } from "./github/checks"
 import {
@@ -8,6 +8,7 @@ import {
   githubContent,
   type GitHubContentToolOptions,
 } from "./github/content"
+import { createPullRequestTool, pullRequest } from "./github/pulls"
 
 export {
   createGuardedFetch,
@@ -24,13 +25,11 @@ export {
   type FetchFunction,
   type FetchToolOptions,
 } from "./fetch"
-export { createFsTools, fs, fsLimits } from "./fs"
 export { kv, kvLimits, memoryStore } from "./kv"
 export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
-export { createShellTool, shellLimits, shellRun } from "./shell"
 
 /** The GitHub tools. They share one client, so also its tokens. */
-export const github = { ...githubChecks, ...githubContent }
+export const github = { ...githubChecks, ...githubContent, pullRequest }
 
 export type GitHubTools = typeof github
 
@@ -42,5 +41,6 @@ export function createGitHubTools(
     ...createCheckTools(options),
     jobLog: createJobLogTool(options),
     diff: createDiffTool(options),
+    pullRequest: createPullRequestTool(options),
   }
 }

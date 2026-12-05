@@ -8,7 +8,7 @@ This page explains how to write an agent for `@jrnxf/agents`. An agent is one Ty
 
 Your project needs these parts:
 
-- `package.json` with `@jrnxf/agents` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Until the app is on npm, the dependency is `file:` and the path of a tarball from `bun pm pack` in a clone of the app. After a new pack with the same version, run `bun install --force`. A plain `bun install` keeps the old copy, because the name of the tarball is the same.
+- `package.json` with `@jrnxf/agents` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Until the app is on npm, the dependency is the link of the `.tgz` file of a [release](https://github.com/jrnxf/agents/releases).
 - `tsconfig.json` with a module resolution that reads the `exports` map of the package: `bundler`, `node16` or `nodenext`. The package exports TypeScript source. The starter uses `"moduleResolution": "bundler"`, so copy the `tsconfig.json` of the starter.
 - `agents/`: one file for each agent.
 
@@ -59,7 +59,7 @@ export default defineAgent({
 | `limits` | yes | `maxTurns`: the most turns of the model in one run. `maxMinutes`: the most minutes of a run, from 1 to 60. The default is 60. |
 | `title` | yes | `({ now, input }) => string`. The title of a run in the run feed. It is made before the run starts. |
 | `prompt` | yes | `({ now, input }) => string`. The first message to the model. `input` is the input of the trigger: the text of a manual start or the parsed body of a webhook. |
-| `result` | no | A zod object schema of the final answer: `{ sentence, foldLabel?, url? }`. The run feed shows `sentence`. It folds passed runs that share a `foldLabel`. `url` is a link, such as a pull request. The root must be one `z.object`, not a union. |
+| `result` | no | A zod object schema of the final answer: `{ sentence, label?, level?, url? }`. The run feed shows `sentence`, and `label` as a short tag in front of it. `level` is what the agent found: `"ok"` (the grey dot of a done run), `"warn"` (an amber mark) or `"alert"` (a red mark). With no level, the icon shows the run state. `url` is a link, such as a pull request. The root must be one `z.object`, not a union. |
 | `workspace` | no | A sandbox for each run, with one repository cloned in it. See [Workspace](#workspace). |
 
 ### Triggers
@@ -67,6 +67,7 @@ export default defineAgent({
 - `schedule({ cron, timeZone, catchUp })`: a cron line with 5 fields, in an IANA time zone. If the service was down at a slot, a run still starts if the service is up again inside `catchUp` (for example `"30m"`, `"12h"` or `"1d"`). `catchUp` must be shorter than the shortest gap of the schedule.
 - `manual({ input })`: a start by hand from the console. `input` is optional. It takes a `label` and `required`, and the start dialog shows one text field.
 - `webhook({ input, signatureHeader, deliveryIdHeader })`: `POST /hooks/<id>` starts a run. The route checks an HMAC SHA-256 signature of the body with the secret in `WEBHOOK_SECRET_<ID>`, where `<ID>` is the id in upper case with `_` for `-`. `input` is an optional zod schema of the body. The headers default to `x-signature-256` and `x-delivery-id`. A second delivery with the same id starts no second run.
+- `webhook({ source, select, ... })`: `source` is optional. It lets several agents share one sender, for example one GitHub App with one webhook URL. The route is then `POST /hooks/<source>`, and the secret is `WEBHOOK_SECRET_<SOURCE>`. Each delivery goes to the `select` of every agent with that source. Each agent keeps or drops it, and each agent claims the delivery id on its own. The agents of one source must use the same three headers. A source must not equal an agent id.
 
 ### Workspace
 
@@ -78,7 +79,7 @@ workspace: {
 }
 ```
 
-With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:2`, which `./node_modules/.bin/agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. The tools `fs` and `shellRun` need a workspace. [Run it on your own server](host.md) lists what the machine must have for sandboxes.
+With a `workspace`, each run gets its own Podman sandbox with the repository in it. The sandbox has no network, except an egress proxy to the host names in `egress`, on port 443. `image` defaults to `agents-sandbox:2`, which `./node_modules/.bin/agents sandbox build` makes. The `limits` are `memoryMb`, `cpus`, `pids`, `diskGb` and `commandSec`. Each has a default and a maximum, and `defineAgent` rejects a value over it. [Run it on your own server](host.md) lists what the machine must have for sandboxes.
 
 ## defineTool
 
@@ -127,7 +128,6 @@ A handler throws `ToolError` for a failure that the model can fix, such as a bad
 
 - `fetchPage` (`web.fetch`): reads one public web page. It never reaches a private, loopback or link-local address. `createFetchTool` makes one with other limits. `createGuardedFetch` gives the same address guard to a tool of your own.
 - `kv.get` and `kv.set`: read and write the store of the agent.
-- `fs` (`fs.read`, `fs.search`, `fs.write`, `fs.edit`) and `shellRun` (`shell.run`): work in the sandbox of the run. They need a `workspace`.
 - `prOpen` (`pr.open`): opens a pull request with the commits of the workspace. The model gives the title and the body. The service makes the branch, with one commit of all the changes, through the GitHub App. It never pushes with git and never moves a branch that exists. It needs a `workspace` and the GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`). It refuses a closing keyword (such as `fixes #12`) in the title or the body. The one commit has the title as its message, so the messages of the workspace commits never reach GitHub.
 
 ## The store

@@ -48,19 +48,19 @@ import type { GitHubClient } from "../github/app"
 import { hasClone, type Mirrors } from "../repo/mirror"
 import { createRunRepository } from "../repo/pull-request"
 import {
+  LIST_LIMIT_MS,
   SandboxError,
   sandboxName,
   type Egress,
   type Sandbox,
   type SandboxSpec,
 } from "../sandbox"
-import { modelProxyRun, type ModelProxy } from "../sandbox/model-proxy-contract"
+import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { bundledCliVersion } from "../runtime/child-detail"
 import {
   CLAUDE_CONFIG_DIR,
   CLAUDE_HOME,
   isSessionId,
-  runsInSandbox,
   type RunContainer,
 } from "../runtime/sandboxed"
 
@@ -120,8 +120,8 @@ export type OpenWorkspace = {
    */
   fresh: boolean
   /**
-   * The container in which `claude` runs, for an agent of design B (M4 6.3).
-   * Undefined for an agent whose `claude` runs on the host.
+   * The container in which `claude` runs (M4 6.3). Undefined with no model
+   * proxy, where `claude` runs on the host.
    */
   container?: RunContainer
   /**
@@ -201,7 +201,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
   // True when `claude` of the agent runs in its sandbox.
   const inSandbox = (agent: Agent) =>
-    modelProxy !== undefined && runsInSandbox(agent)
+    modelProxy !== undefined && agent.workspace !== undefined
 
   // A failure of a cleanup must not change how the run ended. The sweeper
   // finds what is left.
@@ -215,8 +215,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
   async function closeModel(runId: string) {
     if (modelProxy === undefined) return
-    await quietly(`The close of the model proxy of the run ${runId}`, () =>
-      modelProxy.close(runId)
+    await quietly(
+      `The close of the model proxy of the run ${runId}`,
+      async () => {
+        await modelProxy.close(runId)
+      }
     )
   }
 
@@ -513,8 +516,9 @@ async function copyVolume(
   }
 }
 
+// With a time limit, so a hung Podman fails the start and does not hold it.
 async function hasVolume(sandbox: Sandbox, runId: string): Promise<boolean> {
-  return (await sandbox.list()).some(
+  return (await sandbox.list({ timeLimitMs: LIST_LIMIT_MS })).some(
     (entry) => entry.kind === "volume" && entry.runId === runId
   )
 }

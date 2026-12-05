@@ -53,6 +53,12 @@ export const MODEL_PORT = 3129
  * (M4 6.12). The service compares it with the version of its SDK.
  */
 export const CLAUDE_LABEL = "agents.claude"
+/**
+ * The label of an image that holds the command prefix of the Bash tool
+ * (sandbox/live-output). The service sets the prefix, so an image without it
+ * fails every Bash call.
+ */
+export const LIVE_OUTPUT_LABEL = "agents.live-output"
 
 /**
  * One process in the container, with its standard input and output open to
@@ -176,7 +182,9 @@ export interface Sandbox {
   ): AttachedProcess
   /**
    * The value of the `CLAUDE_LABEL` of the image of the container of a run,
-   * or null when the image has none (M4 6.12). The container need not run.
+   * or null when the image has none (M4 6.12). An image with no
+   * `LIVE_OUTPUT_LABEL` gives the value with " without live-output" after
+   * it, so it fits no version. The container need not run.
    */
   claudeVersion(runId: string): Promise<string | null>
   /**
