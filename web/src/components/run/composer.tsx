@@ -114,15 +114,21 @@ function messageText(skill: string | null, text: string): string {
   return body === "" ? `/${skill}` : `/${skill} ${body}`
 }
 
-/** The steers and notes of the run that hold their files (spec 5.5). */
-function chatFiles(run: ApiRun, view: RunStream): Sized[] {
+/**
+ * The files that the chat holds, as far as this run shows them (spec 5.5).
+ * A live run counts its queued steers and notes too, as they go with the
+ * next step. An ended run counts only what the model read.
+ */
+function chatFiles(run: ApiRun, view: RunStream, live: boolean): Sized[] {
   const kept = view.steers.filter(
-    (s) => s.status !== "removed" && s.status !== "dropped"
+    (s) =>
+      s.status === "read" ||
+      (live && (s.status === "queued" || s.status === "held"))
   )
   return [
     ...run.attachments,
     ...kept.flatMap((s) => s.attachments ?? []),
-    ...view.notes.flatMap((n) => n.attachments ?? []),
+    ...(live ? view.notes.flatMap((n) => n.attachments ?? []) : []),
   ]
 }
 
@@ -153,16 +159,36 @@ export function Composer({
   const [menu, setMenu] = React.useState<{ query: string } | null>(null)
   const [activeOption, setActiveOption] = React.useState<string>()
   const [uploads, setUploads] = React.useState<Upload[]>([])
+  // The list as it is now. A paste or a drop that comes while another one
+  // shrinks its images checks the limits against this, not a stale render.
+  const current = React.useRef<Upload[]>([])
+  const changeUploads = React.useCallback(
+    (change: (all: Upload[]) => Upload[]) => {
+      current.current = change(current.current)
+      setUploads(current.current)
+    },
+    []
+  )
+  // One batch of files at a time, in the order the owner added them.
+  const adding = React.useRef<Promise<void>>(Promise.resolve())
+  // The text as it is now, for a send that ends after the owner typed more.
+  const latestText = React.useRef(text)
+  React.useEffect(() => {
+    latestText.current = text
+  }, [text])
   const [refusal, setRefusal] = React.useState<string | null>(null)
   const [dragging, setDragging] = React.useState(false)
   // Null keeps the model and the effort of the run (spec 5.6).
   const [pick, setPick] = React.useState<RunPick | null>(null)
 
-  // The previews of the files live as long as their chips.
+  // The previews of the files live as long as their chips, and an upload
+  // stops when the composer goes (a follow-up opens the new run).
   const previews = React.useRef(new Set<string>())
   React.useEffect(() => {
     const urls = previews.current
+    const list = current
     return () => {
+      for (const u of list.current) u.abort.abort()
       for (const url of urls) URL.revokeObjectURL(url)
       urls.clear()
     }
@@ -194,18 +220,24 @@ export function Composer({
     followUp.error instanceof ApiRequestError &&
     followUp.error.code === "too_large"
 
-  function clear() {
-    setText("")
-    setSkill(null)
-    setMenu(null)
-    setRefusal(null)
-    for (const u of uploads) dropPreview(u.url)
-    setUploads([])
-  }
-
   function submit() {
     if (stop || idle) return
     const message = messageText(skill, text)
+    // Clear only what this send carried: the owner may type or add a file
+    // while it is on its way.
+    const sentText = text
+    const sentSkill = skill
+    const sentKeys = new Set(uploads.map((u) => u.key))
+    const clear = () => {
+      if (latestText.current === sentText) setText("")
+      setSkill((now) => (now === sentSkill ? null : now))
+      setMenu(null)
+      setRefusal(null)
+      for (const u of current.current) {
+        if (sentKeys.has(u.key)) dropPreview(u.url)
+      }
+      changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
+    }
     if (live) {
       steer.mutate(
         { text: message, ...(ids.length > 0 ? { attachments: ids } : {}) },
@@ -233,16 +265,29 @@ export function Composer({
     )
   }
 
-  async function addFiles(files: File[]) {
+  function addFiles(files: File[]) {
     if (files.length === 0) return
+    adding.current = adding.current
+      .then(() => addNow(files))
+      .catch(() => setRefusal("The files could not be added."))
+  }
+
+  async function addNow(files: File[]) {
     setRefusal(null)
-    // What the message and the chat hold so far, the files on their way too.
-    const message: Sized[] = uploads.map((u) => ({
-      kind: u.kind,
-      bytes: u.bytes,
-    }))
-    const chat = chatFiles(run, view)
+    const chat = chatFiles(run, view, live)
     for (const file of files) {
+      // What the message holds so far, the files on their way too.
+      const message: Sized[] = current.current.map((u) => ({
+        kind: u.kind,
+        bytes: u.bytes,
+      }))
+      if (run.workspace === null && attachmentKind(file.type) === "file") {
+        // The service has no /work for such an agent (spec 5.5).
+        setRefusal(
+          `${file.name}: this agent has no workspace, so it takes images only.`
+        )
+        continue
+      }
       const early = limitProblem(message, chat, {
         kind: attachmentKind(file.type),
         bytes: 0,
@@ -268,7 +313,6 @@ export function Composer({
         setRefusal(problem)
         return
       }
-      message.push(sized)
       const url =
         prepared.kind === "image" ? URL.createObjectURL(prepared.blob) : null
       if (url !== null) previews.current.add(url)
@@ -282,9 +326,9 @@ export function Composer({
         attachment: null,
         abort: new AbortController(),
       }
-      setUploads((all) => [...all, upload])
+      changeUploads((all) => [...all, upload])
       const patch = (change: Partial<Upload>) =>
-        setUploads((all) =>
+        changeUploads((all) =>
           all.map((u) => (u.key === upload.key ? { ...u, ...change } : u))
         )
       uploadAttachment(
@@ -297,7 +341,7 @@ export function Composer({
         (reason: unknown) => {
           if (upload.abort.signal.aborted) return
           dropPreview(url)
-          setUploads((all) => all.filter((u) => u.key !== upload.key))
+          changeUploads((all) => all.filter((u) => u.key !== upload.key))
           setRefusal(
             `${prepared.name}: ${reason instanceof Error ? reason.message : "the upload failed."}`
           )
@@ -310,7 +354,7 @@ export function Composer({
     // An upload that no send names goes after 24 hours (spec 5.5).
     upload.abort.abort()
     dropPreview(upload.url)
-    setUploads((all) => all.filter((u) => u.key !== upload.key))
+    changeUploads((all) => all.filter((u) => u.key !== upload.key))
     field.current?.focus()
   }
 
@@ -357,7 +401,9 @@ export function Composer({
       ? "Add a note. It goes with your answer."
       : mode === "steer"
         ? "Steer the agent. Type / for a skill."
-        : "Ask for more. It goes on in the same workspace."
+        : run.workspace === null
+          ? "Ask for more."
+          : "Ask for more. It goes on in the same workspace."
   const label =
     mode === "note"
       ? "Note for your answer"
@@ -379,7 +425,8 @@ export function Composer({
             onActiveChange={setActiveOption}
           />
         )}
-        {(queued.length > 0 || held.length > 0 || notes.length > 0) && (
+        {/* An ended run has nothing left to send now (spec 5.3). */}
+        {live && (queued.length > 0 || held.length > 0 || notes.length > 0) && (
           <Queue
             data-slot="composer-queue"
             className="mx-3 -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-muted/50 px-1.5 pt-1 pb-6 shadow-none"
@@ -525,7 +572,7 @@ export function Composer({
             if (event.dataTransfer.files.length === 0) return
             event.preventDefault()
             setDragging(false)
-            void addFiles(Array.from(event.dataTransfer.files))
+            addFiles(Array.from(event.dataTransfer.files))
           }}
         >
           {(uploads.length > 0 || skill !== null) && (
@@ -586,7 +633,7 @@ export function Composer({
               const pasted = Array.from(event.clipboardData.files)
               if (pasted.length === 0) return
               event.preventDefault()
-              void addFiles(pasted)
+              addFiles(pasted)
             }}
             onKeyDown={(event) => {
               if (menu !== null && skillMenu.current?.handleKey(event)) return
@@ -610,7 +657,7 @@ export function Composer({
                 multiple
                 hidden
                 onChange={(event) => {
-                  void addFiles(Array.from(event.target.files ?? []))
+                  addFiles(Array.from(event.target.files ?? []))
                   event.target.value = ""
                 }}
               />
