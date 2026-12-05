@@ -1403,6 +1403,25 @@ describe("review findings of the budget", () => {
     first.enforcer.close()
   })
 
+  // A model request of a sandbox run, as its proxy writes it.
+  function proxyRecord(runId: string, costUsd: number) {
+    return {
+      requestId: crypto.randomUUID(),
+      runId,
+      path: "/v1/messages",
+      model: planAsk.model,
+      status: 200,
+      refusal: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd,
+      durationMs: 1,
+      error: null,
+    }
+  }
+
   // Bug: a run whose claude runs in the sandbox counts each model request
   // two times, once from the proxy records and once from its stream, so the
   // agent stops at half its budget.
@@ -1411,22 +1430,9 @@ describe("review findings of the budget", () => {
     const { enforcer } = enforcerOf(db)
     const run = await liveRun(db, planAsk)
     const stream = enforcer.openStream(run, planAsk, allow, {
-      proxySpend: () => 0,
+      costFromProxy: true,
     })
-    await insertModelRequest(db, {
-      runId: run.id,
-      path: "/v1/messages",
-      model: planAsk.model,
-      status: 200,
-      refusal: null,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      costUsd: 3,
-      durationMs: 1,
-      error: null,
-    })
+    await insertModelRequest(db, proxyRecord(run.id, 3))
     stream.observe(costEvent(3))
     // 3 USD of a 5 USD budget. Counted two times, it would be 6.
     expect(await stream.decide(call("a"))).toEqual({ decision: "allow" })
@@ -1435,29 +1441,19 @@ describe("review findings of the budget", () => {
   })
 
   // Bug: the budget of a sandbox run sees only the records of the proxy, so
-  // a request that is still open passes the weekly budget unseen.
-  test("a sandbox run counts the cost that the proxy holds for its open requests", async () => {
+  // a request that is still open, or a record that waits for its write,
+  // passes the weekly budget unseen.
+  test("a sandbox run counts the cost that the proxy holds", async () => {
     const db = await freshDb()
-    const { enforcer } = enforcerOf(db)
-    const run = await liveRun(db, planAsk)
     let held = 0
+    const { enforcer } = enforcerOf(db, {
+      proxySpend: { agent: () => held, pool: () => held },
+    })
+    const run = await liveRun(db, planAsk)
     const stream = enforcer.openStream(run, planAsk, allow, {
-      proxySpend: () => held,
+      costFromProxy: true,
     })
-    await insertModelRequest(db, {
-      runId: run.id,
-      path: "/v1/messages",
-      model: planAsk.model,
-      status: 200,
-      refusal: null,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      costUsd: 3,
-      durationMs: 1,
-      error: null,
-    })
+    await insertModelRequest(db, proxyRecord(run.id, 3))
     expect(await stream.decide(call("a"))).toEqual({ decision: "allow" })
     // 3 USD of records and 2.5 USD held: past the 5 USD budget.
     held = 2.5

@@ -17,7 +17,17 @@
 //   prices its token counts with platform/budget/prices.ts,
 // - refuses a new model request when the run is at its spend cap, and more
 //   than MAX_IN_FLIGHT requests at one time,
-// - writes one record in `model_requests`.
+// - writes one record in `model_requests`, once, by a request id that it
+//   makes before the send,
+// - reads the rate limit headers of a plan-pool reply, as `claude` does, for
+//   the plan windows of the budget.
+//
+// The records are the one source of the cost of a sandbox run (M4 6.11).
+// Their insert adds each cost to the run row. Until a record is in the
+// database, the proxy keeps its cost in the ledger of the run, and the
+// budget counts it from `pending`: the worst cost of an open request, and
+// the cost of a record that is not written yet. A record that fails its
+// tries waits in one queue for all runs, and the proxy writes it again.
 //
 // The status of a refusal is measured (M4 3.1, the cap check): with 402
 // `claude` sends the request once and shows the message of the proxy. With
@@ -26,6 +36,7 @@
 // The credential never leaves this module: no log line, no record and no
 // reply holds it. An error text of the model API is redacted first.
 
+import { randomUUID } from "node:crypto"
 import { chmod, mkdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -36,16 +47,17 @@ import {
   resolveModel,
   type ReplyTokens,
 } from "../budget/prices"
+import type { LiveSpend } from "../budget/rules"
 import {
   insertModelRequest,
   readModelSpend,
   type ModelRefusal,
   type ModelRequestRecord,
-  type ModelSpend,
 } from "../db/model-requests"
 import type { Db } from "../db/pool"
 import type { Agent, Pool } from "../define"
 import { MissingCredentialError, type Credentials } from "../runtime/env"
+import type { RateLimitSampleEvent, ServiceLineEvent } from "../runtime/events"
 
 /** The file name of the socket of the model proxy in the socket folder. */
 export const MODEL_SOCKET = "model.sock"
@@ -99,11 +111,21 @@ const MAX_ERROR_CHARS = 2000
 // A path or a model name of the sandbox in a refusal record or note. A
 // sandbox can send a model name of megabytes.
 const MAX_NAME_CHARS = 200
-type RecordInput = Parameters<typeof insertModelRequest>[1]
 
 /** The tries of one record write, and the wait before the next try. */
 const RECORD_TRIES = 3
 const RECORD_RETRY_MS = 250
+
+/**
+ * The records that wait in the queue for a new write, for all runs. At this
+ * count the proxy refuses each new model request (429), so the memory stays
+ * bounded: past it, only the requests that are open now can add a record.
+ */
+export const MAX_UNWRITTEN_RECORDS = 1000
+
+/** The wait before the queue tries again. It doubles after each failure. */
+const QUEUE_RETRY_MIN_MS = 1000
+const QUEUE_RETRY_MAX_MS = 60_000
 
 // The message of a refusal note, which names the model of the sandbox.
 const MAX_NOTE_CHARS = 1000
@@ -159,14 +181,62 @@ const DROPPED_REPLY_HEADERS = [
 // A run id becomes a folder name, as in the egress proxy.
 const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/
 
-/** A refused request, for one line in the transcript of the run. */
-export type ModelRefusalNote = {
-  reason: ModelRefusal
-  status: number
-  /** The message that the sandbox got. */
-  message: string
-  path: string
-  model: string | null
+// The plan windows that a reply of the model API names in its headers, as
+// `claude` 2.1.332 reads them: the window name, then the short name of its
+// headers, `anthropic-ratelimit-unified-<short>-<field>`. `claude` reads no
+// status for the overage window, so it takes the status of the reply.
+const PLAN_WINDOWS = [
+  ["five_hour", "5h"],
+  ["seven_day", "7d"],
+  ["seven_day_overage_included", "7d_oi"],
+  ["overage", "overage"],
+] as const
+
+const UNIFIED = "anthropic-ratelimit-unified-"
+
+function headerNumber(headers: Headers, name: string): number | null {
+  const text = headers.get(name)
+  if (text === null || text === "") return null
+  const value = Number(text)
+  return Number.isFinite(value) ? value : null
+}
+
+/**
+ * The samples of the plan windows in the headers of a reply, as the mapper
+ * makes them from the rate limit event of `claude` (map-events.ts): the
+ * window that the reply names first, with the status of the reply, then the
+ * other windows of the headers.
+ */
+export function planSamples(headers: Headers): RateLimitSampleEvent[] {
+  const samples = new Map<string, RateLimitSampleEvent>()
+  const status = headers.get(`${UNIFIED}status`)
+  const claim = headers.get(`${UNIFIED}representative-claim`)
+  for (const [window, short] of PLAN_WINDOWS) {
+    const utilization = headerNumber(headers, `${UNIFIED}${short}-utilization`)
+    const resetsAt = headerNumber(headers, `${UNIFIED}${short}-reset`)
+    const own =
+      window === "overage" ? null : headers.get(`${UNIFIED}${short}-status`)
+    if (utilization === null && resetsAt === null && own === null) continue
+    samples.set(window, {
+      type: "rate_limit.sample",
+      window,
+      utilization,
+      resetsAt,
+      status: own ?? status ?? "allowed",
+    })
+  }
+  if (claim !== null && claim !== "" && status !== null) {
+    const named = samples.get(claim)
+    samples.set(claim, {
+      type: "rate_limit.sample",
+      window: claim,
+      utilization: named?.utilization ?? null,
+      resetsAt:
+        headerNumber(headers, `${UNIFIED}reset`) ?? named?.resetsAt ?? null,
+      status,
+    })
+  }
+  return [...samples.values()]
 }
 
 export type ModelProxyOptions = {
@@ -182,11 +252,17 @@ export type ModelProxyOptions = {
   upstream?: string
   /** A line for the log of the service. It never holds the credential. */
   log: (message: string) => void
-  /** Called for each refused request that gets a record. */
-  onRefusal?: (runId: string, note: ModelRefusalNote) => void
+  /**
+   * A line for the stream of a run: a refused request that gets a record,
+   * the spend of the run when it changes, and a sample of a plan window
+   * when it changes. It never holds the credential.
+   */
+  onLine?: (runId: string, line: ServiceLineEvent) => void
 }
 
 export type ModelProxyRun = {
+  /** The agent of the run. The budget counts the pending spend by agent. */
+  agentId: string
   /** The pool of the agent. It picks the credential (M4 6.11, "Sign-in"). */
   pool: Pool
   /**
@@ -207,6 +283,7 @@ export function modelProxyRun(agent: Agent): ModelProxyRun | undefined {
   const { workspace, limits } = agent
   if (workspace === undefined || limits.maxUsd === undefined) return undefined
   return {
+    agentId: agent.id,
     pool: agent.pool,
     models: [agent.model, ...workspace.models],
     maxUsd: limits.maxUsd,
@@ -220,6 +297,15 @@ export type OpenModelProxy = {
   env: Record<string, string>
 }
 
+/** How the socket of a run ended. */
+export type ModelProxyEnd = {
+  /**
+   * True when the proxy refused a model request of this open for the spend
+   * cap of the run, and let no later model request through.
+   */
+  capRefused: boolean
+}
+
 export interface ModelProxy {
   /**
    * Opens the socket of a run. A run that has records already, after a
@@ -228,39 +314,59 @@ export interface ModelProxy {
    */
   open(runId: string, run: ModelProxyRun): Promise<OpenModelProxy>
   /**
-   * The spend of a run from its records. It waits for the records of the
-   * replies that have ended.
+   * The spend that the run rows do not hold yet, by agent and by pool: the
+   * worst cost of each open request, and the cost of each record that is
+   * not in the database yet. The budget adds it to the stored sums, so it
+   * sees a request while it is open, and a cost whose record waits.
    */
-  spend(runId: string): Promise<ModelSpend>
-  /**
-   * The spend of a run that its records do not hold yet: the worst cost of
-   * its open requests, and the cost of the records that are not written
-   * yet. The records plus this number bound the spend of the run, so the
-   * weekly and the monthly budget see a request while it is open. 0 for a
-   * run with no socket.
-   */
-  liveUsd(runId: string): number
+  pending: LiveSpend
   /**
    * Closes the socket of a run. It cuts the replies that are still open,
    * and waits for their records. A run with no socket is a no-op.
    */
-  close(runId: string): Promise<void>
+  close(runId: string): Promise<ModelProxyEnd>
+}
+
+/**
+ * The spend of one run. It outlives the socket while a record of the run
+ * waits for its write, so the budget keeps that cost.
+ */
+type Ledger = {
+  runId: string
+  agentId: string
+  pool: Pool
+  /**
+   * The cost of the replies that ended: the records in the database at the
+   * open, the records that wait, and every reply since.
+   */
+  spentUsd: number
+  /** The worst cost of the requests that are open, held against the cap. */
+  heldUsd: number
+  /** The open requests that hold their worst cost against the cap. */
+  holders: number
+  /** The records that are not in the database yet, and their cost. */
+  unwritten: number
+  unwrittenUsd: number
+  /** See ModelProxyEnd. Each open starts it again. */
+  capRefused: boolean
+  /** True while the socket is open. */
+  open: boolean
+  /** The figure of the last `model.spend` line. */
+  reportedUsd: number | null
+  /** The last sample of each plan window that went to the stream. */
+  samples: Map<string, string>
 }
 
 type Live = {
   runId: string
+  ledger: Ledger
   credential: { header: "authorization" | "x-api-key"; value: string }
   /** Each allowed model id. */
   models: readonly string[]
   maxUsd: number
-  spentUsd: number
-  /** The worst cost of the requests that are open, held against the cap. */
-  heldUsd: number
+  /** Plan-pool replies feed the plan windows. */
+  pool: Pool
   inFlight: number
-  /** The open requests that hold their worst cost against the cap. */
-  holders: number
-  /** The cost of the records that are not in the database yet. */
-  unrecordedUsd: number
   /** One promise for each request that holds a place. It ends after the record. */
   replies: Set<Promise<void>>
   /** Cuts the requests of the model API when the proxy of the run closes. */
@@ -538,19 +644,19 @@ function describe(error: unknown): string {
 }
 
 export function createModelProxy(options: ModelProxyOptions): ModelProxy {
-  const { db, credentials, log, onRefusal } = options
+  const { db, credentials, log, onLine } = options
   const upstream = (options.upstream ?? UPSTREAM).replace(/\/+$/, "")
   const live = new Map<string, Live>()
-  // The runs whose close waits for their open replies and their records.
-  // Their spend stays live until the records are in the database.
-  const closing = new Map<string, Live>()
-  // The records whose writes failed every try, by run. They count in the
-  // live spend, and spend() writes them again (M4 6.11).
-  const failed = new Map<string, RecordInput[]>()
-  const failedUsd = (runId: string) =>
-    (failed.get(runId) ?? []).reduce((sum, one) => sum + one.costUsd, 0)
-  // The record writes of each run that have not ended. close() and spend()
-  // wait for them.
+  // The spend of each run with an open socket, or with a record that waits.
+  const ledgers = new Map<string, Ledger>()
+  // The records whose writes failed every try, for all runs, in order. One
+  // loop writes them again (M4 6.11).
+  const queue: { record: ModelRequestRecord; written: () => void }[] = []
+  let queueTimer: ReturnType<typeof setTimeout> | null = null
+  let queueBusy = false
+  let queueWaitMs = QUEUE_RETRY_MIN_MS
+  // The record writes of each run that have not ended. close() waits for
+  // them. A write that fails its tries ends when its record is in the queue.
   const writes = new Map<string, Set<Promise<void>>>()
 
   function folder(runId: string): string {
@@ -564,13 +670,47 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     return text.replaceAll(run.credential.value, "<redacted>")
   }
 
+  function line(runId: string, body: ServiceLineEvent): void {
+    try {
+      onLine?.(runId, body)
+    } catch (error) {
+      log(`A line of the model proxy failed: ${describe(error)}`)
+    }
+  }
+
+  // The spend of the run on its page: the replies that ended, and the worst
+  // cost of the open requests. A line goes out when the figure changes.
+  function report(ledger: Ledger): void {
+    const usd = Math.round((ledger.spentUsd + ledger.heldUsd) * 1e6) / 1e6
+    if (usd === ledger.reportedUsd) return
+    ledger.reportedUsd = usd
+    line(ledger.runId, { type: "model.spend", usd })
+  }
+
+  // A closed run leaves when its last record is in the database.
+  function forget(ledger: Ledger): void {
+    if (ledger.open || ledger.unwritten > 0 || ledger.holders > 0) return
+    if (ledgers.get(ledger.runId) === ledger) ledgers.delete(ledger.runId)
+  }
+
+  function pendingOf(match: (ledger: Ledger) => boolean): number {
+    let sum = 0
+    for (const ledger of ledgers.values()) {
+      if (match(ledger)) sum += ledger.heldUsd + ledger.unwrittenUsd
+    }
+    return sum
+  }
+
   function record(
     run: Live,
-    fields: Partial<ModelRequestRecord> & { path: string; status: number }
+    fields: Partial<ModelRequestRecord> & {
+      requestId: string
+      path: string
+      status: number
+    }
   ): void {
-    const costUsd = fields.costUsd ?? 0
-    run.unrecordedUsd += costUsd
-    const input: RecordInput = {
+    const { ledger } = run
+    const record: ModelRequestRecord = {
       runId: run.runId,
       model: null,
       refusal: null,
@@ -583,18 +723,28 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       error: null,
       ...fields,
     }
-    const write = insertWithRetry(input).then(
-      () => {
-        run.unrecordedUsd = Math.max(0, run.unrecordedUsd - costUsd)
-      },
-      (error: unknown) => {
-        run.unrecordedUsd = Math.max(0, run.unrecordedUsd - costUsd)
-        failed.set(run.runId, [...(failed.get(run.runId) ?? []), input])
-        log(
-          `The record of a model request of the run ${run.runId} failed: ${redact(run, describe(error))}`
-        )
+    ledger.unwritten += 1
+    ledger.unwrittenUsd += record.costUsd
+    const written = () => {
+      ledger.unwritten -= 1
+      ledger.unwrittenUsd =
+        ledger.unwritten === 0
+          ? 0
+          : Math.max(0, ledger.unwrittenUsd - record.costUsd)
+      forget(ledger)
+    }
+    const write = insertWithRetry(record).then(written, (error: unknown) => {
+      log(
+        `The record of a model request of the run ${run.runId} failed: ${redact(run, describe(error))}`
+      )
+      // A record with no cost and no tokens changes no figure.
+      if (record.costUsd === 0 && record.inputTokens === 0) {
+        written()
+        return
       }
-    )
+      queue.push({ record, written })
+      drainLater()
+    })
     let set = writes.get(run.runId)
     if (set === undefined) {
       set = new Set()
@@ -610,9 +760,10 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     })
   }
 
-  // The budget counts the records, so a brief database error must not lose
-  // a cost. A write tries 3 times.
-  async function insertWithRetry(record: RecordInput): Promise<void> {
+  // A brief database error must not lose a cost. A write tries 3 times. The
+  // request id makes a second write of a record that the first try wrote
+  // add nothing.
+  async function insertWithRetry(record: ModelRequestRecord): Promise<void> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         await insertModelRequest(db, record)
@@ -621,6 +772,41 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         if (attempt >= RECORD_TRIES) throw error
         await Bun.sleep(RECORD_RETRY_MS * attempt)
       }
+    }
+  }
+
+  function drainLater(): void {
+    if (queueTimer !== null || queueBusy || queue.length === 0) return
+    queueTimer = setTimeout(() => {
+      queueTimer = null
+      void drain()
+    }, queueWaitMs)
+    queueTimer.unref?.()
+  }
+
+  // Writes the queue in order. The first failure stops the loop, and it
+  // waits twice as long before the next try.
+  async function drain(): Promise<void> {
+    queueBusy = true
+    try {
+      while (queue.length > 0) {
+        const next = queue[0] as (typeof queue)[number]
+        try {
+          await insertModelRequest(db, next.record)
+        } catch (error) {
+          queueWaitMs = Math.min(queueWaitMs * 2, QUEUE_RETRY_MAX_MS)
+          log(
+            `${queue.length} records of model requests wait for the database: ${describe(error)}`
+          )
+          return
+        }
+        queue.shift()
+        queueWaitMs = QUEUE_RETRY_MIN_MS
+        next.written()
+      }
+    } finally {
+      queueBusy = false
+      drainLater()
     }
   }
 
@@ -634,37 +820,52 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
   function refuse(
     run: Live,
-    note: Omit<ModelRefusalNote, "message"> & { type: string },
+    note: {
+      requestId: string
+      reason: ModelRefusal
+      status: number
+      type: string
+      path: string
+      model: string | null
+    },
     message: string,
     started: number
   ): Response {
+    if (note.reason === "cap") run.ledger.capRefused = true
     const first = !run.refusalKinds.has(note.reason)
     if (first || run.refusalRecords < MAX_REFUSAL_RECORDS) {
       run.refusalKinds.add(note.reason)
       run.refusalRecords += 1
       // The path and the model come from the sandbox, so they are cut.
-      const model = note.model?.slice(0, MAX_NAME_CHARS) ?? null
-      const path = note.path.slice(0, MAX_NAME_CHARS)
       record(run, {
-        path,
-        model,
+        requestId: note.requestId,
+        path: note.path.slice(0, MAX_NAME_CHARS),
+        model: note.model?.slice(0, MAX_NAME_CHARS) ?? null,
         status: note.status,
         refusal: note.reason,
         durationMs: performance.now() - started,
       })
-      try {
-        onRefusal?.(run.runId, {
-          reason: note.reason,
-          status: note.status,
-          message: message.slice(0, MAX_NOTE_CHARS),
-          path,
-          model,
-        })
-      } catch (error) {
-        log(`The note of a refused model request failed: ${describe(error)}`)
-      }
+      line(run.runId, {
+        type: "model.refusal",
+        reason: note.reason,
+        status: note.status,
+        message: message.slice(0, MAX_NOTE_CHARS),
+      })
     }
     return apiError(note.status, note.type, message)
+  }
+
+  // A plan-pool reply feeds the plan windows. A sample goes to the stream
+  // of the run when it differs from the last one of its window.
+  function sample(run: Live, headers: Headers): void {
+    if (run.pool !== "plan") return
+    for (const one of planSamples(headers)) {
+      const key = JSON.stringify(one)
+      const window = one.window ?? ""
+      if (run.ledger.samples.get(window) === key) continue
+      run.ledger.samples.set(window, key)
+      line(run.runId, one)
+    }
   }
 
   function allowed(run: Live, model: string | null): boolean {
@@ -674,12 +875,15 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
   async function handle(run: Live, request: Request): Promise<Response> {
     const started = performance.now()
+    // The id of the record, made before the send.
+    const requestId = randomUUID()
     const url = new URL(request.url)
     const path = url.pathname
     if (request.method !== "POST" || !PATHS.has(path)) {
       return refuse(
         run,
         {
+          requestId,
           reason: "endpoint",
           status: 404,
           type: "not_found_error",
@@ -698,6 +902,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       return refuse(
         run,
         {
+          requestId,
           reason: "busy",
           status: 429,
           type: "rate_limit_error",
@@ -719,24 +924,40 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     run.replies.add(reply)
     // Gives the place back. Call it after the record of the request, so
     // that close() finds the write.
+    const { ledger } = run
     const release = () => {
       if (!open) return
       open = false
       run.inFlight -= 1
       if (holding) {
-        run.holders -= 1
-        run.heldUsd = Math.max(0, run.heldUsd - heldUsd)
+        ledger.holders -= 1
+        ledger.heldUsd =
+          ledger.holders === 0 ? 0 : Math.max(0, ledger.heldUsd - heldUsd)
+        report(ledger)
+        forget(ledger)
       }
       run.replies.delete(reply)
       ended()
     }
     try {
-      return await forward(run, request, url, started, release, (usd) => {
-        heldUsd = usd
-        holding = true
-        run.holders += 1
-        run.heldUsd += usd
-      })
+      return await forward(
+        run,
+        request,
+        url,
+        requestId,
+        started,
+        release,
+        (usd) => {
+          heldUsd = usd
+          holding = true
+          ledger.holders += 1
+          ledger.heldUsd += usd
+          // A model request goes through, so a cap refusal before it is not
+          // the end of the run.
+          ledger.capRefused = false
+          report(ledger)
+        }
+      )
     } catch (error) {
       release()
       throw error
@@ -747,16 +968,28 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     run: Live,
     request: Request,
     url: URL,
+    requestId: string,
     started: number,
     release: () => void,
     hold: (usd: number) => void
   ): Promise<Response> {
     const path = url.pathname
+    const { ledger } = run
     const refused = (
-      note: Omit<ModelRefusalNote, "message" | "path"> & { type: string },
+      note: {
+        reason: ModelRefusal
+        status: number
+        type: string
+        model: string | null
+      },
       message: string
     ) => {
-      const response = refuse(run, { ...note, path }, message, started)
+      const response = refuse(
+        run,
+        { ...note, requestId, path },
+        message,
+        started
+      )
       release()
       return response
     }
@@ -818,7 +1051,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     const messages = path === "/v1/messages"
-    if (messages && run.spentUsd >= run.maxUsd) {
+    if (messages && ledger.spentUsd >= run.maxUsd) {
       return refused(
         { reason: "cap", status: 402, type: "invalid_request_error", model },
         `The run reached its model spend limit of ${run.maxUsd} USD.`
@@ -839,12 +1072,20 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       : 0
     if (
       messages &&
-      run.holders > 0 &&
-      run.spentUsd + run.heldUsd + worstUsd > run.maxUsd
+      ledger.holders > 0 &&
+      ledger.spentUsd + ledger.heldUsd + worstUsd > run.maxUsd
     ) {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
         "The open model requests of the run may reach its spend limit. Try again when one ends."
+      )
+    }
+    // The memory of the records that wait has a bound. A request that
+    // could add one waits until the database takes them.
+    if (messages && queue.length >= MAX_UNWRITTEN_RECORDS) {
+      return refused(
+        { reason: "busy", status: 429, type: "rate_limit_error", model },
+        "The service cannot store the cost of model requests now. Try again later."
       )
     }
     if (messages) hold(worstUsd)
@@ -887,8 +1128,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         inputTokens > 0
           ? replyCostUsd(model as string, { ...zeroTokens(), inputTokens })
           : 0
-      run.spentUsd += costUsd
+      ledger.spentUsd += costUsd
       record(run, {
+        requestId,
         path,
         model,
         status: 502,
@@ -905,6 +1147,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       )
     }
 
+    sample(run, reply.headers)
     const out = new Headers(reply.headers)
     for (const name of DROPPED_REPLY_HEADERS) out.delete(name)
 
@@ -916,6 +1159,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         )
       }
       record(run, {
+        requestId,
         path,
         model,
         status: reply.status,
@@ -953,11 +1197,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         }
       }
       const costUsd = messages ? replyCostUsd(model as string, tokens) : 0
-      run.spentUsd += costUsd
+      ledger.spentUsd += costUsd
       const note = estimated
         ? "The cost is an estimate, because the reply gave no final usage."
         : null
       record(run, {
+        requestId,
         path,
         model,
         status: reply.status,
@@ -1033,23 +1278,26 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     return new Response(passed, { status: reply.status, headers: out })
   }
 
-  async function closeNow(runId: string): Promise<void> {
+  async function closeNow(runId: string): Promise<ModelProxyEnd> {
     const run = live.get(runId)
-    if (run !== undefined) {
-      live.delete(runId)
-      closing.set(runId, run)
-      try {
-        // Cuts the replies that are still open, and waits for their records.
-        run.abort.abort()
-        await run.server.stop(true)
-        await Promise.all(run.replies)
-        await rm(run.socket, { force: true })
-        await settled(runId)
-      } finally {
-        closing.delete(runId)
-      }
+    if (run === undefined) {
+      await settled(runId)
+      return { capRefused: false }
     }
-    await settled(runId)
+    live.delete(runId)
+    const { ledger } = run
+    try {
+      // Cuts the replies that are still open, and waits for their records.
+      run.abort.abort()
+      await run.server.stop(true)
+      await Promise.all(run.replies)
+      await rm(run.socket, { force: true })
+      await settled(runId)
+    } finally {
+      ledger.open = false
+      forget(ledger)
+    }
+    return { capRefused: ledger.capRefused }
   }
 
   // The open and close calls of one run, in order. So two calls cannot
@@ -1070,35 +1318,10 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
   return {
     open: (runId, input) => inOrder(runId, () => openNow(runId, input)),
-
-    async spend(runId) {
-      await settled(runId)
-      // The records that failed before get one more try. A cost that still
-      // has no record counts in the spend, so the run keeps it.
-      // The entries leave the map first, so two calls cannot write one twice.
-      const retry = failed.get(runId) ?? []
-      failed.delete(runId)
-      const left: RecordInput[] = []
-      for (const input of retry) {
-        try {
-          await insertModelRequest(db, input)
-        } catch {
-          left.push(input)
-        }
-      }
-      if (left.length > 0) {
-        failed.set(runId, [...left, ...(failed.get(runId) ?? [])])
-      }
-      const spend = await readModelSpend(db, runId)
-      return { ...spend, usd: spend.usd + failedUsd(runId) }
+    pending: {
+      agent: (agentId) => pendingOf((ledger) => ledger.agentId === agentId),
+      pool: (pool) => pendingOf((ledger) => ledger.pool === pool),
     },
-
-    liveUsd(runId) {
-      const run = live.get(runId) ?? closing.get(runId)
-      const open = run === undefined ? 0 : run.heldUsd + run.unrecordedUsd
-      return open + failedUsd(runId)
-    },
-
     close: (runId) => inOrder(runId, () => closeNow(runId)),
   }
 
@@ -1142,7 +1365,32 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       }
     }
 
+    // A record of the run that waits for its write counts with the records
+    // in the database. It is read first: a record that the queue writes
+    // between the two reads then counts twice for a moment, never not at all.
+    const before = ledgers.get(runId)
+    const waitingUsd = before?.unwrittenUsd ?? 0
     const { usd } = await readModelSpend(db, runId)
+    const ledger: Ledger = before ?? {
+      runId,
+      agentId: input.agentId,
+      pool: input.pool,
+      spentUsd: 0,
+      heldUsd: 0,
+      holders: 0,
+      unwritten: 0,
+      unwrittenUsd: 0,
+      capRefused: false,
+      open: false,
+      reportedUsd: null,
+      samples: new Map(),
+    }
+    ledger.agentId = input.agentId
+    ledger.pool = input.pool
+    ledger.spentUsd = usd + waitingUsd
+    ledger.capRefused = false
+    ledger.reportedUsd = null
+    ledger.samples.clear()
 
     // The folder of the run is the account's alone. The relay of the
     // sandbox runs as another user, so it must pass the socket folder.
@@ -1153,18 +1401,15 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
     const run: Live = {
       runId,
+      ledger,
+      pool: input.pool,
       credential:
         input.pool === "plan"
           ? { header: "authorization", value }
           : { header: "x-api-key", value },
       models,
       maxUsd: input.maxUsd,
-      // A cost whose record could not be written counts against the cap.
-      spentUsd: usd + failedUsd(runId),
-      heldUsd: 0,
       inFlight: 0,
-      holders: 0,
-      unrecordedUsd: 0,
       replies: new Set(),
       abort: new AbortController(),
       refusalRecords: 0,
@@ -1193,6 +1438,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     // Live before the chmod, so a failed chmod cannot leave a server that
     // holds the credential with nothing to close it.
     live.set(runId, run)
+    ledger.open = true
+    ledgers.set(runId, ledger)
     try {
       await chmod(socket, 0o666)
     } catch (error) {

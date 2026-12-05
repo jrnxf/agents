@@ -4,8 +4,10 @@
 // GitHub: the mirror fetches from it, and the fake GitHub API writes the
 // pull request of pr.open into it (tests/support/git-github.ts).
 //
-// The plan token comes from CLAUDE_CODE_OAUTH_TOKEN. Only the model proxy
-// reads it, on the host. No log line, recording or container gets it.
+// The plan token comes from the file whose path is in
+// AGENTS_LIVE_PLAN_TOKEN_FILE, so the token never goes on a command line,
+// or else from CLAUDE_CODE_OAUTH_TOKEN. Only the model proxy reads it, on
+// the host. No log line, recording or container gets it.
 
 import { generateKeyPairSync } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -32,12 +34,17 @@ import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 import { addGitRoutes, type GitGitHub } from "@/tests/support/git-github"
 
 export const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
+export const planFileVariable = "AGENTS_LIVE_PLAN_TOKEN_FILE"
 export const REPOSITORY = "example/live"
 export const MODEL = "claude-sonnet-5-5"
 
 /** The token of the run, or undefined: then the live checks skip. */
 export function planToken(): string | undefined {
-  const value = process.env[planVariable]
+  const file = process.env[planFileVariable]
+  const value =
+    file === undefined || file === ""
+      ? process.env[planVariable]
+      : readFileSync(file, "utf8").trim()
   return value === undefined || value === "" ? undefined : value
 }
 
@@ -109,7 +116,9 @@ export type SandboxStep = "kill" | "stop" | "remove" | "removeContainer"
 
 export function startHarness(options: HarnessOptions): Harness {
   const token = planToken()
-  if (token === undefined) throw new Error(`${planVariable} is not set.`)
+  if (token === undefined) {
+    throw new Error(`Neither ${planFileVariable} nor ${planVariable} is set.`)
+  }
   const { db, agents, dataDir, bare, instance } = options
   const logs: string[] = []
   const log = (line: string) => {
@@ -150,11 +159,14 @@ export function startHarness(options: HarnessOptions): Harness {
   }
   const egressDir = join(dataDir, "egress")
   const egress = createEgress({ dir: egressDir, instance })
+  // The lines of the proxy go into the transcript, as in platform/main.ts.
+  // A line comes only after a run starts, so the executor exists then.
   const modelProxy = createModelProxy({
     dir: egressDir,
     db,
     credentials: { planToken: token, apiKey: undefined },
     log,
+    onLine: (runId, line) => executor.serviceLine(runId, line),
   })
   const github = startFakeGitHub({ installed: [REPOSITORY] })
   const repo = addGitRoutes(github, bare)
@@ -171,7 +183,7 @@ export function startHarness(options: HarnessOptions): Harness {
     // sandbox path passes none of it to `claude`.
     sourceEnv: { PATH: process.env.PATH, HOME: process.env.HOME },
   })
-  const executor = createExecutor({
+  const executor: Executor = createExecutor({
     db,
     registry,
     liveRunLimit: 4,

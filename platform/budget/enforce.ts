@@ -221,18 +221,17 @@ export type Enforcer = {
   liveSpend: LiveSpend
   checkStart(run: RunRecord, agent: Agent): Promise<StartCheck>
   /**
-   * With `proxySpend`, the stream counts no spend of its own: `claude` runs
-   * in the sandbox, so its stream is not trusted, and the records of the
-   * model proxy hold the spend of the run (M4 6.11). Those records are in
-   * the stored sums while the run is live. `proxySpend` gives the spend that
-   * the records do not hold yet, as the worst cost of the open requests, so
-   * the budget sees a request while it is open.
+   * With `costFromProxy`, the stream counts no spend of its own: `claude`
+   * runs in the sandbox, so its stream is not trusted, and the model proxy
+   * gives the spend of the run (M4 6.11), as the stored sums and
+   * `EnforcerDeps.proxySpend`. The stream still gives the end of a query
+   * that the plan rejected, from the samples that the proxy writes in it.
    */
   openStream(
     run: RunRecord,
     agent: Agent,
     inner: ToolDecider,
-    options?: { proxySpend?: () => number }
+    options?: { costFromProxy?: boolean }
   ): BudgetStream
   /** Sets the timer of a paused run. */
   arm(approval: Pick<ApprovalRecord, "id" | "resumeAt">): void
@@ -250,6 +249,11 @@ export type EnforcerDeps = {
   agentPlanUsdPerWeek?: number
   /** `config.apiCreditMonthlyUsd`. */
   apiCreditMonthlyUsd: number
+  /**
+   * The spend of the sandbox runs that the run rows do not hold yet: the
+   * `pending` of the model proxy. Default: none.
+   */
+  proxySpend?: LiveSpend
   now: () => Date
   log: (message: string) => void
   /** The first wait before a retry of the end of a pause. Default 1 second. */
@@ -491,13 +495,13 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
   let closed = false
 
   function liveSpend(agentId: string): number {
-    let sum = 0
+    let sum = deps.proxySpend?.agent(agentId) ?? 0
     for (const meter of live.get(agentId) ?? []) sum += meter.usd()
     return sum
   }
 
   function livePoolSpend(pool: Pool): number {
-    let sum = 0
+    let sum = deps.proxySpend?.pool(pool) ?? 0
     for (const meter of livePool.get(pool) ?? []) sum += meter.usd()
     return sum
   }
@@ -635,11 +639,10 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
 
     openStream(run, agent, inner, options = {}) {
       const streamMeter = createMeter(agent.model)
-      const { proxySpend } = options
       const meter: Meter =
-        proxySpend === undefined
-          ? streamMeter
-          : { ...streamMeter, usd: proxySpend, settledUsd: () => 0 }
+        options.costFromProxy === true
+          ? { ...streamMeter, usd: () => 0, settledUsd: () => 0 }
+          : streamMeter
       let meters = live.get(agent.id)
       if (meters === undefined) {
         meters = new Set()

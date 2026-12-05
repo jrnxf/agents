@@ -112,7 +112,8 @@ export type RunResult = {
   subtype: string
   text: string | null
   errors: string[]
-  totalCostUsd: number
+  /** Null for a run in the sandbox: its cost comes from the model proxy. */
+  totalCostUsd: number | null
   usage: ApiTokens
 }
 
@@ -504,7 +505,7 @@ function applyStored(
           totalCostUsd: event.totalCostUsd,
           usage: event.usage,
         },
-        totalCostUsd: event.totalCostUsd,
+        totalCostUsd: event.totalCostUsd ?? view.totalCostUsd,
         state: event.status === "deferred" ? "waiting" : view.state,
         // The notes before a result went with an earlier answer. The server
         // reads the pending notes in the same way.
@@ -546,6 +547,10 @@ function applyStored(
       }
       return { ...view, refusals: [...view.refusals, refusal] }
     }
+    case "model.spend":
+      // The cost of a run in the sandbox, from the records of its model
+      // proxy and the replies that are still open.
+      return { ...view, totalCostUsd: event.usd }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "rate_limit.sample":
@@ -686,6 +691,7 @@ const runEventNames = [
   "steer.drop",
   "note",
   "model.refusal",
+  "model.spend",
   "run.cancel",
   "text.delta",
   "thinking.delta",

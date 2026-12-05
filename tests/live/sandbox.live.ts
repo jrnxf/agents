@@ -4,12 +4,14 @@
 // spec (2 GiB, 2 processors, 512 processes). A local bare repository stands
 // in for GitHub (sandbox-harness.ts).
 //
-// The checks need a plan token in CLAUDE_CODE_OAUTH_TOKEN and skip without
-// one. Only the model proxy reads it, on the host. Each run has a low spend
-// cap. The memory check also needs the volume of the babel bench
+// The checks need a plan token and skip without one. Put the path of a file
+// that holds it in AGENTS_LIVE_PLAN_TOKEN_FILE, so the token is not on the
+// command line, or the token itself in CLAUDE_CODE_OAUTH_TOKEN. Only the
+// model proxy reads it, on the host. Each run has a low spend cap. The
+// memory check also needs the volume of the babel bench
 // (agents-run-bench-golden-babel), and skips without it.
 //
-// Run: CLAUDE_CODE_OAUTH_TOKEN=... bun run test:live sandbox
+// Run: AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run test:live sandbox
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
@@ -30,6 +32,7 @@ import { createApprovals } from "@/platform/controls/approvals"
 import { createCanceller } from "@/platform/controls/cancel"
 import { listApprovals } from "@/platform/db/approvals"
 import { migrate } from "@/platform/db/migrate"
+import { readModelSpend } from "@/platform/db/model-requests"
 import { getWorkspace } from "@/platform/db/workspaces"
 import { createDb, type Db } from "@/platform/db/pool"
 import {
@@ -198,7 +201,7 @@ function lastText(events: StoredEvent[]): string {
 }
 
 async function report(name: string, runId: string, extra = "") {
-  const spend = await harness.modelProxy.spend(runId)
+  const spend = await readModelSpend(db, runId)
   const tools = (await eventsOf(runId)).flatMap((event) =>
     event.type === "tool.input"
       ? [
@@ -297,7 +300,16 @@ live("the sandbox path of design B, live", () => {
     expect(run.failureMessage).toBe(
       "The run reached its model spend limit of 0.01 USD."
     )
-    expect((await harness.modelProxy.spend(id)).capReached).toBe(true)
+    const refused = await db.query<{ refusal: string }>(
+      "SELECT refusal FROM model_requests WHERE run_id = $1 AND refusal = 'cap'",
+      [id]
+    )
+    expect(refused.length).toBeGreaterThan(0)
+    // The run row holds the cost of the records of the proxy.
+    expect((await getRun(db, id))?.costUsd).toBeCloseTo(
+      (await readModelSpend(db, id)).usd,
+      6
+    )
   }, 300_000)
 
   test("a command in the background at the end of the turn (6.5)", async () => {
@@ -430,6 +442,7 @@ const hasBabel =
       const workspace = babelAgent.workspace
       if (workspace === undefined) throw new Error("No workspace.")
       const model = await harness.modelProxy.open(run.id, {
+        agentId: babelAgent.id,
         pool: "plan",
         models: [babelAgent.model],
         maxUsd: babelAgent.limits.maxUsd ?? 0.5,
