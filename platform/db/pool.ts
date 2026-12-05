@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm"
 import { DrizzleQueryError } from "drizzle-orm/errors"
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres"
 import { Pool, type PoolConfig, type QueryResultRow } from "pg"
@@ -86,4 +87,9 @@ export async function run<T>(query: PromiseLike<T>): Promise<T> {
       ? error.cause
       : error
   }
+}
+
+/** Asks the database for one row, and throws when it cannot answer. */
+export async function ping(db: Db): Promise<void> {
+  await run(db.orm.execute(sql`SELECT 1`))
 }
