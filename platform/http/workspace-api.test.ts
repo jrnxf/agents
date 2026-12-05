@@ -16,7 +16,7 @@ import { z } from "zod"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { appendEvents, createRun, getRunWithSteps, moveRun } from "../db/runs"
+import { createRun, getRunWithSteps, moveRun, storeRunResult } from "../db/runs"
 import {
   insertWorkspace,
   keepWorkspace,
@@ -25,7 +25,6 @@ import {
 import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
-import type { ResultEvent, StoredEvent } from "../runtime/events"
 import { createFakeSandbox, sandboxName } from "../sandbox"
 import type {
   ApiAgent,
@@ -120,29 +119,6 @@ async function get<T>(path: string): Promise<T> {
   return (await response.json()) as T
 }
 
-function result(seq: number, url: unknown): StoredEvent {
-  const event: ResultEvent = {
-    type: "result",
-    status: "success",
-    subtype: "success",
-    stopReason: null,
-    terminalReason: null,
-    totalCostUsd: 0,
-    costIsEstimate: true,
-    usage: {
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
-      thinkingTokens: 0,
-    },
-    text: null,
-    structuredOutput: { sentence: "Opened pull request #18", url } as never,
-    errors: [],
-  }
-  return { ...event, seq } as StoredEvent
-}
-
 async function passedRun(urls: unknown[]): Promise<string> {
   const run = await createRun(db, {
     agentId: "coder",
@@ -151,11 +127,14 @@ async function passedRun(urls: unknown[]): Promise<string> {
     pool: "plan",
   })
   await moveRun(db, run.id, "running")
-  await appendEvents(
-    db,
-    run.id,
-    urls.map((url, index) => result(index + 1, url))
-  )
+  // A resumed run ends with a new result, and the last one counts.
+  for (const url of urls) {
+    await storeRunResult(db, run.id, {
+      structuredOutput: { sentence: "Opened pull request #18", url },
+      text: null,
+      schema: coder.result,
+    })
+  }
   await moveRun(db, run.id, "succeeded")
   return run.id
 }
@@ -226,7 +205,13 @@ test("a run gives the link of its last result, and only an https one", async () 
     "https://example.com/old",
     "https://github.com/example/harbor/pull/18",
   ])
-  const bad = await passedRun(["javascript:alert(1)"])
+  // The backfill of migration 0031 copied the links as the model wrote them,
+  // so a row can hold one that the store would refuse.
+  const bad = await passedRun([])
+  await db.query("UPDATE runs SET result_url = $2 WHERE id = $1", [
+    bad,
+    "javascript:alert(1)",
+  ])
   const detail = await get<RunDetailResponse>(`/api/runs/${good}`)
   expect(detail.run.resultUrl).toBe("https://github.com/example/harbor/pull/18")
   const list = await get<RunListResponse>("/api/agents/coder/runs")
