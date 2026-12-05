@@ -56,7 +56,7 @@ import {
 } from "../db/model-requests"
 import type { Db } from "../db/pool"
 import { MODEL_API_HOST } from "../sandbox/hosts"
-import type { Agent, Pool } from "../define"
+import { runModels, type Agent, type Pool } from "../define"
 import { MissingCredentialError, type Credentials } from "../runtime/env"
 import type { RateLimitSampleEvent, ServiceLineEvent } from "../runtime/events"
 
@@ -281,8 +281,8 @@ export type ModelProxyRun = {
   /** The pool of the agent. It picks the credential (M4 6.11, "Sign-in"). */
   pool: Pool
   /**
-   * The model of the agent and the models of `workspace.models`, as ids or
-   * aliases. Each must have a price.
+   * The model of the run first, then the model of the agent and the models
+   * of `workspace.models`, as ids or aliases. Each must have a price.
    */
   models: readonly string[]
   /** The spend cap of the run, in USD at API prices (`limits.maxUsd`). */
@@ -290,17 +290,22 @@ export type ModelProxyRun = {
 }
 
 /**
- * What the proxy of a run of `agent` allows: the model of the agent and the
- * models of its workspace, its pool and its spend cap. Undefined for an
- * agent with no workspace, which has no sandbox and no proxy.
+ * What the proxy of a run of `agent` allows: the model of the run, the model
+ * of the agent and the models of its workspace, its pool and its spend cap.
+ * `model` is the stored model of the run, checked with `assertRunModel`.
+ * Undefined for an agent with no workspace, which has no sandbox and no
+ * proxy.
  */
-export function modelProxyRun(agent: Agent): ModelProxyRun | undefined {
+export function modelProxyRun(
+  agent: Agent,
+  model: string
+): ModelProxyRun | undefined {
   const { workspace, limits } = agent
   if (workspace === undefined || limits.maxUsd === undefined) return undefined
   return {
     agentId: agent.id,
     pool: agent.pool,
-    models: [agent.model, ...workspace.models],
+    models: [...new Set([model, ...runModels(agent)])],
     maxUsd: limits.maxUsd,
   }
 }

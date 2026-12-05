@@ -643,7 +643,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
     },
 
     openStream(run, agent, inner, options = {}) {
-      const streamMeter = createMeter(agent.model)
+      const streamMeter = createMeter(run.model ?? agent.model)
       const meter: Meter =
         options.costFromProxy === true
           ? { ...streamMeter, usd: () => 0, settledUsd: () => 0 }
@@ -730,6 +730,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
           if (
             outcome.status === "failed" &&
             (outcome.failure.kind === "result" ||
+              outcome.failure.kind === "model_api" ||
               outcome.failure.kind === "process") &&
             agent.pool === "plan" &&
             rejection !== null &&

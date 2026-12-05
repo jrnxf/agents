@@ -150,6 +150,7 @@ describe("readMachine", () => {
         text: "The message m1 could not be handled: down",
       },
       refusedSince: null,
+      pull: { state: "working" },
     }
     const broken = await closedDb()
     const body = await readMachine(

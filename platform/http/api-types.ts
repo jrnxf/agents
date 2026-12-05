@@ -1,11 +1,16 @@
 // Plain types only. The web app imports this file with `import type`, so
 // nothing here may pull in server code.
 
+import type { Effort } from "../define/run-model"
 import type {
   ApprovalState,
   StepStartEvent,
   ToolInputEvent,
 } from "../runtime/events"
+
+// The effort of a run (interactive session spec 5.6). None: `claude` picks
+// its default, "medium" in 2.1.332.
+export type { Effort }
 
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
@@ -19,6 +24,12 @@ export type ApiErrorCode =
   | "unsupported_media_type"
   | "unavailable"
   | "internal"
+  // The conflicts of Send now (interactive session spec 6.1).
+  | "not_live"
+  | "read"
+  | "removed"
+  | "dropped"
+  | "in_flight"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -72,6 +83,11 @@ type ApiAgentBase = {
   // The definition file, from the working folder of the service.
   file: string
   model: string
+  // The models that a run may use, the default first (interactive session
+  // spec 5.6). The start, follow-up and retry bodies name one of them.
+  models: string[]
+  // The efforts that a run may use.
+  efforts: Effort[]
   triggers: ApiTrigger[]
   tools: ApiTool[]
   // The rule of each tool by name, after the defaults of spec 5.7.
@@ -139,6 +155,13 @@ export type AgentResponse = ApiAgentEntry
 // the agent list and the agent do not wait for it. Null when the image is
 // not on the machine, has no label, or Podman does not answer.
 export type WorkspaceToolsResponse = { tools: string[] | null }
+
+// GET /api/agents/:id/skills: the skills at the head of the default branch
+// in the mirror. GET /api/runs/:id/skills: at the base commit of the chat
+// (interactive session spec 5.4). A skill that `claude` cannot run from a
+// slash, or that has the name of a built-in command, is not in the list.
+export type ApiSkill = { name: string; description: string }
+export type SkillsResponse = { commit: string; skills: ApiSkill[] }
 export type AgentSourceResponse = {
   path: string
   language: "typescript"
@@ -175,6 +198,11 @@ export type ApiRun = {
   pool: "plan" | "api"
   resultSentence: string | null
   label: string | null
+  // The model and the effort of the run (interactive session spec 5.6). The
+  // model is null when the run picked none: each stream of it uses the model
+  // that its agent has then. The effort is null when the run sends none.
+  model: string | null
+  effort: Effort | null
   // What the agent found: "ok", "warn" or "alert". Null when the agent gave
   // no level. The feed icon of a passed run shows it.
   resultLevel: "ok" | "warn" | "alert" | null
@@ -191,8 +219,17 @@ export type ApiRun = {
   // Where the failure came from. Null for a run that is not failed, or that
   // failed before the kind was kept. "result" means no valid result: then the
   // message is the last text of the model and the detail is the SDK error.
+  // "model_api" means the model API refused a request: the message is its
+  // error text.
   failureKind:
-    "start" | "init_tools" | "tool" | "result" | "process" | "platform" | null
+    | "start"
+    | "init_tools"
+    | "tool"
+    | "result"
+    | "model_api"
+    | "process"
+    | "platform"
+    | null
   failureDetail: string | null
   // The cost is an estimate (spec risk R8).
   costUsd: number
@@ -235,7 +272,15 @@ export type ApiStep = {
 }
 
 // POST /api/runs. `input` is the text of the input of the manual trigger.
-export type StartRunRequest = { agentId: string; input?: string }
+// `model` is one of `ApiAgent.models`, the first by default. `effort` is one
+// of `ApiAgent.efforts`, none by default. A 400 names a model that the agent
+// does not allow.
+export type StartRunRequest = {
+  agentId: string
+  input?: string
+  model?: string
+  effort?: Effort
+}
 export type RunResponse = { run: ApiRun }
 // POST /hooks/:agent answers with a RunResponse, or with this when the filter
 // of the agent has no interest in the event. Then no run starts.
@@ -250,10 +295,22 @@ export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
 // reads it. A 409 after the read, or after the run gave its last answer.
 export type RemoveSteerResponse = { id: string; state: "removed" }
+// POST /api/runs/:id/steer/:steerId/now (interactive session spec 5.3). No
+// body. 404: no run or no steer. 409 with the code "not_live", "read",
+// "removed", "dropped" or "in_flight". A held steer takes the route too: the
+// runner sends it again with no interrupt.
+export type SendNowResponse = { id: string; state: "sending" }
 // POST /api/runs/:id/retry (spec 5.8). Only a failed run. "step" forks the
 // failed session and reuses the steps before the failed step. "start" is a
 // new session with the same input. The new run is in the answer, queued.
-export type RetryRunRequest = { from: "step" | "start" }
+// `model` and `effort` default to those of the failed run. A 400 names a
+// model that the agent does not allow, and a 409 a model of the failed run
+// that the agent no longer allows when the body names none.
+export type RetryRunRequest = {
+  from: "step" | "start"
+  model?: string
+  effort?: Effort
+}
 export type RetryRunResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
@@ -661,6 +718,13 @@ export type ApiRelay =
       lastError: { at: string; text: string } | null
       // The start of a refusal of the queue API that goes on now.
       refusedSince: string | null
+      // The pull alone. `failing` holds the HTTP status of the last failed
+      // pull, or null when no answer came or the answer held no list of
+      // messages.
+      pull:
+        | { state: "waiting" }
+        | { state: "working" }
+        | { state: "failing"; since: string; httpStatus: number | null }
     }
 
 export type MachineResponse = {
@@ -799,6 +863,10 @@ export type PushSubscribeResponse = { subscribed: true }
 
 // DELETE /api/push/subscriptions. `removed` is false for an unknown endpoint.
 export type PushUnsubscribeResponse = { removed: boolean }
+
+// GET /api/push/devices: how many devices have notifications on. At 0, every
+// push reaches nobody, so the console warns.
+export type PushDevicesResponse = { count: number }
 
 // The ticket loop (ticket loop spec 8). A list holds no body text: the card
 // shows the title and the blockers of each ticket.
