@@ -210,10 +210,17 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       deps.claudeVersion === undefined
         ? bundledCliVersion()
         : deps.claudeVersion
-    const found = await box.claudeVersion(runId)
-    if (expected === null || found !== expected) {
+    // A build of the image cannot fix a service that does not know the
+    // version of its own SDK.
+    if (expected === null) {
       throw new Error(
-        `The sandbox image holds claude ${found ?? "of no known version"}, and the service needs ${expected ?? "a known version"}. Build it with: agents sandbox build`
+        "The service cannot read the claude version of its SDK. Install the dependencies of the service again."
+      )
+    }
+    const found = await box.claudeVersion(runId)
+    if (found !== expected) {
+      throw new Error(
+        `The sandbox image holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build it with: agents sandbox build`
       )
     }
   }
