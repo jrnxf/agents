@@ -183,7 +183,9 @@ export type BudgetPusher = {
  * Sends the budget pushes. A queued hold waits `groupMs` for the other holds
  * of its group: the same limit and the same reset time, and for the agent
  * budget the same agent. Then one push names them all. A later hold of a
- * group that was sent sends nothing.
+ * group that was sent sends nothing while a run of that push still waits.
+ * A run that leaves its hold (release) drops out of a pending group, and an
+ * empty group sends nothing.
  */
 export function createBudgetPusher(options: {
   deliver: (push: BudgetPush) => void

@@ -207,7 +207,7 @@ The title names the scope of the held limit. One template for each reason. "Thu 
 
 For an ask, the title ends "asks to go on" in the place of "wait": `Account at 94%: run 12 asks to go on`. An ask has its own approval, so each ask is one push. The time is "23:00" on the same day, "Thu 14:00" within 6 days, else "Jan 1".
 
-The grouping rule: the ceiling, the agents share and the API cap hold every agent of the pool. The notifier collects the queued holds of one reason and one reset time for 2 seconds, and sends one push that names each agent. A later hold with the same reason and reset time sends no new push. A hold of one agent (`agent`) groups the same way for that agent only: one push for each agent, which names each held run of it. `platform/notify/budget-push.ts` holds the rule.
+The grouping rule: the ceiling, the agents share and the API cap hold every agent of the pool. The notifier collects the queued holds of one reason and one reset time for 2 seconds, and sends one push that names each agent. A later hold with the same reason and reset time sends no new push while a run of that push still waits. When each of those runs leaves the hold (it starts or it ends), the next hold sends a new push. A run that leaves the hold within the 2 seconds drops out of the push, and an empty group sends nothing. A hold of one agent (`agent`) groups the same way for that agent only: one push for each agent, which names each held run of it. `platform/notify/budget-push.ts` holds the rule.
 
 ## 6. Out of scope
 
