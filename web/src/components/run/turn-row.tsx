@@ -77,7 +77,7 @@ export function sheetCalls(turns: readonly Turn[]): SheetCall[] {
   for (const turn of turns) {
     for (const group of turn.calls) {
       // An Agent call opens in place, to the steps of its subagent.
-      if (group.apart || opensInPlace(group)) continue
+      if (group.apart || isAgentGroup(group)) continue
       for (const one of group.each.length > 0 ? group.each : [group]) {
         const [step] = one.steps
         if (step !== undefined) {
@@ -131,7 +131,27 @@ function CallIcon({ group }: { group: CallGroup }) {
  * too, so it shows as a line and never as a chip.
  */
 function opensInPlace(group: CallGroup): boolean {
-  return group.toolName === "Agent" && group.steps.length === 1
+  return isAgentGroup(group) && group.steps.length === 1
+}
+
+/**
+ * The Agent calls of a turn. On a phone they show as a line, as a single
+ * one does, so the line of each call opens to its subagent.
+ */
+function isAgentGroup(group: CallGroup): boolean {
+  return group.toolName === "Agent"
+}
+
+/** The calls of a run of chips, in order: chips side by side, Agent lines apart. */
+function phoneRows(part: CallGroup[]): Array<CallGroup | CallGroup[]> {
+  const rows: Array<CallGroup | CallGroup[]> = []
+  for (const group of part) {
+    const last = rows.at(-1)
+    if (isAgentGroup(group)) rows.push(group)
+    else if (Array.isArray(last)) last.push(group)
+    else rows.push([group])
+  }
+  return rows
 }
 
 /**
@@ -471,7 +491,6 @@ function TurnCalls({
       {parts.map((part) => {
         if (Array.isArray(part)) {
           const key = part[0]?.id ?? "calls"
-          const chips = part.filter((group) => !opensInPlace(group))
           return (
             <React.Fragment key={key}>
               <div className="hidden flex-col md:flex">
@@ -483,20 +502,22 @@ function TurnCalls({
                   />
                 ))}
               </div>
-              {chips.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 py-0.5 md:hidden">
-                  {chips.map((group) => (
-                    <CallChip key={group.id} group={group} />
-                  ))}
-                </div>
-              )}
-              {part
-                .filter((group) => opensInPlace(group))
-                .map((group) => (
-                  <div key={group.id} className="md:hidden">
-                    <CallLine group={group} failureMessage={null} />
+              {phoneRows(part).map((row) =>
+                Array.isArray(row) ? (
+                  <div
+                    key={row[0]?.id ?? "chips"}
+                    className="flex flex-wrap gap-1.5 py-0.5 md:hidden"
+                  >
+                    {row.map((group) => (
+                      <CallChip key={group.id} group={group} />
+                    ))}
                   </div>
-                ))}
+                ) : (
+                  <div key={row.id} className="md:hidden">
+                    <CallLine group={row} failureMessage={null} />
+                  </div>
+                )
+              )}
             </React.Fragment>
           )
         }
