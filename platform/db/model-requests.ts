@@ -6,8 +6,9 @@
 // statement, so every reader of runs.cost_usd reads the records, and a
 // record that is written twice counts once.
 
-import { eq, sql } from "drizzle-orm"
+import { desc, eq, sql } from "drizzle-orm"
 
+import type { Pool } from "../define"
 import { run, type Db } from "./pool"
 import { modelRequests, runs } from "./schema"
 
@@ -31,6 +32,15 @@ export type ModelRequestRecord = {
   durationMs: number
   /** The error text of the model API. It must hold no credential. */
   error: string | null
+  /** The pool whose credential the proxy sent. */
+  pool?: Pool | null
+  /**
+   * The `error.type` of the JSON error body, or the type of a refusal of
+   * the proxy. Never parsed from the text.
+   */
+  errorType?: string | null
+  /** The `request-id` reply header of the model API. */
+  upstreamRequestId?: string | null
 }
 
 /**
@@ -94,4 +104,66 @@ export async function readModelSpend(
       .where(eq(modelRequests.runId, runId))
   )
   return { usd: Number(row?.usd ?? 0), requests: row?.requests ?? 0 }
+}
+
+/** A request record as the run page and the failure cause read it. */
+export type ModelRequestRow = {
+  requestId: string
+  at: Date
+  path: string
+  model: string | null
+  status: number
+  refusal: ModelRefusal | null
+  pool: Pool | null
+  errorType: string | null
+  upstreamRequestId: string | null
+  error: string | null
+}
+
+const rowColumns = {
+  requestId: modelRequests.requestId,
+  at: modelRequests.at,
+  path: modelRequests.path,
+  model: modelRequests.model,
+  status: modelRequests.status,
+  refusal: modelRequests.refusal,
+  pool: modelRequests.pool,
+  errorType: modelRequests.errorType,
+  upstreamRequestId: modelRequests.upstreamRequestId,
+  error: modelRequests.error,
+}
+
+/**
+ * The last request record of a run, by its insert order. Null when the run
+ * made no request.
+ */
+export async function readLastModelRequest(
+  db: Db,
+  runId: string
+): Promise<ModelRequestRow | null> {
+  const [row] = await run(
+    db.orm
+      .select(rowColumns)
+      .from(modelRequests)
+      .where(eq(modelRequests.runId, runId))
+      .orderBy(desc(modelRequests.id))
+      .limit(1)
+  )
+  // The CHECKs of the table hold refusal and pool to their unions.
+  return (row as ModelRequestRow | undefined) ?? null
+}
+
+/** One request record by its id, or null. */
+export async function readModelRequest(
+  db: Db,
+  requestId: string
+): Promise<ModelRequestRow | null> {
+  const [row] = await run(
+    db.orm
+      .select(rowColumns)
+      .from(modelRequests)
+      .where(eq(modelRequests.requestId, requestId))
+  )
+  // The CHECKs of the table hold refusal and pool to their unions.
+  return (row as ModelRequestRow | undefined) ?? null
 }

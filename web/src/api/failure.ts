@@ -20,6 +20,12 @@ export type RunFailure = {
    * Absent for a run with no workspace.
    */
   copy?: "ok" | "gone" | "over_limit"
+  /**
+   * The typed cause: the layer, the status class and the limit records
+   * (docs/specs/run-failure.md). Absent for a run that failed before the
+   * cause was kept.
+   */
+  cause?: NonNullable<ApiRun["failureCause"]>
 }
 
 export type FailureView = {
@@ -86,6 +92,7 @@ export function failureOf(run: ApiRun): RunFailure {
     detail: run.failureDetail,
     step: run.failedStep,
     ...(run.workspace ? { copy: run.workspace.copy } : {}),
+    ...(run.failureCause ? { cause: run.failureCause } : {}),
   }
 }
 

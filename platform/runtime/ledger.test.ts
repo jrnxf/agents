@@ -342,6 +342,7 @@ describe("the wrapper", () => {
         toolName: "mail.send",
         toolUseId: "toolu_01",
         message: "SMTP refused the mail",
+        facts: { layer: "tool", status: null },
       },
     ])
     expect(await recorded(runId, "toolu_01")).toMatchObject({

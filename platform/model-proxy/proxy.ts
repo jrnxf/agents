@@ -663,6 +663,22 @@ function remoteSource(roots: unknown[]): string | null {
   return null
 }
 
+// The `error.type` of a JSON error body of the model API: a field, not the
+// text. Null for a body that is not one.
+export function errorTypeOf(body: string): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== "object" || parsed === null) return null
+  const error = (parsed as { error?: unknown }).error
+  if (typeof error !== "object" || error === null) return null
+  const type = (error as { type?: unknown }).type
+  return typeof type === "string" ? type.slice(0, MAX_NAME_CHARS) : null
+}
+
 function apiError(status: number, type: string, message: string): Response {
   return Response.json(
     { type: "error", error: { type, message } },
@@ -765,6 +781,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const { ledger } = run
     const record: ModelRequestRecord = {
       runId: run.runId,
+      pool: run.pool,
       model: null,
       refusal: null,
       inputTokens: 0,
@@ -949,6 +966,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         model: note.model?.slice(0, MAX_NAME_CHARS) ?? null,
         status: note.status,
         refusal: note.reason,
+        errorType: note.type,
         durationMs: performance.now() - started,
       })
       line(run.runId, {
@@ -1258,6 +1276,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         status: 502,
         inputTokens,
         costUsd,
+        errorType: "api_error",
         durationMs: performance.now() - started,
         error: message.slice(0, MAX_ERROR_CHARS),
       })
@@ -1270,6 +1289,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     sample(run, reply.headers)
+    const upstreamRequestId =
+      reply.headers.get("request-id")?.slice(0, MAX_NAME_CHARS) ?? null
     const out = new Headers(reply.headers)
     for (const name of DROPPED_REPLY_HEADERS) out.delete(name)
 
@@ -1285,6 +1306,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         path,
         model,
         status: reply.status,
+        errorType: reply.status >= 400 ? errorTypeOf(text) : null,
+        upstreamRequestId,
         durationMs: performance.now() - started,
         error: reply.status >= 400 ? text.slice(0, MAX_ERROR_CHARS) : null,
       })
@@ -1333,6 +1356,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         cacheReadTokens: tokens.cacheReadTokens,
         cacheWriteTokens: tokens.cacheWrite5mTokens + tokens.cacheWrite1hTokens,
         costUsd,
+        upstreamRequestId,
         durationMs: performance.now() - started,
         error:
           error === null ? note : note === null ? error : `${error} ${note}`,
