@@ -99,6 +99,7 @@ describe("deriveResult", () => {
       sentence: "Digest sent, 4 items",
       foldLabel: "digest sent",
       notify: false,
+      url: null,
       source: "structured",
     })
   })
@@ -110,6 +111,7 @@ describe("deriveResult", () => {
       sentence: "Done",
       foldLabel: null,
       notify: false,
+      url: null,
       source: "structured",
     })
   })
@@ -166,6 +168,7 @@ describe("deriveResult", () => {
       sentence: "Sent the mail.",
       foldLabel: null,
       notify: false,
+      url: null,
       source: "text",
     })
   })
@@ -183,6 +186,7 @@ describe("deriveResult", () => {
         sentence: "All good.",
         foldLabel: null,
         notify: false,
+        url: null,
         source: "text",
       }
     )
@@ -208,6 +212,7 @@ describe("deriveResult", () => {
       sentence: "The run ended with error_max_turns.",
       foldLabel: null,
       notify: false,
+      url: null,
       source: "failure",
     })
   })
@@ -227,6 +232,7 @@ describe("deriveResult", () => {
       sentence: null,
       foldLabel: null,
       notify: false,
+      url: null,
       source: "none",
     })
   })

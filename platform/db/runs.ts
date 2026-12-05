@@ -89,6 +89,8 @@ export type RunRecord = {
   ticket: RunTicket | null
   resultSentence: string | null
   foldLabel: string | null
+  /** As stored. The API checks it again before it sends it. */
+  resultUrl: string | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
@@ -160,6 +162,7 @@ type RunRow = {
   ticket_attempt: number | null
   result_sentence: string | null
   fold_label: string | null
+  result_url: string | null
   failed_step: number | null
   failure_message: string | null
   failure_kind: FailureKind | null
@@ -198,6 +201,7 @@ function toRun(row: RunRow): RunRecord {
         : { issue: row.ticket_issue, attempt: row.ticket_attempt },
     resultSentence: row.result_sentence,
     foldLabel: row.fold_label,
+    resultUrl: row.result_url,
     failedStep: row.failed_step,
     failureMessage: row.failure_message,
     failureKind: row.failure_kind,
@@ -483,7 +487,7 @@ export async function moveRunIn(
 }
 
 /**
- * Stores the result sentence and the fold label when the result arrives
+ * Stores the result sentence, the fold label and the link when the result arrives
  * (spec 5.3). A later call replaces an earlier one, as a resumed run ends with
  * a new result.
  */
@@ -494,13 +498,22 @@ export async function storeRunResult(
     structuredOutput: unknown
     text: string | null
     schema?: z.ZodType<AgentResult>
+    /**
+     * The link that the service itself found, in place of the link of the
+     * result. A run with a workspace passes the pull request that `pr.open`
+     * opened, or null (M4 6.7).
+     */
+    url?: string | null
   }
 ): Promise<DerivedResult> {
-  const derived = deriveResult(result)
+  const derived = {
+    ...deriveResult(result),
+    ...(result.url === undefined ? {} : { url: result.url }),
+  }
   const rows = await db.query(
-    `UPDATE runs SET result_sentence = $2, fold_label = $3
+    `UPDATE runs SET result_sentence = $2, fold_label = $3, result_url = $4
      WHERE id = $1 RETURNING id`,
-    [runId, derived.sentence, derived.foldLabel]
+    [runId, derived.sentence, derived.foldLabel, derived.url]
   )
   if (rows.length === 0) throw new RunNotFoundError(runId)
   return derived
@@ -956,31 +969,6 @@ export async function readEventsAfter(
 ): Promise<StoredEvent[]> {
   const log = await readEventLog(db, runId, { ...options, afterSeq })
   return log.map((entry) => entry.event)
-}
-
-/**
- * The `url` of the last result of each run, as the model wrote it. A run
- * with no result, or with a result that has no `url`, is not in the map. The
- * value is not trusted: the caller checks it before it shows it.
- */
-export async function readResultUrls(
-  db: Db,
-  runIds: readonly string[]
-): Promise<Map<string, string>> {
-  if (runIds.length === 0) return new Map()
-  const rows = await db.query<{ run_id: string; url: string | null }>(
-    `SELECT DISTINCT ON (run_id)
-       run_id, event #>> '{structuredOutput,url}' AS url
-     FROM run_events
-     WHERE run_id = ANY($1::uuid[]) AND type = 'result'
-     ORDER BY run_id, seq DESC`,
-    [runIds]
-  )
-  const urls = new Map<string, string>()
-  for (const row of rows) {
-    if (row.url !== null) urls.set(row.run_id, row.url)
-  }
-  return urls
 }
 
 /** One event of the log with the time that the log took it. */
