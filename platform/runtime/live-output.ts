@@ -1,9 +1,16 @@
 // The live output of a running Bash call of `claude` in the sandbox (M4 8,
-// E2). The command prefix of the image (sandbox/live-output) copies the
-// output of each command to /work/logs/live/<id>.output, with the shell
-// string of `claude` in <id>.command. While a Bash call is open, the
-// follower reads the new bytes of these files about once a second, through
-// a short process in the container, and gives them to the step of the call.
+// E2). `claude` writes the output of each command into a file of its own.
+// The command prefix of the image (sandbox/live-output) puts a link to that
+// file in /work/logs/live/<id>.output, with the shell string of `claude` in
+// <id>.command. While a Bash call is open, the follower reads the new bytes
+// of these files about once a second, through a short process in the
+// container, and gives them to the step of the call.
+//
+// The agent can write to the folder, so the follower trusts nothing in it.
+// The process in the container runs as the user of the agent, so a link
+// reads nothing that the agent cannot read. A time limit in the container
+// ends a read that blocks, and the service takes a bounded number of bytes
+// and files from each read.
 //
 // `claude` does not say which file is which call. The shell string holds the
 // command of the call in a quoted form, so the follower matches the two by
@@ -22,12 +29,29 @@ const READ_BYTES = 65_536
 // The id of a file: the start in nanoseconds, then the process id.
 const fileId = /^(\d{1,20})-(\d{1,10})$/
 
+// The new files that one read lists at most, and the files that the
+// follower knows at most. The agent can make any number of files.
+const NEW_FILES = 16
+const MAX_FILES = 64
+
+// The bytes that the service takes from one read at most. The reads of the
+// open calls and of the new files fit under it.
+const MAX_READ = 8 * 1024 * 1024
+
+// The seconds after which the container ends a read, with all of its
+// processes. A FIFO in the folder must not hold the process forever.
+const READ_LIMIT_SEC = 8
+
+// A file can start this much before the input of its call reaches the
+// service, and its call can still take it.
+const EARLY_MS = 2000
+
 // One read of the folder. The arguments are `<id>:<offset>` for a file of a
 // call (it prints `O <id> <start> <base64 of the new bytes>`), `<id>:skip`
 // for a file the follower knows but does not read now, and `<id>:rm` for a
 // file to delete. Then it prints `C <id> <base64 of the shell string>` for
-// each file that no argument names. The PATH of the container starts in the
-// volume, so each tool has its full path.
+// each file that no argument names, for at most NEW_FILES files. The PATH
+// of the container starts in the volume, so each tool has its full path.
 const script = `
 cd ${LIVE_DIR} 2>/dev/null || exit 0
 for a in "$@"; do
@@ -38,7 +62,7 @@ for a in "$@"; do
     skip) ;;
     *)
       [ -f "$id.output" ] || continue
-      size=$(/usr/bin/stat -c %s -- "$id.output")
+      size=$(/usr/bin/stat -L -c %s -- "$id.output") || continue
       start=$v
       [ $((size - start)) -gt ${READ_BYTES} ] && start=$((size - ${READ_BYTES}))
       [ "$size" -gt "$start" ] || continue
@@ -48,10 +72,20 @@ for a in "$@"; do
       ;;
   esac
 done
+n=0
 for f in *.command; do
   [ -f "$f" ] || continue
   id=\${f%.command}
   case " $* " in *" $id:"*) continue ;; esac
+  # Only an id that fileId takes, so a file the service never reads takes
+  # no place of the NEW_FILES.
+  case $id in *[!0-9-]*) continue ;; esac
+  p=\${id%%-*}
+  q=\${id#*-}
+  case $q in "" | *-*) continue ;; esac
+  [ -n "$p" ] && [ \${#p} -le 20 ] && [ \${#q} -le 10 ] || continue
+  [ $n -lt ${NEW_FILES} ] || break
+  n=$((n + 1))
   printf 'C %s ' "$id"
   /usr/bin/head -c ${READ_BYTES} -- "$f" | /usr/bin/base64 -w0
   echo
@@ -119,30 +153,72 @@ export function unquoteShell(text: string): string {
   return out
 }
 
+/**
+ * The command of a shell string of `claude`: the word after `eval `, with
+ * its quotes out. `claude` gives the prefix `... && eval '<command>' <
+ * /dev/null && pwd -P >| <file>`. Undefined when the string has no such
+ * word.
+ */
+export function evalCommand(shell: string): string | undefined {
+  const at = shell.indexOf(" eval ")
+  if (at === -1) return undefined
+  let i = at + " eval ".length
+  const start = i
+  while (i < shell.length && !/\s/.test(shell[i] ?? "")) {
+    const c = shell[i]
+    if (c === "'") {
+      const end = shell.indexOf("'", i + 1)
+      i = end === -1 ? shell.length : end + 1
+    } else if (c === "$" && shell[i + 1] === "'") {
+      i += 2
+      while (i < shell.length && shell[i] !== "'")
+        i += shell[i] === "\\" ? 2 : 1
+      i += 1
+    } else if (c === '"') {
+      i += 1
+      while (i < shell.length && shell[i] !== '"')
+        i += shell[i] === "\\" ? 2 : 1
+      i += 1
+    } else {
+      i += c === "\\" ? 2 : 1
+    }
+  }
+  return i > start ? unquoteShell(shell.slice(start, i)) : undefined
+}
+
 /** An open Bash call that has no file yet. */
 export type OpenCall = { toolUseId: string; command: string; at: number }
 
 /**
- * The call of a file, from the shell string that `claude` gave the prefix:
- * the oldest open call whose command is in the string, with its quotes out
- * once or twice. With no match and `alone` set, the one open call. Else
- * undefined.
+ * The call of a file, from the shell string that `claude` gave the prefix.
+ * The command of the string (evalCommand) is the text to match: the whole
+ * string holds more, such as `pwd -P`. The oldest open call whose command is
+ * that text takes the file. Else the oldest open call whose command is in
+ * that text, with its quotes out once or twice. With no match and `alone`
+ * set, the one open call. Else undefined.
  */
 export function matchCall(
   shell: string,
   calls: readonly OpenCall[],
   alone = false
 ): string | undefined {
-  const once = unquoteShell(shell)
-  const forms = [shell, once, unquoteShell(once)]
-  const found = calls
-    .filter(
-      (call) =>
-        call.command !== "" && forms.some((form) => form.includes(call.command))
-    )
-    .sort((a, b) => a.at - b.at)[0]
+  const forms = commandForms(shell)
+  const oldest = (match: (call: OpenCall) => boolean) =>
+    calls
+      .filter((call) => call.command !== "" && match(call))
+      .sort((a, b) => a.at - b.at)[0]
+  const found =
+    oldest((call) => forms.includes(call.command)) ??
+    oldest((call) => forms.some((form) => form.includes(call.command)))
   if (found !== undefined) return found.toolUseId
   return alone && calls.length === 1 ? calls[0]?.toolUseId : undefined
+}
+
+/** The forms of the command of a shell string, with its quotes out zero, one and two times. */
+function commandForms(shell: string): string[] {
+  const text = evalCommand(shell) ?? shell
+  const once = unquoteShell(text)
+  return [text, once, unquoteShell(once)]
 }
 
 export type LiveOutputFollower = {
@@ -154,7 +230,7 @@ export type LiveOutputFollower = {
   close(): void
 }
 
-type Call = OpenCall & { file?: string }
+type Call = OpenCall & { file?: string; endedAt?: number }
 type File = {
   shell: string
   /** When the command started, from the id of its file. */
@@ -179,6 +255,11 @@ export function createLiveOutputFollower(deps: {
   const calls = new Map<string, Call>()
   const files = new Map<string, File>()
   const toRemove = new Set<string>()
+  // The files that went, so a file that shows up again goes at once.
+  const gone = new Set<string>()
+  // The calls that ended, so a file of one that the follower saw only
+  // after its end does not go to the next call with the same command.
+  const ended: Call[] = []
   let closed = false
   let running = false
   let wake: (() => void) | null = null
@@ -195,6 +276,9 @@ export function createLiveOutputFollower(deps: {
       running = true
       void loop().finally(() => {
         running = false
+        // A call can start while the last poll of the loop runs, after its
+        // check of calls.size, so look again before the follower stops.
+        if (!closed && (calls.size > 0 || toRemove.size > 0)) kick()
       })
     }
   }
@@ -233,14 +317,28 @@ export function createLiveOutputFollower(deps: {
   }
 
   function found(id: string, encoded: string): void {
-    // A file from before this stream is of a call that ended.
     const ms = Number((fileId.exec(id)?.[1] ?? "0").slice(0, -6))
-    if (ms < startedAt - 5000) {
-      toRemove.add(id)
+    const shell = Buffer.from(encoded, "base64").toString("utf8")
+    // A file from before this stream, or of a call that ended, is old.
+    const old =
+      gone.has(id) ||
+      ms < startedAt - 5000 ||
+      ended.some(
+        (call) =>
+          call.file === undefined &&
+          ms >= call.at - EARLY_MS &&
+          ms <= (call.endedAt ?? 0) &&
+          matchCall(shell, [call]) !== undefined
+      )
+    if (old) {
+      drop(id)
       return
     }
+    // Past the limit, a new file waits for a later read. A file with no
+    // call goes after ten reads, which makes room.
+    if (files.size >= MAX_FILES) return
     files.set(id, {
-      shell: Buffer.from(encoded, "base64").toString("utf8"),
+      shell,
       startedMs: ms,
       misses: 0,
       offset: 0,
@@ -248,38 +346,53 @@ export function createLiveOutputFollower(deps: {
     })
   }
 
+  function drop(id: string): void {
+    files.delete(id)
+    toRemove.add(id)
+    gone.add(id)
+    if (gone.size > 1024) gone.delete(gone.values().next().value ?? "")
+  }
+
   function grew(id: string, start: number, encoded: string): void {
     const file = files.get(id)
     if (file?.toolUseId === undefined || !Number.isSafeInteger(start)) return
-    const bytes = Buffer.from(encoded, "base64")
-    // A skip to the last bytes starts the text again, at a line end.
-    if (start !== file.offset) file.decoder = new TextDecoder("utf-8")
+    let bytes = Buffer.from(encoded, "base64")
+    const skipped = start !== file.offset
     file.offset = start + bytes.length
+    // A skip to the last bytes starts the text again, after a line end, so
+    // no line and no character starts in its middle.
+    if (skipped) {
+      file.decoder = new TextDecoder("utf-8")
+      const end = bytes.indexOf(0x0a)
+      if (end !== -1) bytes = bytes.subarray(end + 1)
+    }
     const text = file.decoder.decode(bytes, { stream: true })
     if (text !== "") deps.onOutput(file.toolUseId, text)
   }
 
   // Gives each new file its call. A file whose call is not open yet waits:
   // the input of the call can reach the service after the command starts.
-  // After two polls, the one open call takes it, if the command started
-  // after that call. After ten, it goes.
+  // Only a call that started before the command, or at most EARLY_MS after
+  // it, can take the file. After two polls, the one such call takes it. After
+  // ten, it goes.
   function assign(): void {
     const pending = [...files].filter(
       ([, file]) => file.toolUseId === undefined
     )
     for (const [id, file] of pending.sort(([a], [b]) => (a < b ? -1 : 1))) {
-      const open = [...calls.values()].filter((call) => call.file === undefined)
-      const recent = open.filter((call) => file.startedMs >= call.at - 1000)
+      const open = [...calls.values()].filter(
+        (call) =>
+          call.file === undefined && file.startedMs >= call.at - EARLY_MS
+      )
       const toolUseId =
         matchCall(file.shell, open) ??
-        (file.misses >= 2 ? matchCall(file.shell, recent, true) : undefined)
+        (file.misses >= 2 ? matchCall(file.shell, open, true) : undefined)
       const call = toolUseId === undefined ? undefined : calls.get(toolUseId)
       if (call !== undefined) {
         call.file = id
         file.toolUseId = call.toolUseId
       } else if (++file.misses >= 10) {
-        files.delete(id)
-        toRemove.add(id)
+        drop(id)
       }
     }
   }
@@ -288,22 +401,40 @@ export function createLiveOutputFollower(deps: {
     return new Promise((resolve) => {
       let child: ReturnType<RunContainer["attach"]>
       try {
-        child = deps.attach(["/bin/sh", "-c", script, "live-output", ...args], {
-          env: {},
-          cwd: "/",
-        })
+        // A kill of the podman client does not end the process in the
+        // container, so the container has its own limit. timeout kills the
+        // process group, with a `cat` of a FIFO in it.
+        child = deps.attach(
+          [
+            "/usr/bin/timeout",
+            "-s",
+            "KILL",
+            String(READ_LIMIT_SEC),
+            "/bin/sh",
+            "-c",
+            script,
+            "live-output",
+            ...args,
+          ],
+          { env: {}, cwd: "/" }
+        )
       } catch {
         resolve("")
         return
       }
       const chunks: Buffer[] = []
+      let size = 0
       let done = false
       const finish = () => {
         if (done) return
         done = true
         reading = null
         clearTimeout(timer)
-        resolve(Buffer.concat(chunks).toString("utf8"))
+        const text = Buffer.concat(chunks).toString("utf8")
+        // A read cut at MAX_READ keeps its whole lines only.
+        resolve(
+          size > MAX_READ ? text.slice(0, text.lastIndexOf("\n") + 1) : text
+        )
       }
       const stop = () => {
         child.kill("SIGKILL")
@@ -311,8 +442,13 @@ export function createLiveOutputFollower(deps: {
       }
       reading = stop
       // A container that hangs must not stop the follower.
-      const timer = setTimeout(stop, 10_000)
-      child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk))
+      const timer = setTimeout(stop, (READ_LIMIT_SEC + 2) * 1000)
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (done) return
+        size += chunk.length
+        chunks.push(chunk)
+        if (size > MAX_READ) stop()
+      })
       child.stdout.on("end", finish)
       child.on("error", finish)
       child.stdin.end()
@@ -329,16 +465,16 @@ export function createLiveOutputFollower(deps: {
       const call = calls.get(toolUseId)
       if (call === undefined) return
       calls.delete(toolUseId)
+      call.endedAt = now()
+      ended.push(call)
+      if (ended.length > 32) ended.shift()
       // A short command can end before a poll gives its file a call.
       for (const [id, file] of files) {
         const mine =
           id === call.file ||
           (file.toolUseId === undefined &&
-            matchCall(file.shell, [call]) !== undefined)
-        if (mine) {
-          files.delete(id)
-          toRemove.add(id)
-        }
+            commandForms(file.shell).includes(call.command))
+        if (mine) drop(id)
       }
       kick()
     },

@@ -681,6 +681,29 @@ describe("the steps of a subagent", () => {
       5,
     ])
   })
+
+  // Bug: a call of a subagent that waited for the owner hid its approval
+  // card in the list of the subagent, so the owner could not answer it.
+  test("a call of a subagent that asks the owner shows in the main list", () => {
+    const waits = {
+      ...asked(5, "pending", "running"),
+      parentToolUseId: "toolu_3",
+    }
+    const all = [
+      ...steps(2),
+      tool(3, "Agent"),
+      tool(4, "Glob", { parentToolUseId: "toolu_3" }),
+      waits,
+    ]
+    expect(kinds(build(apiRun(), view({ steps: all })))).toEqual([
+      "marker",
+      "user",
+      "step 1",
+      "step 2",
+      "step 3",
+      "step 5",
+    ])
+  })
 })
 
 describe("formats", () => {
