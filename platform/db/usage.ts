@@ -2,8 +2,11 @@
 // platform/budget/samples.ts. The samples are the `rate_limit.sample` events
 // of the event log, through the view of 0009_usage.sql.
 
-import type { Db } from "./pool"
+import { and, eq, gte, isNull, or, sql } from "drizzle-orm"
+
+import { run, type Db } from "./pool"
 import type { RunPool } from "./runs"
+import { runs } from "./schema"
 
 /** One window of one rate_limit_event. */
 export type UsageSample = {
@@ -79,6 +82,8 @@ export async function latestWindowSamples(
   // A loose scan lists the window names on the index, then one index probe
   // for each name reads its newest sample. The cost follows the number of
   // windows (a handful), not the number of samples ever stored.
+  // Drizzle has no recursive CTE for the loose scan.
+  // eslint-disable-next-line agents/no-raw-sql -- no Drizzle form
   const rows = await db.query<SampleRow>(latestWindowSamplesSql, [
     filter.pool ?? null,
   ])
@@ -101,13 +106,20 @@ export async function sumCostByAgent(
   db: Db,
   range: { pool: RunPool; since: Date }
 ): Promise<Map<string, number>> {
-  const rows = await db.query<{ agent_id: string; cost_usd: string }>(
-    `SELECT r.agent_id, sum(r.cost_usd) AS cost_usd
-     FROM runs r
-     WHERE r.pool = $1
-       AND (r.ended_at IS NULL OR r.ended_at >= $2)
-     GROUP BY r.agent_id`,
-    [range.pool, range.since]
+  const rows = await run(
+    db.orm
+      .select({
+        agentId: runs.agentId,
+        costUsd: sql<string>`sum(${runs.costUsd})`,
+      })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.pool, range.pool),
+          or(isNull(runs.endedAt), gte(runs.endedAt, range.since))
+        )
+      )
+      .groupBy(runs.agentId)
   )
-  return new Map(rows.map((row) => [row.agent_id, Number(row.cost_usd)]))
+  return new Map(rows.map((row) => [row.agentId, Number(row.costUsd)]))
 }

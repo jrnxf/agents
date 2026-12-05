@@ -13,10 +13,13 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { drizzle } from "drizzle-orm/node-postgres"
+
 import { replyCostUsd } from "../budget/prices"
 import { migrate } from "../db/migrate"
 import { insertModelRequest, readModelSpend } from "../db/model-requests"
 import { createDb, type Db } from "../db/pool"
+import * as schema from "../db/schema"
 import { addRunCost, createRun, getRun } from "../db/runs"
 import { sumCostByAgent } from "../db/usage"
 import type { ModelRefusalEvent, ServiceLineEvent } from "../runtime/events"
@@ -510,16 +513,11 @@ describe("the rules", () => {
   test("a cost whose record write failed still counts, and is written later", async () => {
     let failures = 0
     let failing = true
-    const flaky: Db = {
-      ...db,
-      query: (text, values) => {
-        if (failing && text.includes("INSERT INTO model_requests")) {
-          failures += 1
-          return Promise.reject(new Error("The database is down."))
-        }
-        return db.query(text, values)
-      },
-    }
+    const flaky = failingRecords(() => {
+      if (!failing) return null
+      failures += 1
+      return new Error("The database is down.")
+    })
     const { proxy, runId, agentId, send } = await openProxy({}, { db: flaky })
     answer = streamed
     await (await send(message())).text()
@@ -537,13 +535,9 @@ describe("the rules", () => {
   // leaves the run row and the budget.
   test("a flush at the stop writes a record that waits", async () => {
     let failing = true
-    const flaky: Db = {
-      ...db,
-      query: (text, values) =>
-        failing && text.includes("INSERT INTO model_requests")
-          ? Promise.reject(new Error("The database is down."))
-          : db.query(text, values),
-    }
+    const flaky = failingRecords(() =>
+      failing ? new Error("The database is down.") : null
+    )
     const { proxy, runId, agentId, send } = await openProxy({}, { db: flaky })
     answer = streamed
     await (await send(message())).text()
@@ -558,15 +552,9 @@ describe("the rules", () => {
   // Bug: a record that the database can never take, as one whose run is
   // gone, stays at the head of the queue, and no later record is written.
   test("a record that the database refuses for its data does not wait", async () => {
-    const refusing: Db = {
-      ...db,
-      query: (text, values) =>
-        text.includes("INSERT INTO model_requests")
-          ? Promise.reject(
-              Object.assign(new Error("The run is gone."), { code: "23503" })
-            )
-          : db.query(text, values),
-    }
+    const refusing = failingRecords(() =>
+      Object.assign(new Error("The run is gone."), { code: "23503" })
+    )
     const logs: string[] = []
     const { proxy, runId, agentId, send } = await openProxy(
       {},
@@ -611,13 +599,9 @@ describe("the rules", () => {
   // so the run passes its cap.
   test("a reopen counts a record that still waits for its write", async () => {
     let failing = true
-    const flaky: Db = {
-      ...db,
-      query: (text, values) =>
-        failing && text.includes("INSERT INTO model_requests")
-          ? Promise.reject(new Error("The database is down."))
-          : db.query(text, values),
-    }
+    const flaky = failingRecords(() =>
+      failing ? new Error("The database is down.") : null
+    )
     const { proxy, runId, agentId, send } = await openProxy(
       { maxUsd: usageCost / 2 },
       { db: flaky }
@@ -908,3 +892,32 @@ describe("the plan windows", () => {
     }
   })
 })
+
+/**
+ * The test database, with each write of a model record failing with the
+ * error that `fail` returns. A null lets the write through.
+ */
+function failingRecords(fail: () => Error | null): Db {
+  const pool = new Proxy(db.pool, {
+    get(target, prop) {
+      if (prop === "query") {
+        return (config: string | { text: string }, ...rest: unknown[]) => {
+          const text = typeof config === "string" ? config : config.text
+          const error = /insert into "model_requests"/i.test(text)
+            ? fail()
+            : null
+          if (error) return Promise.reject(error)
+          return (target.query as (...args: unknown[]) => unknown)(
+            config,
+            ...rest
+          )
+        }
+      }
+      const value: unknown = Reflect.get(target, prop, target)
+      return typeof value === "function"
+        ? (value as (...args: unknown[]) => unknown).bind(target)
+        : value
+    },
+  })
+  return { ...db, pool, orm: drizzle({ client: pool, schema }) }
+}
