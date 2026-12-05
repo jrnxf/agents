@@ -28,7 +28,7 @@ M4 gives the platform one new capability: a sandbox with a workspace for each ru
 | Milestone | What M4 needs from it | Without it |
 |---|---|---|
 | V1 | Everything: the runner, the ledger, approvals, recovery, the budget, the UI | M4 cannot start. V1 is built, and checkpoint E (the 7-day digest run) is still open |
-| M2 | The public path for webhooks. A GitHub event (an issue with a label, a review comment) can then start a run | M4 starts runs by hand and on a schedule. The task text comes from the owner |
+| M2 | The public path for webhooks. A GitHub event (an issue with a label, a review comment) can then start a run. The issue label trigger (6.13) uses it | M4 starts runs by hand and on a schedule. The task text comes from the owner |
 | M3 | Nothing that M4 must have. The Plan part of the transcript would show the plan of the agent | The plan of the agent is plain text in the transcript |
 
 M4 does not spec M2 or M3. Two points of this spec are written so that M2 can join with no change: the task text is treated as not trusted (section 4), and the branch name comes from the run, not from the trigger (6.7).
@@ -543,7 +543,7 @@ Push and pull request, inside `pr.open`:
 2. In the mirror: fetch from the bundle with `transfer.fsckObjects`, into a ref that only the service uses.
 3. The service checks: the new head descends from the base commit that it cloned, and the list of changed files comes from its own `git diff` in the mirror.
 4. The service makes the branch `agent/<agent id>/<run number>` with the GitHub API. A ticket run (ticket loop spec) gets the branch `agent/<agent id>/issue-<n>-<attempt>`. The issue number and the attempt come from the run, as a service-side input that the claim code sets. They are never a tool input. The service never uses `git push` (F27). It creates a blob for each changed file, one tree on the base tree, and one commit whose parent is the base commit. The commit names no author and no committer, so GitHub writes the bot user of the App for both and signs the commit. No name or email comes from the workspace, so an agent cannot put the name of the owner on a commit. A retry makes a commit with a new date, so it takes a branch whose head has the same tree and the same one parent as its own. Then it creates the reference. The pull request holds one commit when it opens. A later run of the same chat adds one commit for each update (interactive session spec 5.8). A change to a submodule fails the call with that reason. The model does not choose the branch name.
-5. The service opens the pull request with the title and the body of the model. The pull request holds no run number and no link to the run, for every run: the repository can be public, and the run URL is a private address. The run page links to the pull request. For a ticket run, the service writes `Closes #<n>` as the first line of the body. The model does not. Before step 4, the service refuses a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL in the title or the body, because a keyword would close an unrelated issue. The commit messages of the workspace never reach GitHub: the one commit of step 4 has the title as its message. The model gets the error, and can reword and try again.
+5. The service opens the pull request with the title and the body of the model. The pull request holds no run number and no link to the run, for every run: the repository can be public, and the run URL is a private address. The run page links to the pull request. For a ticket run and for a run of the issue label trigger (6.13), the service writes `Closes #<n>` as the first line of the body. The model does not. Before step 4, the service refuses a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL in the title or the body, because a keyword would close an unrelated issue. The commit messages of the workspace never reach GitHub: the one commit of step 4 has the title as its message. The model gets the error, and can reword and try again.
 6. The result is the URL of the pull request.
 
 Evidence: C7 ran steps 1 to 4 against a hostile workspace, and showed that a git command of the service in the workspace would run a program of the workspace (F22 says the same).
@@ -712,6 +712,52 @@ The `claude` binary is part of the `agents-sandbox` image.
 - **The size.** The binary of one platform is 384 MB in the manifest (F30). The image is 645 MB today (3.1), so it grows to about 1 GB. Not measured.
 
 The home folder of `claude` (`/work/.home`) and its config folder (`/work/.claude-config`) are on the volume of the run, not in the image. They count in the disk limit of the workspace.
+
+### 6.13 The issue label trigger
+
+Added on 2026-12-05, after M2 gave the platform its public webhook path. The owner adds a label to an open issue, and a run of the coding agent starts with the issue as its task. The pull request of the run closes the issue when the owner merges it.
+
+```ts
+triggers: [
+  manual({ input: { label: "Task", required: true } }),
+  issueLabel({ label: "coding-agent", repository: "jrnxf/agents" }),
+],
+```
+
+`issueLabel` makes a webhook trigger of the source `github` (M2 5.3). So the one webhook of the GitHub App reaches it, beside the CI triage and the Dependabot triage, and the receive steps, the relay, the delivery claim and the group key work as for them. Nothing new listens on the network.
+
+The event. A run starts only when all of these hold. Any other delivery gets the outcome `ignored`: no run, no delivery row, and nothing on GitHub.
+
+| Rule | Reason |
+|---|---|
+| The event is `issues` and the action is `labeled` | A label on a pull request comes as a `pull_request` event, so it never starts a run |
+| The name of the added label is the label of the trigger, with no regard to case | The event names the one label that was added, so a later label on an issue that already has the label of the trigger starts nothing |
+| The repository of the issue is the repository of the trigger, with no regard to case | See "Which repositories" below |
+| The login of the sender is `GITHUB_OWNER_LOGIN` | See "Who can start a run" below |
+| The issue is open | A closed issue is done work |
+
+Which repositories. A run clones the one repository of `workspace.repository`, so the trigger names that one repository, and `defineAgent` refuses another name, as for the tickets trigger. As built, the repository of a run comes from the agent file, not from a field at the start (D19 picked a field, which is not built). The App is installed on all repositories of the owner (D4), so the issue events of every repository reach the service, and the trigger drops the ones of other repositories. When D19 is built, the trigger can take a list, and the run can take the repository of the event.
+
+Who can start a run. Only a label that the owner adds. GitHub lets anyone with triage access add a label, and an issue form can add a label when anyone opens an issue (`labels` in the form). Then the sender is the author of the issue. Without the login check, a stranger could start a run with text of their own on a public repository. The login comes from `GITHUB_OWNER_LOGIN`, as for the ticket loop. An agent with the trigger needs that variable: without it the agent is broken (M2 5.7), and no run of it starts, by hand or by label, until the owner sets it.
+
+The task. The input of the run is the text `<title>\n\n<body>` of the issue, as the event holds it. It has the shape of the text of a manual start, so the title and the prompt of the agent take both. The run reads the text of the moment of the label. A later edit of the issue does not reach the run: the label is the owner's approval of that text. Comments and other labels are not input. The task text is not trusted (section 4): the owner approved it, but an issue can quote text from outside.
+
+The pull request. The run keeps the issue number in a field of the run that only the trigger sets, never a tool. `pr.open` writes `Closes #<n>` as the first line of the body, as for a ticket run (6.7 step 5), and still refuses a closing keyword from the model. The branch is `agent/<agent id>/<run number>`, as for a manual run. A retry and a follow-up keep the issue number of their run.
+
+A repeat label. A redelivery of one event keeps its delivery id, so it starts nothing (M2 5.6). A remove and a new add of the label is a new event, and it starts a new run: it is the way to ask again after a run that failed or a pull request that was closed. The group key `issue:<owner/name>#<n>` makes two runs of one issue run one after the other, never at one time. The second run does not know about the first. If the first opened a pull request, the second opens another one. No data on how often a label is added again.
+
+What the owner sets up, once:
+
+1. The App subscribes to the `Issues` event. It has Issues: read already (6.7).
+2. The label exists on the repository.
+3. `GITHUB_OWNER_LOGIN` is in the env of the service.
+4. The agent file has the trigger, from a release of the platform that has it.
+
+It works when:
+
+- A label from the owner on an open issue of the repository starts one run, with the title and the body as its task.
+- The same label from another login, on a closed issue, on an issue of another repository, or another label, starts nothing.
+- The pull request of the run starts with `Closes #<n>`.
 
 ## 7. Agent definition
 
@@ -984,7 +1030,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | B3 | Its budget is in dollars for each 7-day window, with `ask` at the budget |
 | B4 | The first repository for the live tests is a scratch repository. The host checks of criterion 48 use this repository |
 | B5 | One chat makes one pull request. A follow-up goes on with the open pull request of its chat (interactive session spec). Before that spec, a later run did not go on with an open pull request |
-| B6 | The task is plain text from the manual start. No issue is read in M4 |
+| B6 | The task is plain text from the manual start, or the title and the body of an issue from its label event (6.13). The service reads no issue from GitHub for it |
 | B7 | The pull request is opened ready for review, not as a draft |
 | B8 | The agent commits with a fixed name and address from the config, not with the name of the owner |
 | B9 | One image serves all agents with a workspace. An agent can name another one |
@@ -1028,7 +1074,7 @@ Correct any of these. Each one is a guess of the author, not a decision.
 ## 15. Out of scope
 
 - M2 and M3.
-- A run that starts from a GitHub issue or a review comment. It needs M2.
+- A run that starts from a review comment. A run from a label on an issue is in scope since 2026-12-05 (6.13).
 - A run that reads the review or the CI log of a pull request. A second run that goes on with an open pull request is now in scope, in the [interactive session spec](interactive-session.md).
 - Merge of a pull request by the agent. The owner merges.
 - Work across repositories in one run.
