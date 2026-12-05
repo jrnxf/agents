@@ -953,19 +953,27 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     switch (outcome.status) {
       case "finished": {
+        // A run with a workspace links only the pull request that the
+        // service opened. The model writes its result in the sandbox, so its
+        // URL is not trusted (M4 6.7).
+        const opened =
+          agent.workspace === undefined
+            ? undefined
+            : await openedPullRequest(db, run.id)
         const result = await storeRunResult(db, run.id, {
           structuredOutput: outcome.result.structuredOutput,
           text: outcome.result.text,
           schema: agent.result,
+          ...(opened === undefined ? {} : { url: opened }),
         })
-        // A run with a workspace links only the pull request that the
-        // service opened. The model writes its result in the sandbox, so its
-        // URL is not trusted (M4 6.7).
-        const url =
-          agent.workspace === undefined
-            ? (result.url ?? null)
-            : await openedPullRequest(db, run.id)
-        const ended = await endRun(db, run.id, "succeeded", {}, undefined, url)
+        const ended = await endRun(
+          db,
+          run.id,
+          "succeeded",
+          {},
+          undefined,
+          result.url
+        )
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
         await workspaces.end(run.id, "succeeded")
