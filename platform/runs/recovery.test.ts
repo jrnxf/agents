@@ -543,6 +543,16 @@ describe("the rebuild of a stream from its log", () => {
         parentToolUseId: "toolu_agent",
       }),
     ])
+
+    // A saved state after the call knows that its subagent ended, so the
+    // log does not bring the call back.
+    const ended = rebuildStream(log, {
+      nextSeq: 6,
+      nextStep: 2,
+      costBaselineUsd: 0,
+      waitingTools: [],
+    })
+    expect(ended.mapperState.backgroundAgents).toBeUndefined()
   })
 
   test("keeps a newer cost baseline of the saved state, and has no session with no run.start", () => {
