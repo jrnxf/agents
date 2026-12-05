@@ -47,6 +47,11 @@ export async function removePushSubscription(
   return rows.length > 0
 }
 
+/** How many devices have notifications on. */
+export async function countPushSubscriptions(db: Db): Promise<number> {
+  return run(db.orm.$count(pushSubscriptions))
+}
+
 export async function listPushSubscriptions(
   db: Db
 ): Promise<PushSubscriptionRecord[]> {

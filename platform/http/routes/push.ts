@@ -1,8 +1,13 @@
 import { z } from "zod"
 
-import { addPushSubscription, removePushSubscription } from "../../db/push"
+import {
+  addPushSubscription,
+  countPushSubscriptions,
+  removePushSubscription,
+} from "../../db/push"
 import type { Db } from "../../db/pool"
 import type {
+  PushDevicesResponse,
   PushKeyResponse,
   PushSubscribeResponse,
   PushUnsubscribeResponse,
@@ -39,6 +44,16 @@ export function pushRoutes(deps: {
       handler: () => {
         const body: PushKeyResponse = {
           publicKey: deps.push?.publicKey ?? null,
+        }
+        return json(body)
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/push/devices",
+      handler: async () => {
+        const body: PushDevicesResponse = {
+          count: await countPushSubscriptions(deps.db),
         }
         return json(body)
       },
