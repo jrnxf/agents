@@ -256,6 +256,13 @@ describe("the memory total of all sandboxes", () => {
   // A stream of small runs starves a big run for ever.
   test("a later run does not pass a run that waits for memory", async () => {
     const s = setup()
+    // The order in which the runs move to `running`, as the feed sees it.
+    const started: string[] = []
+    const unsubscribe = s.executor.subscribeAll((notice) => {
+      if (notice.type === "state" && notice.run.state === "running") {
+        started.push(notice.run.id)
+      }
+    })
     try {
       const first = await s.submit(big)
       const second = await s.submit(big)
@@ -265,11 +272,14 @@ describe("the memory total of all sandboxes", () => {
       expect(s.created).toEqual([first])
 
       await s.release(first)
-      // Both fit now, in their order.
       await s.release(second)
       await s.release(third)
-      expect(s.created).toEqual([first, second, third])
+      // Both fit now, and they start in their order. Their workspaces then
+      // open side by side, so the order of the two sandboxes is free.
+      expect(started).toEqual([first, second, third])
+      expect(s.created.toSorted()).toEqual([first, second, third].toSorted())
     } finally {
+      unsubscribe()
       await s.executor.suspend()
     }
   })
