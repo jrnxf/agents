@@ -426,12 +426,18 @@ describe("GET /api/runs/:id/events", () => {
       "text/event-stream"
     )
     expect(client.response.headers.get("cache-control")).toBe("no-store")
-    // The keepalive is 40 ms in this test.
-    const waiting = client.next()
-    await Bun.sleep(150)
-    client.close()
-    await waiting.catch(() => null)
-    expect(client.comments().length).toBeGreaterThanOrEqual(2)
+    // The client reads comments only while it waits for a frame.
+    const waiting = client.next().catch(() => null)
+    try {
+      // The second one shows that the keepalive repeats.
+      await waitFor(
+        () => client.comments().filter((c) => c === "keepalive").length >= 2,
+        "a second keepalive comment"
+      )
+    } finally {
+      client.close()
+      await waiting
+    }
   })
 
   test("replays a final run with the seq as id, then ends the stream", async () => {

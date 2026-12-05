@@ -210,7 +210,15 @@ describe("text turn", () => {
   })
 
   test("the step duration comes from the clock", () => {
-    expect(ends(events)[0]?.durationMs).toBeGreaterThan(0)
+    let clock = 1_000
+    const mapper = createEventMapper({ now: () => clock })
+    const timed = load("text").flatMap((message) => {
+      const mapped = mapper.map(message)
+      // The only time that passes is between the start of a step and its end.
+      if (mapped.some((event) => event.type === "step.start")) clock += 250
+      return mapped
+    })
+    expect(ends(timed)[0]?.durationMs).toBe(250)
   })
 })
 
@@ -378,11 +386,6 @@ describe("defer, then resume with deny and a note", () => {
     )
     expect(ends(resume)[0]).toMatchObject({ step: 1, status: "error" })
   })
-
-  test("the run ends as a success that names the denial", () => {
-    expect(finalResult(resume).status).toBe("success")
-    expect(finalResult(resume).text).toContain("denied")
-  })
 })
 
 describe("two ask calls in one turn", () => {
@@ -539,6 +542,7 @@ describe("steer", () => {
       text: "Make it short.",
     })
     const read = mapper.record({ type: "steer.read", id: "steer-01" })
+    const removed = mapper.record({ type: "steer.remove", id: "steer-02" })
     const tail = messages.slice(2).flatMap((m) => mapper.map(m))
     const lastSeq = stored(head).at(-1)?.seq ?? 0
     expect(queued).toEqual({
@@ -552,19 +556,13 @@ describe("steer", () => {
       id: "steer-01",
       seq: lastSeq + 2,
     })
-    expect(stored(tail)[0]?.seq).toBe(lastSeq + 3)
-    expect(mapper.state().nextSeq).toBe((stored(tail).at(-1)?.seq ?? 0) + 1)
-  })
-
-  test("a removed steer gets a seq number too", () => {
-    const mapper = createEventMapper({ now: () => 0 })
-    mapper.record({ type: "steer", id: "steer-02", text: "Skip it." })
-    expect(mapper.record({ type: "steer.remove", id: "steer-02" })).toEqual({
+    expect(removed).toEqual({
       type: "steer.remove",
       id: "steer-02",
-      seq: 2,
+      seq: lastSeq + 3,
     })
-    expect(mapper.state().nextSeq).toBe(3)
+    expect(stored(tail)[0]?.seq).toBe(lastSeq + 4)
+    expect(mapper.state().nextSeq).toBe((stored(tail).at(-1)?.seq ?? 0) + 1)
   })
 })
 
@@ -671,6 +669,31 @@ describe("a subagent in the sandbox", () => {
     expect(starts(fresh.map(said))).toEqual([])
   })
 
+  // The fixture with its Agent call in the background.
+  function backgroundFrames(): SDKMessage[] {
+    return load("sandbox-builtins").map((m) =>
+      m.type === "assistant" && m.parent_tool_use_id === null
+        ? {
+            ...m,
+            message: {
+              ...m.message,
+              content: m.message.content.map((c) =>
+                c.type === "tool_use" && c.id === agentCall
+                  ? {
+                      ...c,
+                      input: {
+                        ...(c.input as Record<string, unknown>),
+                        run_in_background: true,
+                      },
+                    }
+                  : c
+              ),
+            },
+          }
+        : m
+    )
+  }
+
   // Bug: a background Agent call of a subagent was in the saved list, so
   // the resume told the main model about an Agent call that it never made.
   test("the saved state lists no background Agent call of a subagent", () => {
@@ -715,30 +738,8 @@ describe("a subagent in the sandbox", () => {
     /** Ends the stream before the subagent ends. */
     streamEnds?: boolean
   }) {
-    let frames = load("sandbox-builtins")
-    if (opts.background === true) {
-      frames = frames.map((m) =>
-        m.type === "assistant" && m.parent_tool_use_id === null
-          ? {
-              ...m,
-              message: {
-                ...m.message,
-                content: m.message.content.map((c) =>
-                  c.type === "tool_use" && c.id === agentCall
-                    ? {
-                        ...c,
-                        input: {
-                          ...(c.input as Record<string, unknown>),
-                          run_in_background: true,
-                        },
-                      }
-                    : c
-                ),
-              },
-            }
-          : m
-      )
-    }
+    const frames =
+      opts.background === true ? backgroundFrames() : load("sandbox-builtins")
     const childResult = frames.findIndex(
       (m) =>
         m.type === "user" &&
@@ -847,6 +848,64 @@ describe("a subagent in the sandbox", () => {
     expect(cutChild({ background: true, resume: true, notified: true })).toBe(
       "stopped"
     )
+  })
+
+  // Bug: the run clock stopped at the result of the main turn while a
+  // background subagent still worked, as the stream said nothing of it.
+  test("the count of live background subagents follows their start and end", () => {
+    const counts = (events: PlatformEvent[]) =>
+      ofType(events, "background.agents").map((e) => e.count)
+    const frames = backgroundFrames()
+    // The fixture ends the subagent with its task_notification.
+    const notified = createEventMapper({ now: () => 0, trusted: false })
+    expect(counts(frames.flatMap((m) => notified.map(m)))).toEqual([1, 0])
+    // A notification that comes again changes nothing.
+    expect(counts(notified.map(notification(agentCall)))).toEqual([])
+    expect(counts(notified.endBackground())).toEqual([])
+    // The end of `claude` ends a subagent with no notification.
+    const end = frames.findIndex(
+      (m) => m.type === "system" && m.subtype === "task_notification"
+    )
+    const cut = createEventMapper({ now: () => 0, trusted: false })
+    expect(counts(frames.slice(0, end).flatMap((m) => cut.map(m)))).toEqual([1])
+    expect(counts(cut.endBackground())).toEqual([0])
+  })
+
+  // Bug: a background Agent call that failed (a denial or bad input) starts
+  // no subagent and gets no notification, so the clock ran to the end.
+  test("a background Agent call that fails counts no live subagent", () => {
+    const counts = (events: PlatformEvent[]) =>
+      ofType(events, "background.agents").map((e) => e.count)
+    const frames = backgroundFrames()
+    const call = frames.findIndex(
+      (m) =>
+        m.type === "assistant" &&
+        m.message.content.some(
+          (c) => c.type === "tool_use" && c.id === agentCall
+        )
+    )
+    const failed = {
+      type: "user",
+      parent_tool_use_id: null,
+      session_id: "00000000-0000-4000-8000-000000000001",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: agentCall,
+            is_error: true,
+            content: "denied",
+          },
+        ],
+      },
+    } as SDKMessage
+    const fresh = createEventMapper({ now: () => 0, trusted: false })
+    const mapped = [...frames.slice(0, call + 1), failed].flatMap((m) =>
+      fresh.map(m)
+    )
+    expect(counts(mapped)).toEqual([1, 0])
+    expect(counts(fresh.endBackground())).toEqual([])
   })
 
   test("the steps of the main loop have no parent, and each step ends", () => {

@@ -201,8 +201,20 @@ export type RunView = {
   ended: boolean
   /** When the first query began, on the clock of the service. */
   startedAt: number | null
-  /** When the last query gave its final result. Null while the run goes on. */
+  /**
+   * When the run stopped work: the final result of a query, or the end of
+   * the last background subagent after it. Null while the run goes on, so a
+   * clock runs while a background subagent works after the result.
+   */
   endedAt: number | null
+  /**
+   * The background subagents that run now, from the `background.agents`
+   * events. A run from before the event has none, so its clock stops at the
+   * result as before.
+   */
+  backgroundAgents: number
+  /** True from a final result to the next step of the main loop. */
+  resultEnded: boolean
   /**
    * The waits for the owner: from a deferred result to the resume. `to` is
    * null while the run waits.
@@ -241,6 +253,8 @@ export function initialRunView(): RunView {
     ended: false,
     startedAt: null,
     endedAt: null,
+    backgroundAgents: 0,
+    resultEnded: false,
     waits: [],
     clockOffsetMs: 0,
   }
@@ -444,6 +458,9 @@ function applyStored(
         state: "running",
         model: event.model,
         startedAt: view.startedAt ?? at,
+        // A new `claude` has no subagent of the last one. A stream that the
+        // end of the service cut gave no count of 0.
+        backgroundAgents: 0,
       }
     }
     case "step.start": {
@@ -463,11 +480,17 @@ function applyStored(
         format: ("output" in event ? event.output : undefined) ?? null,
         parentToolUseId: event.parentToolUseId ?? null,
       }
+      const main = step.parentToolUseId === null
       return {
         ...view,
         steps: [...view.steps, step],
         // The deltas are of the main loop: a step of a subagent gets none.
-        openStep: step.parentToolUseId === null ? event.step : view.openStep,
+        openStep: main ? event.step : view.openStep,
+        // A new turn of the main loop, as the answer to the end of a
+        // background subagent, works again after a result.
+        ...(main && view.resultEnded && !step.reused
+          ? { endedAt: null, resultEnded: false }
+          : {}),
       }
     }
     case "step.end": {
@@ -617,11 +640,26 @@ function applyStored(
           ? {}
           : event.status === "deferred"
             ? { waits: [...view.waits, { from: at, to: null }] }
-            : { endedAt: at }),
+            : {
+                // A background subagent that still runs works on.
+                endedAt: view.backgroundAgents > 0 ? null : at,
+                resultEnded: true,
+              }),
         // The notes before a result went with an earlier answer. The server
         // reads the pending notes in the same way.
         notes: [],
       }
+    case "background.agents": {
+      const count = Math.max(0, event.count)
+      // The last subagent ended after the result, and no new turn started.
+      const ends =
+        count === 0 && view.resultEnded && view.endedAt === null && at !== null
+      return {
+        ...view,
+        backgroundAgents: count,
+        ...(ends ? { endedAt: at } : {}),
+      }
+    }
     case "steer": {
       const steer: RunSteer = {
         id: event.id,
@@ -813,6 +851,7 @@ const runEventNames = [
   "cost",
   "rate_limit.sample",
   "result",
+  "background.agents",
   "mirror_error",
   "steer",
   "steer.read",

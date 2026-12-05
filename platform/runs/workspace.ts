@@ -56,7 +56,14 @@ import {
   type SandboxSpec,
 } from "../sandbox"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
-import { bundledCliVersion } from "../runtime/child-detail"
+import { bundledCliVersion, cliVersionOnDisk } from "../runtime/child-detail"
+import {
+  expectedImage,
+  buildFilesHash,
+  imageMismatch,
+  sandboxBuildHash,
+  type ExpectedImage,
+} from "../sandbox/image-fit"
 import {
   CLAUDE_CONFIG_DIR,
   CLAUDE_HOME,
@@ -223,33 +230,62 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     )
   }
 
-  // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
-  // and the binary speak one protocol.
-  function expectedClaude(): string {
-    const expected =
-      deps.claudeVersion === undefined
-        ? bundledCliVersion()
-        : deps.claudeVersion
-    // A build of the image cannot fix a service that does not know the
-    // version of its own SDK.
-    if (expected === null) {
-      throw new Error(
-        "The service cannot read the claude version of its SDK. Install the dependencies of the service again."
-      )
+  // The hash of the build files and the `claude` version of the SDK are
+  // read now, at the start of the service. A deploy that writes new files
+  // into this folder before the restart must not change what this version
+  // accepts: the SDK that this process loaded speaks to the `claude` of its
+  // own version. A service with no build files still starts: each run with
+  // a sandbox reports the error.
+  const claudeVersion =
+    deps.claudeVersion === undefined ? bundledCliVersion() : deps.claudeVersion
+  try {
+    sandboxBuildHash()
+  } catch (error) {
+    log(describeError(error))
+  }
+
+  // What a service started now would expect, from the build files and the
+  // SDK on disk now. Undefined when they cannot be read, as after a deploy
+  // to a new folder that removed the old one.
+  function expectedOnDisk(): ExpectedImage | undefined {
+    try {
+      const claude = cliVersionOnDisk()
+      return claude === null ? undefined : { claude, build: buildFilesHash() }
+    } catch {
+      return undefined
     }
-    return expected
+  }
+
+  // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
+  // and the binary speak one protocol. It must also come from the build
+  // files of this service. `agents sandbox ensure` uses the same check.
+  function expected(): ExpectedImage {
+    return expectedImage(claudeVersion)
+  }
+
+  async function fitsImage(box: Sandbox, runId: string): Promise<boolean> {
+    const labels = await box.imageLabels(runId)
+    return imageMismatch(labels, expected()) === undefined
   }
 
   async function checkClaude(box: Sandbox, runId: string, image: string) {
-    const expected = expectedClaude()
-    const found = await box.claudeVersion(runId)
-    if (found !== expected) {
-      // The label of a custom image comes from the default image it is
+    const labels = await box.imageLabels(runId)
+    const why = imageMismatch(labels, expected())
+    if (why !== undefined) {
+      // A deploy in this folder built the image of the next version, and
+      // the service has not restarted yet. A new build cannot fix it.
+      const onDisk = expectedOnDisk()
+      if (onDisk !== undefined && imageMismatch(labels, onDisk) === undefined) {
+        throw new Error(
+          `The sandbox image ${image} was built for the build files and the SDK that are now on disk, and this service started with others. Restart the service.`
+        )
+      }
+      // The labels of a custom image come from the default image it is
       // built from.
       throw new Error(
         image === defaultImage
-          ? `The sandbox image holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build it with: agents sandbox build`
-          : `The sandbox image ${image} holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build ${defaultImage} with: agents sandbox build, then build ${image} again from it.`
+          ? `The sandbox image ${why}. Build it with: agents sandbox ensure. If a deploy of a new version built this image, restart the service instead.`
+          : `The sandbox image ${image} ${why}. Build ${defaultImage} with: agents sandbox ensure, then build ${image} again from it.`
       )
     }
   }
@@ -332,11 +368,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           : { model: { socketDir: model.socketDir } }),
       }
       // A container from before the model proxy, or from an image with
-      // another `claude` than the SDK (M4 6.12), cannot run this run, and a
-      // start does not change it. The workspace and the session live in the
-      // volume (M4 6.5, 6.6), so a new container on it loses nothing. The
-      // remove kills every process of the old container, and keeps the
-      // volume. The check is the label, not the image id: an image built for
+      // another `claude` than the SDK (M4 6.12) or from other build files,
+      // cannot run this run, and a start does not change it. The workspace
+      // and the session live in the volume (M4 6.5, 6.6), so a new
+      // container on it loses nothing. The remove kills every process of the
+      // old container, and keeps the volume. The check is the label, not the image id: an image built for
       // the next SDK before its deploy must not take the runs of this one.
       if (
         !copying &&
@@ -344,7 +380,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         model !== undefined &&
         !(
           (await sandbox.fits(run.id, spec)) &&
-          (await sandbox.claudeVersion(run.id)) === expectedClaude()
+          (await fitsImage(sandbox, run.id))
         )
       ) {
         await sandbox.removeContainer(run.id)
