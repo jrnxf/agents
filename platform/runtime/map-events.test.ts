@@ -680,6 +680,8 @@ describe("a subagent in the sandbox", () => {
     notified?: boolean
     /** Maps the last result of the main turn before that end. */
     mainEnds?: boolean
+    /** Ends the stream before the subagent ends. */
+    streamEnds?: boolean
   }) {
     let frames = load("sandbox-builtins")
     if (opts.background === true) {
@@ -742,6 +744,10 @@ describe("a subagent in the sandbox", () => {
       const cut = ends(fresh.map(result)).find((e) => e.step === child?.step)
       if (cut !== undefined) return `${cut.status} at the main result`
     }
+    if (opts.streamEnds === true) {
+      return ends(fresh.endBackground()).find((e) => e.step === child?.step)
+        ?.status
+    }
     const end = opts.notified === true ? notification(agentCall) : agentResult
     return ends(fresh.map(end)).find((e) => e.step === child?.step)?.status
   }
@@ -792,6 +798,14 @@ describe("a subagent in the sandbox", () => {
     expect(cutChild({ background: true, notified: true, mainEnds: true })).toBe(
       "stopped"
     )
+  })
+
+  // Bug: a call of a background subagent that the end of `claude` cut ran on
+  // under a run that had ended.
+  test("the end of the stream stops the open calls of a background subagent", () => {
+    expect(
+      cutChild({ background: true, mainEnds: true, streamEnds: true })
+    ).toBe("stopped")
   })
 
   // Bug: after a resume, the frames of a background subagent mapped to no

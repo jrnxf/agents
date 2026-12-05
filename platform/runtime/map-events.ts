@@ -83,6 +83,12 @@ export type EventMapper = {
     text: string,
     cut?: boolean
   ): ToolOutputEvent | null
+  /**
+   * Stops the open calls of the background subagents that still run, at the
+   * end of the stream. Their `claude` is gone, so no result comes for them,
+   * as recovery stops the calls of a subagent with no result.
+   */
+  endBackground(): PlatformEvent[]
 }
 
 export { costWeight, type WeightedTokens } from "../budget/prices"
@@ -683,6 +689,16 @@ export function createEventMapper(options: {
     sealed = true
   }
 
+  function endBackground(): PlatformEvent[] {
+    out = []
+    for (const open of [...tools.values()]) {
+      if (underLiveBackground(open)) endStep(open, "stopped")
+    }
+    const ended = out
+    out = []
+    return ended
+  }
+
   function state(): MapperState {
     return {
       nextSeq,
@@ -719,7 +735,7 @@ export function createEventMapper(options: {
     }
   }
 
-  return { map, record, state, seal, toolOutput }
+  return { map, record, state, seal, toolOutput, endBackground }
 }
 
 // The tool that starts a subagent. `claude` 2.1.332 names it Agent, and an
