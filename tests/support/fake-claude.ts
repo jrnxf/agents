@@ -60,6 +60,11 @@ export type FakeStep =
   | { type: "ignore_interrupts" }
   /** Never end, and ignore the end of stdin, as a child that hangs. */
   | { type: "hang" }
+  /**
+   * Ignore the end of stdin and play on, as the CLI does while a background
+   * subagent works.
+   */
+  | { type: "outlive_input" }
   /** Wait a number of milliseconds. */
   | { type: "sleep"; ms: number }
   /** Write a label to the log, to check the order of what the fake saw. */
@@ -347,6 +352,9 @@ async function play(): Promise<void> {
       case "hang":
         hanging = true
         await new Promise(() => {})
+        break
+      case "outlive_input":
+        hanging = true
         break
       case "sleep":
         await Bun.sleep(step.ms)

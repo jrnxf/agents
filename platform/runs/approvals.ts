@@ -392,6 +392,7 @@ const mapperStateSchema = z.object({
       parentToolUseId: z.string().optional(),
     })
   ),
+  backgroundAgents: z.array(z.string()).optional(),
 })
 
 /** The saved mapper state of a run, or null when it is not a valid one. */

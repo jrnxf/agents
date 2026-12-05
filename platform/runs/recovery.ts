@@ -26,7 +26,7 @@ import {
   type RunRecord,
 } from "../db/runs"
 import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
-import type { MapperState } from "../runtime/map-events"
+import { isAgentTool, type MapperState } from "../runtime/map-events"
 import { answeredPrompt, resumePrompt, savedMapperState } from "./approvals"
 
 /**
@@ -114,6 +114,13 @@ export function rebuildStream(
   let cost: { totalUsd: number; seq: number } | null = null
   const open = new Map<number, OpenStep>()
   const stepOfTool = new Map<string, number>()
+  // The background Agent calls whose subagent may still run. The saved
+  // state knows which of its calls ended. The log does not show the end of
+  // a subagent, and a resumed `claude` can resume it, so each background
+  // Agent call after the saved state stays a parent that the frames of the
+  // next stream may name.
+  const savedNextSeq = saved?.nextSeq ?? 1
+  const backgroundAgents = new Set(saved?.backgroundAgents ?? [])
   const steers: { id: string; text: string }[] = []
   const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
@@ -141,6 +148,15 @@ export function rebuildStream(
         break
       case "step.end":
         open.delete(event.step)
+        break
+      case "tool.input":
+        if (
+          isAgentTool(event.toolName) &&
+          event.input.run_in_background === true &&
+          event.seq >= savedNextSeq
+        ) {
+          backgroundAgents.add(event.toolUseId)
+        }
         break
       case "tool.result": {
         const step = event.step ?? stepOfTool.get(event.toolUseId)
@@ -214,7 +230,6 @@ export function rebuildStream(
     }
   }
 
-  const savedNextSeq = saved?.nextSeq ?? 1
   const costIsNewer = cost !== null && cost.seq >= savedNextSeq
   return {
     sessionId,
@@ -226,6 +241,9 @@ export function rebuildStream(
           ? cost.totalUsd
           : (saved?.costBaselineUsd ?? 0),
       waitingTools,
+      ...(backgroundAgents.size === 0
+        ? {}
+        : { backgroundAgents: [...backgroundAgents] }),
     },
     stepEnds,
     openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
