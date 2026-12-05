@@ -89,7 +89,7 @@ beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
   if (found.exitCode !== 0) {
     throw new Error(
-      `The image ${image} is not on this machine. Build it with: agents sandbox build`
+      `The image ${image} is not on this machine. Build it with: agents sandbox ensure`
     )
   }
   const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
@@ -116,7 +116,7 @@ test(
     try {
       expect(error).toBeInstanceOf(SandboxError)
       expect(error).toMatchObject({ code: "no_image" })
-      expect((error as SandboxError).message).toContain("agents sandbox build")
+      expect((error as SandboxError).message).toContain("agents sandbox ensure")
       expect(
         (await sandbox.list()).filter((entry) => entry.runId === runId)
       ).toEqual([])
@@ -1082,7 +1082,9 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
   test(
     "the claude of the image has the version of the SDK, in its label",
     async () => {
-      expect(await sandbox.claudeVersion(runId)).toBe(bundledCliVersion())
+      expect((await sandbox.imageLabels(runId)).claude).toBe(
+        bundledCliVersion()
+      )
     },
     TIMEOUT_MS
   )

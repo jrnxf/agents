@@ -21,6 +21,7 @@ Commands:
   store list|get|set     Read or write the store of an agent
   tickets propose|list   Propose a ticket list, or show the ticket lists
   reset [--all] [--yes]  Delete the run history, or every table with --all
+  sandbox ensure         Build the sandbox image and pull the proxy image when they are stale
   sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
   dev                    Play recorded runs with the fake service. No key is needed`
 
@@ -144,6 +145,12 @@ async function sandboxBuild(flags: readonly string[]): Promise<number> {
   return buildSandboxImage(flags)
 }
 
+async function sandboxEnsure(): Promise<number> {
+  const { ensureSandbox, podmanEnsureDeps } =
+    await import("./sandbox/podman-ensure")
+  return ensureSandbox(podmanEnsureDeps())
+}
+
 // The fake service of the UI work. Optional variables change what a run of
 // the `echo` fixture agent plays:
 //   LISTEN_PORT     the port (the default is 3000).
@@ -217,6 +224,9 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   if (command === "store") return store(rest)
   if (command === "tickets") return tickets(rest)
   if (command === "reset") return reset(rest)
+  if (command === "sandbox" && rest[0] === "ensure" && rest.length === 1) {
+    return sandboxEnsure()
+  }
   if (command === "sandbox" && rest[0] === "build") {
     return sandboxBuild(rest.slice(1))
   }

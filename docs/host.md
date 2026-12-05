@@ -156,28 +156,30 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
    cat /sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers
    ```
 
-5. Build the sandbox image as the account. Podman keeps the images of each account apart, so an image that another account builds does not count.
+5. Bring the sandbox image and the proxy image up to date as the account. Podman keeps the images of each account apart, so an image that another account builds does not count.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-     sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox build'
+     sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox ensure'
    ```
 
-6. Check the image. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package.
+   The command builds the sandbox image `agents-sandbox:2` when it is absent or does not fit the installed package, and pulls the image of the egress proxy (`ENVOY_IMAGE` of the package) when it is absent. It uses the same check as the service at the start of a run. When both images fit, it does no work, prints one line and exits 0. A failure exits non-zero, with the failed step and the command to run by hand. Two runs at one time are safe, and so is a run while the service runs sandboxes on the old image.
+
+6. If `agents sandbox ensure` fails, do the steps by hand. Build the image with `agents sandbox build` in the same way as step 5. Then check its labels. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package. The label `agents.build` holds a hash of the files of `sandbox/` in the package that built the image. `agents sandbox ensure` and the service compare it with the hash of the installed package.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:2'
    ```
 
-7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
+7. If the pull failed, pull the image of the egress proxy by hand as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
    ```
 
-The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential`, `socat` and `claude`, each at a pinned version. The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The image also holds `live-output`, the command prefix of the Bash tool of `claude`: it puts a link to the output file of a running command in the volume, so the run page shows the output as it comes. The label `agents.live-output` marks an image that has it, and the service refuses an image without the label: build it again with `agents sandbox build`. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential`, `socat` and `claude`, each at a pinned version. The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The image also holds `live-output`, the command prefix of the Bash tool of `claude`: it puts a link to the output file of a running command in the volume, so the run page shows the output as it comes. The label `agents.live-output` marks an image that has it, and the service refuses an image without the label: bring it up to date with `agents sandbox ensure`. The label `agents.build` holds a hash of the Containerfile and of each file that it copies. The service also refuses an image whose hash differs from its own build files, so a change of a build file that changes no other label still needs a new build. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. The sandbox tests of this repository need HTTPS to `registry.npmjs.org`.
 
@@ -192,7 +194,7 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 
 The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
-A deploy does not build the sandbox image or pull the proxy image. Build the image again after an update of `@jrnxf/agents` that changes `sandbox/Containerfile`. Pull the proxy image again after an update that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
+After each install of a new version of `@jrnxf/agents`, and before the restart of the service, run `agents sandbox ensure` as the account (step 5). A deploy tool must stop when it fails, so the old version keeps running. A build with no change in `sandbox/` reuses its cache. Between the build and the restart, a new run of the old version fails at its start if the new image does not fit the old version. A live run keeps the image of its container. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent or does not fit, no sandbox starts, and the error gives the command to bring it up to date.
 
 On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. That test now skips when `initdb` is not on `PATH`.
 
@@ -222,7 +224,7 @@ A safe shape for the deploy:
 
 1. CI of your project runs its type check, its tests and `agents check` on the merged commit. [examples/starter](../examples/starter) has such a workflow.
 2. The host gets the commit, for example on a timer with a read-only deploy key. It installs the commit only if it descends from the commit that runs now, so a force push cannot install an older commit.
-3. The host installs the commit in a new folder with `bun install --frozen-lockfile`. A failed install leaves the running version up.
+3. The host installs the commit in a new folder with `bun install --frozen-lockfile`, then runs `agents sandbox ensure` there as the account of the service (see [The sandbox](#the-sandbox), step 5). A failed install or a failed `agents sandbox ensure` leaves the running version up.
 4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
 5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. Each step writes its result to the journal of the host.
 
@@ -247,20 +249,22 @@ before=$(sudo -u agents git rev-parse HEAD)
 sudo -u agents -H git pull --ff-only
 sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
 sudo -u agents -H /usr/local/bin/bun ./node_modules/.bin/agents check
+sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
+  /usr/local/bin/bun ./node_modules/.bin/agents sandbox ensure
 sudo systemctl restart agents
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/api/agents
 ```
 
 The service stays up until the restart. At its start, the new version applies its migrations, then serves. The last command must print your agents. Use the `LISTEN_HOST` and `LISTEN_PORT` of your env file. Then open the console, and check that live runs resumed.
 
-If `bun install` or `agents check` fails, go back to the commit that runs. The service did not change.
+If `bun install`, `agents check` or `agents sandbox ensure` fails, go back to the commit that runs. The service did not change.
 
 ```
 sudo -u agents -H git reset --hard "$before"
 sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
 ```
 
-If you use sandboxes, run setup steps 5 to 7 of [The sandbox](#the-sandbox) again after an update of `@jrnxf/agents`. A build with no change in `sandbox/Containerfile` reuses its cache.
+The `agents sandbox ensure` line keeps the sandbox image and the proxy image up to date. On a host with no sandboxes, leave it out.
 
 ## Reset the database
 
