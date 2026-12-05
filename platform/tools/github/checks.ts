@@ -5,13 +5,14 @@
 import { z } from "zod"
 
 import { defineTool } from "../../define"
-import type { GitHubClient, ReadPermission } from "../../github/app"
+import type { ReadPermission } from "../../github/app"
 import {
   configClient,
   cutToFit,
   requiredBy,
   resultChars,
   startOf,
+  type GitHubReader,
 } from "./shared"
 
 // The limits of one call. They live here and nowhere else.
@@ -35,7 +36,7 @@ export type CheckToolOptions = {
    * Gives the client, or undefined when the App is not set up. Without it, the
    * tools use the shared client of the settings.
    */
-  client?: () => GitHubClient | undefined
+  client?: () => GitHubReader | undefined
 }
 
 // The parts of the answers that the tools read.
@@ -139,7 +140,7 @@ function refusal(status: number, what: string): string {
 // Reads one answer of the repository. An error holds one line, because the
 // model gets the first line only.
 async function read<S extends z.ZodType>(
-  client: GitHubClient,
+  client: GitHubReader,
   repo: string,
   path: string,
   shape: S,
@@ -209,7 +210,7 @@ function unread(listed: number, total: number, what: string) {
 }
 
 async function workflowRunOf(
-  client: GitHubClient,
+  client: GitHubReader,
   repo: string,
   suiteId: number
 ) {
@@ -246,7 +247,7 @@ async function workflowRunOf(
 // filter of GitHub also gives the pull request runs of a fork whose branch has
 // the same name, so only the runs of this repository count.
 async function workflowResults(
-  client: GitHubClient,
+  client: GitHubReader,
   repo: string,
   branch: string,
   workflowId: number
@@ -274,7 +275,7 @@ async function workflowResults(
 // The commits that the branch itself pointed at, newest first: its head, then
 // each first parent. The list of GitHub also holds the commits that a merge
 // brought in. The branch never built those, so their checks do not count.
-async function* ownCommits(client: GitHubClient, repo: string, branch: string) {
+async function* ownCommits(client: GitHubReader, repo: string, branch: string) {
   const firstParents = new Map<string, string | undefined>()
   // Reads one page of the commits that `from` reaches. Gives its first commit.
   const list = async (from: string) => {
@@ -303,7 +304,7 @@ async function* ownCommits(client: GitHubClient, repo: string, branch: string) {
 // requests go one after the other, as GitHub asks, and stop at the last result
 // that the history needs.
 async function checkResults(
-  client: GitHubClient,
+  client: GitHubReader,
   repo: string,
   branch: string,
   app: string,
@@ -366,7 +367,7 @@ function history(results: HistoryResult[], looked?: number) {
 export function createCheckTools(options: CheckToolOptions = {}) {
   const getClient = options.client ?? configClient
 
-  function client(): GitHubClient {
+  function client(): GitHubReader {
     const found = getClient()
     if (!found) {
       throw new Error(
