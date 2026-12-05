@@ -6,6 +6,7 @@
 import { Client } from "pg"
 
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/node-postgres"
 
 import { run, type Db } from "./pool"
 import {
@@ -105,9 +106,10 @@ export async function tryServiceLock(
   client.on("error", () => undefined)
   await client.connect()
   try {
-    const { rows } = await client.query<{ locked: boolean }>(
-      "SELECT pg_try_advisory_lock($1) AS locked",
-      [SERVICE_LOCK_KEY]
+    const { rows } = await run(
+      drizzle({ client }).execute<{ locked: boolean }>(
+        sql`SELECT pg_try_advisory_lock(${SERVICE_LOCK_KEY}) AS locked`
+      )
     )
     if (!rows[0]?.locked) {
       await client.end()
