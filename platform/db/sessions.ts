@@ -50,6 +50,7 @@ export async function insertSessionEntries(
   })
   // The only conflict is the unique uuid index, so a repeated entry is a
   // no-op.
+  // eslint-disable-next-line agents/no-raw-sql -- Drizzle sends 5 params per row, see above
   await db.query(
     `INSERT INTO session_entries (project_key, session_id, subpath, uuid, entry)
      VALUES ${rows.join(", ")}

@@ -82,6 +82,8 @@ export async function latestWindowSamples(
   // A loose scan lists the window names on the index, then one index probe
   // for each name reads its newest sample. The cost follows the number of
   // windows (a handful), not the number of samples ever stored.
+  // Drizzle has no recursive CTE for the loose scan.
+  // eslint-disable-next-line agents/no-raw-sql -- no Drizzle form
   const rows = await db.query<SampleRow>(latestWindowSamplesSql, [
     filter.pool ?? null,
   ])

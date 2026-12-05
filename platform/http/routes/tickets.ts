@@ -14,6 +14,7 @@ import {
   listTicketLists,
   listTicketRuns,
   releasedBlockers,
+  ticketListRepository,
   type TicketCard,
   type TicketClaim,
   type TicketList,
@@ -371,15 +372,15 @@ export function ticketRoutes(deps: {
         if (answer.answer === "approve") {
           // The agent file can change between propose and answer. An approval
           // closes the open list, so a list that no agent can run must not.
-          const [row] = await deps.db.query<{ repository: string }>(
-            "SELECT repository FROM ticket_lists WHERE id = $1",
-            [id]
-          )
-          if (row && !ticketAgentOf(deps.registry, row.repository)) {
+          const repository = await ticketListRepository(deps.db, id)
+          if (
+            repository !== null &&
+            !ticketAgentOf(deps.registry, repository)
+          ) {
             throw new HttpError(
               409,
               "conflict",
-              `No agent has a tickets trigger that names ${row.repository} now, so the list cannot run.`
+              `No agent has a tickets trigger that names ${repository} now, so the list cannot run.`
             )
           }
         }
