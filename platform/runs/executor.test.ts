@@ -517,6 +517,43 @@ describe("a run that does not succeed", () => {
     expect(run.failureDetail).toBeNull()
   })
 
+  // Bug: a run whose child died during a Bash call showed that call as
+  // running, with a live time bar, after the run failed.
+  test("stops the call that the death of the child cut off", async () => {
+    const runner = stubRunner(() => ({
+      events: (async function* () {
+        yield {
+          seq: 1,
+          type: "step.start",
+          step: 1,
+          kind: "tool",
+          toolName: "Bash",
+          toolUseId: "toolu_cut",
+        } as const
+      })(),
+      outcome: Promise.resolve({
+        ...emptyOutcome(),
+        status: "failed",
+        failure: {
+          kind: "process",
+          message: "The child failed: Claude Code process exited with code 1",
+          detail: null,
+        },
+        result: null,
+      }),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const { run, steps } = await finished(makeExecutor(runner), "plain")
+    expect(run.state).toBe("failed")
+    expect(steps.map((s) => [s.step, s.status])).toEqual([[1, "stopped"]])
+    const log = await readEventsAfter(db, run.id, 0)
+    expect(
+      log.filter((e) => e.type === "step.end").map((e) => [e.step, e.status])
+    ).toEqual([[1, "stopped"]])
+  })
+
   test("turns a failing event stream into a failed run", async () => {
     const runner = stubRunner(() => ({
       events: (async function* () {

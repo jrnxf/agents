@@ -1182,14 +1182,17 @@ describe("reduceRunView cancel", () => {
 })
 
 describe("reduceRunView end", () => {
-  test("end sets the final state and closes the open block", () => {
+  // Bug: a run that failed before the service stopped its open steps showed
+  // the cut step as live for good.
+  test("end sets the final state and stops the open step", () => {
     const view = play(
-      [end("succeeded")],
+      [end("failed")],
       play([stored(runStart), stored(textStart)])
     )
-    expect(view.state).toBe("succeeded")
+    expect(view.state).toBe("failed")
     expect(view.ended).toBe(true)
     expect(view.openStep).toBeNull()
+    expect(view.steps.map((s) => s.status)).toEqual(["stopped"])
   })
 })
 
