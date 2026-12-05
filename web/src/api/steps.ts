@@ -26,6 +26,12 @@ export type TerminalEnd =
   | { kind: "exit"; code: number }
   /** Killed at its time limit. It has no exit code. */
   | { kind: "timeout"; limitSec: number }
+  /**
+   * `claude` moved the command to the background: at its time limit
+   * (`limitSec`), or at its start. It goes on there, and writes its output
+   * to `log` in the container.
+   */
+  | { kind: "background"; limitSec: number | null; log: string }
   /** Killed when the host or its container stopped. It has no exit code. */
   | { kind: "interrupted" }
   /** The run ended before the command did, so the call has no result. */

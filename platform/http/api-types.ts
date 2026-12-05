@@ -212,6 +212,9 @@ export type ApiStep = {
   status: "running" | "done" | "error" | "dropped" | "stopped"
   toolName: string | null
   toolUseId: string | null
+  // The Agent call of a step of a subagent (M4 8, E6). Null for a step of
+  // the main loop.
+  parentToolUseId: string | null
   // The format of a tool step, from the current definition of its tool.
   // "text" for a tool that the agent no longer has. Null for a text or
   // thinking step.

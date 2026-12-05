@@ -135,7 +135,14 @@ export function createEventMapper(options: {
     out.push({ ...body, seq: nextSeq++ })
   }
 
-  function openStep(kind: StepKind, toolName = "", toolUseId = ""): Step {
+  // A step of a subagent has the id of its Agent call. Its model calls are
+  // not the calls of the main loop, so it takes no share of their tokens.
+  function openStep(
+    kind: StepKind,
+    toolName = "",
+    toolUseId = "",
+    parentToolUseId?: string
+  ): Step {
     const step: Step = {
       step: nextStep++,
       kind,
@@ -143,15 +150,23 @@ export function createEventMapper(options: {
       text: "",
       size: 1,
     }
+    const parent = parentToolUseId === undefined ? {} : { parentToolUseId }
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId
       tools.set(toolUseId, step)
-      emit({ type: "step.start", step: step.step, kind, toolName, toolUseId })
+      emit({
+        type: "step.start",
+        step: step.step,
+        kind,
+        toolName,
+        toolUseId,
+        ...parent,
+      })
     } else {
-      emit({ type: "step.start", step: step.step, kind })
+      emit({ type: "step.start", step: step.step, kind, ...parent })
     }
-    call?.steps.push(step)
+    if (parentToolUseId === undefined) call?.steps.push(step)
     return step
   }
 
@@ -252,6 +267,32 @@ export function createEventMapper(options: {
           toolName: content.name,
           toolUseId: content.id,
           input,
+        })
+      }
+    }
+  }
+
+  // A message of a subagent (M4 8, E6). It comes whole, with no stream
+  // events, so each block opens its step here. A text or thinking block
+  // also ends its step here.
+  function onSubagentAssistant(
+    message: SDKAssistantMessage,
+    parentToolUseId: string
+  ): void {
+    if (sealed) return
+    for (const content of message.message.content) {
+      if (content.type === "text" || content.type === "thinking") {
+        const step = openStep(content.type, "", "", parentToolUseId)
+        step.text = content.type === "text" ? content.text : content.thinking
+        endStep(step, "done")
+      } else if (content.type === "tool_use") {
+        const step = openStep("tool", content.name, content.id, parentToolUseId)
+        emit({
+          type: "tool.input",
+          step: step.step,
+          toolName: content.name,
+          toolUseId: content.id,
+          input: toJsonObject(content.input),
         })
       }
     }
@@ -468,9 +509,15 @@ export function createEventMapper(options: {
 
   function map(message: SDKMessage): PlatformEvent[] {
     out = []
-    // Subagent frames carry parent_tool_use_id. V1 agents have no Task
-    // tool, so the mapper keeps to the main loop.
+    // The frames of a subagent carry the id of its Agent call. Its calls
+    // and results map to steps with that id (M4 8, E6). Its other frames,
+    // as the prompt of the subagent, map to nothing.
     if ("parent_tool_use_id" in message && message.parent_tool_use_id) {
+      if (message.type === "assistant") {
+        onSubagentAssistant(message, message.parent_tool_use_id)
+      } else if (message.type === "user") {
+        onUser(message)
+      }
       return out
     }
     switch (message.type) {

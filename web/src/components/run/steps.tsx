@@ -34,6 +34,12 @@ import type { StreamStep } from "@/api/sse"
 import { failureView, type RunFailure } from "@/api/failure"
 import { commandLine, commandOf, diffView, terminalView } from "@/api/steps"
 import {
+  bashView,
+  builtinArgument,
+  builtinDiff,
+  isBuiltinStep,
+} from "@/api/builtin-steps"
+import {
   formatCount,
   formatStepCost,
   formatStepDuration,
@@ -342,7 +348,8 @@ function inputText(step: StreamStep): string | null {
 function ToolTitle({
   step,
   verb,
-  argument = toolArgument(step.input),
+  argument = builtinArgument(step.toolName, step.input) ??
+    toolArgument(step.input),
 }: {
   step: StreamStep
   verb?: string
@@ -760,16 +767,74 @@ const STOPPED_VERB: Partial<Record<StreamStep["status"], string>> = {
 }
 
 function showsError(step: StreamStep): boolean {
+  // A failed command of `claude` is a result with an exit code: its terminal
+  // block shows it.
+  if (
+    isBuiltinStep(step) &&
+    step.format === "terminal" &&
+    step.output !== null
+  ) {
+    return false
+  }
   return step.kind === "tool" && (step.status === "error" || step.isError)
+}
+
+function subagentStatus(step: StreamStep): string {
+  if (step.status === "running") return "running"
+  if (step.status === "error" || step.isError) return "failed"
+  if (step.status !== "done") return step.status
+  return step.durationMs === null ? "" : formatStepDuration(step.durationMs)
+}
+
+/**
+ * The steps of the subagent of an Agent call (M4 8, E6), as a plain list.
+ * The final look waits on a mock.
+ */
+function SubagentSteps({ steps }: { steps: StreamStep[] }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-xs text-muted-foreground">Subagent steps</span>
+      <ol className="flex flex-col gap-1 rounded-md border bg-background px-3 py-2 text-xs leading-5">
+        {steps.map((child) => {
+          const status = subagentStatus(child)
+          return (
+            <li key={child.step} className="flex min-w-0 items-baseline gap-2">
+              <span className="shrink-0 font-mono font-medium text-foreground">
+                {child.kind === "tool" ? child.toolName : child.kind}
+              </span>
+              <span className="min-w-0 truncate font-mono text-muted-foreground">
+                {child.kind === "tool"
+                  ? (builtinArgument(child.toolName, child.input) ??
+                    toolArgument(child.input))
+                  : child.text}
+              </span>
+              <span
+                className={cn(
+                  "ml-auto shrink-0 text-muted-foreground num",
+                  status === "running" && "text-live",
+                  status === "failed" && "text-destructive"
+                )}
+              >
+                {status}
+              </span>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
 }
 
 function ToolStep({
   step,
+  children,
   card,
   failureMessage,
   anchorRef,
 }: {
   step: StreamStep
+  /** The steps of the subagent of an Agent call. */
+  children: StreamStep[]
   /** The call shows its approval card. */
   card: boolean
   /** Why the run failed, when it failed at this call. */
@@ -847,14 +912,17 @@ function ToolStep({
       </TraceLine>
     )
     // Any tool can send output while it runs (M4 6.4).
-    return step.liveOutput === null ? (
+    return step.liveOutput === null && children.length === 0 ? (
       <Trace>{line}</Trace>
     ) : (
       <Trace>
         <TraceCollapsible defaultOpen>
           <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
           <TraceCollapsibleContent className="flex flex-col gap-2">
-            <IoBlock label="Output so far" value={step.liveOutput} />
+            {step.liveOutput !== null && (
+              <IoBlock label="Output so far" value={step.liveOutput} />
+            )}
+            {children.length > 0 && <SubagentSteps steps={children} />}
           </TraceCollapsibleContent>
         </TraceCollapsible>
       </Trace>
@@ -901,8 +969,14 @@ function ToolStep({
     )
   }
   // A result that is not a diff, as "nothing changed", shows as plain text.
-  const diff = step.format === "diff" ? diffView(step) : null
-  const result = toolResultLine(step.output)
+  // An Edit or Write of `claude` has no diff in its result: it comes from
+  // the input.
+  const builtin =
+    step.format === "diff" && isBuiltinStep(step) ? builtinDiff(step) : null
+  const diff = builtin?.view ?? (step.format === "diff" ? diffView(step) : null)
+  // The result of an Agent call starts with the hand-back frame of `claude`,
+  // not with the reply of the subagent, so its line shows no result.
+  const result = step.toolName === "Agent" ? "" : toolResultLine(step.output)
   return (
     <Trace>
       <TraceCollapsible>
@@ -926,7 +1000,7 @@ function ToolStep({
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="flex flex-col gap-2">
           {diff !== null && step.output !== null ? (
-            <DiffBlock view={diff} text={step.output} />
+            <DiffBlock view={diff} text={builtin?.text ?? step.output} />
           ) : (
             <>
               {input && <IoBlock label="Input" value={input} />}
@@ -935,6 +1009,7 @@ function ToolStep({
               )}
             </>
           )}
+          {children.length > 0 && <SubagentSteps steps={children} />}
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
@@ -957,7 +1032,7 @@ function ReusedChip() {
 function TerminalStep({ step }: { step: StreamStep }) {
   const running = step.status === "running"
   const [open, setOpen] = React.useState<boolean>()
-  const view = terminalView(step)
+  const view = isBuiltinStep(step) ? bashView(step) : terminalView(step)
   return (
     <Trace>
       <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
@@ -1048,14 +1123,19 @@ const LIVE_WORD: Record<StreamStep["kind"], string> = {
   tool: "running",
 }
 
+const noSteps: StreamStep[] = []
+
 /** One step of the run: a model text, a thinking block or a tool call. */
 export const StepRow = React.memo(function StepRow({
   step,
+  children = noSteps,
   card,
   failure,
   anchorRef,
 }: {
   step: StreamStep
+  /** The steps of the subagent of an Agent call (M4 8, E6). */
+  children?: StreamStep[]
   /** Set when the step shows the approval card of its call. */
   card: ApprovalCardState | null
   /** Set when the run failed at this step. */
@@ -1118,6 +1198,7 @@ export const StepRow = React.memo(function StepRow({
       {step.kind === "tool" && (
         <ToolStep
           step={step}
+          children={children}
           card={card !== null}
           failureMessage={
             failure === null ? null : failureView(failure.failure).stepError

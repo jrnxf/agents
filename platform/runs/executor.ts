@@ -820,6 +820,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           status: "running",
           toolName: event.toolName && platformToolName(event.toolName),
           toolUseId: event.toolUseId,
+          parentToolUseId: event.parentToolUseId,
         })
         break
       case "step.end":

@@ -114,6 +114,8 @@ export type StepWrite = {
   status: StepStatus | "running"
   toolName?: string
   toolUseId?: string
+  /** The Agent call of a step of a subagent (M4 8, E6). */
+  parentToolUseId?: string
   durationMs?: number
   tokens?: TokenCounts
   costUsd?: number
@@ -125,6 +127,8 @@ export type StepRecord = {
   status: StepStatus | "running"
   toolName: string | null
   toolUseId: string | null
+  /** The Agent call of a step of a subagent (M4 8, E6). */
+  parentToolUseId: string | null
   durationMs: number | null
   tokens: TokenCounts | null
   costUsd: number | null
@@ -229,6 +233,7 @@ type StepRow = {
   status: StepStatus | "running"
   tool_name: string | null
   tool_use_id: string | null
+  parent_tool_use_id: string | null
   duration_ms: number | null
   input_tokens: string | null
   output_tokens: string | null
@@ -246,6 +251,7 @@ function toStep(row: StepRow): StepRecord {
     status: row.status,
     toolName: row.tool_name,
     toolUseId: row.tool_use_id,
+    parentToolUseId: row.parent_tool_use_id,
     durationMs: row.duration_ms,
     tokens: hasTokens
       ? {
@@ -647,8 +653,8 @@ async function upsertStepWith(
     `INSERT INTO run_steps
        (run_id, step, kind, status, tool_name, tool_use_id, duration_ms,
         input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-        thinking_tokens, cost_usd)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        thinking_tokens, cost_usd, parent_tool_use_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      ON CONFLICT (run_id, step) DO UPDATE SET
        kind = EXCLUDED.kind,
        status = EXCLUDED.status,
@@ -660,7 +666,8 @@ async function upsertStepWith(
        cache_read_tokens = COALESCE(EXCLUDED.cache_read_tokens, run_steps.cache_read_tokens),
        cache_creation_tokens = COALESCE(EXCLUDED.cache_creation_tokens, run_steps.cache_creation_tokens),
        thinking_tokens = COALESCE(EXCLUDED.thinking_tokens, run_steps.thinking_tokens),
-       cost_usd = COALESCE(EXCLUDED.cost_usd, run_steps.cost_usd)`,
+       cost_usd = COALESCE(EXCLUDED.cost_usd, run_steps.cost_usd),
+       parent_tool_use_id = COALESCE(EXCLUDED.parent_tool_use_id, run_steps.parent_tool_use_id)`,
     [
       runId,
       step.step,
@@ -675,6 +682,7 @@ async function upsertStepWith(
       tokens?.cacheCreationTokens ?? null,
       tokens?.thinkingTokens ?? null,
       step.costUsd ?? null,
+      step.parentToolUseId ?? null,
     ]
   )
 }

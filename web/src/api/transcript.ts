@@ -57,10 +57,20 @@ export function foldedCount(
   return firstKept === -1 ? byLength : Math.min(byLength, firstKept)
 }
 
+/**
+ * The steps of the main loop. A step of a subagent shows under the Agent
+ * call that started it (M4 8, E6).
+ */
+export function mainSteps(steps: StreamStep[]): StreamStep[] {
+  return steps.every((s) => s.parentToolUseId === null)
+    ? steps
+    : steps.filter((s) => s.parentToolUseId === null)
+}
+
 /** How many steps of this run fold when nothing holds the fold back. */
 export function foldTarget(run: ApiRun, view: RunView): number {
   const failedStep = runStateOf(run, view) === "failed" ? run.failedStep : null
-  return foldedCount(view.steps, failedStep)
+  return foldedCount(mainSteps(view.steps), failedStep)
 }
 
 export type GroupLine =
@@ -188,7 +198,14 @@ export type TranscriptItem =
    */
   | { type: "user"; id: string; text: string; note?: string }
   | { type: "group"; id: string; group: StepGroup }
-  | { type: "step"; id: string; step: StreamStep; failed: boolean }
+  /** `children`: the steps of the subagent of an Agent call (M4 8, E6). */
+  | {
+      type: "step"
+      id: string
+      step: StreamStep
+      failed: boolean
+      children: StreamStep[]
+    }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
   /**
@@ -411,8 +428,16 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     items.push({ type: "user", id: "task", text: run.input })
   }
 
-  const folded = Math.min(Math.max(0, input.folded), view.steps.length)
-  const lastFolded = folded > 0 ? (view.steps[folded - 1]?.step ?? null) : null
+  const steps = mainSteps(view.steps)
+  const childrenOf = new Map<string, StreamStep[]>()
+  for (const step of view.steps) {
+    if (step.parentToolUseId === null) continue
+    const list = childrenOf.get(step.parentToolUseId) ?? []
+    list.push(step)
+    childrenOf.set(step.parentToolUseId, list)
+  }
+  const folded = Math.min(Math.max(0, input.folded), steps.length)
+  const lastFolded = folded > 0 ? (steps[folded - 1]?.step ?? null) : null
   const inFold = (afterStep: number | null) =>
     lastFolded !== null && afterStep !== null && afterStep <= lastFolded
   // A queued steer shows in the composer until the model reads it, and a
@@ -452,15 +477,23 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   items.push(...refusalsWhere((after) => after === null))
   if (folded > 0) {
     const steerCount = shown.filter((s) => inFold(s.afterStep)).length
-    const group = summarizeGroup(view.steps.slice(0, folded), steerCount)
+    const group = summarizeGroup(steps.slice(0, folded), steerCount)
     items.push({ type: "group", id: "group", group })
     items.push(...refusalsWhere(inFold))
   }
   let sawFailed = false
-  for (const step of view.steps.slice(folded)) {
+  for (const step of steps.slice(folded)) {
     const failed = step.step === failedStep
     sawFailed ||= failed
-    items.push({ type: "step", id: `step-${step.step}`, step, failed })
+    const children =
+      step.toolUseId === null ? [] : (childrenOf.get(step.toolUseId) ?? [])
+    items.push({
+      type: "step",
+      id: `step-${step.step}`,
+      step,
+      failed,
+      children,
+    })
     items.push(...steersAfter(step.step))
     items.push(...refusalsWhere((after) => after === step.step))
   }

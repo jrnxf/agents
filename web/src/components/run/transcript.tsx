@@ -76,6 +76,7 @@ function ItemView({
       return (
         <StepRow
           step={item.step}
+          children={item.children}
           card={card}
           failure={item.failed ? failure : null}
           anchorRef={anchorRef}

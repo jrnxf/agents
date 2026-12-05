@@ -38,6 +38,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     status: "done",
     toolName: null,
     toolUseId: null,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
@@ -626,6 +627,36 @@ describe("buildTranscript", () => {
     )
     const ids = items.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+describe("the steps of a subagent", () => {
+  // Bug: the steps of a subagent showed in the main list, between the steps
+  // of the main loop, and pushed them out of the fold (M4 8, E6).
+  test("show under their Agent call, and the fold counts only the main loop", () => {
+    const child = (n: number) => tool(n, "Glob", { parentToolUseId: "toolu_3" })
+    const all = [
+      ...steps(2),
+      tool(3, "Agent"),
+      child(4),
+      child(5),
+      child(6),
+      child(7),
+      step(8),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    expect(kinds(items)).toEqual([
+      "marker",
+      "user",
+      "step 1",
+      "step 2",
+      "step 3",
+      "step 8",
+    ])
+    const agent = items.find((i) => i.type === "step" && i.step.step === 3)
+    expect(
+      agent?.type === "step" ? agent.children.map((c) => c.step) : []
+    ).toEqual([4, 5, 6, 7])
   })
 })
 

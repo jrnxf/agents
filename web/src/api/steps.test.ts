@@ -12,6 +12,7 @@ function tool(over: Partial<StreamStep> = {}): StreamStep {
     status: "done",
     toolName: "shell.run",
     toolUseId: "toolu_1",
+    parentToolUseId: null,
     text: "",
     input: { command: "bun test" },
     output: null,
