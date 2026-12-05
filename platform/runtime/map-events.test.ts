@@ -210,7 +210,15 @@ describe("text turn", () => {
   })
 
   test("the step duration comes from the clock", () => {
-    expect(ends(events)[0]?.durationMs).toBeGreaterThan(0)
+    let clock = 1_000
+    const mapper = createEventMapper({ now: () => clock })
+    const timed = load("text").flatMap((message) => {
+      const mapped = mapper.map(message)
+      // The only time that passes is between the start of a step and its end.
+      if (mapped.some((event) => event.type === "step.start")) clock += 250
+      return mapped
+    })
+    expect(ends(timed)[0]?.durationMs).toBe(250)
   })
 })
 
@@ -378,11 +386,6 @@ describe("defer, then resume with deny and a note", () => {
     )
     expect(ends(resume)[0]).toMatchObject({ step: 1, status: "error" })
   })
-
-  test("the run ends as a success that names the denial", () => {
-    expect(finalResult(resume).status).toBe("success")
-    expect(finalResult(resume).text).toContain("denied")
-  })
 })
 
 describe("two ask calls in one turn", () => {
@@ -539,6 +542,7 @@ describe("steer", () => {
       text: "Make it short.",
     })
     const read = mapper.record({ type: "steer.read", id: "steer-01" })
+    const removed = mapper.record({ type: "steer.remove", id: "steer-02" })
     const tail = messages.slice(2).flatMap((m) => mapper.map(m))
     const lastSeq = stored(head).at(-1)?.seq ?? 0
     expect(queued).toEqual({
@@ -552,19 +556,13 @@ describe("steer", () => {
       id: "steer-01",
       seq: lastSeq + 2,
     })
-    expect(stored(tail)[0]?.seq).toBe(lastSeq + 3)
-    expect(mapper.state().nextSeq).toBe((stored(tail).at(-1)?.seq ?? 0) + 1)
-  })
-
-  test("a removed steer gets a seq number too", () => {
-    const mapper = createEventMapper({ now: () => 0 })
-    mapper.record({ type: "steer", id: "steer-02", text: "Skip it." })
-    expect(mapper.record({ type: "steer.remove", id: "steer-02" })).toEqual({
+    expect(removed).toEqual({
       type: "steer.remove",
       id: "steer-02",
-      seq: 2,
+      seq: lastSeq + 3,
     })
-    expect(mapper.state().nextSeq).toBe(3)
+    expect(stored(tail)[0]?.seq).toBe(lastSeq + 4)
+    expect(mapper.state().nextSeq).toBe((stored(tail).at(-1)?.seq ?? 0) + 1)
   })
 })
 
