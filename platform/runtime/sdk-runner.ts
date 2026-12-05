@@ -243,6 +243,9 @@ function launch(
   let backgroundWork = false
   // True from the first last result of the stream.
   let afterLast = false
+  // True after a call of interrupt(). A stop that came before the list of
+  // background tasks found no work to stop, so a late list still stops it.
+  let stopAsked = false
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -583,6 +586,11 @@ function launch(
             abortController.abort()
             break
           }
+          if (backgroundWork && stopAsked) {
+            interrupted = true
+            abortController.abort()
+            break
+          }
         }
       }
       return null
@@ -668,6 +676,7 @@ function launch(
       return removal
     },
     interrupt(options = {}) {
+      stopAsked = true
       if (options.now === true) return stopNow()
       if (interrupting) return interrupting
       if (!inputOpen && !backgroundWork) return Promise.resolve()

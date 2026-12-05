@@ -679,13 +679,17 @@ describe("SdkRunner", () => {
 
   // Bug: after the last result, a stop for a deploy waited for a background
   // subagent to end by itself, so the deploy waited as long as it worked.
-  test("a stop for a deploy kills a child whose background subagent works after the last result", async () => {
-    const result = load("text").at(-1)
-    if (result?.type !== "result") throw new Error("no result")
-    const claude = fake([
-      { type: "wait_user" },
-      { type: "fixture", file: "text.jsonl", to: 28 },
-      {
+  // The list of background tasks can also come after the result and the
+  // stop.
+  test.each([
+    ["before", false],
+    ["after", true],
+  ])(
+    "a stop for a deploy kills a child whose background subagent works after the last result (list %s the result)",
+    async (_, late) => {
+      const result = load("text").at(-1)
+      if (result?.type !== "result") throw new Error("no result")
+      const list: FakeStep = {
         type: "emit",
         message: {
           type: "system",
@@ -694,22 +698,35 @@ describe("SdkRunner", () => {
           session_id: result.session_id,
           uuid: "00000000-0000-4000-8000-0000000000b2",
         },
-      },
-      { type: "emit", message: result },
-      { type: "hang" },
-    ])
-    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
-      agent: plainAgent,
-      run: { id: "run-0038" },
-      context,
-    })
-    const { outcome } = await drain(handle, (event) => {
-      if (event.type === "result") void handle.interrupt({ now: true })
-    })
-    // The run goes on at the next start.
-    expect(outcome.status).toBe("interrupted")
-    await claude.gone()
-  }, 10_000)
+      }
+      const last: FakeStep = { type: "emit", message: result }
+      const claude = fake([
+        { type: "wait_user" },
+        { type: "fixture", file: "text.jsonl", to: 28 },
+        ...(late
+          ? [
+              { type: "outlive_input" } as const,
+              last,
+              { type: "sleep", ms: 300 } as const,
+              list,
+            ]
+          : [list, last]),
+        { type: "hang" },
+      ])
+      const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
+        agent: plainAgent,
+        run: { id: "run-0038" },
+        context,
+      })
+      const { outcome } = await drain(handle, (event) => {
+        if (event.type === "result") void handle.interrupt({ now: true })
+      })
+      // The run goes on at the next start.
+      expect(outcome.status).toBe("interrupted")
+      await claude.gone()
+    },
+    10_000
+  )
 
   // Bug: a defer while a background subagent worked did not pause the run.
   // `claude` ran one more turn on the report of the subagent, and its result
@@ -740,6 +757,7 @@ describe("SdkRunner", () => {
       const claude = fake([
         { type: "wait_user" },
         ...recordedSteps(fixtureDir, "defer-allow.start.jsonl", { to: 18 }),
+        { type: "outlive_input" },
         ...(late ? [result, list] : [list, result]),
         { type: "emit", message: { ...report, session_id: pause.session_id } },
         { type: "exit", code: 0 },
