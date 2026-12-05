@@ -36,10 +36,10 @@ export type RunWorkspace = {
   heldBy: string | null
   /**
    * The repository of the chat (`owner/name`), from the open of its first
-   * run. Null on a row from before migration 0039.
+   * run. Null on a row from before migration 0043.
    */
   repository: string | null
-  /** Null while the volume is there, and on a row that went before 0039. */
+  /** Null while the volume is there, and on a row that went before 0043. */
   removedReason: RemovedReason | null
 }
 
