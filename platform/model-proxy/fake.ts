@@ -13,7 +13,7 @@ import {
 export type FakeModelProxy = ModelProxy & {
   /** The runs that are open now. */
   openRuns(): string[]
-  /** Each call, in order, as `open <runId>` or `close <runId>`. */
+  /** Each call, in order, as `open <runId>`, `spend <runId>` or `close <runId>`. */
   calls: string[]
   /** The last options of each run. */
   runs: Map<string, ModelProxyRun>
@@ -47,6 +47,7 @@ export function createFakeModelProxy(): FakeModelProxy {
       }
     },
     async spend(runId) {
+      calls.push(`spend ${runId}`)
       return spends.get(runId) ?? { usd: 0, requests: 0, capReached: false }
     },
     liveUsd: (runId) => live.get(runId) ?? 0,
