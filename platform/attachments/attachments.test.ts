@@ -229,6 +229,7 @@ describe("the chat limit", () => {
       title: "Attachments",
       pool: "api",
       retryOf: steered.id,
+      chain: steered.chain,
     })
     const claimed = await service.claim(await ids(5), {
       run: retry,
@@ -322,5 +323,34 @@ describe("the sweep", () => {
     expect(
       await Bun.file(join(dataDir, "attachments", "tmp", temp)).exists()
     ).toBe(false)
+  })
+
+  test("keeps the uploads of a chat while its follow-up runs", async () => {
+    // Bug: the follow-up removes the workspace of the run that it continues
+    // at its checkpoint, and the sweep then removes the uploads of a live
+    // chat.
+    const service = createAttachments({ db, store, registry })
+    const first = await newRun("coder")
+    const notes = await upload(utf8("The notes of the owner."))
+    await service.claim([notes.id], { run: first, steerId: null })
+    await moveRun(db, first.id, "running")
+    await moveRun(db, first.id, "succeeded")
+    await insertWorkspace(db, { runId: first.id, volume: "v", branch: "b" })
+    const followUp = await createRun(db, {
+      agentId: "coder",
+      trigger: { kind: "followup" },
+      title: "Attachments",
+      pool: "api",
+      continues: first.id,
+      chain: first.chain,
+    })
+    await moveRun(db, followUp.id, "running")
+    await insertWorkspace(db, { runId: followUp.id, volume: "w", branch: "b" })
+    await markWorkspaceRemoved(db, first.id)
+
+    await sweepAttachments({ db, store, keepDays: 7 })
+
+    expect((await getAttachment(db, notes.id))?.removedAt).toBeNull()
+    expect(await store.read(notes.id)).not.toBeNull()
   })
 })
