@@ -226,7 +226,8 @@ function NothingWaits({
 function waitLine(run: ApiRun, stream: RunStream): string {
   // The time the run worked, waits for the owner left out, as the head line
   // of the run page counts it. A subagent works inside its Agent call.
-  const active = workedMs(run, stream, Date.now()) ?? 0
+  // The times of the stream are times of the service.
+  const active = workedMs(run, stream, Date.now() + stream.clockOffsetMs) ?? 0
   const cost = liveTotals(run, stream).costUsd
   const parts = [
     // Less than a second of work reads as "0:00", so it has no part.
