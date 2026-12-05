@@ -1,5 +1,3 @@
-import { Link } from "@tanstack/react-router"
-
 import { cn } from "@/lib/utils"
 import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
 import {
@@ -9,14 +7,9 @@ import {
   MessageScrollerItem,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
-import { Marker, MarkerContent } from "@/components/ui/marker"
-import {
-  MarkerRow,
-  RetryCard,
-  type FailureContext,
-  ThinkingLine,
-  UserRow,
-} from "./steps"
+import { MarkerRow } from "./markers"
+import { RetryCard, type FailureContext } from "./retry-card"
+import { ThinkingLine, UserRow } from "./steps"
 import { TurnRow } from "./turn-row"
 import { useAnchorRef } from "./pinned-bar"
 
@@ -37,21 +30,7 @@ function ItemView({
   const anchorRef = useAnchorRef(registerAnchor, item.id)
   switch (item.type) {
     case "marker":
-      return item.link === undefined ? (
-        <MarkerRow text={item.text} />
-      ) : (
-        <Marker variant="separator" className="text-xs">
-          <MarkerContent>
-            <Link
-              to="/runs/$runId"
-              params={{ runId: item.link.runId }}
-              className="rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
-              {item.text}
-            </Link>
-          </MarkerContent>
-        </Marker>
-      )
+      return <MarkerRow text={item.text} link={item.link} />
     case "user":
       return <UserRow text={item.text} note={item.note} />
     case "failure":

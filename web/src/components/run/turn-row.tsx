@@ -47,17 +47,10 @@ import {
 import { CodeSpans } from "./code-spans"
 import { DiffBlock, DiffCounts } from "./diff-block"
 import { useAnchorRef } from "./pinned-bar"
-import {
-  AnswerError,
-  CallError,
-  CopyAction,
-  IoBlock,
-  inputText,
-  RetryCard,
-  showsError,
-  ToolStep,
-  type FailureContext,
-} from "./steps"
+import { AnswerError } from "./approval-card"
+import { CopyAction } from "./copy-action"
+import { RetryCard, type FailureContext } from "./retry-card"
+import { CallError, IoBlock, inputText, showsError, ToolStep } from "./steps"
 import { TerminalBlock, TerminalEndNote } from "./terminal-block"
 
 /* ------------------------------------------------------------------
