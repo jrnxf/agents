@@ -29,6 +29,7 @@ import type { Mirrors } from "../repo/mirror"
 import { isTerminalState } from "../runs/lifecycle"
 import { createWorkspaces } from "../runs/workspace"
 import type { Egress } from "./egress"
+import { LIST_LIMIT_MS } from "./podman-run"
 import type { Sandbox } from "./types"
 
 export const SWEEP_INTERVAL_MS = 60 * 60_000
@@ -106,13 +107,15 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
   })
 
   // The lists come first and the rows after them: a run has its row before it
-  // has a container, so a new run is never taken for an orphan.
+  // has a container, so a new run is never taken for an orphan. A list has a
+  // time limit, so a hung Podman fails the step and the next sweep runs.
   const found = new Set<string>()
+  const listed = { timeLimitMs: LIST_LIMIT_MS }
   await step("list the sandboxes", async () => {
-    for (const entry of await sandbox.list()) found.add(entry.runId)
+    for (const entry of await sandbox.list(listed)) found.add(entry.runId)
   })
   await step("list the egress proxies", async () => {
-    for (const runId of (await egress?.list()) ?? []) found.add(runId)
+    for (const runId of (await egress?.list(listed)) ?? []) found.add(runId)
   })
   await step("remove the leftovers of runs", async () => {
     if (found.size === 0) return

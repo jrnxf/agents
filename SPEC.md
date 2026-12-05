@@ -473,6 +473,7 @@ See assumptions A1 to A3.
 | Job queue and cron | graphile-worker | 0.18.0 | Decision. Test T12 |
 | Push | `web-push` | 4.0.0 | Decision. The release is from 2026-11-06 (the npm registry, read 2026-11-27) |
 | Database client | `pg` | 8 | graphile-worker and the SDK reference session store both use `pg`. One client serves all three |
+| Query builder | `drizzle-orm` | 0.45.4, pinned exactly | Typed queries on the same `pg` pool (`db.orm`). The SQL migrations still own the tables, and `platform/db/schema.ts` only describes them. The release is from 2026-10-08 (the npm registry, read 2026-12-05) |
 | HTTP and SSE | `Bun.serve` | built in | Adds no dependency. No measurement compares it with a framework |
 | Address check | `ipaddr.js` | 2.5.0, pinned exactly | Parses IPv4 and IPv6 and matches ranges for the address guard of `fetch` and `rss.fetch`. The release is from 2026-08-04 (the npm registry, read 2026-11-28) |
 | Validation | Zod | 4 | The SDK `tool()` function takes Zod schemas |

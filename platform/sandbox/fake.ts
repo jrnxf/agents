@@ -256,7 +256,10 @@ export function createFakeSandbox(
     async fits(runId, spec) {
       const run = runs.get(runId)
       if (run === undefined || run.container === "removed") return false
-      return run.spec.model?.socketDir === spec.model?.socketDir
+      return (
+        run.spec.model?.socketDir === spec.model?.socketDir &&
+        run.spec.egress?.socketDir === spec.egress?.socketDir
+      )
     },
 
     async stop(runId) {
