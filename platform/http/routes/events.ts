@@ -143,6 +143,7 @@ function streamRun(
         step: event.step,
         toolUseId: event.toolUseId,
         text: event.text,
+        ...(event.cut ? { cut: true as const } : {}),
       }
       stream.send({ event: event.type, data })
     } else {
@@ -220,6 +221,7 @@ function streamRun(
         toolUseId: output.toolUseId,
         text: output.text,
         snapshot: true,
+        ...(output.cut ? { cut: true as const } : {}),
       }
       stream.send({ event: data.type, data })
     }

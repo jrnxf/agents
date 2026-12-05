@@ -855,7 +855,7 @@ function TerminalStep({ step }: { step: StreamStep }) {
         <TraceCollapsibleContent>
           <TerminalBlock
             view={view}
-            startedAt={step.startedAt}
+            startedAt={step.callStartedAt}
             limitSec={step.limitSec}
           />
         </TraceCollapsibleContent>

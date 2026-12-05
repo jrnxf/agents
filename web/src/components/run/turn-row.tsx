@@ -179,7 +179,7 @@ function CallDetail({ step }: { step: StreamStep }) {
     return (
       <TerminalBlock
         view={callTerminal(step)}
-        startedAt={step.startedAt}
+        startedAt={step.callStartedAt}
         limitSec={step.limitSec}
       />
     )

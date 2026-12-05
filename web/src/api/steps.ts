@@ -5,7 +5,7 @@
 // and no DOM, so `bun test` covers it.
 import type { ApiJson } from "@platform/http/api-types"
 
-import { LIVE_OUTPUT_CHARS, type ApiJsonObject, type StreamStep } from "./sse"
+import type { ApiJsonObject, StreamStep } from "./sse"
 
 function isPlain(value: ApiJson | undefined): value is string | number {
   return typeof value === "string" || typeof value === "number"
@@ -132,7 +132,7 @@ export function terminalView(step: StreamStep): TerminalView {
   const command = commandOf(step.input)
   if (step.output === null) {
     const live = step.liveOutput ?? ""
-    const capped = live.length >= LIVE_OUTPUT_CHARS
+    const capped = step.liveCut
     // The cap can fall in the middle of a line. That line is left out.
     const text = capped ? live.slice(live.indexOf("\n") + 1) : live
     return {
