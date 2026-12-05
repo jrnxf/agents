@@ -17,6 +17,8 @@ export type CallGroup = {
   ok: number
   errors: number
   running: number
+  /** Calls that stopped or were dropped before a result. */
+  stopped: number
   /** Wall time from the first input to the last result. Null when not known. */
   durationMs: number | null
   /** True when two calls of the group ran at the same time. */
@@ -183,6 +185,9 @@ function callGroup(
   const ok = steps.filter(
     (s) => s.status === "done" && !s.isError && s.output !== null
   ).length
+  const stopped = steps.filter(
+    (s) => s.status === "stopped" || s.status === "dropped"
+  ).length
   const from = minOf(steps.map((s) => s.inputAt))
   const results = steps.map((s) => s.resultAt)
   const to =
@@ -210,6 +215,7 @@ function callGroup(
     ok,
     errors,
     running,
+    stopped,
     durationMs,
     parallel,
     each:
@@ -454,7 +460,9 @@ export function callSummary(group: CallGroup): {
     parts.push(`${group.errors} ${group.errors === 1 ? "error" : "errors"}`)
   }
   if (group.running > 0) parts.push(`${group.running} running`)
+  if (group.stopped > 0) parts.push(`${group.stopped} stopped`)
   const head = parts.join(", ")
+  if (head === "") return { times: true, text: "" }
   return { times: true, text: group.parallel ? `${head}, in parallel` : head }
 }
 
