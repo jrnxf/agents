@@ -23,7 +23,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { blockedV4Ranges, blockedV6Ranges } from "../tools/address-guard"
-import { isEgressHost } from "./hosts"
+import { isEgressHost, MODEL_API_HOST } from "./hosts"
 import { runPodman } from "./podman-run"
 import {
   checkInstance,
@@ -68,6 +68,11 @@ function hostName(entry: string): string {
   if (!isEgressHost(entry)) {
     throw new Error(
       `The egress list holds ${JSON.stringify(entry)}, which is not a plain host name. The list takes host names only, not IP addresses, patterns or ports.`
+    )
+  }
+  if (entry.toLowerCase() === MODEL_API_HOST) {
+    throw new Error(
+      `The egress list holds ${MODEL_API_HOST}, the model API. Model requests pass the model proxy, which holds the spend cap of the run.`
     )
   }
   return entry.toLowerCase()
