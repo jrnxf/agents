@@ -4,11 +4,16 @@
 // check that the service makes at the start of a run (image-fit.ts), and
 // pulls the proxy image only when it is absent.
 //
-// Two runs at one time are safe: each builds the same image from the same
-// files, and Podman locks its storage. A build while the service runs is
-// safe: the tag moves to the new image, and each running container keeps
-// the image that it was made from.
+// The build goes to a tag of its own. The tag of the service moves to the
+// new image only when the new image fits, so a failed build or check leaves
+// the old image in place, which the running version may still need.
+//
+// Two runs at one time are safe: each builds to its own tag, and Podman
+// locks its storage. A build while the service runs is safe: the tag moves
+// to the new image, and each running container keeps the image that it was
+// made from.
 
+import { randomBytes } from "node:crypto"
 import { tmpdir } from "node:os"
 
 import { defaultImage } from "../define/agent"
@@ -29,6 +34,13 @@ export type EnsureDeps = {
   readLabels(image: string): Promise<ImageLabels | undefined>
   /** Builds the sandbox image. Returns the exit code of the build. */
   build(image: string): Promise<number>
+  /** Gives the image of `source` the tag `target` too. */
+  tag(source: string, target: string): Promise<void>
+  /**
+   * Removes a tag. An image with no other tag goes with it. A tag that is
+   * not there is no error.
+   */
+  removeTag(image: string): Promise<void>
   imageExists(image: string): Promise<boolean>
   /** Pulls an image. Returns the exit code of the pull. */
   pull(image: string): Promise<number>
@@ -105,7 +117,6 @@ export async function ensureSandbox(
     worked = true
   }
 
-  const build = `agents sandbox build`
   let labels: ImageLabels | undefined
   try {
     labels = await deps.readLabels(image)
@@ -122,34 +133,8 @@ export async function ensureSandbox(
       : imageMismatch(labels, expected)
   if (why !== undefined) {
     deps.print(`The sandbox image ${image} ${why}. Building it.`)
-    const code = await deps.build(image).catch((error: unknown) => {
-      deps.printError(message(error))
-      return 1
-    })
-    if (code !== 0) {
-      return failed("The build of the sandbox image", `exit ${code}`, build)
-    }
-    let built: ImageLabels | undefined
-    try {
-      built = await deps.readLabels(image)
-    } catch (error) {
-      return failed(
-        "The check of the new sandbox image",
-        message(error),
-        `podman image inspect ${image}`
-      )
-    }
-    const still =
-      built === undefined
-        ? "is not on this machine"
-        : imageMismatch(built, expected)
-    if (still !== undefined) {
-      return failed(
-        "The build of the sandbox image",
-        `the new image ${still}`,
-        build
-      )
-    }
+    const code = await buildAndTag(deps, image, expected)
+    if (code !== 0) return code
     deps.print(`Built the sandbox image ${image}.`)
     worked = true
   }
@@ -186,6 +171,78 @@ export async function ensureSandbox(
   return 0
 }
 
+/**
+ * Builds the sandbox image to a tag of its own, checks it, and only then
+ * moves the tag `image` to it. Returns the exit code of the command.
+ */
+async function buildAndTag(
+  deps: EnsureDeps,
+  image: string,
+  expected: ExpectedImage
+): Promise<number> {
+  const build = `agents sandbox build`
+  const unchanged = `The sandbox image ${image} did not change`
+  const failed = (step: string, why: string, command: string) => {
+    deps.printError(
+      `${step} failed: ${why}. ${unchanged}. Run it by hand: ${command}`
+    )
+    return 1
+  }
+  const candidate = `${CANDIDATE_REPOSITORY}:${randomBytes(6).toString("hex")}`
+  // The new image goes with its tag when it does not fit. A removal that
+  // fails leaves only a tag of no use, so it is a warning.
+  const removeCandidate = async () => {
+    await deps.removeTag(candidate).catch((error: unknown) => {
+      deps.printError(
+        `Warning: the removal of the tag ${candidate} failed: ${message(error)}. Remove it by hand: podman rmi ${candidate}`
+      )
+    })
+  }
+
+  const code = await deps.build(candidate).catch((error: unknown) => {
+    deps.printError(message(error))
+    return 1
+  })
+  if (code !== 0) {
+    await removeCandidate()
+    return failed("The build of the sandbox image", `exit ${code}`, build)
+  }
+  let built: ImageLabels | undefined
+  try {
+    built = await deps.readLabels(candidate)
+  } catch (error) {
+    await removeCandidate()
+    return failed(
+      "The check of the new sandbox image",
+      message(error),
+      `podman image inspect ${image}`
+    )
+  }
+  const still =
+    built === undefined
+      ? "is not on this machine"
+      : imageMismatch(built, expected)
+  if (still !== undefined) {
+    await removeCandidate()
+    return failed(
+      "The build of the sandbox image",
+      `the new image ${still}`,
+      build
+    )
+  }
+  try {
+    await deps.tag(candidate, image)
+  } catch (error) {
+    await removeCandidate()
+    return failed("The tag of the new sandbox image", message(error), build)
+  }
+  await removeCandidate()
+  return 0
+}
+
+/** The repository of the tag that a build of `ensure` goes to first. */
+export const CANDIDATE_REPOSITORY = "localhost/agents-sandbox-ensure"
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -211,6 +268,22 @@ export function podmanEnsureDeps(): EnsureDeps {
       return parseImageLabels(new TextDecoder().decode(result.stdout))
     },
     build: (image) => buildSandboxImage([], image),
+    async tag(source, target) {
+      const result = await podman(["tag", source, target])
+      if (result.exitCode !== 0) {
+        throw new Error(result.stderr.trim() || `exit ${result.exitCode}`)
+      }
+    },
+    async removeTag(image) {
+      // `rmi` of one of two tags removes only that tag.
+      const result = await podman(["rmi", image])
+      if (
+        result.exitCode !== 0 &&
+        !/image not known|no such image/i.test(result.stderr)
+      ) {
+        throw new Error(result.stderr.trim() || `exit ${result.exitCode}`)
+      }
+    },
     async imageExists(image) {
       const result = await podman(["image", "exists", image])
       if (result.exitCode === 0) return true
