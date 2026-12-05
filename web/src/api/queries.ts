@@ -135,9 +135,9 @@ function runsPath(
 }
 
 /**
- * The feed of one agent, newest first. The service folds the runs, adds the
- * missed slots and cuts the entries to the filter. Its counts cover all runs
- * of the agent with every filter.
+ * The feed of one agent, newest first. The service adds the missed slots and
+ * cuts the entries to the filter. Its counts cover all runs of the agent with
+ * every filter.
  */
 export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
   infiniteQueryOptions({
@@ -155,9 +155,9 @@ export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
 export type AllFeedCut = { agent: string; trigger: string }
 
 /**
- * The feed of all agents, newest first. The service folds the runs of one
- * agent, adds the missed slots and cuts the entries to the filter. Its counts
- * cover all runs of the agent and the trigger, with every filter.
+ * The feed of all agents, newest first. The service adds the missed slots and
+ * cuts the entries to the filter. Its counts cover all runs of the agent and
+ * the trigger, with every filter.
  */
 export const allFeedQuery = (
   filter: ApiFeedFilter = "all",

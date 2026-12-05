@@ -32,11 +32,11 @@ import {
 
 import dailyDigest, { createDailyDigest } from "./daily-digest"
 import {
-  digestFoldLabel,
+  digestLabel,
   digestKeys,
   digestPrompt,
   digestSentence,
-  quietFoldLabel,
+  quietLabel,
   quietSentence,
 } from "./digest-prompt"
 import { createMailSendTool } from "./tools/mail"
@@ -164,7 +164,7 @@ async function followPrompt({ call }: ScriptTurn): Promise<Json> {
     }
   }
   if (fresh.length === 0) {
-    return { sentence: quietSentence, foldLabel: quietFoldLabel }
+    return { sentence: quietSentence, label: quietLabel }
   }
   await call("mail.send", {
     subject: "Digest for today",
@@ -187,7 +187,7 @@ async function followPrompt({ call }: ScriptTurn): Promise<Json> {
     key: digestKeys.lastMail,
     value: new Date().toISOString(),
   })
-  return { sentence: digestSentence(fresh.length), foldLabel: digestFoldLabel }
+  return { sentence: digestSentence(fresh.length), label: digestLabel }
 }
 
 // Two schedule slots of the digest, on two mornings.
@@ -238,7 +238,7 @@ describe("a schedule slot", () => {
       state: "succeeded",
       title: "Digest for 2026-11-28",
       resultSentence: "Digest sent, 2 items",
-      foldLabel: "digest sent",
+      label: "digest sent",
     })
 
     expect(smtp.mails).toHaveLength(1)
@@ -270,7 +270,7 @@ describe("a schedule slot", () => {
       number: 2,
       state: "succeeded",
       resultSentence: quietSentence,
-      foldLabel: quietFoldLabel,
+      label: quietLabel,
     })
     expect(smtp.mails).toHaveLength(1)
     // A run with nothing to send writes nothing: each entry keeps its time.

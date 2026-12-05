@@ -49,6 +49,8 @@ export type Run = {
   started: string
   dur: string
   cost: string
+  /** The cost in US dollars, for a sum over several runs. */
+  costUsd: number
   tokens: string
   /** The result sentence. */
   summary: string
@@ -61,8 +63,8 @@ export type Run = {
   liveSince: number | null
   /** What the agent found, or null when it gave no level. */
   level: ApiRun["resultLevel"]
-  /** Runs with the same fold label fold into one line in the feed. */
-  fold?: string
+  /** The label of the result, a short tag in front of the sentence. */
+  label?: string
   /**
    * Why a failed run failed. The step is null when it failed before step 1.
    * `copy` says if a retry from the step can copy the workspace of the run.
@@ -203,15 +205,6 @@ const TRIGGER_WORD: Record<ApiRun["trigger"]["kind"], Run["trigger"]> = {
   ticket: "Ticket",
 }
 
-/** How a run began, in the words of the second line of a feed entry. */
-export const startedBy: Record<Run["trigger"], string> = {
-  Manual: "Started by hand",
-  Schedule: "Started on schedule",
-  Webhook: "Started by webhook",
-  Retry: "Started by a retry",
-  Ticket: "Started for a ticket",
-}
-
 export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
   const created = new Date(run.startedAt ?? run.createdAt)
   const day = localDay(created)
@@ -238,6 +231,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
     started: startedLabel(day, time, localDay(new Date(nowMs))),
     dur: run.startedAt ? fmtDur(secs) : "",
     cost: formatCost(run.costUsd),
+    costUsd: run.costUsd,
     tokens: String(tokens),
     summary: run.resultSentence ?? (message || run.title),
     day,
@@ -248,7 +242,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
         ? Date.parse(run.startedAt)
         : null,
     level: run.resultLevel,
-    ...(run.foldLabel ? { fold: run.foldLabel } : {}),
+    ...(run.label ? { label: run.label } : {}),
     ...(run.state === "failed"
       ? {
           fail: {

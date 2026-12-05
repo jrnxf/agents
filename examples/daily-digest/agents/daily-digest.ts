@@ -10,9 +10,9 @@ import {
 import { createFetchTool, fetchPage, kv } from "@jrnxf/agents/tools"
 
 import {
-  digestFoldLabel,
+  digestLabel,
   digestPrompt,
-  quietFoldLabel,
+  quietLabel,
   quietSentence,
 } from "./digest-prompt"
 import { mailSend } from "./tools/mail"
@@ -25,20 +25,19 @@ function formatDay(now: Date): string {
 // The sentence is "Digest sent, N items" with a whole number N. A
 // run with no new item sends no mail and says so, so it is not a sent digest.
 // The API needs one object at the root, so the refine keeps each sentence
-// with its own fold label.
+// with its own label.
 const digestResult: z.ZodType<AgentResult> = z
   .object({
     sentence: z.union([
       z.string().regex(/^Digest sent, \d+ items$/),
       z.literal(quietSentence),
     ]),
-    foldLabel: z.enum([digestFoldLabel, quietFoldLabel]),
+    label: z.enum([digestLabel, quietLabel]),
   })
   .refine(
     (result) =>
-      (result.sentence === quietSentence) ===
-      (result.foldLabel === quietFoldLabel),
-    { message: "The sentence and the fold label do not match." }
+      (result.sentence === quietSentence) === (result.label === quietLabel),
+    { message: "The sentence and the label do not match." }
   )
 
 /**

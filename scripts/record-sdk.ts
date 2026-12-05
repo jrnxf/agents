@@ -384,7 +384,7 @@ async function recordStructuredOutput(): Promise<void> {
           type: "object",
           properties: {
             sentence: { type: "string" },
-            foldLabel: { type: "string" },
+            label: { type: "string" },
           },
           required: ["sentence"],
           additionalProperties: false,

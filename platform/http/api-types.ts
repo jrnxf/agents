@@ -170,7 +170,7 @@ export type ApiRun = {
   title: string
   pool: "plan" | "api"
   resultSentence: string | null
-  foldLabel: string | null
+  label: string | null
   // What the agent found: "ok", "warn" or "alert". Null when the agent gave
   // no level. The feed icon of a passed run shows it.
   resultLevel: "ok" | "warn" | "alert" | null
@@ -327,7 +327,7 @@ export type ApiMissedSlots = {
 export type ApiFeedFilter = "all" | ApiRunState | "missed"
 
 // Counts over the whole feed of the agent, not over the filtered part. Each
-// run counts once, also inside a fold. `missed` counts missed entries (one for
+// run counts once. `missed` counts missed entries (one for
 // each stop), not slots. `all` is the number of runs.
 export type ApiFeedCounts = Record<ApiFeedFilter, number>
 
@@ -335,13 +335,10 @@ export type ApiFeedCounts = Record<ApiFeedFilter, number>
 // - `run`: one run. A failed or waiting run is open in the UI.
 // - `queued`: a queued run. It looks like a scheduled entry with its reason
 //   (assumption A9).
-// - `fold`: three or more passed runs in a row with the same fold label.
-//   `runs` are newest first. The newest entry of the feed never starts a fold.
 // - `missed`: slots that the service did not run, with the reason.
 export type ApiFeedEntry =
   | { kind: "run"; run: ApiRun }
   | { kind: "queued"; run: ApiRun; reason: string }
-  | { kind: "fold"; label: string; runs: ApiRun[] }
   | { kind: "missed"; missed: ApiMissedSlots; reason: string }
 
 // `nextCursor` is the `before` value of the next page, null on the last page.
@@ -361,7 +358,7 @@ export type RunListResponse = {
 // cursor of its own. The query holds `limit`, `before` (the cursor), `filter`
 // (as above), `agent` (one agent id) and `trigger` (schedule, webhook, manual
 // or retry). The counts cover the runs of the agent and the trigger, with
-// every filter. The runs of two agents never fold together. The missed slots
+// every filter. The missed slots
 // are those of all agents, or of the one `agent`. They show on the first
 // page only, and a `trigger` other than `schedule` hides them.
 export type AllRunsResponse = Omit<RunListResponse, "nextCursor"> & {
