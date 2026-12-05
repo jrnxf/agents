@@ -15,11 +15,10 @@
 
 import { join, resolve } from "node:path"
 import type { query } from "@anthropic-ai/claude-agent-sdk"
-import { sql } from "drizzle-orm"
 
 import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
-import { createDb, run, type Db } from "./db/pool"
+import { createDb, ping, type Db } from "./db/pool"
 import {
   listenTicketChanges,
   type TicketChangeListener,
@@ -253,7 +252,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay = startRelayPuller({
         relay: config.relay,
         receive: (delivery) => receiveDelivery(deps, delivery),
-        ready: () => run(db.orm.execute(sql`SELECT 1`)),
+        ready: () => ping(db),
         channel,
         log,
         apiBase: options.relayApiBase,

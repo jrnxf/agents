@@ -373,7 +373,10 @@ export function ticketRoutes(deps: {
           // The agent file can change between propose and answer. An approval
           // closes the open list, so a list that no agent can run must not.
           const repository = await ticketListRepository(deps.db, id)
-          if (repository && !ticketAgentOf(deps.registry, repository)) {
+          if (
+            repository !== null &&
+            !ticketAgentOf(deps.registry, repository)
+          ) {
             throw new HttpError(
               409,
               "conflict",
