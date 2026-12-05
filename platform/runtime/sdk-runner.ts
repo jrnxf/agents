@@ -37,6 +37,7 @@ import type { Credentials } from "./env"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
+import { createLiveOutputFollower } from "./live-output"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
 import {
@@ -416,6 +417,35 @@ function launch(
     }
   }
 
+  // The output of a running Bash call of `claude` in the sandbox (M4 8,
+  // E2). The step of the call takes it as a delta, as the output of a tool
+  // of the agent.
+  const live =
+    container === undefined
+      ? null
+      : createLiveOutputFollower({
+          attach: (command, attachOptions) =>
+            container.attach(command, attachOptions),
+          onOutput: (toolUseId, text) => {
+            if (ended) return
+            const event = mapper.toolOutput(toolUseId, text)
+            if (event !== null) channel.push(event)
+          },
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        })
+
+  // The Agent call of each open call of a subagent. A subagent that its
+  // Agent call cut gives no result for its own open calls, so the result of
+  // the Agent call ends them for the follower.
+  const parentOf = new Map<string, string>()
+  const endLive = (toolUseId: string) => {
+    live?.end(toolUseId)
+    parentOf.delete(toolUseId)
+    for (const [child, parent] of [...parentOf]) {
+      if (parent === toolUseId) endLive(child)
+    }
+  }
+
   const pump = async (): Promise<unknown> => {
     try {
       for await (const message of run) {
@@ -470,6 +500,23 @@ function launch(
         for (const event of mapper.map(message)) {
           if (event.type === "result") lastResult = event
           channel.push(event)
+          if (
+            live !== null &&
+            event.type === "step.start" &&
+            event.kind === "tool" &&
+            event.parentToolUseId !== undefined
+          ) {
+            parentOf.set(event.toolUseId, event.parentToolUseId)
+          }
+          if (event.type === "tool.input" && event.toolName === "Bash") {
+            const command = event.input.command
+            live?.start(
+              event.toolUseId,
+              typeof command === "string" ? command : ""
+            )
+          } else if (event.type === "tool.result") {
+            endLive(event.toolUseId)
+          }
         }
         if (message.type === "result" && isLastResult(message)) {
           lastSeen = true
@@ -484,6 +531,7 @@ function launch(
       return error
     } finally {
       ended = true
+      live?.close()
       settleInit(false)
       closeInput()
       clearTimeout(graceTimer)

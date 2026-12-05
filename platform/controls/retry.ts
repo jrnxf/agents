@@ -138,6 +138,9 @@ export function reusedStepRows(
       status: step.status,
       ...(step.toolName === null ? {} : { toolName: step.toolName }),
       ...(step.toolUseId === null ? {} : { toolUseId: step.toolUseId }),
+      ...(step.parentToolUseId === null
+        ? {}
+        : { parentToolUseId: step.parentToolUseId }),
       ...(step.durationMs === null ? {} : { durationMs: step.durationMs }),
     }))
 }

@@ -61,6 +61,9 @@ export function createLiveBuffer(
     const { runId, event } = notice
     switch (event.type) {
       case "step.start":
+        // A step of a subagent runs inside its Agent call. It is not the
+        // step of the main loop, and the open block goes on.
+        if (event.parentToolUseId !== undefined) break
         steps.set(runId, event.step)
         blocks.delete(runId)
         break

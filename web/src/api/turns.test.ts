@@ -16,6 +16,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     status: "done",
     toolName: null,
     toolUseId: null,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,

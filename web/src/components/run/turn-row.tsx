@@ -10,7 +10,8 @@ import {
 
 import { cn } from "@/lib/utils"
 import type { StreamStep } from "@/api/sse"
-import { diffView, terminalView } from "@/api/steps"
+import { diffView, terminalView, type DiffView } from "@/api/steps"
+import { bashView, builtinDiff, isBuiltinStep } from "@/api/builtin-steps"
 import { failureView } from "@/api/failure"
 import {
   formatStepCost,
@@ -18,10 +19,11 @@ import {
   type ApprovalCardState,
 } from "@/api/transcript"
 import {
+  callArgument,
   callSummary,
-  toolArgument,
   toolResultLine,
   type CallGroup,
+  type SubagentEntry,
   type Turn,
 } from "@/api/turns"
 import { Button } from "@/components/ui/button"
@@ -47,6 +49,7 @@ import { DiffBlock, DiffCounts } from "./diff-block"
 import { useAnchorRef } from "./pinned-bar"
 import {
   AnswerError,
+  CallError,
   CopyAction,
   IoBlock,
   inputText,
@@ -55,7 +58,7 @@ import {
   ToolStep,
   type FailureContext,
 } from "./steps"
-import { TerminalBlock } from "./terminal-block"
+import { TerminalBlock, TerminalEndNote } from "./terminal-block"
 
 /* ------------------------------------------------------------------
    One call, for the sheet of a phone
@@ -73,7 +76,8 @@ export function sheetCalls(turns: readonly Turn[]): SheetCall[] {
   const calls: SheetCall[] = []
   for (const turn of turns) {
     for (const group of turn.calls) {
-      if (group.apart) continue
+      // An Agent call opens in place, to the steps of its subagent.
+      if (group.apart || isAgentGroup(group)) continue
       for (const one of group.each.length > 0 ? group.each : [group]) {
         const [step] = one.steps
         if (step !== undefined) {
@@ -122,20 +126,67 @@ function CallIcon({ group }: { group: CallGroup }) {
   return <CheckIcon aria-label="Done" className="size-3.5 text-pass" />
 }
 
+/**
+ * An Agent call opens to the steps of its subagent (M4 8, E6), on a phone
+ * too, so it shows as a line and never as a chip.
+ */
+function opensInPlace(group: CallGroup): boolean {
+  return isAgentGroup(group) && group.steps.length === 1
+}
+
+/**
+ * The Agent calls of a turn. On a phone they show as a line, as a single
+ * one does, so the line of each call opens to its subagent.
+ */
+function isAgentGroup(group: CallGroup): boolean {
+  return group.toolName === "Agent"
+}
+
+/** The calls of a run of chips, in order: chips side by side, Agent lines apart. */
+function phoneRows(part: CallGroup[]): Array<CallGroup | CallGroup[]> {
+  const rows: Array<CallGroup | CallGroup[]> = []
+  for (const group of part) {
+    const last = rows.at(-1)
+    if (isAgentGroup(group)) rows.push(group)
+    else if (Array.isArray(last)) last.push(group)
+    else rows.push([group])
+  }
+  return rows
+}
+
+/**
+ * The diff of a call with the diff format: from its result, or from the
+ * input of an Edit or Write of `claude`. A failed Edit or Write changed
+ * nothing, so it has no diff and shows its error.
+ */
+function callDiff(
+  step: StreamStep
+): { view: DiffView; text: string | null } | null {
+  if (step.format !== "diff") return null
+  if (isBuiltinStep(step)) return showsError(step) ? null : builtinDiff(step)
+  const view = diffView(step)
+  return view === null ? null : { view, text: step.output }
+}
+
+/** The terminal of a call with the terminal format, as `claude` or a tool wrote it. */
+function callTerminal(step: StreamStep) {
+  return isBuiltinStep(step) ? bashView(step) : terminalView(step)
+}
+
 /** What the call sent and got: its diff, its terminal or its input and output. */
 function CallDetail({ step }: { step: StreamStep }) {
   if (step.format === "terminal" && !showsError(step)) {
     return (
       <TerminalBlock
-        view={terminalView(step)}
+        view={callTerminal(step)}
         startedAt={step.startedAt}
         limitSec={step.limitSec}
       />
     )
   }
-  const diff = step.format === "diff" ? diffView(step) : null
-  if (diff !== null && step.output !== null) {
-    return <DiffBlock view={diff} text={step.output} />
+  const diff = callDiff(step)
+  if (diff !== null && diff.text !== null) {
+    return <DiffBlock view={diff.view} text={diff.text} />
   }
   const input = inputText(step)
   return (
@@ -152,18 +203,102 @@ function CallDetail({ step }: { step: StreamStep }) {
   )
 }
 
+/** A step of a subagent that is not a call: what it wrote or thought. */
+function SubagentWords({ step }: { step: StreamStep }) {
+  const text = step.text.trim()
+  const running = step.status === "running"
+  if (text === "" && !running) return null
+  return (
+    <p
+      data-slot="subagent-step"
+      data-step={step.step}
+      className={cn(
+        "py-0.5 pl-[1.375rem] text-[0.8125rem] leading-5 wrap-break-word whitespace-pre-wrap",
+        step.kind === "thinking"
+          ? "text-muted-foreground italic"
+          : "text-foreground/90"
+      )}
+    >
+      <CodeSpans text={text} />
+      {running && <span className="caret" />}
+    </p>
+  )
+}
+
+/**
+ * The steps of a subagent, on the rail of its Agent call (M4 8, E6). Each
+ * call shows its time only, and opens as a call of the main model does. A
+ * subagent of a subagent is one more rail.
+ */
+function SubagentRail({ entries }: { entries: SubagentEntry[] }) {
+  if (entries.length === 0) return null
+  return (
+    <div
+      data-slot="subagent-rail"
+      className="ml-[calc(0.4375rem-0.5px)] flex flex-col border-l pl-[calc(0.9375rem-0.5px)]"
+    >
+      {entries.map((entry) =>
+        entry.kind === "call" ? (
+          <div
+            key={entry.group.id}
+            data-slot="subagent-step"
+            data-step={entry.group.steps[0]?.step}
+          >
+            <CallLine group={entry.group} failureMessage={null} />
+          </div>
+        ) : (
+          <SubagentWords key={entry.step.step} step={entry.step} />
+        )
+      )}
+    </div>
+  )
+}
+
+const plural = (count: number, one: string, many: string) =>
+  count === 1 ? one : many
+
+/** The calls of a subagent, as its Agent line counts them. */
+function subagentCount(group: CallGroup, running: boolean): string {
+  const count = group.subagent.filter((e) => e.kind === "call").length
+  if (count === 0) return running ? "starting" : ""
+  return running
+    ? `call ${count}`
+    : `${count} ${plural(count, "call", "calls")}`
+}
+
 /**
  * One line for the calls of one tool in a turn: "rss.fetch ×13 13 ok, in
  * parallel". It opens to each call, and a single call opens to what it sent
- * and got.
+ * and got. An Agent call opens to the steps of its subagent, and is open
+ * while the subagent works.
  */
-function CallLine({ group }: { group: CallGroup }) {
+function CallLine({
+  group,
+  failureMessage,
+}: {
+  group: CallGroup
+  /** Why the run failed, when it failed at this call. */
+  failureMessage: string | null
+}) {
   const summary = callSummary(group)
   const [only] = group.steps
-  const diff =
-    group.steps.length === 1 && only?.format === "diff" ? diffView(only) : null
+  const agent = only !== undefined && opensInPlace(group)
+  const running = group.running > 0
+  const [open, setOpen] = React.useState<boolean>()
+  const single = group.steps.length === 1 ? only : undefined
+  const diff = single === undefined ? null : callDiff(single)
+  const end =
+    single?.format === "terminal" &&
+    single.output !== null &&
+    !showsError(single)
+      ? callTerminal(single).end
+      : null
   return (
-    <Collapsible data-call-line={group.toolName}>
+    <Collapsible
+      data-call-line={group.toolName}
+      open={open ?? (agent && running)}
+      onOpenChange={setOpen}
+    >
       <CollapsibleTrigger
         data-call={group.toolName}
         className="group/call grid w-full grid-cols-[0.875rem_minmax(0,1fr)_auto] items-center gap-x-2 rounded-sm py-0.5 text-left text-[0.8125rem] leading-5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -178,11 +313,27 @@ function CallLine({ group }: { group: CallGroup }) {
               ×{group.steps.length}
             </span>
           )}
-          {diff !== null ? (
-            <DiffCounts view={diff} className="text-xs" />
-          ) : (
-            <span className="truncate text-muted-foreground">
+          {summary.text !== "" && (
+            <span
+              className={cn(
+                "truncate text-muted-foreground",
+                !agent && single !== undefined && "font-mono text-xs"
+              )}
+            >
               {summary.text}
+            </span>
+          )}
+          {diff !== null && (
+            <DiffCounts view={diff.view} className="shrink-0 text-xs" />
+          )}
+          {end !== null && (
+            <span className="shrink-0 font-mono text-xs text-muted-foreground empty:hidden">
+              <TerminalEndNote end={end} />
+            </span>
+          )}
+          {agent && (
+            <span className="shrink-0 text-xs text-muted-foreground empty:hidden">
+              {subagentCount(group, running)}
             </span>
           )}
           <ChevronRightIcon
@@ -190,16 +341,40 @@ function CallLine({ group }: { group: CallGroup }) {
             className="size-3 shrink-0 text-muted-foreground/60 transition-transform group-data-panel-open/call:rotate-90"
           />
         </span>
-        <span className="text-muted-foreground num">
+        <span
+          className={cn("num", running ? "text-live" : "text-muted-foreground")}
+        >
           {duration(group.durationMs)}
         </span>
       </CollapsibleTrigger>
-      <CollapsibleContent className="pt-1 pb-2 pl-[1.375rem]">
+      <CollapsibleContent
+        className={cn("pt-1 pb-2", agent ? "pl-0" : "pl-[1.375rem]")}
+      >
         {group.each.length > 0 ? (
           <div className="flex flex-col">
             {group.each.map((one) => (
-              <CallLine key={one.id} group={one} />
+              <CallLine key={one.id} group={one} failureMessage={null} />
             ))}
+          </div>
+        ) : agent ? (
+          <div className="flex flex-col gap-2">
+            {showsError(only) && (
+              <div className="pl-[1.375rem]">
+                <CallError
+                  failureMessage={failureMessage}
+                  output={only.output}
+                />
+              </div>
+            )}
+            {group.subagent.length > 0 ? (
+              <SubagentRail entries={group.subagent} />
+            ) : (
+              !showsError(only) && (
+                <div className="pl-[1.375rem]">
+                  <CallDetail step={only} />
+                </div>
+              )
+            )}
           </div>
         ) : (
           only && <CallDetail step={only} />
@@ -214,7 +389,7 @@ function CallChip({ group }: { group: CallGroup }) {
   const open = React.useContext(OpenCallContext)
   const [first] = group.steps
   const many = group.steps.length > 1
-  const arg = many ? "" : toolArgument(first?.input ?? null)
+  const arg = many || first === undefined ? "" : callArgument(first)
   return (
     <button
       type="button"
@@ -320,20 +495,49 @@ function TurnCalls({
             <React.Fragment key={key}>
               <div className="hidden flex-col md:flex">
                 {part.map((group) => (
-                  <CallLine key={group.id} group={group} />
+                  <CallLine
+                    key={group.id}
+                    group={group}
+                    failureMessage={null}
+                  />
                 ))}
               </div>
-              <div className="flex flex-wrap gap-1.5 py-0.5 md:hidden">
-                {part.map((group) => (
-                  <CallChip key={group.id} group={group} />
-                ))}
-              </div>
+              {phoneRows(part).map((row) =>
+                Array.isArray(row) ? (
+                  <div
+                    key={row[0]?.id ?? "chips"}
+                    className="flex flex-wrap gap-1.5 py-0.5 md:hidden"
+                  >
+                    {row.map((group) => (
+                      <CallChip key={group.id} group={group} />
+                    ))}
+                  </div>
+                ) : (
+                  <div key={row.id} className="md:hidden">
+                    <CallLine group={row} failureMessage={null} />
+                  </div>
+                )
+              )}
             </React.Fragment>
           )
         }
         const [step] = part.steps
         if (step === undefined) return null
         const failed = step.step === failedStep ? failure : null
+        // A running or failed Agent call stays apart, and opens in place
+        // as any Agent call does. A call with its card shows the card.
+        if (opensInPlace(part) && !cards.has(step.step)) {
+          return (
+            <div key={part.id} data-slot="step" data-step={step.step}>
+              <CallLine
+                group={part}
+                failureMessage={
+                  failed === null ? null : failureView(failed.failure).stepError
+                }
+              />
+            </div>
+          )
+        }
         return (
           <ApartStep
             key={part.id}
@@ -450,6 +654,12 @@ export const TurnRow = React.memo(function TurnRow({
 
 type Pane = "output" | "input"
 
+/** A call whose output shows as a terminal or a diff, also in the sheet. */
+function hasBlock(step: StreamStep): boolean {
+  if (step.format === "terminal") return !showsError(step)
+  return callDiff(step)?.text != null
+}
+
 /** What one call got, or what it sent, as text to read and copy. */
 function paneText(step: StreamStep, pane: Pane): string {
   if (pane === "input") return inputText(step) ?? ""
@@ -498,13 +708,13 @@ export function CallSheetProvider({
                 <SheetTitle className="pr-8 font-mono text-sm">
                   {call.step.toolName}
                   <span className="block truncate font-normal text-muted-foreground">
-                    {toolArgument(call.step.input)}
+                    {callArgument(call.step)}
                   </span>
                 </SheetTitle>
                 <SheetDescription className="text-xs num">
                   Turn {call.turn}
                   {call.durationMs !== null &&
-                    ` · ${formatStepDuration(call.durationMs)}`}
+                    ` · ${duration(call.durationMs)}`}
                 </SheetDescription>
               </SheetHeader>
               <div className="px-4">
@@ -521,23 +731,29 @@ export function CallSheetProvider({
                   ))}
                 </SegmentedControl>
               </div>
-              <pre
-                data-pane={pane}
-                className={cn(
-                  "mx-4 min-h-24 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap",
-                  pane === "output" &&
-                    showsError(call.step) &&
-                    "text-destructive"
-                )}
-              >
-                {text || (
-                  <span className="text-muted-foreground">
-                    {pane === "output"
-                      ? toolResultLine(call.step.output) || "No output yet."
-                      : "No input."}
-                  </span>
-                )}
-              </pre>
+              {pane === "output" && hasBlock(call.step) ? (
+                <div data-pane={pane} className="mx-4 min-h-24 overflow-auto">
+                  <CallDetail step={call.step} />
+                </div>
+              ) : (
+                <pre
+                  data-pane={pane}
+                  className={cn(
+                    "mx-4 min-h-24 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap",
+                    pane === "output" &&
+                      showsError(call.step) &&
+                      "text-destructive"
+                  )}
+                >
+                  {text || (
+                    <span className="text-muted-foreground">
+                      {pane === "output"
+                        ? toolResultLine(call.step.output) || "No output yet."
+                        : "No input."}
+                    </span>
+                  )}
+                </pre>
+              )}
               <SheetFooter className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-2 pt-0">
                 <Button
                   variant="ghost"

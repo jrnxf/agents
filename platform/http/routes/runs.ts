@@ -102,6 +102,7 @@ function toApiStep(step: StepRecord, agent: Agent | undefined): ApiStep {
     status: step.status,
     toolName: step.toolName,
     toolUseId: step.toolUseId,
+    parentToolUseId: step.parentToolUseId,
     output:
       step.kind === "tool"
         ? toolOutputFormat(agent, step.toolName ?? "")

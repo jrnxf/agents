@@ -4,6 +4,7 @@ import { z } from "zod"
 
 import type { Agent, AgentEntry, Trigger } from "../../define"
 import type { Registry } from "../../registry"
+import { defaultMaxUsd } from "../../define/agent"
 import { ticketRepositories } from "../../define/triggers"
 import type { Json } from "../../runtime/events"
 import { kvLimits } from "../../tools/kv"
@@ -145,6 +146,7 @@ async function toApiWorkspace(
       cpus: workspace.limits.cpus,
       diskGb: workspace.limits.diskGb,
       commandSec: workspace.limits.commandSec,
+      maxUsd: agent.limits.maxUsd ?? defaultMaxUsd,
     },
     keepDays: facts?.keepDays ?? sandboxDefaults.keepDays,
   }

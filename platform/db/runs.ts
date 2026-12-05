@@ -135,6 +135,8 @@ export type StepWrite = {
   status: StepStatus | "running"
   toolName?: string
   toolUseId?: string
+  /** The Agent call of a step of a subagent (M4 8, E6). */
+  parentToolUseId?: string
   durationMs?: number
   tokens?: TokenCounts
   costUsd?: number
@@ -146,6 +148,8 @@ export type StepRecord = {
   status: StepStatus | "running"
   toolName: string | null
   toolUseId: string | null
+  /** The Agent call of a step of a subagent (M4 8, E6). */
+  parentToolUseId: string | null
   durationMs: number | null
   tokens: TokenCounts | null
   costUsd: number | null
@@ -225,6 +229,7 @@ function toStep(row: StepRow): StepRecord {
     status: row.status as StepStatus | "running",
     toolName: row.toolName,
     toolUseId: row.toolUseId,
+    parentToolUseId: row.parentToolUseId,
     durationMs: row.durationMs,
     tokens:
       row.inputTokens === null
@@ -653,6 +658,7 @@ async function upsertStepWith(
         status: step.status,
         toolName: step.toolName ?? null,
         toolUseId: step.toolUseId ?? null,
+        parentToolUseId: step.parentToolUseId ?? null,
         durationMs: step.durationMs ?? null,
         inputTokens: tokens?.inputTokens ?? null,
         outputTokens: tokens?.outputTokens ?? null,
@@ -668,6 +674,7 @@ async function upsertStepWith(
           status: sql`excluded.status`,
           toolName: newOrKept(runSteps.toolName),
           toolUseId: newOrKept(runSteps.toolUseId),
+          parentToolUseId: newOrKept(runSteps.parentToolUseId),
           durationMs: newOrKept(runSteps.durationMs),
           inputTokens: newOrKept(runSteps.inputTokens),
           outputTokens: newOrKept(runSteps.outputTokens),

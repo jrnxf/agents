@@ -11,10 +11,11 @@ import type {
 } from "@platform/http/api-types"
 
 import type { RunView, StreamStep } from "./sse"
-import { activeMs, buildTurns, type Turn } from "./turns"
+import { activeMs, buildTurns, placeSteps, type Turn } from "./turns"
 import { formatCost } from "./view"
 
 export { toolArgument, toolResultLine } from "./turns"
+export { placeSteps, type SubagentStep } from "./turns"
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
@@ -339,8 +340,12 @@ export function runTurns(input: TranscriptInput): Turn[] {
   const { run, view, now } = input
   const state = runStateOf(run, view)
   const failedStep = state === "failed" ? run.failedStep : null
+  // The turns are the model calls of the main model. A step of a subagent
+  // shows on the rail of its Agent call (M4 8, E6).
+  const { main, subagentOf } = placeSteps(view.steps)
   return buildTurns({
-    view,
+    view: { ...view, steps: main },
+    subagentOf,
     live: state === "running" || state === "waiting",
     now,
     finished:

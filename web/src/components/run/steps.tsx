@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import {
+  BotIcon,
   CheckIcon,
   ChevronRightIcon,
   CircleXIcon,
@@ -28,6 +29,13 @@ import type { ApiJson } from "@platform/http/api-types"
 import type { StreamStep } from "@/api/sse"
 import { failureView, type RunFailure } from "@/api/failure"
 import { commandLine, commandOf, diffView, terminalView } from "@/api/steps"
+import {
+  agentCall,
+  bashView,
+  builtinArgument,
+  builtinDiff,
+  isBuiltinStep,
+} from "@/api/builtin-steps"
 import {
   formatStepDuration,
   toolArgument,
@@ -75,6 +83,7 @@ import type { AnchorRef } from "./pinned-bar"
 import { TerminalBlock, TerminalEndNote } from "./terminal-block"
 
 export function toolIcon(tool: string) {
+  if (tool === "Agent") return <BotIcon />
   if (tool.includes("search")) return <SearchIcon />
   if (tool.startsWith("fetch") || tool.startsWith("rss")) return <GlobeIcon />
   if (tool.startsWith("memory") || tool.startsWith("kv"))
@@ -173,20 +182,32 @@ export function inputText(step: StreamStep): string | null {
 function ToolTitle({
   step,
   verb,
-  argument = toolArgument(step.input),
+  argument = builtinArgument(step.toolName, step.input) ??
+    toolArgument(step.input),
 }: {
   step: StreamStep
   verb?: string
   /** What shows after the tool name. The first plain input value if not set. */
   argument?: string
 }) {
+  // An Agent call names its subagent, then its task in plain text.
+  const agent = step.toolName === "Agent" ? agentCall(step.input) : null
   return (
     <TraceTitle>
       {verb && <span>{verb} </span>}
       <span className="font-mono text-[0.8125rem] font-medium text-foreground in-data-[status=error]:text-destructive">
         {step.toolName}
       </span>{" "}
-      <span className="font-mono text-[0.8125rem]">{argument}</span>
+      {agent === null ? (
+        <span className="font-mono text-[0.8125rem]">{argument}</span>
+      ) : (
+        <>
+          {agent.name !== null && (
+            <span className="font-mono text-[0.8125rem]">{agent.name} </span>
+          )}
+          <span>{agent.task}</span>
+        </>
+      )}
     </TraceTitle>
   )
 }
@@ -591,7 +612,45 @@ const STOPPED_VERB: Partial<Record<StreamStep["status"], string>> = {
 }
 
 export function showsError(step: StreamStep): boolean {
+  // A failed command of `claude` is a result with an exit code, or a
+  // command that it stopped or moved to the background: its terminal block
+  // shows it. A call that `claude` refused, as `<tool_use_error>`, has no
+  // such end, so it shows as an error.
+  if (
+    isBuiltinStep(step) &&
+    step.format === "terminal" &&
+    step.output !== null
+  ) {
+    return step.isError && bashView(step).end.kind === "unknown"
+  }
   return step.kind === "tool" && (step.status === "error" || step.isError)
+}
+
+/** What the model got when a call failed, and why the run failed there. */
+export function CallError({
+  failureMessage,
+  output,
+}: {
+  failureMessage: string | null
+  output: string | null
+}) {
+  if (!failureMessage && !output) return null
+  return (
+    <div className="flex flex-col gap-2 rounded-md bg-muted p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap">
+      {/* The error of the tool is the reason of the run. The model gets
+          only the result below it. */}
+      {failureMessage && <p className="text-destructive">{failureMessage}</p>}
+      {output && (
+        <p
+          className={
+            failureMessage ? "text-muted-foreground" : "text-destructive"
+          }
+        >
+          {output}
+        </p>
+      )}
+    </div>
+  )
 }
 
 export function ToolStep({
@@ -705,26 +764,7 @@ export function ToolStep({
             </TraceLine>
           </TraceCollapsibleTrigger>
           <TraceCollapsibleContent className="flex flex-col gap-2">
-            {(failureMessage || step.output) && (
-              <div className="flex flex-col gap-2 rounded-md bg-muted p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap">
-                {/* The error of the tool is the reason of the run. The
-                    model gets only the result below it. */}
-                {failureMessage && (
-                  <p className="text-destructive">{failureMessage}</p>
-                )}
-                {step.output && (
-                  <p
-                    className={
-                      failureMessage
-                        ? "text-muted-foreground"
-                        : "text-destructive"
-                    }
-                  >
-                    {step.output}
-                  </p>
-                )}
-              </div>
-            )}
+            <CallError failureMessage={failureMessage} output={step.output} />
             {input && <IoBlock label="Input" value={input} />}
           </TraceCollapsibleContent>
         </TraceCollapsible>
@@ -732,8 +772,14 @@ export function ToolStep({
     )
   }
   // A result that is not a diff, as "nothing changed", shows as plain text.
-  const diff = step.format === "diff" ? diffView(step) : null
-  const result = toolResultLine(step.output)
+  // An Edit or Write of `claude` has no diff in its result: it comes from
+  // the input.
+  const builtin =
+    step.format === "diff" && isBuiltinStep(step) ? builtinDiff(step) : null
+  const diff = builtin?.view ?? (step.format === "diff" ? diffView(step) : null)
+  // The result of an Agent call starts with the hand-back frame of `claude`,
+  // not with the reply of the subagent, so its line shows no result.
+  const result = step.toolName === "Agent" ? "" : toolResultLine(step.output)
   return (
     <Trace>
       <TraceCollapsible>
@@ -757,7 +803,7 @@ export function ToolStep({
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="flex flex-col gap-2">
           {diff !== null && step.output !== null ? (
-            <DiffBlock view={diff} text={step.output} />
+            <DiffBlock view={diff} text={builtin?.text ?? step.output} />
           ) : (
             <>
               {input && <IoBlock label="Input" value={input} />}
@@ -788,7 +834,7 @@ function ReusedChip() {
 function TerminalStep({ step }: { step: StreamStep }) {
   const running = step.status === "running"
   const [open, setOpen] = React.useState<boolean>()
-  const view = terminalView(step)
+  const view = isBuiltinStep(step) ? bashView(step) : terminalView(step)
   return (
     <Trace>
       <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
