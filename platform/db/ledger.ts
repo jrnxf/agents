@@ -194,16 +194,23 @@ export async function getToolCall(
 
 /**
  * The URL of the last pull request that `pr.open` of the run opened, from the
- * result that the service itself recorded, or null (M4 6.7).
+ * result that the service itself recorded, or null (M4 6.7). A retry from
+ * the failed step does not call `pr.open` again for a pull request that the
+ * failed run opened, so the runs that it retries count too.
  */
 export async function openedPullRequest(
   db: Db,
   runId: string
 ): Promise<string | null> {
   const rows = await db.query<{ output: string }>(
-    `SELECT output FROM tool_calls
-     WHERE run_id = $1 AND tool_name = 'pr.open' AND state = 'done'
-       AND NOT is_error AND output IS NOT NULL
+    `WITH RECURSIVE chain (id, retry_of) AS (
+       SELECT id, retry_of FROM runs WHERE id = $1
+       UNION
+       SELECT r.id, r.retry_of FROM runs r JOIN chain c ON r.id = c.retry_of
+     )
+     SELECT output FROM tool_calls
+     WHERE run_id IN (SELECT id FROM chain) AND tool_name = 'pr.open'
+       AND state = 'done' AND NOT is_error AND output IS NOT NULL
      ORDER BY ended_at DESC LIMIT 1`,
     [runId]
   )

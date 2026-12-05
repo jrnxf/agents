@@ -270,8 +270,17 @@ export function createPrOpenTool() {
       const { commit } = approvedWork(text, context)
       const repository = repositoryOf(context)
       refuseClosingKeywords(text)
-      const work = await repository.imported(commit, context.signal)
-      return repository.openPullRequest(work, text, context.signal)
+      try {
+        const work = await repository.imported(commit, context.signal)
+        return await repository.openPullRequest(work, text, context.signal)
+      } catch (error) {
+        // A stop acts only before the branch is made (M4 6.7), so nothing
+        // was written. A stop for a deploy then does not fail the run.
+        if (context.signal?.aborted === true && !(error instanceof ToolError)) {
+          refuseCall("The service stopped before it made the branch.")
+        }
+        throw error
+      }
     },
   })
 }
