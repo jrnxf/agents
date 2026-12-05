@@ -112,7 +112,7 @@ export const sandboxRecoveryPrompt =
 
 /** The failure of a run whose session went with its volume (M4 6.5). */
 export const sandboxSessionLostMessage =
-  "The workspace of the run is gone, and the session of claude was in it, so the run cannot go on. Retry the run to start again from its task."
+  "The session of claude is not in the workspace of the run: the workspace is new, or the session started outside the sandbox. The run cannot go on. Retry the run to start again from its task."
 
 /** The lines of the platform after the `claude_code` preset (M4 6.10). */
 export function sandboxPromptLines(agent: Agent, branch: string): string {
