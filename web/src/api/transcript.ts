@@ -64,6 +64,25 @@ export function foldedCount(
  * list, where its card can show. So does a step whose parent is no step of
  * the run.
  */
+/**
+ * The time the steps of a run worked. An Agent call that ended holds the
+ * time of the steps of its subagent, so they count only while it is open.
+ */
+export function activeMs(steps: readonly StreamStep[]): number {
+  const open = new Set(
+    steps
+      .filter((s) => s.toolUseId !== null && s.durationMs === null)
+      .map((s) => s.toolUseId)
+  )
+  return steps.reduce(
+    (sum, s) =>
+      s.parentToolUseId === null || open.has(s.parentToolUseId)
+        ? sum + (s.durationMs ?? 0)
+        : sum,
+    0
+  )
+}
+
 /** The one empty list of children, so a row with none keeps its props. */
 const NO_CHILDREN: StreamStep[] = []
 
@@ -545,14 +564,15 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   const link = run.state === "succeeded" ? resultLink(run.resultUrl) : null
   if (link !== null && run.endedAt !== null) {
     // The card stands in place of the end marker, and says what it said.
-    const steps = view.steps.at(-1)?.step ?? 0
+    // The steps of a subagent are part of their Agent call.
+    const count = steps.length
     items.push({
       type: "result",
       id: "end",
       sentence: run.resultSentence ?? run.title,
       meta: [
         "Passed",
-        steps > 0 ? `${steps} ${steps === 1 ? "step" : "steps"}` : null,
+        count > 0 ? `${count} ${count === 1 ? "step" : "steps"}` : null,
         runDuration(run),
         formatAmount(costUsd),
       ]

@@ -142,6 +142,17 @@ export function bashView(step: StreamStep): TerminalView {
   }
   const preview = cut[2] ?? ""
   const mark = omitted.exec(preview)
+  // A preview of the first part has no mark: the end of the output is gone.
+  if (mark === null && !cut[0].includes("Preview (start and end)")) {
+    return {
+      command,
+      end,
+      head: withoutLineEnd(preview),
+      tail: null,
+      cut: { at: "end", log: cut[1] ?? "", headChars: preview.length },
+      text: step.output,
+    }
+  }
   const head = mark === null ? preview : preview.slice(0, mark.index)
   const tail = mark === null ? "" : preview.slice(mark.index + mark[0].length)
   return {

@@ -295,6 +295,11 @@ export function TerminalBlock({
         ) : (
           <CodeBlockLine>{head}</CodeBlockLine>
         )}
+        {cut?.at === "end" && (
+          <CutLine className="mt-1.5">
+            The rest of the output is cut here.
+          </CutLine>
+        )}
         {tail !== null && (
           <>
             <CutLine className="my-1.5">
@@ -314,6 +319,18 @@ export function TerminalBlock({
           <span className="num">
             The agent got the first {formatCount(cut.headChars)} and the last{" "}
             {formatCount(cut.tailChars)} characters.
+          </span>
+          <span className="ml-auto min-w-0 font-mono wrap-anywhere">
+            {cut.log}
+          </span>
+        </CodeBlockFooter>
+      )}
+      {!live && cut?.at === "end" && (
+        <CodeBlockFooter
+          className={cn(footerClass, "flex-wrap gap-x-4 gap-y-0.5")}
+        >
+          <span className="num">
+            The agent got the first {formatCount(cut.headChars)} characters.
           </span>
           <span className="ml-auto min-w-0 font-mono wrap-anywhere">
             {cut.log}
