@@ -1669,7 +1669,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         // A retry from the failed step starts on a copy of the failed
         // workspace (M4 6.5).
-        const opened = await workspaces.open(run, entry, {
+        const opened = await workspaces.open({ ...run, model }, entry, {
           ...(run.retryOf !== null && isStepRetry(run)
             ? { copyFrom: run.retryOf }
             : {}),
