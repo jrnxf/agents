@@ -12,7 +12,13 @@ import {
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
+import {
+  createRun,
+  getRun,
+  getRunWithSteps,
+  readEventLog,
+  readEventsAfter,
+} from "../db/runs"
 import { startServer, type HttpServer } from "../http/server"
 import type { ApiError, CancelRunResponse } from "../http/api-types"
 import type { Registry } from "../registry"
@@ -55,6 +61,8 @@ type Setup = {
   executor: Executor
   canceller: Canceller
   events: PlatformEvent[]
+  // The time that each live event notice carries, by seq.
+  times: Map<number, number | undefined>
   states: string[]
 }
 
@@ -78,10 +86,15 @@ function setup(
     }),
   })
   const events: PlatformEvent[] = []
+  const times = new Map<number, number | undefined>()
   const states: string[] = []
   executor.subscribeAll((notice) => {
-    if (notice.type === "event") events.push(notice.event)
-    else if (notice.type === "state") {
+    if (notice.type === "event") {
+      events.push(notice.event)
+      if ("seq" in notice.event) {
+        times.set(notice.event.seq, notice.at?.getTime())
+      }
+    } else if (notice.type === "state") {
       states.push(`${notice.run.id}:${notice.run.state}`)
     }
   })
@@ -89,6 +102,7 @@ function setup(
     executor,
     canceller: createCanceller({ db, executor }),
     events,
+    times,
     states,
   }
 }
@@ -290,6 +304,26 @@ describe("cancel of a waiting run", () => {
       { type: "run.cancel", from: "waiting", step: null, seq: 1 },
     ])
     expect(states).toContain(`${run.id}:cancelled`)
+    await executor.close()
+  })
+
+  // Bug: the last step time of a cancelled run read one value live and
+  // another after a reload. The notice of an event that the service writes
+  // must carry the time of its row, as a replay does.
+  test("the live notice of the marker has the time that the log took it", async () => {
+    const { executor, canceller, times } = setup()
+    const run = await createRun(db, {
+      agentId: "slow-tool",
+      trigger: manual,
+      title: "Waiting",
+      pool: "api",
+    })
+    await moveRun(db, run.id, "running")
+    await moveRun(db, run.id, "waiting")
+
+    await canceller.cancel(run.id)
+    const [marker] = await readEventLog(db, run.id)
+    expect(times.get(1)).toBe(marker!.at.getTime())
     await executor.close()
   })
 
