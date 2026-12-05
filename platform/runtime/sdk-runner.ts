@@ -241,6 +241,8 @@ function launch(
   // until a later last result with none. The input is closed, but `claude`
   // still works, so a stop must still reach it.
   let backgroundWork = false
+  // True from the first last result of the stream.
+  let afterLast = false
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -544,15 +546,28 @@ function launch(
             if (toolUseId !== undefined) live.end(toolUseId)
           }
         }
+        let settle = false
         if (message.type === "system") {
           const subtype = frameField(message, "subtype")
           if (subtype === "background_tasks_changed") {
             backgroundAgents = backgroundAgentTasks(message)
+            // A list that names a subagent after the last result keeps the
+            // stream open as well. The rule must not hang on the order of
+            // the two frames.
+            settle = afterLast && backgroundAgents.size > 0
           } else if (subtype === "task_notification") {
             backgroundAgents.delete(String(frameField(message, "task_id")))
           }
         }
         if (message.type === "result" && isLastResult(message)) {
+          afterLast = true
+          settle = true
+          // No new steer from here. A steer in the queue would start an
+          // extra turn after the end, so the runner takes it back first.
+          inputOpen = false
+          void withdrawOpen().then(() => prompt.close())
+        }
+        if (settle) {
           // `claude` 2.1.332 keeps a background subagent running after the
           // input closes, and then runs one more turn on its report, which
           // writes the last result (tests/live/background-subagent.live.ts).
@@ -564,10 +579,6 @@ function launch(
           const pause = lastResult?.status === "deferred"
           lastSeen = backgroundAgents.size === 0 || pause
           backgroundWork = !lastSeen
-          // No new steer from here. A steer in the queue would start an
-          // extra turn after the end, so the runner takes it back first.
-          inputOpen = false
-          void withdrawOpen().then(() => prompt.close())
           if (pause && backgroundAgents.size > 0) {
             abortController.abort()
             break
