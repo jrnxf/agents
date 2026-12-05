@@ -432,45 +432,60 @@ export async function removeUnsent(db: Db, before: Date): Promise<string[]> {
 }
 
 /**
- * Marks the sent attachments removed whose runs are done with them (spec
- * 5.5), and returns their ids. The runs that send an attachment are the run
- * that claimed it and each retry of it, at any depth. The attachment stays
- * while one of them has not ended, or has a live or kept workspace. When
- * none of them had a workspace, it stays `keepDays` after the last end.
+ * Marks the sent attachments removed whose chats are done with them (spec
+ * 5.5), and returns their ids. Every run of a chat sends or holds its
+ * attachments: a follow-up forks the session that holds them and takes over
+ * the workspace with their files, and a retry is in the chat of the run that
+ * it retries. So an attachment stays while a run of its chat has not ended,
+ * or has a live or kept workspace. When no run of the chat had a workspace,
+ * it stays `keepDays` after the last end.
  */
 export async function removeSent(db: Db, keepDays: number): Promise<string[]> {
-  // Drizzle 0.45 has no builder for a recursive query, and none for an
-  // UPDATE ... FROM a query.
-  const result = await run(
-    db.orm.execute<{ id: string }>(sql`
-      WITH RECURSIVE claimed AS (
-        SELECT DISTINCT run_id AS origin FROM ${attachments}
-        WHERE run_id IS NOT NULL AND removed_at IS NULL
-      ), senders (origin, id) AS (
-        SELECT origin, origin FROM claimed
-        UNION
-        SELECT s.origin, r.id FROM senders s
-        JOIN ${runs} r ON r.retry_of = s.id
-      ), verdict AS (
-        SELECT s.origin,
-          bool_or(r.state IN ('queued', 'running', 'waiting')) AS live,
-          coalesce(bool_or(w.state IN ('live', 'kept')), false) AS kept,
-          bool_or(w.run_id IS NOT NULL) AS had_workspace,
-          max(r.ended_at) AS last_end
-        FROM senders s
-        JOIN ${runs} r ON r.id = s.id
-        LEFT JOIN ${workspaces} w ON w.run_id = s.id
-        GROUP BY s.origin
+  const withUploads = db.orm
+    .select({ chain: runs.chain })
+    .from(attachments)
+    .innerJoin(runs, eq(runs.id, attachments.runId))
+    .where(isNull(attachments.removedAt))
+  const verdict = db.orm
+    .select({
+      chain: runs.chain,
+      live: sql<boolean>`bool_or(${runs.state} IN ('queued', 'running', 'waiting'))`.as(
+        "live"
+      ),
+      kept: sql<boolean>`coalesce(bool_or(${workspaces.state} IN ('live', 'kept')), false)`.as(
+        "kept"
+      ),
+      hadWorkspace: sql<boolean>`bool_or(${workspaces.runId} IS NOT NULL)`.as(
+        "had_workspace"
+      ),
+      lastEnd: sql<Date | null>`max(${runs.endedAt})`.as("last_end"),
+    })
+    .from(runs)
+    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
+    .where(inArray(runs.chain, withUploads))
+    .groupBy(runs.chain)
+    .as("verdict")
+  const rows = await run(
+    db.orm
+      .update(attachments)
+      .set({ removedAt: sql`now()` })
+      .from(runs)
+      .innerJoin(verdict, eq(verdict.chain, runs.chain))
+      .where(
+        and(
+          eq(runs.id, attachments.runId),
+          isNull(attachments.removedAt),
+          sql`NOT ${verdict.live}`,
+          sql`NOT ${verdict.kept}`,
+          or(
+            sql`${verdict.hadWorkspace}`,
+            lt(verdict.lastEnd, sql`now() - make_interval(days => ${keepDays})`)
+          )
+        )
       )
-      UPDATE ${attachments} a SET removed_at = now()
-      FROM verdict v
-      WHERE a.run_id = v.origin AND a.removed_at IS NULL
-        AND NOT v.live AND NOT v.kept
-        AND (v.had_workspace
-          OR v.last_end < now() - make_interval(days => ${keepDays}))
-      RETURNING a.id`)
+      .returning({ id: attachments.id })
   )
-  return result.rows.map((row) => row.id)
+  return rows.map((row) => row.id)
 }
 
 /** The ids among `ids` that have a row that is not removed. */
