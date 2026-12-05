@@ -269,7 +269,7 @@ The update mode, inside `pr.open`:
 
 1. Steps 1 to 3 of M4 6.7 run as today: the bundle, the intake into the mirror, the check that the head descends from the base commit. The list of changed files comes from `git diff` of `pushed_commit` and the new head in the mirror. When the trees are the same, the call makes no commit. It opens the pull request when the row has none, and returns its URL.
 2. The card asks "Update pull request #128?" with the effect "Adds 1 commit to the branch `agent/coding-agent/42` of `owner/repo`. Nothing merges." The fields are those of M4 6.7. The approval binds to the imported commit (G5).
-3. After the approval, the handler reads the pull request of the row, when the row has one. It must be open, with the branch of the row as its head. Else the call fails with the reason, for example "The pull request #128 is merged. Start a new run for more changes." When the row has no pull request (a cut after the reference), the handler opens it after step 6, as step 5 of M4 6.7 does, and records its number.
+3. After the approval, the handler reads the pull request of the row, when the row has one. It must be open, with the branch of the row as its head. Else the call fails with the reason, for example "The pull request #128 is merged. Start a new run for more changes." When the row has no pull request (a cut after the reference), the handler first opens the pull request from the branch, whose head is still `branch_head`. It records its number. Only then does it go on to step 4.
 4. It reads the head of the branch. It must be `branch_head`. Else the call fails: "The branch has a commit that this chat did not make. Tell the owner."
 5. It makes one blob for each changed file, one tree on the tree of `branch_head`, and checks that the tree is the tree of the imported commit, as today. It makes one commit with `branch_head` as its one parent, no author and no committer. The message is the title and the body of the call.
 6. It moves the branch with "Update a reference" and `force: false`. A refusal of GitHub fails the call.
@@ -277,7 +277,7 @@ The update mode, inside `pr.open`:
 
 A stop between step 5 and step 7 follows M4 6.7 "A stop during the GitHub writes": the writes take no stop signal. After a hard kill, the reconcile reads the head of the branch. A head whose parent is `branch_head` and whose tree is the tree of the approved commit means done, and the service records it. A head that is `branch_head` means nothing was written, and the owner gets a rerun card. Any other head fails the call with the reason.
 
-The mirror refs. The sweeper removes the refs of a run when its workspace goes. So a follow-up pins `pushed_commit` under its own run id (`refs/imports/<run id>/<commit>`) when it starts, while the workspace of the run that it continues is still kept.
+The mirror refs. The sweeper removes the refs of a run when its workspace goes. So every run that copies the GitHub record pins `pushed_commit` under its own run id (`refs/imports/<run id>/<commit>`) at its start: a follow-up, a retry from the step and a retry from the start of a follow-up. It pins the commit while the workspace of the run that it copies is still kept.
 
 `platform/github/app.ts` gains one update path in place of the comment "There is no path to update a reference". It takes `refs/heads/agent/...` only and always sends `force: false`.
 
@@ -577,7 +577,7 @@ Each test names the bug that it catches, per `docs/testing.md`. Each one sits at
 | Integration | A follow-up of a succeeded run copies its volume, resumes its session as a fork, and sends the text of the owner as the first message | "A message after the pull request starts in an empty workspace, and the agent forgets its work" | Follow-up run |
 | Integration | The follow-up route refuses a live run, a ticket run, a run whose workspace is gone, and a run that is not the newest of its chat, with the code of each. The retry route refuses a run that is not the newest | "A follow-up and a retry work from the same run, and the work of one is lost" | Follow-up run |
 | Integration | A follow-up that fails before its session starts leaves the volume of the run that it continues, and a second follow-up of that run works | "A follow-up that fails at its start ends the chat for good" | Follow-up run |
-| Integration | A retry from the step of a follow-up copies the branch and the GitHub record of its workspace row | "A retried follow-up opens a second pull request" | Follow-up run |
+| Integration | A retry from the step of a follow-up copies the branch and the GitHub record of its workspace row, and pins `pushed_commit` under its own run id | "A retried follow-up opens a second pull request" | Follow-up run |
 | Unit | The sweeper removes the kept volume of a succeeded run after its keep time | "The disk fills with the workspaces of succeeded runs" | Follow-up run |
 | Unit | At low disk, the sweeper removes the oldest kept workspace of a succeeded run first, never a live one and never one that a queued run will copy, and the run that waited starts | "A full disk holds every new run for days" | Follow-up run |
 | Unit | With a fake query, Send now ends the turn, the steer runs as the next turn, the run stays live, and the aborted result is not the outcome | "Send now ends the run as failed, or takes the queued message back" | Send now |
@@ -654,7 +654,7 @@ This change makes these edits to [the M4 spec](m4-coding-agent.md):
 - Section 4.4: the new G4 of 4.2, with a link here.
 - Section 6.6: a succeeded run keeps its volume for the keep time. The sweeper can remove a kept volume early at low disk.
 - Section 6.7: step 4 says that a later run of the chat adds a commit. The retry line keeps a new branch only for a retry from the start of the first run of a chat. The ticket retry paragraph keeps its refusal, with the reason of 4.2. The line "No ruleset is needed" now covers the default branch only, with the reason of 4.2.
-- Section 12.1: D4 says that the service moves only the branch of a chat, by a fast-forward.
+- Section 12.2: D4 says that the service moves only the branch of a chat, by a fast-forward.
 - Section 11: criteria 41, 42 and 45 change for the PR update and the keep time.
 - Section 13: assumption B5 changes. A follow-up goes on with an open pull request.
 - Section 15: a second run that goes on with an open pull request is now in scope, here. A review read and a CI log read stay out.

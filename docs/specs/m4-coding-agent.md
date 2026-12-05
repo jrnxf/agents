@@ -512,7 +512,7 @@ The sweeper runs at the start of the service and once each hour. It removes:
 - The volume of a run that ended and is past the keep time.
 - Every container and volume with the prefix `agents-run-` and the `agents.instance` label of this service that has no run row, or whose run ended. These are orphans of a crash. An object with another label or with no label belongs to another service, and the sweeper leaves it.
 
-The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7. It applies to succeeded runs too. When a run waits for disk, the sweeper removes kept volumes before their keep time: those of succeeded runs first, the oldest first (interactive session spec 5.2). A follow-up removes the volume of the run that it continues after its copy.
+The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7. It applies to succeeded runs too. When a run waits for disk, the sweeper removes kept volumes before their keep time: those of succeeded runs first, the oldest first (interactive session spec 5.2). A follow-up removes the volume of the run that it continues after it records its own session (interactive session spec 5.2).
 
 The sweeper also stops the start of a new run with a workspace when the free disk of the container storage is below a config value. The run stays `queued` with that reason (V1 5.3).
 
