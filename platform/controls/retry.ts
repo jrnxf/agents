@@ -35,6 +35,7 @@ import {
 } from "../db/runs"
 import type { Db } from "../db/pool"
 import { getWorkspace } from "../db/workspaces"
+import { pickRunModel, RunModelError, type Effort } from "../define"
 import type { Registry } from "../registry"
 import { savedMapperState } from "../runs/approvals"
 import { RunRejectedError, type Executor } from "../runs/executor"
@@ -63,14 +64,16 @@ export type RetryDetail = {
   reusedSteps: number[]
 }
 
-export class RetryError extends Error {
-  /** `unavailable`: Podman failed, and a later try can work. */
-  readonly reason: "not_found" | "conflict" | "unavailable"
+type RetryErrorReason = "not_found" | "bad_request" | "conflict" | "unavailable"
 
-  constructor(
-    reason: "not_found" | "conflict" | "unavailable",
-    message: string
-  ) {
+export class RetryError extends Error {
+  /**
+   * `bad_request`: the body named a model that the agent does not allow.
+   * `unavailable`: Podman failed, and a later try can work.
+   */
+  readonly reason: RetryErrorReason
+
+  constructor(reason: RetryErrorReason, message: string) {
     super(message)
     this.name = "RetryError"
     this.reason = reason
@@ -85,8 +88,18 @@ export type Retrier = {
    * not fail, and for a retry from the step with no step or session to go
    * on from.
    */
-  retry(runId: string, from: RetryFrom): Promise<RunRecord>
+  retry(
+    runId: string,
+    from: RetryFrom,
+    choice?: RetryChoice
+  ): Promise<RunRecord>
 }
+
+/**
+ * The model and the effort that the body of a retry names (interactive
+ * session spec 5.6). Each one defaults to that of the failed run.
+ */
+export type RetryChoice = { model?: string; effort?: Effort }
 
 /**
  * The events of the reused steps, with seq 1 to n. Only what draws a step
@@ -143,6 +156,16 @@ export function reusedStepRows(
         : { parentToolUseId: step.parentToolUseId }),
       ...(step.durationMs === null ? {} : { durationMs: step.durationMs }),
     }))
+}
+
+// A model that the agent does not allow: a 400 for a model of the body, a
+// 409 for the model of the failed run.
+function retryModelError(error: unknown): unknown {
+  if (!(error instanceof RunModelError)) return error
+  return new RetryError(
+    error.reason === "not_allowed" ? "bad_request" : "conflict",
+    error.message
+  )
 }
 
 export type RetrierDeps = {
@@ -204,11 +227,27 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     }
   }
 
+  // The model of the retry: the one of the body, else the one of the failed
+  // run. Null when neither picked one: the retry then uses the model that
+  // its agent has. An agent that is gone fails at the submit.
+  function modelOf(failed: RunRecord, choice: RetryChoice): string | null {
+    const agent = registry.getAgent(failed.agentId)
+    if (agent === undefined) return null
+    try {
+      return pickRunModel(agent, choice.model, failed.model)
+    } catch (error) {
+      throw retryModelError(error)
+    }
+  }
+
   async function submit(
     failed: RunRecord,
+    choice: { model: string | null; effort?: Effort },
     detail: RetryDetail,
     fork?: RunFork
   ): Promise<RunRecord> {
+    const { model } = choice
+    const effort = choice.effort ?? failed.effort ?? undefined
     try {
       return await executor.submit({
         agentId: failed.agentId,
@@ -217,8 +256,14 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         groupKey: failed.groupKey ?? undefined,
         retryOf: failed.id,
         fork,
+        ...(model === null ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
       })
     } catch (error) {
+      // The agent changed after the check of modelOf.
+      if (error instanceof RunModelError) {
+        throw new RetryError("conflict", error.message)
+      }
       // The run is there, but its agent is gone or is a placeholder now. A
       // stop or a check that could not decide is a 503 at the route.
       if (
@@ -233,7 +278,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
   }
 
   return {
-    async retry(runId, from) {
+    async retry(runId, from, choice = {}) {
       const found = await getRunWithSteps(db, runId)
       if (found === null) {
         throw new RetryError("not_found", `No run with id "${runId}".`)
@@ -256,8 +301,11 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           "This run is a ticket run. Retry it from its ticket, which checks the ticket and its pull requests first."
         )
       }
+      // Before the copy check, which can take seconds: a bad model gets
+      // its own answer at once.
+      const picked = { ...choice, model: modelOf(failed, choice) }
       if (from === "start") {
-        return submit(failed, {
+        return submit(failed, picked, {
           from,
           retryOfNumber: failed.number,
           step: null,
@@ -285,6 +333,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       const rows = reusedStepRows(steps, failedStep)
       return submit(
         failed,
+        picked,
         {
           from,
           retryOfNumber: failed.number,

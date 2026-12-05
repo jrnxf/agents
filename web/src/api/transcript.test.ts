@@ -87,6 +87,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     pool: "api",
     resultSentence: null,
     label: null,
+    model: null,
+    effort: null,
     resultLevel: null,
     resultUrl: null,
     workspace: null,

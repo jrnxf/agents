@@ -21,7 +21,7 @@ import { resolveModel } from "../budget/prices"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
-import type { ToolCall, ToolDecider } from "./runner"
+import type { StreamRun, ToolCall, ToolDecider } from "./runner"
 import type { CallApprovals, ToolLedger } from "./ledger"
 import {
   BUILTIN_TOOLS,
@@ -60,7 +60,7 @@ export function prepareRunDirs(dataDir: string, agentId: string): RunDirs {
 
 export type QueryOptionsInput = {
   agent: Agent
-  run: { id: string; number?: number }
+  run: StreamRun
   context: PromptContext
   dirs: RunDirs
   credentials: Credentials
@@ -182,6 +182,13 @@ export function systemPrompt(agent: Agent): string {
   ].join("\n")
 }
 
+// The effort goes on every query: a resume, a recovery and a follow-up too.
+// It does not stay in the session, and with no effort `claude` 2.1.332 sends
+// "medium" (interactive session spec 3.1, spike 3).
+function effortOption(run: StreamRun): Pick<Options, "effort"> {
+  return run.effort == null ? {} : { effort: run.effort }
+}
+
 // A pure builder: it reads no env and touches no file. `prepareRunDirs`
 // makes the dirs.
 export function buildQueryOptions(input: QueryOptionsInput): Options {
@@ -193,7 +200,8 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     source: input.sourceEnv,
   })
   return {
-    model: agent.model,
+    model: input.run.model ?? agent.model,
+    ...effortOption(input.run),
     maxTurns: agent.limits.maxTurns,
     cwd: dirs.cwd,
     env,
@@ -256,10 +264,11 @@ export function buildSandboxQueryOptions(
   }
   // The model id, not an alias: `claude` and the model proxy each have an
   // alias map, and the proxy allows the ids of its own (M4 6.11).
-  const model = resolveModel(agent.model)
+  const model = resolveModel(input.run.model ?? agent.model)
   const fixed = fixedContainerEnv(workspace.limits.commandSec, model)
   return {
     model,
+    ...effortOption(input.run),
     maxTurns: agent.limits.maxTurns,
     cwd: REPO_DIR,
     env: { ...fixed, ...container.proxyEnv },

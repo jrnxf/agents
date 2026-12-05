@@ -19,6 +19,8 @@ export type AnchorRef = (el: HTMLElement | null) => void
  */
 export type PinnedTarget = {
   itemId: string
+  /** The key of the buttons that the bar stands in for, in the anchors. */
+  anchorId: string
   stepNumber: number | null
   title: string
   detail: string
