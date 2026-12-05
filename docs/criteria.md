@@ -25,7 +25,7 @@ Each criterion of spec section 15, and each criterion of the [event watcher spec
 | 19 | API pool at budget: queued and notice | `platform/budget/enforce.test.ts` "C19: ..." | unit |
 | 20 | Plan pool at budget: stop and ask | `enforce.test.ts` "C20: ..." | unit |
 | 21 | Global ceiling | `enforce.test.ts` "C21: ..." | unit |
-| 22 | Phone approval | Phone check in `docs/release.md`, step 3 (the 10 s limit, the tap, Approve). Parts: `platform/notify/notifier.test.ts`, `web-push.test.ts`, `web/src/sw.test.ts`, `e2e/phone-approval.spec.ts` "the screen shows the call at 390 px, and Approve changes it to the run view" | manual, unit, e2e |
+| 22 | Phone approval | Phone check in `docs/release.md`, step 4 (the 10 s limit, the tap, Approve). Parts: `platform/notify/notifier.test.ts`, `web-push.test.ts`, `web/src/sw.test.ts`, `e2e/phone-approval.spec.ts` "the screen shows the call at 390 px, and Approve changes it to the run view" | manual, unit, e2e |
 | 23 | Screens match the prototype | Owner compares each screen with the UI rules of `SPEC.md` section 7. | manual |
 | 24 | Blue only for running | The owner checks each screen in light and dark before a release: blue marks only a running state | manual |
 | 25 | Keyboard and accessibility scan | The owner runs an axe scan and a keyboard walk of each screen before a release | manual |
