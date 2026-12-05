@@ -39,7 +39,13 @@ export type MapperState = {
   /** The totalCostUsd of the last result, to find the cost of a query. */
   costBaselineUsd: number
   /** Tool steps that wait for the owner, to end at the resume. */
-  waitingTools: { step: number; toolName: string; toolUseId: string }[]
+  waitingTools: {
+    step: number
+    toolName: string
+    toolUseId: string
+    /** The Agent call of a call of a subagent. */
+    parentToolUseId?: string
+  }[]
 }
 
 export type EventMapper = {
@@ -137,6 +143,9 @@ export function createEventMapper(options: {
   const seen = new Set(tools.keys())
   // The messages of subagents that this mapper mapped, by uuid.
   const subagentMessages = new Set<string>()
+  // The calls with run_in_background. A background Agent call gives its
+  // result at the start, while its subagent still runs.
+  const background = new Set<string>()
 
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
@@ -277,6 +286,7 @@ export function createEventMapper(options: {
         const step = known ?? openStep("tool", content.name, content.id)
         const input = toJsonObject(content.input)
         step.size = Math.max(1, JSON.stringify(input).length)
+        if (input.run_in_background === true) background.add(content.id)
         emit({
           type: "tool.input",
           step: step.step,
@@ -311,12 +321,14 @@ export function createEventMapper(options: {
         // A frame that comes again opens no second step for its call.
         if (seen.has(content.id)) continue
         const step = openStep("tool", content.name, content.id, parentToolUseId)
+        const input = toJsonObject(content.input)
+        if (input.run_in_background === true) background.add(content.id)
         emit({
           type: "tool.input",
           step: step.step,
           toolName: content.name,
           toolUseId: content.id,
-          input: toJsonObject(content.input),
+          input,
         })
       }
     }
@@ -337,7 +349,7 @@ export function createEventMapper(options: {
         output: resultText(part.content),
       })
       if (step) endStep(step, isError ? "error" : "done")
-      endSubagentCalls(part.tool_use_id)
+      if (!background.has(part.tool_use_id)) endSubagentCalls(part.tool_use_id)
     }
   }
 
@@ -618,6 +630,9 @@ export function createEventMapper(options: {
         step: tool.step,
         toolName: tool.toolName ?? "",
         toolUseId: tool.toolUseId ?? "",
+        ...(tool.parentToolUseId === undefined
+          ? {}
+          : { parentToolUseId: tool.parentToolUseId }),
       })),
     }
   }
