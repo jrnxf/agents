@@ -30,6 +30,14 @@ export type ApiErrorCode =
   | "removed"
   | "dropped"
   | "in_flight"
+  // The refusals of a follow-up, and of a retry of a run of a chat
+  // (interactive session 5.2). Each is a 409.
+  | "not_ended"
+  | "ticket_run"
+  | "workspace_gone"
+  | "not_newest"
+  | "repository_changed"
+  | "no_session"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -189,10 +197,14 @@ export type ApiRun = {
   number: number
   state: ApiRunState
   trigger: {
-    kind: "schedule" | "webhook" | "manual" | "retry" | "ticket"
+    kind: ApiTriggerKind
     detail: ApiJson | null
   }
   retryOf: string | null
+  // The run that this follow-up continues. Null for the first run of a chat.
+  continues: string | null
+  // The first run of the chat. The first run names itself.
+  chain: string
   input: ApiJson | null
   title: string
   pool: "plan" | "api"
@@ -240,12 +252,19 @@ export type ApiRun = {
   endedAt: string | null
 }
 
+export type ApiTriggerKind =
+  "schedule" | "webhook" | "manual" | "retry" | "ticket" | "followup"
+
 export type ApiRunWorkspace = {
-  // `live` while the run can still use it, `kept` after a failure or a
-  // cancel, `removed` when the volume is gone.
+  // `live` while the run can still use it, `kept` after its end, `removed`
+  // when the volume is gone.
   state: "live" | "kept" | "removed"
   // The time that a kept volume may go. ISO 8601.
   keepUntil: string | null
+  // Why a removed volume went: its keep time, low disk, or a follow-up that
+  // went on in a copy of it. Null for a volume that is there, and for one
+  // that went before the service kept the reason.
+  removedReason: "keep_time" | "disk" | "follow_up" | null
   // If a retry from the failed step can copy the volume (M4 6.5). `gone`: no
   // volume is left. `over_limit`: the volume is over the disk limit of the
   // agent, so its copy would fail at once. With both, only a retry from the
@@ -312,6 +331,13 @@ export type RetryRunRequest = {
   effort?: Effort
 }
 export type RetryRunResponse = { run: ApiRun }
+// POST /api/runs/:id/follow-up (interactive session 5.2). A new run goes on
+// with the session and a copy of the workspace of an ended run. `text` is 1
+// to 10 000 characters, as a steer. 201 with the new run, queued. A 409 has
+// the code of the check that refused it. `model` and `effort` default to
+// those of that run, with the 400 and the 409 of a retry.
+export type FollowUpRequest = { text: string; model?: string; effort?: Effort }
+export type FollowUpResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
   from: "step" | "start"
@@ -323,11 +349,22 @@ export type ApiRetryDetail = {
 }
 // A retry of a run: the other end of `retryOf`.
 export type ApiRetryLink = { id: string; number: number; state: ApiRunState }
-// `retries` lists the retries of this run, oldest first.
+// A run of a chat, for the list of its runs.
+export type ApiChainRun = {
+  id: string
+  number: number
+  state: ApiRunState
+  trigger: ApiTriggerKind
+  // ISO 8601, in UTC.
+  createdAt: string
+}
+// `retries` lists the retries of this run, oldest first. `chain` lists the
+// runs of its chat, in the order of creation.
 export type RunDetailResponse = {
   run: ApiRun
   steps: ApiStep[]
   retries: ApiRetryLink[]
+  chain: ApiChainRun[]
 }
 
 // An approval of an `ask` call (spec 5.7). The transcript gets the same
