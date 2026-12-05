@@ -523,9 +523,9 @@ Do not use an allow list of GitHub addresses. GitHub does not recommend it, and 
 A second webhook agent needs no change in `platform/`, `web/` or `relay/`.
 
 1. Add its definition file to `agents/`.
-2. Add `WEBHOOK_SECRET_<AGENT_ID>` to the env of the service. `<AGENT_ID>` is the agent ID in capital letters, with `_` for each `-`.
+2. Add `WEBHOOK_SECRET_<AGENT_ID>` to the env of the service. `<AGENT_ID>` is the agent ID in capital letters, with `_` for each `-`. An agent with a `source` uses `WEBHOOK_SECRET_<SOURCE>` in its place, and the agents of one source share that secret.
 3. Give the Worker a secret with the same name and value.
-4. Send its events as JSON of 64 KiB or less to `https://hooks.example.com/agents/<agent id>`.
+4. Send its events as JSON of 64 KiB or less to `https://hooks.example.com/agents/<agent id>`, or to `https://hooks.example.com/agents/<source>` for an agent with a source.
 
 The relay forwards only these headers: `x-hub-signature-256` or `x-signature-256`, `x-github-delivery` or `x-delivery-id`, `x-github-event`, `x-github-hook-id` and `content-type`. The trigger of the agent must read the signature and the delivery ID from these names.
 
