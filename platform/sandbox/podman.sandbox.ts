@@ -1173,14 +1173,18 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
   )
 
   // The bug: "a run whose container was made before the model proxy fails
-  // at each resume" (M4 6.11). The workspace makes a new container when the
-  // old one does not fit.
+  // at each resume" (M4 6.11), or "an egress list that an agent gets while
+  // its run waits gives the resumed run no way out". The workspace makes a
+  // new container when the old one does not fit.
   test(
-    "a container fits only its own model proxy",
+    "a container fits only its own model proxy and egress",
     async () => {
       const withModel = { ...spec, model: { socketDir } }
       expect(await sandbox.fits(runId, withModel)).toBe(true)
       expect(await sandbox.fits(runId, spec)).toBe(false)
+      expect(
+        await sandbox.fits(runId, { ...withModel, egress: { socketDir } })
+      ).toBe(false)
       expect(
         await sandbox.fits(runId, { ...withModel, model: { socketDir: dir } })
       ).toBe(false)
