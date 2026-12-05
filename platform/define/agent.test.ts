@@ -205,7 +205,7 @@ describe("defineAgent workspace", () => {
     // The defaults of M4 6.8 and 6.9.
     expect(agent.workspace).toEqual({
       repository: "example/project",
-      image: "agents-sandbox:1",
+      image: "agents-sandbox:2",
       egress: [],
       models: [],
       limits: {
