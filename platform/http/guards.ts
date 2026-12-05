@@ -24,10 +24,11 @@ function bracketed(host: string): string {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
 }
 
-// The cap on a declared body of any route but the upload of a file, before
-// the route reads it. Bun.serve takes the upload (MAX_UPLOAD_REQUEST_BYTES),
-// so the other routes keep the old cap of the server here, and their own
-// smaller cap inside (interactive session spec 8).
+// The cap on a declared Content-Length for each route but the upload of a
+// file, before the route reads the body. Bun.serve takes the upload
+// (MAX_UPLOAD_REQUEST_BYTES), so the other routes keep the old cap of the
+// server here. A body with no Content-Length passes this check, so each route
+// caps the bytes it reads itself (interactive session spec 8).
 const MAX_OTHER_BODY_BYTES = 1024 * 1024
 
 export function guardPolicy(config: Config, boundPort: number): GuardPolicy {
