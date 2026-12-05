@@ -109,7 +109,7 @@ export type RunRecord = {
   groupKey: string | null
   ticket: RunTicket | null
   resultSentence: string | null
-  foldLabel: string | null
+  label: string | null
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
   resultLevel: ResultLevel | null
@@ -193,7 +193,7 @@ function toRun(row: RunRow): RunRecord {
         ? null
         : { issue: row.ticketIssue, attempt: row.ticketAttempt },
     resultSentence: row.resultSentence,
-    foldLabel: row.foldLabel,
+    label: row.label,
     resultUrl: row.resultUrl,
     resultLevel: row.resultLevel as ResultLevel | null,
     failedStep: row.failedStep,
@@ -479,7 +479,7 @@ export async function moveRunIn(
 }
 
 /**
- * Stores the result sentence, the fold label and the link when the result arrives
+ * Stores the result sentence, the label and the link when the result arrives
  * (spec 5.3). A later call replaces an earlier one, as a resumed run ends with
  * a new result.
  */
@@ -504,7 +504,7 @@ export async function storeRunResult(
   }
   await updateRun(db, runId, {
     resultSentence: derived.sentence,
-    foldLabel: derived.foldLabel,
+    label: derived.label,
     resultUrl: derived.url,
     resultLevel: derived.level,
   })

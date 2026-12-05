@@ -58,7 +58,7 @@ const mailSend = defineTool({
 
 const result = z.object({
   sentence: z.string(),
-  foldLabel: z.string().optional(),
+  label: z.string().optional(),
 })
 
 const base: AgentDefinition = {

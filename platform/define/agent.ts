@@ -20,13 +20,13 @@ export type AtBudget = "ask" | "queue"
  */
 export type ResultLevel = "ok" | "warn" | "alert"
 
-// The structured output of a run (spec 5.3). The run feed shows `sentence`
-// and folds passed runs that share a `foldLabel`. T13 reads this. `url` is the
+// The structured output of a run (spec 5.3). The run feed shows `sentence`,
+// and `label` as a short tag in front of it. T13 reads this. `url` is the
 // link of a result, such as a pull request (M4 7). `level` sets the icon of
 // the run. With no level, the icon shows the state of the run.
 export type AgentResult = {
   sentence: string
-  foldLabel?: string
+  label?: string
   level?: ResultLevel
   notify?: boolean
   url?: string

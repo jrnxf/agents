@@ -63,7 +63,7 @@ export function toApiRun(run: RunRecord): ApiRun {
     title: run.title,
     pool: run.pool,
     resultSentence: run.resultSentence,
-    foldLabel: run.foldLabel,
+    label: run.label,
     resultLevel: run.resultLevel,
     // Only a run that passed links its result. The model wrote the link, so
     // it is checked on each read too: old rows came from the events as-is.

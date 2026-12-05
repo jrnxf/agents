@@ -578,7 +578,7 @@ describe("structured output", () => {
     ])
     expect(finalResult(events).structuredOutput).toEqual({
       sentence: expect.any(String),
-      foldLabel: "Sea weather",
+      label: "Sea weather",
     })
   })
 })

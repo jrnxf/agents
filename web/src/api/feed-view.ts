@@ -1,6 +1,6 @@
 // What the run feed shows, from the `feed` and the `counts` of
-// GET /api/agents/:id/runs. The service folds the runs, adds the missed slots
-// and cuts the entries to the filter. This file only gives each entry its
+// GET /api/agents/:id/runs. The service adds the missed slots and cuts the
+// entries to the filter. This file only gives each entry its
 // day, its time and its words, and puts the entries of several pages in one
 // order.
 import type {
@@ -13,7 +13,6 @@ import type {
 import {
   addDays,
   dayLabel,
-  dayMonth,
   fmtDur,
   formatCost,
   localDay,
@@ -39,21 +38,6 @@ export type FeedItem =
   // A queued run looks like a scheduled entry with its reason (assumption A9).
   | (Placed & { kind: "queued"; run: Run; reason: string })
   | (Placed & {
-      kind: "fold"
-      label: string
-      /** Newest first. The newest run leads the stack. */
-      runs: Run[]
-      /**
-       * When its runs were: "21:45–22:09" on one day, "24 Nov 07:00–26 Nov
-       * 07:00" over several days.
-       */
-      span: string
-      /** The start of the oldest run: "21:45", or "24 Nov 07:00". */
-      since: string
-      /** The sum of the costs of its runs. */
-      cost: string
-    })
-  | (Placed & {
       kind: "missed"
       /** "skipped" when the owner skipped the slot. */
       cause: "down" | "skipped"
@@ -74,11 +58,6 @@ export function toFeedItems(
   return entries
     .flatMap((entry) => toFeedItem(entry, nowMs))
     .sort((a, b) => b.at - a.at)
-}
-
-/** The start of a run: its time, with its date when it is not on `day`. */
-function foldTime(run: Run, day: string): string {
-  return run.day === day ? run.time : `${dayMonth(run.day)} ${run.time}`
 }
 
 /**
@@ -107,33 +86,6 @@ function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
       return entry.kind === "run"
         ? [{ kind: "run", ...placed }]
         : [{ kind: "queued", ...placed, reason: entry.reason }]
-    }
-    case "fold": {
-      const runs = entry.runs.map((run) => toFeedRun(run, nowMs))
-      const newest = runs[0]
-      const oldest = runs[runs.length - 1]
-      const first = entry.runs[0]
-      if (!newest || !oldest || !first) return []
-      return [
-        {
-          kind: "fold",
-          key: `fold-${newest.id}`,
-          agent: newest.agent,
-          day: newest.day,
-          time: newest.time,
-          at: Date.parse(first.createdAt),
-          label: entry.label,
-          runs,
-          span:
-            oldest.day === newest.day
-              ? `${oldest.time}–${newest.time}`
-              : `${foldTime(oldest, "")}–${foldTime(newest, "")}`,
-          since: foldTime(oldest, newest.day),
-          cost: formatCost(
-            entry.runs.reduce((sum, run) => sum + run.costUsd, 0)
-          ),
-        },
-      ]
     }
     case "missed": {
       // The entry sits at the start of the service that found the slots. A
@@ -176,7 +128,7 @@ function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
 
 /**
  * The head of the day of an entry: "Today, Fri 27 Nov", "Yesterday, Thu 26
- * Nov", "Wed 25 Nov". A fold sits on the day of its newest run.
+ * Nov", "Wed 25 Nov".
  */
 export function feedHead(item: FeedItem, today: string): string {
   if (item.day === today) return `Today, ${dayLabel(item.day)}`
@@ -184,10 +136,54 @@ export function feedHead(item: FeedItem, today: string): string {
   return dayLabel(item.day)
 }
 
+/** The entries of one day, with the number and the cost of its runs. */
+export type FeedDay = {
+  day: string
+  head: string
+  items: FeedItem[]
+  /** "3 runs · $0.02". Empty for a day with no run, only missed slots. */
+  sum: string
+}
+
+/**
+ * The entries in days, newest first. The entries come newest first, so the
+ * entries of one day are next to each other. A queued run has no cost yet,
+ * but it counts as a run.
+ */
+export function feedDays(items: readonly FeedItem[], today: string): FeedDay[] {
+  const days: (FeedDay & { runs: number; costUsd: number })[] = []
+  for (const item of items) {
+    let last = days.at(-1)
+    if (last === undefined || last.day !== item.day) {
+      last = {
+        day: item.day,
+        head: feedHead(item, today),
+        items: [],
+        sum: "",
+        runs: 0,
+        costUsd: 0,
+      }
+      days.push(last)
+    }
+    last.items.push(item)
+    if (item.kind !== "missed") {
+      last.runs++
+      last.costUsd += item.run.costUsd
+    }
+  }
+  return days.map(({ runs, costUsd, ...day }) => ({
+    ...day,
+    sum:
+      runs === 0
+        ? ""
+        : `${runs} ${runs === 1 ? "run" : "runs"} · ${formatCost(costUsd)}`,
+  }))
+}
+
 export type FeedChip = { filter: ApiFeedFilter; count: number; label: string }
 
 const CHIPS: [ApiFeedFilter, string][] = [
-  ["succeeded", "passed"],
+  ["succeeded", "done"],
   ["failed", "failed"],
   ["waiting", "waiting"],
   ["running", "live"],

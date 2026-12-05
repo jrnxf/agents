@@ -27,7 +27,7 @@ let nextNumber = 100
 
 function run(
   state: ApiRun["state"],
-  foldLabel: string | null = null,
+  label: string | null = null,
   createdAt = "2026-06-10T10:00:00.000Z"
 ): ApiRun {
   const number = nextNumber++
@@ -42,7 +42,7 @@ function run(
     title: `Run ${number}`,
     pool: "plan",
     resultSentence: state === "succeeded" ? "Done" : null,
-    foldLabel,
+    label,
     resultLevel: null,
     resultUrl: null,
     workspace: null,
@@ -84,106 +84,6 @@ function at(minute: number) {
 
 const kinds = (entries: ApiFeedEntry[]) => entries.map((e) => e.kind)
 
-describe("buildFeed folding", () => {
-  test("folds passed runs in a row with the same label, keeps the order, and ends the fold at another label", () => {
-    const runs = [
-      run("failed", null, at(59)),
-      ...[50, 40, 30, 20].map((m) => run("succeeded", "x", at(m))),
-      run("succeeded", "y", at(10)),
-    ]
-    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
-    expect(kinds(entries)).toEqual(["run", "fold", "run"])
-    expect(entries[1]).toEqual({
-      kind: "fold",
-      label: "x",
-      runs: runs.slice(1, 5),
-    })
-  })
-
-  test("an alert run never folds into a stack of quiet runs", () => {
-    const alert = {
-      ...run("succeeded", "x", at(30)),
-      resultLevel: "alert" as const,
-    }
-    const runs = [
-      run("succeeded", "x", at(50)),
-      run("succeeded", "x", at(45)),
-      run("succeeded", "x", at(40)),
-      alert,
-      run("succeeded", "x", at(20)),
-    ]
-    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
-    expect(kinds(entries)).toEqual(["fold", "run", "run"])
-    expect(entries[1]).toEqual({ kind: "run", run: alert })
-  })
-
-  test("the newest run leads its fold", () => {
-    const runs = [
-      run("succeeded", "digest sent", at(40)),
-      run("succeeded", "digest sent", at(30)),
-      run("succeeded", "digest sent", at(20)),
-      run("succeeded", "digest sent", at(10)),
-    ]
-    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
-    expect(entries).toEqual([{ kind: "fold", label: "digest sent", runs }])
-  })
-
-  test("fewer than three runs in a row do not fold", () => {
-    const runs = [at(20), at(10)].map((m) => run("succeeded", "x", m))
-    expect(
-      kinds(buildFeed({ runs, missed: [], filter: "all" }).entries)
-    ).toEqual(["run", "run"])
-  })
-
-  test("a run with another state or label breaks the row", () => {
-    const runs = [
-      run("succeeded", "a", at(50)),
-      run("succeeded", "a", at(40)),
-      run("failed", null, at(30)),
-      run("succeeded", "a", at(20)),
-      run("succeeded", "b", at(10)),
-    ]
-    expect(
-      kinds(buildFeed({ runs, missed: [], filter: "all" }).entries)
-    ).toEqual(["run", "run", "run", "run", "run"])
-  })
-
-  test("never folds runs of two agents into one entry", () => {
-    const other = (m: number) => ({
-      ...run("succeeded", "digest sent", at(m)),
-      agentId: "other",
-    })
-    const runs = [
-      run("failed", null, at(50)),
-      run("succeeded", "digest sent", at(40)),
-      other(30),
-      run("succeeded", "digest sent", at(20)),
-      run("succeeded", "digest sent", at(10)),
-    ]
-    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
-    expect(kinds(entries)).toEqual(["run", "run", "run", "run", "run"])
-  })
-
-  test("never folds runs without a label or runs that did not pass", () => {
-    const none = [
-      run("succeeded", null, at(30)),
-      run("succeeded", null, at(20)),
-      run("succeeded", null, at(10)),
-    ]
-    expect(
-      kinds(buildFeed({ runs: none, missed: [], filter: "all" }).entries)
-    ).toEqual(["run", "run", "run"])
-    const failed = [
-      run("failed", "x", at(30)),
-      run("failed", "x", at(20)),
-      run("failed", "x", at(10)),
-    ]
-    expect(
-      kinds(buildFeed({ runs: failed, missed: [], filter: "all" }).entries)
-    ).toEqual(["run", "run", "run"])
-  })
-})
-
 describe("buildFeed missed slots and queued runs", () => {
   test("a missed entry carries its reason and sits by time", () => {
     const runs = [
@@ -211,21 +111,6 @@ describe("buildFeed missed slots and queued runs", () => {
     expect(single?.kind === "missed" && single.reason).toContain("1 slot fell")
   })
 
-  test("a missed entry breaks a row of passed runs", () => {
-    const runs = [
-      run("succeeded", "x", at(50)),
-      run("succeeded", "x", at(40)),
-      run("succeeded", "x", at(20)),
-      run("succeeded", "x", at(10)),
-    ]
-    const { entries } = buildFeed({
-      runs,
-      missed: [missed(at(30))],
-      filter: "all",
-    })
-    expect(kinds(entries)).toEqual(["run", "run", "missed", "run", "run"])
-  })
-
   test("a queued run is an entry with a reason", () => {
     const queued = run("queued", null, at(30))
     const { entries } = buildFeed({ runs: [queued], missed: [], filter: "all" })
@@ -248,7 +133,7 @@ describe("buildFeed counts and filters", () => {
   ]
   const gap = [missed(at(10))]
 
-  test("counts each run once, a fold included, over the whole feed", () => {
+  test("counts each run once over the whole feed", () => {
     const { counts } = buildFeed({ runs, missed: gap, filter: "failed" })
     expect(counts).toEqual({
       all: 6,
@@ -264,10 +149,10 @@ describe("buildFeed counts and filters", () => {
 
   test.each([
     ["failed", ["run"]],
-    ["succeeded", ["fold"]],
+    ["succeeded", ["run", "run", "run"]],
     ["queued", ["queued"]],
     ["missed", ["missed"]],
-    ["all", ["queued", "run", "fold", "run", "missed"]],
+    ["all", ["queued", "run", "run", "run", "run", "run", "missed"]],
   ] as const)("the %s filter keeps its entries", (filter, expected) => {
     const entries = buildFeed({ runs, missed: gap, filter }).entries
     expect(kinds(entries)).toEqual([...expected])
@@ -291,7 +176,7 @@ describe("buildFeed counts and filters", () => {
       counts: override,
     })
     expect(result.counts).toEqual(override)
-    expect(result.entries).toHaveLength(5)
+    expect(result.entries).toHaveLength(7)
   })
 })
 
