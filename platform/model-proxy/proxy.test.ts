@@ -15,7 +15,7 @@ import { join } from "node:path"
 
 import { replyCostUsd } from "../budget/prices"
 import { migrate } from "../db/migrate"
-import { insertModelRequest } from "../db/model-requests"
+import { insertModelRequest, readModelSpend } from "../db/model-requests"
 import { createDb, type Db } from "../db/pool"
 import { addRunCost, createRun } from "../db/runs"
 import { sumCostByAgent } from "../db/usage"
@@ -139,13 +139,13 @@ async function newRun(pool: "plan" | "api" = "plan") {
 
 async function openProxy(
   run: Partial<ModelProxyRun> & { pool?: "plan" | "api" } = {},
-  extra: { logs?: string[]; notes?: ModelRefusalNote[] } = {}
+  extra: { logs?: string[]; notes?: ModelRefusalNote[]; db?: Db } = {}
 ) {
   const pool = run.pool ?? "plan"
   const { id } = await newRun(pool)
   const proxy = createModelProxy({
     dir: root,
-    db,
+    db: extra.db ?? db,
     credentials: { planToken: PLAN_TOKEN, apiKey: API_KEY },
     upstream: upstream.url.origin,
     log: (line) => extra.logs?.push(line),
@@ -482,6 +482,34 @@ describe("the rules", () => {
     // At the end the record holds the cost, and nothing is counted twice.
     const spend = await proxy.spend(runId)
     expect(spend.usd).toBeGreaterThan(0)
+    expect(proxy.liveUsd(runId)).toBe(0)
+  })
+
+  // Bug: a database error at the write of a record loses the cost of the
+  // reply, so the run and the budget count less than the model API bills.
+  test("a cost whose record write failed still counts, and a later spend writes it", async () => {
+    let failures = 0
+    let failing = true
+    const flaky: Db = {
+      ...db,
+      query: (text, values) => {
+        if (failing && text.includes("INSERT INTO model_requests")) {
+          failures += 1
+          return Promise.reject(new Error("The database is down."))
+        }
+        return db.query(text, values)
+      },
+    }
+    const logs: string[] = []
+    const { proxy, runId, send } = await openProxy({}, { db: flaky, logs })
+    await (await send(message())).text()
+    while (failures < 3) await Bun.sleep(10)
+    await Bun.sleep(10)
+    expect(proxy.liveUsd(runId)).toBeGreaterThan(0)
+    failing = false
+    const spend = await proxy.spend(runId)
+    expect(spend.usd).toBeGreaterThan(0)
+    expect((await readModelSpend(db, runId)).usd).toBe(spend.usd)
     expect(proxy.liveUsd(runId)).toBe(0)
   })
 

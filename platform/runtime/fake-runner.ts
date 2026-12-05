@@ -212,6 +212,7 @@ function play(
   const mapper = createEventMapper({
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
+    rateLimits: input.container === undefined,
   })
   const decide: ToolDecider =
     input.decide ?? ((call) => policyDecision(agent, call.toolName))

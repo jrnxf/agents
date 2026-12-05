@@ -99,6 +99,8 @@ const MAX_ERROR_CHARS = 2000
 // A path or a model name of the sandbox in a refusal record or note. A
 // sandbox can send a model name of megabytes.
 const MAX_NAME_CHARS = 200
+type RecordInput = Parameters<typeof insertModelRequest>[1]
+
 /** The tries of one record write, and the wait before the next try. */
 const RECORD_TRIES = 3
 const RECORD_RETRY_MS = 250
@@ -542,6 +544,11 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   // The runs whose close waits for their open replies and their records.
   // Their spend stays live until the records are in the database.
   const closing = new Map<string, Live>()
+  // The records whose writes failed every try, by run. They count in the
+  // live spend, and spend() writes them again (M4 6.11).
+  const failed = new Map<string, RecordInput[]>()
+  const failedUsd = (runId: string) =>
+    (failed.get(runId) ?? []).reduce((sum, one) => sum + one.costUsd, 0)
   // The record writes of each run that have not ended. close() and spend()
   // wait for them.
   const writes = new Map<string, Set<Promise<void>>>()
@@ -563,7 +570,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   ): void {
     const costUsd = fields.costUsd ?? 0
     run.unrecordedUsd += costUsd
-    const write = insertWithRetry({
+    const input: RecordInput = {
       runId: run.runId,
       model: null,
       refusal: null,
@@ -575,13 +582,14 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       durationMs: 0,
       error: null,
       ...fields,
-    }).then(
-      // A cost whose record failed stays in the live spend while the proxy
-      // of the run is open, so the budget errs high.
+    }
+    const write = insertWithRetry(input).then(
       () => {
         run.unrecordedUsd = Math.max(0, run.unrecordedUsd - costUsd)
       },
       (error: unknown) => {
+        run.unrecordedUsd = Math.max(0, run.unrecordedUsd - costUsd)
+        failed.set(run.runId, [...(failed.get(run.runId) ?? []), input])
         log(
           `The record of a model request of the run ${run.runId} failed: ${redact(run, describe(error))}`
         )
@@ -604,9 +612,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
   // The budget counts the records, so a brief database error must not lose
   // a cost. A write tries 3 times.
-  async function insertWithRetry(
-    record: Parameters<typeof insertModelRequest>[1]
-  ): Promise<void> {
+  async function insertWithRetry(record: RecordInput): Promise<void> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         await insertModelRequest(db, record)
@@ -1067,12 +1073,26 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
     async spend(runId) {
       await settled(runId)
-      return readModelSpend(db, runId)
+      // The records that failed before get one more try. A cost that still
+      // has no record counts in the spend, so the run keeps it.
+      const left: RecordInput[] = []
+      for (const input of failed.get(runId) ?? []) {
+        try {
+          await insertModelRequest(db, input)
+        } catch {
+          left.push(input)
+        }
+      }
+      if (left.length === 0) failed.delete(runId)
+      else failed.set(runId, left)
+      const spend = await readModelSpend(db, runId)
+      return { ...spend, usd: spend.usd + failedUsd(runId) }
     },
 
     liveUsd(runId) {
       const run = live.get(runId) ?? closing.get(runId)
-      return run === undefined ? 0 : run.heldUsd + run.unrecordedUsd
+      const open = run === undefined ? 0 : run.heldUsd + run.unrecordedUsd
+      return open + failedUsd(runId)
     },
 
     close: (runId) => inOrder(runId, () => closeNow(runId)),

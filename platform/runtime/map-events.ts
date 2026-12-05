@@ -100,8 +100,15 @@ export function createEventMapper(options: {
   state?: MapperState
   /** Milliseconds. The service passes Date.now, the tests a fake clock. */
   now: () => number
+  /**
+   * False for a stream from the sandbox (M4 6.11). Code in the sandbox can
+   * forge its rate limit events, and the samples steer the plan windows of
+   * every agent, so the mapper drops them.
+   */
+  rateLimits?: boolean
 }): EventMapper {
   const { now } = options
+  const rateLimits = options.rateLimits ?? true
   const resumed = options.state !== undefined
   const saved = options.state ?? initialMapperState
   let nextSeq = saved.nextSeq
@@ -419,6 +426,7 @@ export function createEventMapper(options: {
   // The typed utilization comes first, then the untyped unifiedWindows that
   // check C2 found (spec 5.10). Each window gives one sample.
   function onRateLimit(message: SDKRateLimitEvent): void {
+    if (!rateLimits) return
     const info = message.rate_limit_info
     const samples = new Map<string, Omit<RateLimitSampleEvent, "type">>()
     if (info.rateLimitType) {
