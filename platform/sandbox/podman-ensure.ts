@@ -90,7 +90,10 @@ export async function ensureSandbox(
   }
   if (!present) {
     deps.print("The egress proxy image is not on this machine. Pulling it.")
-    const code = await deps.pull(ENVOY_IMAGE)
+    const code = await deps.pull(ENVOY_IMAGE).catch((error: unknown) => {
+      deps.printError(message(error))
+      return 1
+    })
     if (code !== 0) {
       return failed(
         "The pull of the egress proxy image",
@@ -119,7 +122,10 @@ export async function ensureSandbox(
       : imageMismatch(labels, expected)
   if (why !== undefined) {
     deps.print(`The sandbox image ${image} ${why}. Building it.`)
-    const code = await deps.build(image)
+    const code = await deps.build(image).catch((error: unknown) => {
+      deps.printError(message(error))
+      return 1
+    })
     if (code !== 0) {
       return failed("The build of the sandbox image", `exit ${code}`, build)
     }

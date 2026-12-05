@@ -231,8 +231,13 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
   // The hash of the build files is read now, at the start of the service.
   // A deploy that pulls new files into this folder before the restart must
-  // not change what this version accepts.
-  sandboxBuildHash()
+  // not change what this version accepts. A service with no build files
+  // still starts: a run with a sandbox reports the error.
+  try {
+    sandboxBuildHash()
+  } catch {
+    // The first run with a sandbox reads the files again.
+  }
 
   // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
   // and the binary speak one protocol. It must also come from the build
@@ -265,7 +270,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // built from.
       throw new Error(
         image === defaultImage
-          ? `The sandbox image ${why}. Build it with: agents sandbox ensure`
+          ? `The sandbox image ${why}. Build it with: agents sandbox ensure. If a deploy of a new version built this image, restart the service instead.`
           : `The sandbox image ${image} ${why}. Build ${defaultImage} with: agents sandbox ensure, then build ${image} again from it.`
       )
     }
