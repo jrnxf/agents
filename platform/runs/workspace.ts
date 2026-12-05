@@ -384,7 +384,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           egress.stop(runId)
         )
       }
-      if (inSandbox(agent)) await closeModel(runId)
+      // The agent can change while the run waits, so the close does not ask
+      // it. A run with no proxy has nothing to close.
+      await closeModel(runId)
     },
 
     async end(runId, state) {
