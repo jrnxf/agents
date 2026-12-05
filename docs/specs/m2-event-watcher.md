@@ -7,7 +7,7 @@ This is the delta spec for the event watcher milestone of `SPEC.md` (section 2).
 
 This file lives in `docs/specs/`, because the coding agent delta spec chose that folder first (branch `spec/m4-coding-agent`). The check scripts and the task list of this build are kept outside this repository.
 
-History: the `agents/` folder was removed from this repository. `agents/event-watcher.ts` is kept outside it, and the daily digest is now `examples/daily-digest/`.
+History: the `agents/` folder was removed from this repository. `agents/event-watcher.ts` is kept outside it, and the daily digest is now `examples/daily-digest/`. On 2026-12-05 the agent got the new id `ci-triage`, with no runs and an empty store. This spec keeps the old name, as it describes the milestone.
 
 Names in this file: each check, fact, code line, decision, assumption and risk has a plain name, not a code. Success criteria have numbers, 50 to 68 (V1 ends at 28, the coding agent spec holds 29 to 49).
 

@@ -324,7 +324,7 @@ Configuration errors name the variable and never print a value. The run history,
 
 A line of the relay puller starts with `Relay:`. A line of a relay notice starts with `Relay notice:`.
 
-Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent event-watcher, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it.
+Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent ci-triage, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it.
 
 To find a delivery that GitHub shows, search the journal for its GUID.
 
@@ -334,21 +334,21 @@ journalctl -u agents --since "3 days ago" | grep "id 00000000-0000-0000-0000-000
 
 ## GitHub events
 
-The `event-watcher` agent starts a run when a check suite fails. GitHub cannot reach the host, so a relay takes each delivery.
+The `ci-triage` agent starts a run when a check suite fails. GitHub cannot reach the host, so a relay takes each delivery.
 
-1. The GitHub App sends the event to `https://hooks.example.com/agents/event-watcher`.
+1. The GitHub App sends the event to `https://hooks.example.com/agents/ci-triage`.
 2. The relay, a Cloudflare Worker in `relay/`, checks the signature. Then it puts the delivery in the queue `agents-relay`.
 3. The service pulls the queue over HTTPS. It checks the signature again. Then it starts the run.
 
 `hooks.example.com` is an example. Use your own host name. The [event watcher spec](specs/m2-event-watcher.md) gives the design.
 
-A GitHub App has one webhook URL. When a second agent needs the events of the same App, give each such agent `source: "github"` in its webhook trigger. Then set the App URL to `https://hooks.example.com/agents/github` and use the key `WEBHOOK_SECRET_GITHUB` in place of `WEBHOOK_SECRET_EVENT_WATCHER`. The relay accepts each name under `/agents/`, so the Worker needs no change, only the new secret.
+A GitHub App has one webhook URL. When a second agent needs the events of the same App, give each such agent `source: "github"` in its webhook trigger. Then set the App URL to `https://hooks.example.com/agents/github` and use the key `WEBHOOK_SECRET_GITHUB` in place of `WEBHOOK_SECRET_CI_TRIAGE`. The relay accepts each name under `/agents/`, so the Worker needs no change, only the new secret.
 
 ### The keys
 
 | Key | Value |
 |---|---|
-| `WEBHOOK_SECRET_EVENT_WATCHER` | The webhook secret of the agent. The service, the relay and the GitHub App hold the same value |
+| `WEBHOOK_SECRET_CI_TRIAGE` | The webhook secret of the agent. The service, the relay and the GitHub App hold the same value |
 | `CLOUDFLARE_ACCOUNT_ID` | The ID of the Cloudflare account of the queue and the builds |
 | `CLOUDFLARE_RELAY_QUEUE_ID` | The ID of the queue |
 | `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN` | A Cloudflare API token that can read and write queues |
@@ -425,7 +425,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
    ```
    cd relay
-   bunx wrangler secret put WEBHOOK_SECRET_EVENT_WATCHER
+   bunx wrangler secret put WEBHOOK_SECRET_CI_TRIAGE
    ```
 
 8. Make sure that the host name has a proxied DNS record. For a name with no server, the Cloudflare docs use an `A` record to `192.0.2.1` with the status "Proxied". Only the owner changes DNS.
@@ -440,7 +440,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 1. In GitHub, select your profile picture > Settings > Developer settings > GitHub Apps > New GitHub App.
 2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
-3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/event-watcher`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
+3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/ci-triage`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
 4. Under Repository permissions, give "Read-only" to Actions, Checks, Issues and Metadata. Give "Read and write" to Contents and Pull requests. Give no other permission, and no Workflows permission: GitHub then refuses a commit of an agent that changes a workflow file.
 5. Under "Subscribe to events", select "Check suite".
 6. Select "Only on this account". Then select "Create GitHub App".
@@ -456,13 +456,13 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
       -d '{"content_type":"json"}'
     ```
 
-11. Add `WEBHOOK_SECRET_EVENT_WATCHER` and the two App keys to the env of the service, and deploy again.
+11. Add `WEBHOOK_SECRET_CI_TRIAGE` and the two App keys to the env of the service, and deploy again.
 
 One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write, and it only creates: a blob, a tree, a commit, a new branch and a pull request. It never moves a branch that exists. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
 
 ### Check the path
 
-Run the public path check from outside the private network. It is a one-time script of the event watcher build, kept outside this repository. It reads the webhook secret from `HOOK_SECRET` and takes the public URL of the route, such as `https://hooks.example.com/agents/event-watcher`. Read the secret with `read -rs HOOK_SECRET && export HOOK_SECRET`, so the shell history does not keep it.
+Run the public path check from outside the private network. It is a one-time script of the event watcher build, kept outside this repository. It reads the webhook secret from `HOOK_SECRET` and takes the public URL of the route, such as `https://hooks.example.com/agents/ci-triage`. Read the secret with `read -rs HOOK_SECRET && export HOOK_SECRET`, so the shell history does not keep it.
 
 - The five requests must answer 401, 401, 413, 202 and 202.
 - The requests are `check_run` events, so they start no run. The Relay card counts 2 messages as ignored.
