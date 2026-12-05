@@ -54,7 +54,7 @@ import {
   type Sandbox,
   type SandboxSpec,
 } from "../sandbox"
-import { modelProxyRun, type ModelProxy } from "../sandbox/model-proxy-contract"
+import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { bundledCliVersion } from "../runtime/child-detail"
 import {
   CLAUDE_CONFIG_DIR,
@@ -215,8 +215,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
   async function closeModel(runId: string) {
     if (modelProxy === undefined) return
-    await quietly(`The close of the model proxy of the run ${runId}`, () =>
-      modelProxy.close(runId)
+    await quietly(
+      `The close of the model proxy of the run ${runId}`,
+      async () => {
+        await modelProxy.close(runId)
+      }
     )
   }
 

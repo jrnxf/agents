@@ -134,7 +134,7 @@ describe("every recording", () => {
     test(`${label}: the step costs sum to the run cost`, () => {
       const { events } = play(...names)
       expect(stepCostSum(events)).toBeCloseTo(
-        finalResult(events).totalCostUsd,
+        finalResult(events).totalCostUsd ?? Number.NaN,
         12
       )
     })
@@ -581,6 +581,19 @@ describe("structured output", () => {
       foldLabel: "Sea weather",
     })
   })
+})
+
+// Bug: the stream of a sandbox run comes from the sandbox, and its claimed
+// cost and plan windows went into the cost, the budget and the pause of
+// the run (M4 6.11). The model proxy gives them.
+test("a stream from the sandbox gives no tokens, no cost and no plan sample", () => {
+  const mapper = createEventMapper({ now: () => 0, trusted: false })
+  const events = load("tool-call").flatMap((message) => mapper.map(message))
+  expect(ofType(events, "step.usage")).toEqual([])
+  expect(ofType(events, "cost")).toEqual([])
+  expect(ofType(events, "rate_limit.sample")).toEqual([])
+  expect(results(events).map((e) => e.totalCostUsd)).toEqual([null])
+  expect(results(events).map((e) => e.usage.outputTokens)).toEqual([0])
 })
 
 describe("rate-limit sample", () => {
