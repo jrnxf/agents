@@ -23,6 +23,7 @@ import type {
   ApiToolInput,
   ApiToolOutput,
   ApprovalState,
+  AttachmentRef,
   StoredEvent,
 } from "@platform/http/api-types"
 // This file has no import of its own, so the browser bundle gets no server
@@ -168,6 +169,8 @@ export type RunSteer = {
    * did not send now, or before the interrupt result came.
    */
   cut?: "text" | "tool" | "steer"
+  /** The files that the message sent, in order. Unset for none. */
+  attachments?: AttachmentRef[]
 }
 
 /**
@@ -181,7 +184,12 @@ export type RunRefusal = {
 }
 
 /** A message for a waiting run. It goes with the coming answer of the owner. */
-export type RunNote = { id: string; text: string }
+export type RunNote = {
+  id: string
+  text: string
+  /** The files that the note sent, in order. Unset for none. */
+  attachments?: AttachmentRef[]
+}
 
 /** Everything the run view needs, built from the frames of one stream. */
 export type RunView = {
@@ -419,6 +427,15 @@ function patchStep(
   const steps = view.steps.slice()
   steps[index] = { ...current, ...patch }
   return { ...view, steps }
+}
+
+/** The files of a message, as a field to spread. None gives no field. */
+function filesOf(attachments: AttachmentRef[] | undefined): {
+  attachments?: AttachmentRef[]
+} {
+  return attachments !== undefined && attachments.length > 0
+    ? { attachments }
+    : {}
 }
 
 function patchSteer(
@@ -674,6 +691,7 @@ function applyStored(
         text: event.text,
         afterStep: lastMainStep(view),
         status: "queued",
+        ...filesOf(event.attachments),
       }
       return { ...view, steers: [...view.steers, steer] }
     }
@@ -711,7 +729,10 @@ function applyStored(
       return {
         ...view,
         steers: view.steers.filter((s) => s.id !== event.id),
-        notes: [...view.notes, { id: event.id, text: event.text }],
+        notes: [
+          ...view.notes,
+          { id: event.id, text: event.text, ...filesOf(event.attachments) },
+        ],
       }
     case "model.refusal": {
       const refusal: RunRefusal = {

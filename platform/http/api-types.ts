@@ -453,8 +453,15 @@ export type RetryRunResponse = { run: ApiRun }
 // with the session and a copy of the workspace of an ended run. `text` is 1
 // to 10 000 characters, as a steer. 201 with the new run, queued. A 409 has
 // the code of the check that refused it. `model` and `effort` default to
-// those of that run, with the 400 and the 409 of a retry.
-export type FollowUpRequest = { text: string; model?: string; effort?: Effort }
+// those of that run, with the 400 and the 409 of a retry. `attachments`
+// names uploads for the first message (spec 5.5). The text can be empty when
+// it names one.
+export type FollowUpRequest = {
+  text: string
+  model?: string
+  effort?: Effort
+  attachments?: string[]
+}
 export type FollowUpResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
@@ -702,6 +709,7 @@ export type UsageResponse = {
 export type {
   ApprovalEvent,
   ApprovalRequestEvent,
+  AttachmentRef,
   ApprovalState,
   ApprovalUpdateEvent,
   CostEvent,
