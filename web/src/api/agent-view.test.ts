@@ -28,6 +28,8 @@ const echo: ApiAgent = {
   file: "agents/echo.ts",
   description: "An agent for the run tests.",
   model: "claude-haiku-5-5",
+  models: ["claude-haiku-5-5"],
+  efforts: ["low", "medium", "high", "xhigh", "max"],
   triggers: [{ kind: "manual", input: { label: "Note name", required: true } }],
   tools: [
     {
@@ -105,6 +107,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     pool: "api",
     resultSentence: "Sent",
     label: null,
+    model: null,
+    effort: null,
     resultLevel: null,
     resultUrl: null,
     workspace: null,
