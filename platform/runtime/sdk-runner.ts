@@ -276,6 +276,8 @@ function launch(
   // that the CLI takes into a later call of the same turn is not one.
   let turnMembers: Steer[] = []
   let turnStarting = true
+  // Every steer read by a frame since the last result.
+  let turnReads = new Set<Steer>()
   // True while `claude` works on a turn: from a frame of a turn to its
   // result.
   let turnActive = true
@@ -352,7 +354,9 @@ function launch(
 
   // A read at the start of a turn makes the steer a member of the turn.
   const readByFrame = (steer: Steer) => {
-    if (settle(steer, "read") && turnStarting) turnMembers.push(steer)
+    if (!settle(steer, "read")) return
+    turnReads.add(steer)
+    if (turnStarting) turnMembers.push(steer)
   }
 
   const onFrame = (message: object) => {
@@ -599,9 +603,8 @@ function launch(
         }
         // The interrupt of a Send now ends the turn, not the stream.
         const cut = message.type === "result" ? sendNowCut(message) : null
-        // A steer.read comes before the events of the frame that proves
-        // it, so it sits before the step.start of the model call.
-        onFrame(message)
+        // A frame of a turn ends the idle time after a cut before its read
+        // of a steer can tell the watchers that nothing is open.
         if (
           message.type === "assistant" ||
           message.type === "stream_event" ||
@@ -610,6 +613,9 @@ function launch(
           turnActive = true
           idleAfterCut = false
         }
+        // A steer.read comes before the events of the frame that proves
+        // it, so it sits before the step.start of the model call.
+        onFrame(message)
         if (message.type === "assistant") turnStarting = false
         for (const event of mapper.map(message)) {
           // The aborted result of a Send now has is_error, and is not the
@@ -644,7 +650,12 @@ function launch(
             backgroundAgents.delete(String(frameField(message, "task_id")))
           }
         }
-        if (message.type === "result") turnActive = false
+        if (message.type === "result") {
+          turnActive = false
+          // The child is alive and the turn is over: the grace timer of a
+          // Send now has nothing more to watch.
+          clearSendNowTimer()
+        }
         if (cut !== null) {
           endCutTurn(cut)
         } else if (message.type === "result" && isLastResult(message)) {
@@ -659,6 +670,7 @@ function launch(
         }
         if (message.type === "result") {
           turnMembers = []
+          turnReads = new Set()
           turnStarting = true
         }
         if (settle) {
@@ -867,9 +879,13 @@ function launch(
     return abortReason(result)
   }
 
-  function clearSendNow() {
+  function clearSendNowTimer() {
     if (sendNowTimer !== null) clearTimeout(sendNowTimer)
     sendNowTimer = null
+  }
+
+  function clearSendNow() {
+    clearSendNowTimer()
     sendNowId = null
   }
 
@@ -890,6 +906,18 @@ function launch(
     const id = sendNowId ?? ""
     clearSendNow()
     const members = turnMembers.filter((steer) => steer.state === "read")
+    // The CLI can take the steer of the Send now into a later call of the
+    // turn just before the interrupt cuts it. The model then gave it no
+    // answer, so it counts as a member, at the end.
+    const target = steers.get(id)
+    if (
+      target !== undefined &&
+      target.state === "read" &&
+      turnReads.has(target) &&
+      !members.includes(target)
+    ) {
+      members.push(target)
+    }
     const turn = cutTurn(
       reason,
       members.map((steer) => steer.id)
@@ -913,10 +941,14 @@ function launch(
   function interruptForSendNow(id: string) {
     sendNowId = id
     let answered = false
+    // A result clears the timer. So a turn active now and at the timer is
+    // the same turn, which the interrupt did not end. A turn that starts
+    // after the send is a queued turn after an interrupt that cut nothing.
+    const activeAtSend = turnActive
     const timer = setTimeout(() => {
       if (sendNowTimer !== timer) return
       sendNowTimer = null
-      if (answered && !turnActive) return
+      if (answered && !(activeAtSend && turnActive)) return
       cancelForSendNow()
     }, deps.interruptGraceMs ?? defaultInterruptGraceMs)
     sendNowTimer = timer

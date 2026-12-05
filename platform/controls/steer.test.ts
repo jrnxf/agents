@@ -506,7 +506,7 @@ describe("the steer routes", () => {
 describe("Send now", () => {
   // The bug: after a defer or a restart, the new stream does not know a
   // steer that a Send now held, so "Send again" answered 404.
-  test("finds a held steer of an earlier stream in the log, and not after its read", async () => {
+  test("finds a held steer of an earlier stream in the log, and not after a remove", async () => {
     const run = await createRun(db, {
       agentId: "echo",
       trigger: manual,
@@ -543,7 +543,8 @@ describe("Send now", () => {
     await steerer.sendNow(run.id, steerId)
     expect(calls).toEqual([undefined, { text: "Held." }])
 
-    await appendEvent(db, run.id, { type: "steer.read", id: steerId, seq: 3 })
+    // The owner sent it again, and then took it back.
+    await appendEvent(db, run.id, { type: "steer.remove", id: steerId, seq: 3 })
     expect(await reason(steerer.sendNow(run.id, steerId))).toBe("not_found")
   })
 
