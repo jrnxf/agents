@@ -106,6 +106,9 @@ export type ApiWorkspace = {
     diskGb: number
     // The longest time of one command.
     commandSec: number
+    // The spend cap of a run, in USD at API prices (`limits.maxUsd` of the
+    // definition). A run that reaches it fails.
+    maxUsd: number
   }
   // The days that a failed or cancelled run keeps its workspace.
   keepDays: number
@@ -218,6 +221,9 @@ export type ApiStep = {
   status: "running" | "done" | "error" | "dropped" | "stopped"
   toolName: string | null
   toolUseId: string | null
+  // The Agent call of a step of a subagent (M4 8, E6). Null for a step of
+  // the main loop.
+  parentToolUseId: string | null
   // The format of a tool step, from the current definition of its tool.
   // "text" for a tool that the agent no longer has. Null for a text or
   // thinking step.

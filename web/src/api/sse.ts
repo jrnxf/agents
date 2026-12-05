@@ -45,6 +45,11 @@ export type StreamStep = {
   /** Set on a tool step. */
   toolName: string | null
   toolUseId: string | null
+  /**
+   * The tool use id of the Agent call whose subagent made this step (M4 8,
+   * E6). Null for a step of the main loop.
+   */
+  parentToolUseId: string | null
   /** The text of a text or thinking step. It grows with the deltas. */
   text: string
   /** The input of a tool call. Null until `tool.input` arrives. */
@@ -194,6 +199,14 @@ export type RunView = {
   waits: { from: number; to: number | null }[]
 }
 
+/**
+ * The last step of the main loop. A steer, note or refusal sits after it, as
+ * the steps of a subagent show only under their Agent call.
+ */
+function lastMainStep(view: RunView): number | null {
+  return view.steps.findLast((s) => s.parentToolUseId === null)?.step ?? null
+}
+
 export function initialRunView(): RunView {
   return {
     lastSeq: 0,
@@ -303,6 +316,7 @@ function newStep(
     status: "running",
     toolName,
     toolUseId,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
@@ -416,11 +430,13 @@ function applyStored(
           event.turn ?? null
         ),
         format: ("output" in event ? event.output : undefined) ?? null,
+        parentToolUseId: event.parentToolUseId ?? null,
       }
       return {
         ...view,
         steps: [...view.steps, step],
-        openStep: event.step,
+        // The deltas are of the main loop: a step of a subagent gets none.
+        openStep: step.parentToolUseId === null ? event.step : view.openStep,
       }
     }
     case "step.end": {
@@ -574,7 +590,7 @@ function applyStored(
       const steer: RunSteer = {
         id: event.id,
         text: event.text,
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
         status: "queued",
       }
       return { ...view, steers: [...view.steers, steer] }
@@ -584,7 +600,7 @@ function applyStored(
       // after the steps that came before that call.
       return patchSteer(view, event.id, {
         status: "read",
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
       })
     case "steer.remove":
       return patchSteer(view, event.id, { status: "removed" })
@@ -602,7 +618,7 @@ function applyStored(
       const refusal: RunRefusal = {
         reason: event.reason,
         message: event.message,
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
       }
       return { ...view, refusals: [...view.refusals, refusal] }
     }

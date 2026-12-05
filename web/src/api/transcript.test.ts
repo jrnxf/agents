@@ -4,6 +4,7 @@ import type { ApiRun, ApiTokens } from "@platform/http/api-types"
 
 import { formatCost } from "./view"
 import { initialRunView, type RunView, type StreamStep } from "./sse"
+import type { SubagentEntry } from "./turns"
 import {
   approvalCards,
   buildTranscript,
@@ -34,6 +35,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     status: "done",
     toolName: null,
     toolUseId: null,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
@@ -489,6 +491,76 @@ describe("buildTranscript", () => {
     )
     const ids = items.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+describe("the steps of a subagent", () => {
+  const callsOf = (items: TranscriptItem[]) =>
+    items.flatMap((item) => (item.type === "turn" ? item.turn.calls : []))
+  const tree = (entries: SubagentEntry[]): unknown[] =>
+    entries.map((e) =>
+      e.kind !== "call"
+        ? e.step.step
+        : e.group.subagent.length === 0
+          ? e.group.steps[0]?.step
+          : [e.group.steps[0]?.step, tree(e.group.subagent)]
+    )
+
+  // Bug: the steps of a subagent showed in the main list, between the turns
+  // of the main model (M4 8, E6).
+  test("show on the rail of their Agent call, and make no turn of their own", () => {
+    const child = (n: number) => tool(n, "Glob", { parentToolUseId: "toolu_3" })
+    const all = [
+      ...steps(2),
+      tool(3, "Agent", { turn: 3 }),
+      child(4),
+      child(5),
+      child(6),
+      child(7),
+      step(8, { turn: 8 }),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    expect(kinds(items).filter((k) => k.startsWith("turn"))).toEqual([
+      "turn 1",
+      "turn 2",
+      "turn 3",
+      "turn 8",
+    ])
+    const agent = callsOf(items).find((c) => c.toolName === "Agent")
+    expect(tree(agent?.subagent ?? [])).toEqual([4, 5, 6, 7])
+  })
+
+  // Bug: the steps of a subagent that a subagent started showed nowhere.
+  test("a subagent of a subagent is one more rail", () => {
+    const all = [
+      tool(1, "Agent", { turn: 1 }),
+      tool(2, "Glob", { parentToolUseId: "toolu_1" }),
+      tool(3, "Agent", { parentToolUseId: "toolu_1" }),
+      tool(4, "Write", { parentToolUseId: "toolu_3" }),
+      tool(5, "Read", { parentToolUseId: "toolu_1" }),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    const agent = callsOf(items).find((c) => c.toolName === "Agent")
+    expect(tree(agent?.subagent ?? [])).toEqual([2, [3, [4]], 5])
+  })
+
+  // Bug: a call of a subagent that waited for the owner hid its approval
+  // card in the list of the subagent, so the owner could not answer it.
+  test("a call of a subagent that asks the owner shows in a turn", () => {
+    const waits = {
+      ...asked(5, "pending", "running"),
+      parentToolUseId: "toolu_3",
+    }
+    const all = [
+      ...steps(2),
+      tool(3, "Agent", { turn: 3 }),
+      tool(4, "Glob", { parentToolUseId: "toolu_3" }),
+      waits,
+    ]
+    const shown = build(apiRun(), view({ steps: all })).flatMap((item) =>
+      item.type === "turn" ? item.turn.steps.map((s) => s.step) : []
+    )
+    expect(shown).toEqual([1, 2, 3, 5])
   })
 })
 

@@ -124,9 +124,11 @@ function preToolUse(options: Options): HookCallback {
 async function decide(
   options: Options,
   toolName: string,
-  toolInput: unknown = {}
+  toolInput: unknown = {},
+  agentId?: string
 ) {
   const hookInput: HookInput = {
+    ...(agentId === undefined ? {} : { agent_id: agentId }),
     hook_event_name: "PreToolUse",
     session_id: "session-1",
     transcript_path: "/home/user/data/claude-config/session-1.jsonl",
@@ -263,6 +265,31 @@ describe("buildQueryOptions", () => {
     // An input that is missing is an empty one, as before.
     const empty = await decide(options, "mcp__rss__fetch", undefined)
     expect(empty.permissionDecision).toBe("allow")
+  })
+
+  // The bug: an ask call inside a subagent waits for the owner, and its
+  // Agent call never gets a result after the resume.
+  test("a subagent cannot call an agent tool, so no call of it waits", async () => {
+    const seen: ToolCall[] = []
+    const hooks = policyHooks(agent, {
+      builtins: true,
+      decide: (call) => {
+        seen.push(call)
+        return { decision: "defer" }
+      },
+    })
+    const options = buildQueryOptions(input({ hooks }))
+    const sub = "agent-0001"
+    const ask = await decide(options, "mcp__mail__send", {}, sub)
+    expect(ask.permissionDecision).toBe("deny")
+    expect(
+      (await decide(options, "mcp__rss__fetch", {}, sub)).permissionDecision
+    ).toBe("deny")
+    // The built-in tools of the subagent still run.
+    expect((await decide(options, "Bash", {}, sub)).permissionDecision).toBe(
+      "allow"
+    )
+    expect(seen).toEqual([])
   })
 
   test("a failing hook blocks the call instead of letting it run", () => {

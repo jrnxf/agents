@@ -373,7 +373,10 @@ function RunViewInner({
           failure: runFailure,
           saidAt:
             view.steps.findLast(
-              (s) => s.kind === "text" && s.text.trim() !== ""
+              (s) =>
+                s.parentToolUseId === null &&
+                s.kind === "text" &&
+                s.text.trim() !== ""
             )?.step ?? null,
           agentId: run.agentId,
         }

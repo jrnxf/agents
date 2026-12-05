@@ -10,5 +10,5 @@ test("an old step of a deleted tool keeps its terminal or diff block", () => {
   expect(toolOutputFormat(undefined, "mcp__fs__edit")).toBe("diff")
   expect(toolOutputFormat(undefined, "mcp__fs__write")).toBe("diff")
   expect(toolOutputFormat(undefined, "mcp__fs__read")).toBe("text")
-  expect(toolOutputFormat(undefined, "Bash")).toBe("text")
+  expect(toolOutputFormat(undefined, "Bash")).toBe("terminal")
 })

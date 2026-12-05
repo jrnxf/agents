@@ -388,6 +388,7 @@ export const runSteps = pgTable(
     status: text("status").notNull(),
     toolName: text("tool_name"),
     toolUseId: text("tool_use_id"),
+    parentToolUseId: text("parent_tool_use_id"),
     durationMs: integer("duration_ms"),
     inputTokens: bigint("input_tokens", { mode: "number" }),
     outputTokens: bigint("output_tokens", { mode: "number" }),

@@ -596,6 +596,104 @@ test("a stream from the sandbox gives no tokens, no cost and no plan sample", ()
   expect(results(events).map((e) => e.usage.outputTokens)).toEqual([0])
 })
 
+// Bug: the mapper dropped each frame of a subagent, so the run page showed
+// an Agent call with nothing of what its subagent did (M4 8, E6).
+describe("a subagent in the sandbox", () => {
+  const mapper = createEventMapper({ now: () => 0, trusted: false })
+  const events = load("sandbox-builtins").flatMap((message) =>
+    mapper.map(message)
+  )
+  const agentCall = "toolu_fixture_07"
+
+  test("its calls are steps under the Agent call, each with its input and result", () => {
+    const children = starts(events).filter(
+      (e) => e.parentToolUseId === agentCall
+    )
+    expect(children.map((e) => [e.kind, e.toolName])).toEqual([
+      ["tool", "Glob"],
+      ["tool", "Bash"],
+    ])
+    // A model call of the subagent is no turn of the main model.
+    expect(children.map((e) => e.turn)).toEqual([undefined, undefined])
+    const ids = children.flatMap((e) =>
+      e.kind === "tool" ? [e.toolUseId] : []
+    )
+    const inputs = ofType(events, "tool.input").map((e) => e.toolUseId)
+    expect(ids.every((id) => inputs.includes(id))).toBe(true)
+    const results = toolResults(events)
+    for (const id of ids) {
+      expect(results.find((e) => e.toolUseId === id)?.step).not.toBeNull()
+    }
+  })
+
+  // Bug: a frame came again or named a parent that is no call of the run,
+  // and the run page showed a call two times or a step under nothing.
+  test("a frame that comes again, or whose parent is no call of the run, opens no step", () => {
+    const fresh = createEventMapper({ now: () => 0, trusted: false })
+    const frames = load("sandbox-builtins")
+    const child = frames.find(
+      (m) =>
+        m.type === "assistant" &&
+        m.parent_tool_use_id === agentCall &&
+        m.message.content.some((c) => c.type === "tool_use")
+    )
+    if (child?.type !== "assistant") {
+      throw new Error("no subagent call in fixture")
+    }
+    const until = frames.indexOf(child)
+    const mapped = frames
+      .slice(0, until + 1)
+      .flatMap((message) => fresh.map(message))
+    const opened = starts(mapped).length
+    expect(starts(fresh.map(child))).toEqual([])
+    expect(opened).toBeGreaterThan(0)
+    const renamed = (parent: string) =>
+      ({
+        ...child,
+        uuid: `${child.uuid}-${parent}`,
+        parent_tool_use_id: parent,
+        message: {
+          ...child.message,
+          content: child.message.content.map((c) =>
+            c.type === "tool_use" ? { ...c, id: `${c.id}_${parent}` } : c
+          ),
+        },
+      }) as SDKMessage
+    expect(fresh.map(renamed("toolu_not_of_run"))).toEqual([])
+    expect(starts(fresh.map(renamed(agentCall))).length).toBeGreaterThan(0)
+    // A text frame of a subagent has no call id, so it comes again by uuid.
+    const said = {
+      ...child,
+      uuid: `${child.uuid}-text`,
+      message: { ...child.message, content: [{ type: "text", text: "Done." }] },
+    } as SDKMessage
+    expect(starts(fresh.map(said)).length).toBe(1)
+    expect(starts(fresh.map(said))).toEqual([])
+  })
+
+  test("the steps of the main loop have no parent, and each step ends", () => {
+    const top = starts(events).filter((e) => e.parentToolUseId === undefined)
+    expect(top.map((e) => e.toolName).filter(Boolean)).toEqual([
+      "Glob",
+      "Grep",
+      "Read",
+      "Edit",
+      "Write",
+      "Skill",
+      "Agent",
+      "Bash",
+      "Bash",
+    ])
+    const started = starts(events).map((e) => e.step)
+    expect(started).toEqual(started.map((_, i) => i + 1))
+    expect(
+      ends(events)
+        .map((e) => e.step)
+        .sort((a, b) => a - b)
+    ).toEqual(started)
+  })
+})
+
 describe("rate-limit sample", () => {
   const base = {
     type: "rate_limit_event",
