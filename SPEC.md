@@ -606,7 +606,7 @@ Never:
 - Remove or skip a failing test to get a pass.
 - Add an agent credit line to a commit or a pull request.
 - Open a route of the service to the internet.
-- Give the event watcher a tool that writes outside its store.
+- Give the `ci-triage` agent a tool that writes outside its store.
 
 ## 15. Success criteria
 

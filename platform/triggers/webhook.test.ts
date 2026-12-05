@@ -128,7 +128,7 @@ const grouped = defineAgent({
   title: () => "Grouped",
   prompt: () => "Grouped.",
 })
-// Two agents of one shared webhook, as the event watcher and the Dependabot
+// Two agents of one shared webhook, as the CI triage and the Dependabot
 // triage read the one webhook of a GitHub App. Each keeps its own kind.
 function sharedAgent(id: string, kind: string): Agent {
   return defineAgent({
@@ -586,7 +586,7 @@ describe("a shared webhook source", () => {
   ) =>
     receive("shared", JSON.stringify(body), { "x-delivery-id": delivery }, over)
 
-  // Bug: a check suite on the one App webhook starts the event watcher but
+  // Bug: a check suite on the one App webhook starts the CI triage but
   // never the Dependabot triage, or starts an agent whose select dropped it.
   test("one delivery starts a run for each agent whose select keeps it, and none for the others", async () => {
     const [a, b] = [await runCount("shared-a"), await runCount("shared-b")]

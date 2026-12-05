@@ -9,7 +9,7 @@ import relay, { type Env, type RelayMessage } from "./index"
 
 const secret = "relay-test-secret"
 const limit = 64 * 1024
-const url = "https://relay.example.com/agents/event-watcher"
+const url = "https://relay.example.com/agents/ci-triage"
 const text = new TextEncoder()
 
 function setup(overrides: Partial<Env> = {}) {
@@ -22,7 +22,7 @@ function setup(overrides: Partial<Env> = {}) {
         contentTypes.push(options.contentType)
       },
     },
-    WEBHOOK_SECRET_EVENT_WATCHER: secret,
+    WEBHOOK_SECRET_CI_TRIAGE: secret,
     ...overrides,
   }
   return { env, messages, contentTypes }
@@ -68,15 +68,15 @@ describe("route", () => {
   // Bug: the relay answers a second path or method, or an id spelled with `_`
   // or capitals borrows the secret of another agent.
   test.each([
-    ["GET", "/agents/event-watcher"],
-    ["PUT", "/agents/event-watcher"],
+    ["GET", "/agents/ci-triage"],
+    ["PUT", "/agents/ci-triage"],
     ["POST", "/"],
     ["POST", "/agents"],
     ["POST", "/agents/"],
-    ["POST", "/agents/event-watcher/"],
-    ["POST", "/agents/event-watcher/extra"],
-    ["POST", "/hooks/event-watcher"],
-    ["POST", "/api/agents/event-watcher"],
+    ["POST", "/agents/ci-triage/"],
+    ["POST", "/agents/ci-triage/extra"],
+    ["POST", "/hooks/ci-triage"],
+    ["POST", "/api/agents/ci-triage"],
     ["POST", "/agents/event_watcher"],
     ["POST", "/agents/Event-Watcher"],
   ])("answers 404 to %s %s", async (method, path) => {
@@ -212,7 +212,7 @@ describe("signature", () => {
   test("gives one answer to an agent with and without a secret", async () => {
     const { env, messages } = setup({ WEBHOOK_SECRET_EMPTY: "" })
     const answers = []
-    for (const id of ["event-watcher", "no-such-agent", "empty"]) {
+    for (const id of ["ci-triage", "no-such-agent", "empty"]) {
       const response = await relay.fetch(
         delivery({
           url: `https://relay.example.com/agents/${id}`,
@@ -366,7 +366,7 @@ describe("queue", () => {
     expect(contentTypes).toEqual(["json"])
     const message = messages[0]!
     expect(message).toEqual({
-      agentId: "event-watcher",
+      agentId: "ci-triage",
       receivedAt: expect.any(String),
       headers: {
         "content-type": "application/json",

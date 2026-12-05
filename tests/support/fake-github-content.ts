@@ -1,5 +1,5 @@
 // The job logs, commits and compares of the fake GitHub. They are the ones that
-// the event watcher recordings name, so a replay of a recording gets an answer
+// the `ci-triage` recordings name, so a replay of a recording gets an answer
 // to each call. The recordings live with the agent, outside this repository.
 // Every value is invented.
 
