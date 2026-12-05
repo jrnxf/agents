@@ -10,6 +10,7 @@
 // Each command imports its module when it runs, so `agents --help` loads
 // nothing, and `start` does not load the fake service.
 
+import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 
 const usage = `Usage: agents <command>
@@ -150,8 +151,10 @@ async function sandboxEnsure(): Promise<number> {
     await import("./sandbox/podman-ensure")
   const { loadRegistry } = await import("./registry")
   const { defaultImage } = await import("./define/agent")
-  // The custom images of the agents go stale with the sandbox image.
-  const agents = (await loadRegistry(agentsDirOf(process.cwd()))).agents()
+  // The custom images of the agents go stale with the sandbox image. A
+  // folder with no agents folder, such as this package, has none.
+  const dir = agentsDirOf(process.cwd())
+  const agents = existsSync(dir) ? (await loadRegistry(dir)).agents() : []
   const customImages = agents.flatMap((agent) =>
     agent.workspace === undefined || agent.workspace.image === defaultImage
       ? []
