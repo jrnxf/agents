@@ -102,7 +102,7 @@ The class reads the limit records, the status and the layer, in this order. It r
 | Failure | Layer | Status and error type | Limit records |
 |---|---|---|---|
 | The site of the failure names its layer: a limit of the run, the sandbox start, a GitHub error | That layer | What the site knows | What the site knows |
-| The stream has a failed model request (an error status, a refusal or an error event, with no later success of the same model), and the run failed on the model (kind `model_api`, `result` or `process`) | `model_proxy` when the proxy refused it, else `model_api` | The record: status, error type, request ids | `run_spend`, held, when the spend cap ended the run |
+| The stream has a failed model request (an error status, a refusal or an error event, with no later success of the same path and model that started after the failed request ended), and the run failed on the model (kind `model_api`, `result` or `process`) | `model_proxy` when the proxy refused it, else `model_api` | The record: status, error type, request ids | `run_spend`, held, when the spend cap ended the run |
 | The model API failed the run, with no failed record (a run with no sandbox) | `model_api` | The `api_error_status` of the result | None |
 | A tool failed, on an error of GitHub (the class `GitHubError`) | `github` | The HTTP status of GitHub | None |
 | A tool failed, on another error | `tool` | Null | None |
@@ -113,7 +113,7 @@ The class reads the limit records, the status and the layer, in this order. It r
 | The run can never fit in the sandbox memory | `sandbox` | `"refused"` | `sandbox_memory`, held |
 | Anything else | `platform` | Null | None |
 
-A failure of the model is the first rule, because the record of the proxy is the one fact that the sandbox cannot forge (M4 6.11). A later request that passed means that the run did not fail on the failed one.
+A failure of the model is the first rule, because the record of the proxy is the one fact that the sandbox cannot forge (M4 6.11). A later request of the same path and model that started after the failed one ended and passed means that the run did not fail on the failed one. A concurrent side request that started before the failure ended does not hide it.
 
 What `claude` 2.1.332 sends for each status of the model API (the repro of the model API failure fix): a 401, 402, 429 and 529 end as a result of subtype `success`, `is_error` true and terminal reason `api_error`. A 400 for a prompt that is too long ends the same, with terminal reason `prompt_too_long`. The classes: 401 credential, 402 credential (billing), 429 and 529 unreachable, 400 input.
 
