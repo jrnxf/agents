@@ -508,6 +508,11 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
 
   async function read(agent: Agent): Promise<Reading> {
     const at = now()
+    // The live spend is read before the stored sums. A record that is
+    // written between the two reads then counts twice for a moment, and is
+    // never missed.
+    const agentLive = liveSpend(agent.id)
+    const poolLive = livePoolSpend(agent.pool)
     // Only the plan pool reads the plan windows: the API period is the
     // month, and the ceiling is for the plan pool.
     const samples =
@@ -521,14 +526,14 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
       since: budget.period.start,
     })
     // The rolling 7 days end now: a run created at this moment counts too.
-    let poolSpent = livePoolSpend(budget.pool)
+    let poolSpent = poolLive
     for (const cost of spent.values()) poolSpent += cost
     return {
       budget,
       view: {
         pool: budget.pool,
         atBudget: budget.atBudget,
-        spentUsd: (spent.get(agent.id) ?? 0) + liveSpend(agent.id),
+        spentUsd: (spent.get(agent.id) ?? 0) + agentLive,
         limitUsd: budget.limitUsd,
         ceiling: ceilingState(samples, planCeiling, at),
         poolCap: {

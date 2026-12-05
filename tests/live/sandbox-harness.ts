@@ -11,7 +11,7 @@
 
 import { generateKeyPairSync } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import type { Agent } from "@/platform/define"
@@ -42,7 +42,7 @@ export const MODEL = "claude-sonnet-5-5"
 export function planToken(): string | undefined {
   const file = process.env[planFileVariable]
   const value =
-    file === undefined || file === ""
+    file === undefined || file === "" || !existsSync(file)
       ? process.env[planVariable]
       : readFileSync(file, "utf8").trim()
   return value === undefined || value === "" ? undefined : value

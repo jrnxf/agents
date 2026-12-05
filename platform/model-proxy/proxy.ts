@@ -211,6 +211,7 @@ export function planSamples(headers: Headers): RateLimitSampleEvent[] {
   const samples = new Map<string, RateLimitSampleEvent>()
   const status = headers.get(`${UNIFIED}status`)
   const claim = headers.get(`${UNIFIED}representative-claim`)
+  const hasClaim = claim !== null && claim !== ""
   for (const [window, short] of PLAN_WINDOWS) {
     const utilization = headerNumber(headers, `${UNIFIED}${short}-utilization`)
     const resetsAt = headerNumber(headers, `${UNIFIED}${short}-reset`)
@@ -223,11 +224,22 @@ export function planSamples(headers: Headers): RateLimitSampleEvent[] {
       utilization,
       resetsAt,
       // The status of the reply belongs to the claim window alone (below),
-      // so a window with no status of its own is not rejected by it.
-      status: own ?? "allowed",
+      // so a window with no status of its own is not rejected by it. With
+      // no claim, the reply status is the best guess for each window.
+      status: own ?? (hasClaim ? "allowed" : (status ?? "allowed")),
     })
   }
-  if (claim !== null && claim !== "" && status !== null) {
+  if (!hasClaim && status !== null && samples.size === 0) {
+    // A rejection that names no window still pauses the run.
+    samples.set("", {
+      type: "rate_limit.sample",
+      window: null,
+      utilization: null,
+      resetsAt: headerNumber(headers, `${UNIFIED}reset`),
+      status,
+    })
+  }
+  if (hasClaim && claim !== null && status !== null) {
     const named = samples.get(claim)
     samples.set(claim, {
       type: "rate_limit.sample",
@@ -677,6 +689,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   // starts: an open reads the records and the queue as one picture.
   let drainHolds = 0
   let queueWaitMs = QUEUE_RETRY_MIN_MS
+  // Set by flush(): the database closes next, so no timer may write later.
+  let stopped = false
   // The record writes of each run that have not ended. close() waits for
   // them. A write that fails its tries ends when its record is in the queue.
   const writes = new Map<string, Set<Promise<void>>>()
@@ -805,7 +819,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   }
 
   function drainLater(): void {
-    if (queueTimer !== null || draining !== null) return
+    if (stopped || queueTimer !== null || draining !== null) return
     if (drainHolds > 0 || queue.length === 0) return
     queueTimer = setTimeout(() => {
       queueTimer = null
@@ -867,6 +881,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   // queue lives in memory. A record that still fails is lost, and its cost
   // goes into the log.
   async function flush(): Promise<void> {
+    // A write that is in its tries now ends in the database or in the queue.
+    for (const runId of [...writes.keys()]) await settled(runId)
+    stopped = true
     if (queueTimer !== null) {
       clearTimeout(queueTimer)
       queueTimer = null

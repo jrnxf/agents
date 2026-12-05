@@ -837,6 +837,22 @@ describe("the plan windows", () => {
     )
   })
 
+  // Bug: a rejection that names no window gives no rejected sample, so the
+  // run fails where a host run pauses.
+  test("a rejection with no claim still rejects", () => {
+    const statuses = (headers: Record<string, string>) =>
+      planSamples(new Headers(headers)).map((s) => [s.window, s.status])
+    expect(
+      statuses({
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-7d-utilization": "1",
+      })
+    ).toEqual([["seven_day", "rejected"]])
+    expect(
+      statuses({ "anthropic-ratelimit-unified-status": "rejected" })
+    ).toEqual([[null, "rejected"]])
+  })
+
   test("a plan reply sends each changed window into the run, and an api reply none", async () => {
     const headers = {
       "content-type": "text/event-stream",
