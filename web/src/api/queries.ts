@@ -23,6 +23,7 @@ import type {
   ScheduleRunResponse,
   CancelRunResponse,
   AgentResponse,
+  WorkspaceToolsResponse,
   RemoveSteerResponse,
   RetryRunRequest,
   RetryRunResponse,
@@ -95,6 +96,33 @@ export const agentQuery = (id: string) =>
     queryKey: keys.agent(id),
     queryFn: ({ signal }) =>
       api.get<AgentResponse>(`/api/agents/${encodeURIComponent(id)}`, signal),
+  })
+
+// The tools in the image of the workspace of an agent. A Podman read, so it
+// loads apart from the agent, and only the Workspace card waits for it. A
+// 4xx answer (the agent has no workspace now) will not change on a second
+// try, so it is "Not known" at once. Other errors take the usual retries.
+export const workspaceToolsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.workspaceTools(id),
+    queryFn: async ({ signal }): Promise<WorkspaceToolsResponse> => {
+      try {
+        return await api.get<WorkspaceToolsResponse>(
+          `/api/agents/${encodeURIComponent(id)}/workspace-tools`,
+          signal
+        )
+      } catch (error) {
+        if (
+          error instanceof ApiRequestError &&
+          error.status >= 400 &&
+          error.status < 500
+        ) {
+          return { tools: null }
+        }
+        throw error
+      }
+    },
+    select: (data) => data.tools,
   })
 
 export const sourceQuery = (id: string) =>
@@ -224,6 +252,11 @@ export function useSuspenseUsage() {
 
 export function useSuspenseAgent(id: string) {
   return useSuspenseQuery(agentQuery(id))
+}
+
+/** A Suspense boundary shows the skeleton of the tool row. */
+export function useSuspenseWorkspaceTools(id: string) {
+  return useSuspenseQuery(workspaceToolsQuery(id))
 }
 
 /** The definition file of one agent. A Suspense boundary shows its skeleton. */

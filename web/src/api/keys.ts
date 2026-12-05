@@ -4,6 +4,7 @@ import type { ApiFeedFilter } from "@platform/http/api-types"
 export const keys = {
   agents: ["agents", "list"] as const,
   agent: (id: string) => ["agents", "detail", id] as const,
+  workspaceTools: (id: string) => ["agents", "workspace-tools", id] as const,
   source: (id: string) => ["agents", "source", id] as const,
   store: (id: string) => ["agents", "store", id] as const,
   // All run lists of one agent share this prefix, so one call refreshes them.

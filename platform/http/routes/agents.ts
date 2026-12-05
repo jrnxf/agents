@@ -31,6 +31,7 @@ import type {
   StoreDeleteResponse,
   StoreResponse,
   StoreSetResponse,
+  WorkspaceToolsResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { parseBody, readBody } from "./runs"
@@ -117,17 +118,20 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
 export type WorkspaceFacts = {
   /** `config.sandbox.keepDays`. */
   keepDays: number
-  /** The tools of an image, or null when the image or its label is absent. */
+  /**
+   * The tools of an image, or null when the image or its label is absent, or
+   * Podman does not answer. It never throws.
+   */
   tools: (image: string) => Promise<string[] | null>
 }
 
 // The tool that opens the pull request of a run (M4 6.7).
 const pullRequestTool = "pr.open"
 
-async function toApiWorkspace(
+function toApiWorkspace(
   agent: Agent,
   facts: WorkspaceFacts | undefined
-): Promise<ApiWorkspace | null> {
+): ApiWorkspace | null {
   const { workspace } = agent
   if (workspace === undefined) return null
   const opens = agent.tools.some((tool) => tool.name === pullRequestTool)
@@ -139,8 +143,6 @@ async function toApiWorkspace(
     ),
     pullRequest: opens ? (agent.policy[pullRequestTool] ?? "ask") : null,
     egress: [...workspace.egress],
-    // The name of the image stays on the server (M4 8, E3).
-    tools: (await facts?.tools(workspace.image)) ?? null,
     limits: {
       memoryMb: workspace.limits.memoryMb,
       cpus: workspace.limits.cpus,
@@ -152,12 +154,12 @@ async function toApiWorkspace(
   }
 }
 
-async function toApiAgent(
+function toApiAgent(
   agent: Agent,
   file: string,
   missingEnv: readonly string[],
   facts: WorkspaceFacts | undefined
-): Promise<ApiAgentEntry> {
+): ApiAgentEntry {
   // Named fields only, so a later field of the definition (a function, a
   // schema) cannot leak into a response by accident.
   const shared = {
@@ -178,7 +180,7 @@ async function toApiAgent(
       maxTurns: agent.limits.maxTurns,
       maxMinutes: agent.limits.maxMinutes,
     },
-    workspace: await toApiWorkspace(agent, facts),
+    workspace: toApiWorkspace(agent, facts),
     ...(missingEnv.length > 0 && { missingEnv: [...missingEnv] }),
   }
   return agent.pool === "plan"
@@ -186,12 +188,12 @@ async function toApiAgent(
     : { ...shared, pool: "api", budget: { ...agent.budget } }
 }
 
-export async function toApiEntry(
+export function toApiEntry(
   entry: AgentEntry,
   file: string,
   missingEnv: readonly string[] = [],
   facts?: WorkspaceFacts
-): Promise<ApiAgentEntry> {
+): ApiAgentEntry {
   return entry.kind === "agent"
     ? toApiAgent(entry, file, missingEnv, facts)
     : {
@@ -244,7 +246,7 @@ export function agentRoutes(deps: {
       path: "/api/agents",
       handler: async () => {
         const body: AgentListResponse = {
-          agents: await Promise.all(deps.registry.list().map(toApi)),
+          agents: deps.registry.list().map(toApi),
           folder: folderLabel(deps.registry.folder),
         }
         return json(body)
@@ -254,7 +256,27 @@ export function agentRoutes(deps: {
       method: "GET",
       path: "/api/agents/:id",
       handler: async ({ params }) => {
-        const body: AgentResponse = await toApi(find(params.id))
+        const body: AgentResponse = toApi(find(params.id))
+        return json(body)
+      },
+    },
+    {
+      // Apart from the agent: a Podman read can take seconds, and every
+      // screen loads the agent list (M4 8, E3).
+      method: "GET",
+      path: "/api/agents/:id/workspace-tools",
+      handler: async ({ params }) => {
+        const entry = find(params.id)
+        const workspace = entry.kind === "agent" ? entry.workspace : undefined
+        if (workspace === undefined) {
+          throw new HttpError(
+            404,
+            "not_found",
+            `The agent "${params.id}" has no workspace.`
+          )
+        }
+        const tools = deps.workspaceFacts?.tools(workspace.image)
+        const body: WorkspaceToolsResponse = { tools: (await tools) ?? null }
         return json(body)
       },
     },
