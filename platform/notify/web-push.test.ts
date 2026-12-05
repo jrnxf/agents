@@ -167,11 +167,37 @@ describe("the Web Push channel", () => {
     expect(maxPayloadBytes).toBeLessThanOrEqual(4096)
   })
 
-  test.each([404, 410])("deletes a subscription on %i", async (status) => {
-    await subscribe(status, "gone")
-    const keep = await subscribe(201, "keep")
-    await channel().send({ title: "t", body: "b", url: "/" })
-    expect(await listPushSubscriptions(db)).toEqual([keep])
+  // The host test (2026-12-04): a removed subscription and a send to no
+  // subscription left no line, so every alert was lost with no trace.
+  test.each([404, 410])(
+    "deletes a subscription on %i, with one log line and no endpoint path or key",
+    async (status) => {
+      const gone = await subscribe(status, "gone")
+      const keep = await subscribe(201, "keep")
+      const lines: string[] = []
+      await channel((line) => lines.push(line)).send({
+        title: "t",
+        body: "b",
+        url: "/",
+      })
+      expect(await listPushSubscriptions(db)).toEqual([keep])
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain(String(status))
+      expect(lines[0]).not.toContain("/push/gone")
+      expect(lines[0]).not.toContain(gone.keys.auth)
+    }
+  )
+
+  test("a send with no subscription logs the lost notification", async () => {
+    const lines: string[] = []
+    await channel((line) => lines.push(line)).send({
+      title: "Run failed: CI",
+      body: "b",
+      url: "/",
+    })
+    expect(seen).toHaveLength(0)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain("Run failed: CI")
   })
 
   test("keeps a subscription on another failure and logs no key", async () => {

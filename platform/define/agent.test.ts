@@ -112,6 +112,16 @@ describe("defineAgent", () => {
           },
         },
       ],
+      // A process in the sandbox would reach the model API past the cap.
+      [
+        "workspace.egress",
+        {
+          workspace: {
+            repository: "example/project",
+            egress: ["API.anthropic.com"],
+          },
+        },
+      ],
       ["usdPerMonth", { budget: { usdPerMonth: 0, atBudget: "queue" } }],
       ["atBudget", { budget: { usdPerMonth: 10, atBudget: "stop" } }],
     ]
