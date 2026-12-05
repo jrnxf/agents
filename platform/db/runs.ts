@@ -947,36 +947,60 @@ export async function readPendingNotesIn(
   return rows.map((row) => row.event)
 }
 
-/** The events with a seq above `afterSeq`, in order. The replay of SSE (T15). */
+/** The events with a seq above `afterSeq`, in order. */
 export async function readEventsAfter(
   db: Db,
   runId: string,
   afterSeq: number,
   options: { limit?: number } = {}
 ): Promise<StoredEvent[]> {
-  const rows = await db.query<{ event: StoredEvent }>(
-    `SELECT event FROM run_events
-     WHERE run_id = $1 AND seq > $2
-     ORDER BY seq
-     LIMIT $3`,
-    [runId, afterSeq, options.limit ?? null]
+  const log = await readEventLog(db, runId, { ...options, afterSeq })
+  return log.map((entry) => entry.event)
+}
+
+/**
+ * The `url` of the last result of each run, as the model wrote it. A run
+ * with no result, or with a result that has no `url`, is not in the map. The
+ * value is not trusted: the caller checks it before it shows it.
+ */
+export async function readResultUrls(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, string>> {
+  if (runIds.length === 0) return new Map()
+  const rows = await db.query<{ run_id: string; url: string | null }>(
+    `SELECT DISTINCT ON (run_id)
+       run_id, event #>> '{structuredOutput,url}' AS url
+     FROM run_events
+     WHERE run_id = ANY($1::uuid[]) AND type = 'result'
+     ORDER BY run_id, seq DESC`,
+    [runIds]
   )
-  return rows.map((row) => row.event)
+  const urls = new Map<string, string>()
+  for (const row of rows) {
+    if (row.url !== null) urls.set(row.run_id, row.url)
+  }
+  return urls
 }
 
 /** One event of the log with the time that the log took it. */
 export type LoggedEvent = { event: StoredEvent; at: Date }
 
-/** The whole log of a run with the time of each event, for recovery (T31). */
+/**
+ * The log of a run with the time of each event, in order: for recovery (T31)
+ * and the replay of SSE (T15). With no options it is the whole log.
+ */
 export async function readEventLog(
   db: Db,
-  runId: string
+  runId: string,
+  options: { afterSeq?: number; limit?: number } = {}
 ): Promise<LoggedEvent[]> {
   const rows = await db.query<{ event: StoredEvent; created_at: Date }>(
     `SELECT event, created_at FROM run_events
-     WHERE run_id = $1
-     ORDER BY seq`,
-    [runId]
+     WHERE run_id = $1 AND seq > $2
+     ORDER BY seq
+     LIMIT $3`,
+    [runId, options.afterSeq ?? 0, options.limit ?? null]
   )
   return rows.map((row) => ({ event: row.event, at: row.created_at }))
 }

@@ -25,6 +25,7 @@ const rssFetch = defineTool({
   input: z.object({ url: z.string().trim(), limit: z.number().default(5) }),
   handler: async (input, context) => {
     calls.push({ input, context })
+    context.emit?.(`fetching ${input.url}\n`)
     return { items: [`${input.url} has ${input.limit} items`] }
   },
 })
@@ -104,11 +105,13 @@ afterEach(async () => {
 
 function setup() {
   const failures: ToolFailure[] = []
+  const outputs: { toolUseId: string; text: string }[] = []
   const servers = wrapTools({
     agent,
     run,
     ledger: memoryLedger(),
     onToolFailure: (failure) => failures.push(failure),
+    onToolOutput: (toolUseId, text) => outputs.push({ toolUseId, text }),
   })
   async function connect(server: string): Promise<Client> {
     const config = servers[server]
@@ -148,7 +151,7 @@ function setup() {
     const [server, tool] = name.split(".") as [string, string]
     return callOn(await connect(server), tool, args, toolUseId)
   }
-  return { servers, connect, call, callOn, failures }
+  return { servers, connect, call, callOn, failures, outputs }
 }
 
 describe("wrapTools", () => {
@@ -169,6 +172,15 @@ describe("wrapTools", () => {
     expect(names.sort()).toEqual(
       agent.tools.map((tool) => toSdkName(tool.name)).sort()
     )
+  })
+
+  // Bug: in a real run, the output of a command never reaches the run view.
+  test("the output that a handler emits reaches the runner with the id of its call", async () => {
+    const { call, outputs } = setup()
+    await call("rss.fetch", { url: "https://example.com/feed" }, "toolu_out")
+    expect(outputs).toEqual([
+      { toolUseId: "toolu_out", text: "fetching https://example.com/feed\n" },
+    ])
   })
 
   test("the model sees a required reason on an ask tool, and none on an auto tool", async () => {
@@ -195,6 +207,7 @@ describe("wrapTools", () => {
           agent: { id: "daily-digest" },
           toolCall: { id: "toolu_abc" },
           store: expect.anything(),
+          emit: expect.any(Function),
         },
       },
     ])

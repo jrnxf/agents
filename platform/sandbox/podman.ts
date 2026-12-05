@@ -40,6 +40,9 @@ import {
   hasInstance,
   INSTANCE_LABEL,
   SANDBOX_PREFIX,
+  TOOLS_LABEL,
+  toolsOfLabel,
+  type CommandOutput,
   type CommandStatus,
   type Sandbox,
   type SandboxEntry,
@@ -123,6 +126,19 @@ mv -fT -- "$tmp" "$target"`
 
 type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
 
+/**
+ * How long a command of a read that a screen or a new run waits for may take.
+ * Measured on a host with 40 volumes of 40,000 files: an image inspect takes
+ * 20 ms, and `system df`, which reads every volume, takes up to 7.5 s. The
+ * `info` of the free disk read takes up to 873 ms at a load of 26 on 12
+ * processors.
+ */
+const READ_LIMITS = {
+  imageToolsMs: 5_000,
+  storageMs: 15_000,
+  freeDiskMs: 5_000,
+}
+
 type Container = { pid: number; image: string }
 
 export type PodmanSandboxOptions = {
@@ -133,14 +149,20 @@ export type PodmanSandboxOptions = {
   instance: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
+  /** The time limits of the reads. Default: `READ_LIMITS`. */
+  readLimits?: typeof READ_LIMITS
 }
 
 export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const binary = options.binary ?? "podman"
   const instance = checkInstance(options.instance)
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
+  const readLimits = options.readLimits ?? READ_LIMITS
 
-  async function podman(args: string[], stdin?: Uint8Array): Promise<Result> {
+  async function podman(
+    args: string[],
+    { stdin, timeLimitMs }: { stdin?: Uint8Array; timeLimitMs?: number } = {}
+  ): Promise<Result> {
     const child = Bun.spawn([binary, ...args], {
       // The monitor of an exec writes the file `oom` into this folder when
       // the kernel kills a command for memory.
@@ -148,13 +170,58 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       stdin: stdin ?? "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      // A process group of its own, so a kill at the time limit takes all of
+      // the command.
+      detached: timeLimitMs !== undefined,
     })
-    const [stdout, stderr, exitCode] = await Promise.all([
+    const ended = Promise.all([
       new Response(child.stdout).bytes(),
       new Response(child.stderr).text(),
       child.exited,
-    ])
-    return { exitCode, stdout, stderr }
+    ]).then(([stdout, stderr, exitCode]) => ({ exitCode, stdout, stderr }))
+    if (timeLimitMs === undefined) return ended
+
+    const late = Promise.withResolvers<never>()
+    const timer = setTimeout(() => {
+      // `podman unshare` runs its command in a child. A kill of Podman alone
+      // leaves that child, and the child holds the pipes open.
+      try {
+        process.kill(-child.pid, "SIGKILL")
+      } catch {
+        // The whole group has ended already.
+      }
+      // A process that the kernel cannot kill yet must not hold the reader.
+      late.reject(
+        new SandboxError(
+          "no_answer",
+          `podman ${args[0]} did not answer in ${timeLimitMs / 1000}s, so it was killed.`
+        )
+      )
+    }, timeLimitMs)
+    try {
+      return await Promise.race([ended, late.promise])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** The disk that holds the volumes of the container storage. */
+  async function storageDisk(timeLimitMs?: number): Promise<{
+    totalBytes: number
+    freeBytes: number
+  }> {
+    const result = await podman(["info", "--format={{.Store.VolumePath}}"], {
+      timeLimitMs,
+    })
+    const path = new TextDecoder().decode(result.stdout).trim()
+    const disk =
+      result.exitCode === 0 && path !== "" ? await readDisk(path) : null
+    if (disk === null) {
+      throw new Error(
+        `The free disk of the container storage could not be read: ${result.stderr.trim()}`
+      )
+    }
+    return disk
   }
 
   function fail(runId: string, what: string, result: Result): never {
@@ -173,8 +240,12 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     )
   }
 
-  async function ok(runId: string, args: string[], stdin?: Uint8Array) {
-    const result = await podman(args, stdin)
+  async function ok(
+    runId: string,
+    args: string[],
+    options?: { stdin?: Uint8Array; timeLimitMs?: number }
+  ) {
+    const result = await podman(args, options)
     if (result.exitCode !== 0) fail(runId, args[0] ?? "", result)
     return result
   }
@@ -256,7 +327,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         "sh",
         ...args,
       ],
-      stdin
+      { stdin }
     )
   }
 
@@ -306,14 +377,40 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     return `${LOGS}/${callId}`
   }
 
+  // The status script prints the state, the place of the log, and the log.
   function parseStatus(stdout: Uint8Array): CommandStatus {
-    const text = new TextDecoder().decode(stdout)
-    const newline = text.indexOf("\n")
-    const head = newline === -1 ? text : text.slice(0, newline)
-    const output = newline === -1 ? "" : text.slice(newline + 1)
+    const decoder = new TextDecoder()
+    const lineEnd = (start: number) => {
+      const end = stdout.indexOf(0x0a, start)
+      return end === -1 ? stdout.length : end
+    }
+    const headEnd = lineEnd(0)
+    const placeEnd = lineEnd(headEnd + 1)
+    const head = decoder.decode(stdout.subarray(0, headEnd))
+    // A record with no log has no place.
+    const [from = 0, count = 0] = decoder
+      .decode(stdout.subarray(headEnd + 1, placeEnd))
+      .split(" ")
+      .map(Number)
+    const rest = stdout.subarray(placeEnd + 1)
+    const output = decoder.decode(rest)
+    // The decoder replaces what is not UTF-8, and drops a byte order mark.
+    const exact =
+      from === 0 &&
+      !output.includes("\uFFFD") &&
+      Buffer.byteLength(output) === rest.length
+    const found: CommandOutput = {
+      output,
+      ...(!exact && {
+        log: {
+          from,
+          bytes: rest.subarray(Math.max(0, rest.length - count)),
+        },
+      }),
+    }
     if (head === "none") return { state: "none" }
-    if (head === "running") return { state: "running", output }
-    if (head === "lost") return { state: "lost", output }
+    if (head === "running") return { state: "running", ...found }
+    if (head === "lost") return { state: "lost", ...found }
     const ended = /^ended (\d+) ([01]) (\d+)$/.exec(head)
     if (ended) {
       return {
@@ -321,7 +418,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         exitCode: Number(ended[1]),
         timedOut: ended[2] === "1",
         durationMs: Number(ended[3]),
-        output,
+        ...found,
       }
     }
     throw new Error(`The status script printed ${JSON.stringify(head)}.`)
@@ -537,15 +634,23 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     // The agent owns the files, and it can close a folder to the account of
     // the service. In the user namespace of Podman, the account reads all of
     // them, so the agent cannot hide a part of its volume.
-    async volumeBytes(runId) {
-      const found = await ok(runId, [
-        "volume",
-        "inspect",
-        "--format={{.Mountpoint}}",
-        sandboxName(runId),
-      ])
+    // The time limit holds for the two commands together.
+    async volumeBytes(runId, options = {}) {
+      const { timeLimitMs } = options
+      const deadline =
+        timeLimitMs === undefined ? undefined : Date.now() + timeLimitMs
+      const found = await ok(
+        runId,
+        ["volume", "inspect", "--format={{.Mountpoint}}", sandboxName(runId)],
+        { timeLimitMs }
+      )
       const mountpoint = new TextDecoder().decode(found.stdout).trim()
-      const used = await podman(["unshare", "du", "-sk", "--", mountpoint])
+      const used = await podman(["unshare", "du", "-sk", "--", mountpoint], {
+        timeLimitMs:
+          deadline === undefined
+            ? undefined
+            : Math.max(1, deadline - Date.now()),
+      })
       // A file that goes during the walk makes du exit 1, and its total still
       // counts all the rest.
       const kib = /^(\d+)\s/.exec(new TextDecoder().decode(used.stdout))?.[1]
@@ -554,38 +659,79 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     },
 
     async freeDiskBytes() {
-      const result = await podman(["info", "--format={{.Store.VolumePath}}"])
-      const path = new TextDecoder().decode(result.stdout).trim()
-      const disk =
-        result.exitCode === 0 && path !== "" ? await readDisk(path) : null
-      if (disk === null) {
-        throw new Error(
-          `The free disk of the container storage could not be read: ${result.stderr.trim()}`
-        )
-      }
-      return disk.freeBytes
+      return (await storageDisk(readLimits.freeDiskMs)).freeBytes
     },
 
-    async list() {
+    // `system df` reads the volumes in the user namespace of Podman, as
+    // `volumeBytes` does, so a folder that the agent closed still counts.
+    async storage() {
+      const timeLimitMs = readLimits.storageMs
+      const [disk, result] = await Promise.all([
+        storageDisk(timeLimitMs),
+        podman(["system", "df", "--format", "json"], { timeLimitMs }),
+      ])
+      if (result.exitCode !== 0) {
+        throw new Error(
+          `The size of the container storage could not be read: ${result.stderr.trim()}`
+        )
+      }
+      const parts = JSON.parse(
+        new TextDecoder().decode(result.stdout) || "[]"
+      ) as { RawSize?: number }[]
+      const usedBytes = parts.reduce(
+        (sum, part) => sum + (part.RawSize ?? 0),
+        0
+      )
+      return { usedBytes, ...disk }
+    },
+
+    async imageTools(image) {
+      const result = await podman(
+        [
+          "image",
+          "inspect",
+          `--format={{index .Labels "${TOOLS_LABEL}"}}`,
+          image,
+        ],
+        { timeLimitMs: readLimits.imageToolsMs }
+      )
+      if (result.exitCode !== 0) {
+        if (/image not known|no such image/i.test(result.stderr)) {
+          return undefined
+        }
+        throw new Error(
+          `The tools of the image ${image} could not be read: ${result.stderr.trim()}`
+        )
+      }
+      return toolsOfLabel(new TextDecoder().decode(result.stdout).trim())
+    },
+
+    async list(options) {
       const [containers, volumes] = await Promise.all([
         // One filter each: `volume ls` of Podman 5.4 shows an object that
         // meets any one of two filters, so the prefix is checked below.
-        podman([
-          "ps",
-          "--all",
-          "--filter",
-          `label=${instanceLabel}`,
-          "--format",
-          "json",
-        ]),
-        podman([
-          "volume",
-          "ls",
-          "--filter",
-          `label=${instanceLabel}`,
-          "--format",
-          "json",
-        ]),
+        podman(
+          [
+            "ps",
+            "--all",
+            "--filter",
+            `label=${instanceLabel}`,
+            "--format",
+            "json",
+          ],
+          options
+        ),
+        podman(
+          [
+            "volume",
+            "ls",
+            "--filter",
+            `label=${instanceLabel}`,
+            "--format",
+            "json",
+          ],
+          options
+        ),
       ])
       for (const result of [containers, volumes]) {
         if (result.exitCode !== 0) {

@@ -37,6 +37,14 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { toSdkName, type ToolName } from "../platform/define"
+import { bindSandbox } from "../platform/runs/workspace"
+import { memoryLedger } from "../platform/runtime/ledger"
+import { wrapTools } from "../platform/runtime/wrap-tools"
+import {
+  createWorkspaceSandbox,
+  workspaceAgent,
+} from "../tests/fixtures/workspace-repo"
 import { createScrubber, findLeaks, type PathRule } from "./scrub"
 
 const model = "claude-haiku-5-5"
@@ -395,6 +403,61 @@ async function recordStructuredOutput(): Promise<void> {
   write([{ name: "structured-output", messages }])
 }
 
+// The tools of a workspace (M4 6.3). The servers of wrapTools run the real
+// handlers on a fake sandbox, so the model gets the real schemas and real
+// results, and the fake runner can run each recorded call again.
+async function recordWorkspace(
+  name: string,
+  tools: ToolName[],
+  steps: string[]
+): Promise<void> {
+  const runId = `run-${name}`
+  const sandbox = await createWorkspaceSandbox(runId)
+  const messages = await run(
+    "Do these steps in this order, with one tool call for each step. " +
+      "Wait for the result of each call before the next one. " +
+      "Give each input exactly as written, and no other input field. " +
+      `${steps.map((step, i) => `${i + 1}. ${step}`).join(" ")} ` +
+      "After the last result, reply with one short sentence.",
+    options({
+      mcpServers: wrapTools({
+        agent: workspaceAgent,
+        run: { id: runId },
+        ledger: memoryLedger(),
+        sandbox: bindSandbox(
+          sandbox,
+          runId,
+          workspaceAgent.workspace!.limits.commandSec
+        ),
+        onToolFailure: (failure) => {
+          throw new Error(`${name}: ${failure.message}`)
+        },
+      }),
+      hooks: allowAll,
+      maxTurns: workspaceAgent.limits.maxTurns,
+    })
+  )
+  const called = messages.flatMap((m) =>
+    m.type === "assistant"
+      ? m.message.content.flatMap((b) =>
+          b.type === "tool_use" ? [b.name] : []
+        )
+      : []
+  )
+  const wanted = tools.map(toSdkName)
+  if (called.join() !== wanted.join()) {
+    throw new Error(`${name}: the stream calls [${called.join(", ")}]`)
+  }
+  const failed = messages.some(
+    (m) =>
+      m.type === "user" &&
+      Array.isArray(m.message.content) &&
+      m.message.content.some((b) => b.type === "tool_result" && b.is_error)
+  )
+  if (failed) throw new Error(`${name}: a tool call has an error result`)
+  write([{ name, messages }])
+}
+
 const all: Record<string, () => Promise<void>> = {
   text: recordText,
   thinking: recordThinking,
@@ -423,6 +486,26 @@ const all: Record<string, () => Promise<void>> = {
   "error-max-turns": recordMaxTurns,
   "mirror-error": recordMirrorError,
   "structured-output": recordStructuredOutput,
+  "workspace-shell": () =>
+    recordWorkspace(
+      "workspace-shell",
+      ["shell.run", "shell.run"],
+      [
+        'Call mcp__shell__run with the command "ls -1 src".',
+        'Call mcp__shell__run with the command "bun test".',
+      ]
+    ),
+  "workspace-files": () =>
+    recordWorkspace(
+      "workspace-files",
+      ["fs.search", "fs.read", "fs.edit", "fs.write"],
+      [
+        'Call mcp__fs__search with the pattern "greet".',
+        'Call mcp__fs__read with the path "src/greet.ts".',
+        'Call mcp__fs__edit with the path "src/greet.ts", the oldString "Hello" and the newString "Hi".',
+        'Call mcp__fs__write with the path "NOTES.md" and the content "The greeting is Hi.".',
+      ]
+    ),
 }
 
 // The streams of one recording share the part of the name before the dot.

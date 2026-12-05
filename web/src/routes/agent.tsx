@@ -16,6 +16,7 @@ import {
   sentence,
   storeRows,
   toolServers,
+  workspaceCard,
   triggerCard,
 } from "@/api/agent-view"
 import {
@@ -36,6 +37,7 @@ import {
   StoreSkeleton,
   ToolsPanel,
   TriggerPanel,
+  WorkspacePanel,
 } from "@/components/agent-settings"
 import { AgentSource, SourceSkeleton } from "@/components/agent-source"
 import { PageHeader } from "@/components/page"
@@ -218,6 +220,7 @@ function SettingsTab({ entry }: { entry: ApiAgent }) {
     live: [],
     nowMs: 0,
   })
+  const workspace = workspaceCard(entry)
   return (
     <div data-slot="agent-settings" className="grid gap-3">
       <React.Suspense fallback={<TriggerPanel card={pendingTrigger} pending />}>
@@ -229,6 +232,7 @@ function SettingsTab({ entry }: { entry: ApiAgent }) {
       >
         <BudgetCardLoaded entry={entry} />
       </React.Suspense>
+      {workspace !== null && <WorkspacePanel card={workspace} />}
       <ToolsPanel servers={toolServers(entry)} />
     </div>
   )

@@ -10,6 +10,7 @@ import {
 import {
   GroupRow,
   MarkerRow,
+  ResultCard,
   RetryCard,
   StepRow,
   type FailureContext,
@@ -43,6 +44,17 @@ function ItemView({
       return <UserRow text={item.text} note={item.note} />
     case "group":
       return <GroupRow group={item.group} onUnfold={onUnfold} />
+    case "result":
+      // The card sits in the content column of the step grid.
+      return (
+        <div className="pl-9">
+          <ResultCard
+            sentence={item.sentence}
+            meta={item.meta}
+            link={item.link}
+          />
+        </div>
+      )
     case "failure":
       // The card sits in the content column of the step grid.
       return (
