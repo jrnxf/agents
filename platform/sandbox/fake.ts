@@ -115,6 +115,11 @@ export type FakeSandbox = Sandbox & {
   attaches(runId: string): FakeAttach[]
   /** The label of the image for `claudeVersion`. */
   setClaudeVersion(version: string | null): void
+  /**
+   * Builds an image again: it gets a new id, so no container made before
+   * fits it.
+   */
+  buildImage(image: string): void
   /** Ends a running command with an exit code and more output. */
   finish(
     runId: string,
@@ -137,6 +142,8 @@ export type FakeSandbox = Sandbox & {
 
 type FakeRun = {
   spec: SandboxSpec
+  /** The build of the image that the container was made from. */
+  imageId: number
   createdAt: Date
   container: "running" | "stopped" | "removed"
   files: Map<string, Uint8Array>
@@ -171,6 +178,10 @@ export function createFakeSandbox(
   const now = options.now ?? (() => new Date())
   const runs = new Map<string, FakeRun>()
   let freeDisk = Number.MAX_SAFE_INTEGER
+  // The build of each image name. A build gives the name a new id, and a
+  // container keeps the id that it was made from.
+  const builds = new Map<string, number>()
+  const imageId = (image: string) => builds.get(image) ?? 0
 
   function volume(runId: string): FakeRun {
     const run = runs.get(runId)
@@ -223,11 +234,16 @@ export function createFakeSandbox(
         throw new SandboxError("exists", `Run ${runId} has a sandbox.`)
       }
       if (run) {
-        Object.assign(run, { spec, container: "running" })
+        Object.assign(run, {
+          spec,
+          imageId: imageId(spec.image),
+          container: "running",
+        })
         return
       }
       runs.set(runId, {
         spec,
+        imageId: imageId(spec.image),
         createdAt: now(),
         container: "running",
         files: new Map(),
@@ -239,6 +255,16 @@ export function createFakeSandbox(
 
     async start(runId) {
       container(runId).container = "running"
+    },
+
+    async fits(runId, spec) {
+      const run = runs.get(runId)
+      if (run === undefined || run.container === "removed") return false
+      return (
+        run.spec.image === spec.image &&
+        run.imageId === imageId(spec.image) &&
+        run.spec.model?.socketDir === spec.model?.socketDir
+      )
     },
 
     async stop(runId) {
@@ -294,6 +320,10 @@ export function createFakeSandbox(
       claudeVersion = version
     },
 
+    buildImage(image) {
+      builds.set(image, imageId(image) + 1)
+    },
+
     // Files by their absolute path, as Podman resolves them.
     async readFile(runId, path, maxBytes = Infinity) {
       const absolute = inVolume(path)
@@ -339,6 +369,7 @@ export function createFakeSandbox(
       }
       runs.set(toRunId, {
         spec: { ...from.spec, image },
+        imageId: imageId(image),
         createdAt: now(),
         container: "removed",
         files,
