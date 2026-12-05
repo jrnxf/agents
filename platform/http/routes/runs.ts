@@ -56,7 +56,7 @@ export const runModelFields = {
  * The model of a new run (`pickRunModel`), with its errors as HTTP errors:
  * 400 for a model that the body named and the agent does not allow, 409 for
  * the model of the run before (`previous`) when the agent no longer allows
- * it. The follow-up route calls it with the run that it continues.
+ * it.
  */
 export function runModelOf(
   agent: Agent,

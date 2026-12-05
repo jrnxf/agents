@@ -334,8 +334,9 @@ export type RetryRunResponse = { run: ApiRun }
 // POST /api/runs/:id/follow-up (interactive session 5.2). A new run goes on
 // with the session and a copy of the workspace of an ended run. `text` is 1
 // to 10 000 characters, as a steer. 201 with the new run, queued. A 409 has
-// the code of the check that refused it.
-export type FollowUpRequest = { text: string }
+// the code of the check that refused it. `model` and `effort` default to
+// those of that run, with the 400 and the 409 of a retry.
+export type FollowUpRequest = { text: string; model?: string; effort?: Effort }
 export type FollowUpResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
