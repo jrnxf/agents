@@ -102,7 +102,7 @@ function keptShort(step: number): string {
 }
 
 // The label and the heading of a failure that a retry from its step can
-// pass. A refusal of the model API names the API, as its text is the cause.
+// pass. An error of the model API names the API, as its text is the cause.
 function stopWords(
   kind: FailureKind,
   step: number | null
@@ -112,8 +112,8 @@ function stopWords(
       label: "Model API error",
       heading:
         step === null
-          ? "The model API refused the run"
-          : `The model API refused the run at step ${step}`,
+          ? "The model API returned an error"
+          : `The model API returned an error at step ${step}`,
     }
   }
   return {

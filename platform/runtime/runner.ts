@@ -95,10 +95,11 @@ export type RunFailure =
   /** The last result is an error, for example error_max_turns. */
   | { kind: "result"; message: string; subtype: string }
   /**
-   * The model API refused a request, for example a 401 for a revoked plan
-   * token, a 402 from the spend cap of the model proxy or a 429 for the plan
-   * limit. `claude` 2.1.332 ends such a run with a result of subtype
-   * "success" and is_error true. The message is the text of that result.
+   * The model API answered with an error, for example a 401 for a revoked
+   * plan token, a 402 from the spend cap of the model proxy, a 429 for the
+   * plan limit or a 529. `claude` 2.1.332 ends such a run with a result of
+   * subtype "success", is_error true and terminal reason api_error. The
+   * message is the text of that result.
    */
   | { kind: "model_api"; message: string }
   /**
@@ -243,15 +244,26 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
       deferred: end.deferred,
     }
   }
-  // A result of subtype "success" that is an error is no schema failure:
-  // the CLI got an error from the model API, and its text is the cause.
-  if (lastResult.status === "error" && lastResult.subtype === "success") {
+  // A result of subtype "success" that is an error is no schema failure.
+  // With terminal reason api_error, the model API answered with an error,
+  // and the text of the result is the cause. Another reason, such as
+  // prompt_too_long, fails again on the same input, so it stays a result
+  // failure, with the text of the result as its message.
+  const errorText =
+    lastResult.status === "error" && lastResult.subtype === "success"
+      ? (lastResult.text ?? "")
+      : ""
+  if (
+    lastResult.status === "error" &&
+    lastResult.subtype === "success" &&
+    lastResult.terminalReason === "api_error"
+  ) {
     return {
       ...base,
       status: "failed",
       failure: {
         kind: "model_api",
-        message: lastResult.text ?? "The model API refused a request.",
+        message: errorText || "The model API returned an error.",
       },
       result: lastResult,
     }
@@ -264,7 +276,10 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
       failure: {
         kind: "result",
         subtype: lastResult.subtype,
-        message: `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
+        message:
+          errorText !== ""
+            ? `The run ended with an error: ${errorText}`
+            : `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
       },
       result: lastResult,
     }
