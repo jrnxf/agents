@@ -8,11 +8,12 @@ import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
 import type {
+  ApiClock,
   ApiJson,
   ApiLiveFrame,
   ApiLiveRun,
+  ApiLogged,
   ApiOutputFormat,
-  ApiReplayed,
   ApiRunDelta,
   ApiRunEnd,
   ApiRunState,
@@ -74,9 +75,10 @@ export type StreamStep = {
   limitSec: number | null
   isError: boolean
   /**
-   * The start of the step on the browser clock, for the duration of a step
-   * that runs now: the time its frame came, less the age that the replay
-   * gives. Null when the frame had no time. A resume after a wait moves it.
+   * The start of the step, for the duration of a step that runs now. Each
+   * time of a step is the time that the log took its event, on the clock of
+   * the service (see `RunView.clockOffsetMs`). Null when the frame had no
+   * time. A resume after a wait moves it.
    */
   startedAt: number | null
   /**
@@ -197,7 +199,7 @@ export type RunView = {
   cancelledAtStep: number | null
   /** True after the `end` frame. The stream is closed and stays closed. */
   ended: boolean
-  /** When the first query began, on the browser clock. */
+  /** When the first query began, on the clock of the service. */
   startedAt: number | null
   /** When the last query gave its final result. Null while the run goes on. */
   endedAt: number | null
@@ -206,6 +208,13 @@ export type RunView = {
    * null while the run waits.
    */
   waits: { from: number; to: number | null }[]
+  /**
+   * The clock of the service less the clock of the browser, from the clock
+   * frame of the newest connection. A clock that runs now counts to
+   * `Date.now() + clockOffsetMs`. A time between two events needs none: both
+   * are times of the service. 0 before the first clock frame.
+   */
+  clockOffsetMs: number
 }
 
 /**
@@ -233,6 +242,7 @@ export function initialRunView(): RunView {
     startedAt: null,
     endedAt: null,
     waits: [],
+    clockOffsetMs: 0,
   }
 }
 
@@ -243,12 +253,13 @@ export function initialRunView(): RunView {
 /**
  * A stored event as the stream sends it. The service adds the output format
  * to the step.start frame of a tool call, the time limit to a tool.input
- * frame, and its age to a frame of the replay.
+ * frame, and the time that the log took it to each.
  */
-type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) & ApiReplayed
+type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) &
+  Partial<ApiLogged>
 
 export type RunStreamData =
-  StoredFrame | ApiRunDelta | ApiToolOutput | ApiRunEnd
+  StoredFrame | ApiRunDelta | ApiToolOutput | ApiRunEnd | ApiClock
 
 /**
  * One SSE frame of the run stream. `id` is the `id:` line: set for a stored
@@ -258,7 +269,7 @@ export type RunStreamFrame = {
   event: string
   id?: number
   data: RunStreamData
-  /** The browser clock when the frame came, in milliseconds. */
+  /** The browser clock when the frame came, in milliseconds. Only the clock frame uses it. */
   at?: number
 }
 
@@ -276,6 +287,7 @@ function parseObject(raw: string): Record<string, unknown> | null {
 }
 
 const unstoredTypes = new Set([
+  "clock",
   "text.delta",
   "thinking.delta",
   "tool.output",
@@ -711,15 +723,25 @@ function isDelta(data: StoredFrame | ApiRunDelta): data is ApiRunDelta {
  */
 export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
   const { data } = frame
+  if (data.type === "clock") {
+    // One offset for the connection. Each frame that came later has its own
+    // delay, so an offset per frame would move each clock a little.
+    return frame.at === undefined
+      ? view
+      : { ...view, clockOffsetMs: data.now - frame.at }
+  }
   if (data.type === "end") {
     return { ...view, state: data.state, ended: true, openStep: null }
   }
   if (data.type === "tool.output") return applyToolOutput(view, data)
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
-  // When the event happened, on the browser clock.
-  const at = frame.at === undefined ? null : frame.at - (data.ageMs ?? 0)
-  return { ...applyStored(view, data, at), lastSeq: data.seq }
+  // When the event happened, on the clock of the service. The time the frame
+  // came is not used: it differs on each load by the delay of the network.
+  return {
+    ...applyStored(view, data, data.loggedAt ?? null),
+    lastSeq: data.seq,
+  }
 }
 
 /* ------------------------------------------------------------------
@@ -778,6 +800,7 @@ export function parseLiveFrame(
 ------------------------------------------------------------------ */
 
 const runEventNames = [
+  "clock",
   "run.start",
   "step.start",
   "step.end",
