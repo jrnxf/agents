@@ -272,6 +272,13 @@ export function createBudgetPusher(options: {
         runIds.delete(runId)
         if (runIds.size === 0) sent.delete(key)
       }
+      for (const [key, group] of pending) {
+        group.runs = group.runs.filter((held) => held.runId !== runId)
+        if (group.runs.length === 0) {
+          clearTimeout(group.timer)
+          pending.delete(key)
+        }
+      }
     },
     stop() {
       for (const group of pending.values()) clearTimeout(group.timer)

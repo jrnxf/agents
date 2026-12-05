@@ -149,8 +149,10 @@ const rowColumns = {
 /**
  * The request that failed the stream of a run: the newest failed record at
  * or after `since` (the start of the stream), with no later success of the
- * same model. So a failure of an earlier stream does not count, and a side
- * request that ends later with a 200 does not hide the failure. A record
+ * same path and model that started after the failed request ended. So a
+ * failure of an earlier stream does not count, a retry that passed hides
+ * the failure, and a concurrent side request that ends later with a 200
+ * does not hide it. A record
  * fails with an error status, a refusal of the proxy, or an error event in
  * a stream. Null when no such record exists.
  */
@@ -184,7 +186,9 @@ export async function readFailedModelRequest(
                   lt(later.status, 400),
                   isNull(later.refusal),
                   isNull(later.errorType),
-                  sql`${later.model} IS NOT DISTINCT FROM ${modelRequests.model}`
+                  eq(later.path, modelRequests.path),
+                  sql`${later.model} IS NOT DISTINCT FROM ${modelRequests.model}`,
+                  sql`${later.at} - ${later.durationMs} * interval '1 millisecond' > ${modelRequests.at}`
                 )
               )
           )
