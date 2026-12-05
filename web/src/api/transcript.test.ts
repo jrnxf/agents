@@ -20,6 +20,7 @@ import {
   runStateOf,
   stepTokenLabel,
   summarizeGroup,
+  type SubagentStep,
   type TranscriptItem,
 } from "./transcript"
 
@@ -655,8 +656,30 @@ describe("the steps of a subagent", () => {
     ])
     const agent = items.find((i) => i.type === "step" && i.step.step === 3)
     expect(
-      agent?.type === "step" ? agent.children.map((c) => c.step) : []
+      agent?.type === "step" ? agent.subagent.map((c) => c.step.step) : []
     ).toEqual([4, 5, 6, 7])
+  })
+
+  // Bug: the steps of a subagent that a subagent started showed nowhere.
+  test("a subagent of a subagent shows under its own Agent call", () => {
+    const all = [
+      tool(1, "Agent"),
+      tool(2, "Glob", { parentToolUseId: "toolu_1" }),
+      tool(3, "Agent", { parentToolUseId: "toolu_1" }),
+      tool(4, "Write", { parentToolUseId: "toolu_3" }),
+      tool(5, "Read", { parentToolUseId: "toolu_1" }),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    const agent = items.find((i) => i.type === "step" && i.step.step === 1)
+    const tree = (list: SubagentStep[]): unknown[] =>
+      list.map((c) =>
+        c.subagent.length === 0 ? c.step.step : [c.step.step, tree(c.subagent)]
+      )
+    expect(agent?.type === "step" ? tree(agent.subagent) : []).toEqual([
+      2,
+      [3, [4]],
+      5,
+    ])
   })
 
   // Bug: a call of a subagent that waited for the owner hid its approval
