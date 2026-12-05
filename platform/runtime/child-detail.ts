@@ -14,7 +14,15 @@ let cachedVersion: string | null | undefined
 
 /** The version of the CLI that ships with the SDK, or null if not known. */
 export function bundledCliVersion(): string | null {
-  if (cachedVersion !== undefined) return cachedVersion
+  if (cachedVersion === undefined) cachedVersion = cliVersionOnDisk()
+  return cachedVersion
+}
+
+/**
+ * The version of the CLI in the manifest of the SDK on disk now, or null if
+ * not known. A deploy can replace the SDK after this process loaded it.
+ */
+export function cliVersionOnDisk(): string | null {
   try {
     const entry = fileURLToPath(
       import.meta.resolve("@anthropic-ai/claude-agent-sdk")
@@ -22,12 +30,10 @@ export function bundledCliVersion(): string | null {
     const manifest = JSON.parse(
       readFileSync(join(dirname(entry), "manifest.json"), "utf8")
     ) as { version?: unknown }
-    cachedVersion =
-      typeof manifest.version === "string" ? manifest.version : null
+    return typeof manifest.version === "string" ? manifest.version : null
   } catch {
-    cachedVersion = null
+    return null
   }
-  return cachedVersion
 }
 
 /**

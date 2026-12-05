@@ -56,6 +56,7 @@ import {
   type SandboxSpec,
 } from "../sandbox"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
+import { bundledCliVersion, cliVersionOnDisk } from "../runtime/child-detail"
 import {
   expectedImage,
   buildFilesHash,
@@ -229,21 +230,27 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     )
   }
 
-  // The hash of the build files is read now, at the start of the service.
-  // A deploy that pulls new files into this folder before the restart must
-  // not change what this version accepts. A service with no build files
-  // still starts: each run with a sandbox reports the error.
+  // The hash of the build files and the `claude` version of the SDK are
+  // read now, at the start of the service. A deploy that writes new files
+  // into this folder before the restart must not change what this version
+  // accepts: the SDK that this process loaded speaks to the `claude` of its
+  // own version. A service with no build files still starts: each run with
+  // a sandbox reports the error.
+  const claudeVersion =
+    deps.claudeVersion === undefined ? bundledCliVersion() : deps.claudeVersion
   try {
     sandboxBuildHash()
   } catch (error) {
     log(describeError(error))
   }
 
-  // The build files on disk now, or undefined when the folder is gone, as
-  // after a deploy to a new folder that removed the old one.
-  function buildFilesOnDisk(): string | undefined {
+  // What a service started now would expect, from the build files and the
+  // SDK on disk now. Undefined when they cannot be read, as after a deploy
+  // to a new folder that removed the old one.
+  function expectedOnDisk(): ExpectedImage | undefined {
     try {
-      return buildFilesHash()
+      const claude = cliVersionOnDisk()
+      return claude === null ? undefined : { claude, build: buildFilesHash() }
     } catch {
       return undefined
     }
@@ -253,7 +260,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   // and the binary speak one protocol. It must also come from the build
   // files of this service. `agents sandbox ensure` uses the same check.
   function expected(): ExpectedImage {
-    return expectedImage(deps.claudeVersion)
+    return expectedImage(claudeVersion)
   }
 
   async function fitsImage(box: Sandbox, runId: string): Promise<boolean> {
@@ -267,13 +274,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     if (why !== undefined) {
       // A deploy in this folder built the image of the next version, and
       // the service has not restarted yet. A new build cannot fix it.
-      if (
-        labels.build !== null &&
-        labels.build !== sandboxBuildHash() &&
-        labels.build === buildFilesOnDisk()
-      ) {
+      const onDisk = expectedOnDisk()
+      if (onDisk !== undefined && imageMismatch(labels, onDisk) === undefined) {
         throw new Error(
-          `The sandbox image ${image} was built for the build files that are now on disk, and this service started with others. Restart the service.`
+          `The sandbox image ${image} was built for the build files and the SDK that are now on disk, and this service started with others. Restart the service.`
         )
       }
       // The labels of a custom image come from the default image it is
