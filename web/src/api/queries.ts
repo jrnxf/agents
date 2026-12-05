@@ -99,9 +99,9 @@ export const agentQuery = (id: string) =>
   })
 
 // The tools in the image of the workspace of an agent. A Podman read, so it
-// loads apart from the agent, and only the Workspace card waits for it. The
-// list is extra: a failed read shows "Not known" in its row, and never puts
-// the error screen in place of the whole agent page.
+// loads apart from the agent, and only the Workspace card waits for it. A
+// 4xx answer (the agent has no workspace now) will not change on a second
+// try, so it is "Not known" at once. Other errors take the usual retries.
 export const workspaceToolsQuery = (id: string) =>
   queryOptions({
     queryKey: keys.workspaceTools(id),
@@ -112,8 +112,14 @@ export const workspaceToolsQuery = (id: string) =>
           signal
         )
       } catch (error) {
-        if (signal.aborted) throw error
-        return { tools: null }
+        if (
+          error instanceof ApiRequestError &&
+          error.status >= 400 &&
+          error.status < 500
+        ) {
+          return { tools: null }
+        }
+        throw error
       }
     },
     select: (data) => data.tools,
