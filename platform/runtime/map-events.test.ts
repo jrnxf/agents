@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { SDKMessage, TerminalReason } from "@anthropic-ai/claude-agent-sdk"
 
 import type {
   ApprovalRequestEvent,
@@ -14,7 +14,13 @@ import type {
   StoredEvent,
   ToolResultEvent,
 } from "./events"
-import { createEventMapper, costWeight, type MapperState } from "./map-events"
+import {
+  createEventMapper,
+  costWeight,
+  initialMapperState,
+  type MapperState,
+} from "./map-events"
+import { streamOutcome } from "./runner"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 
@@ -512,6 +518,56 @@ describe("error result", () => {
     expect(ends(events)).toEqual([
       expect.objectContaining({ step: 1, kind: "tool", status: "done" }),
     ])
+  })
+})
+
+// The outcome of a stream whose one frame is a success result that is an
+// error, as `claude` 2.1.332 ends a run that an error of the API stopped.
+function errorResultOutcome(text: string, terminalReason: TerminalReason) {
+  const frame = load("text").find((message) => message.type === "result")
+  if (frame?.type !== "result" || frame.subtype !== "success") {
+    throw new Error("no success result frame")
+  }
+  const ended: SDKMessage = {
+    ...frame,
+    is_error: true,
+    result: text,
+    stop_reason: "stop_sequence",
+    terminal_reason: terminalReason,
+  }
+  return streamOutcome({
+    sessionId: null,
+    mapperState: initialMapperState,
+    undeliveredSteers: [],
+    failure: null,
+    interrupted: false,
+    lastResult: finalResult(createEventMapper({ now: () => 0 }).map(ended)),
+    deferred: [],
+    thrown: null,
+  })
+}
+
+// Bug: a revoked plan token shows as a schema failure, and the owner cannot
+// see the cause.
+test("an error of the model API fails the run with its own kind and the API text", () => {
+  const apiError =
+    "Failed to authenticate. API Error: 401 OAuth token revoked. Please log in again or contact your administrator."
+  expect(errorResultOutcome(apiError, "api_error")).toMatchObject({
+    status: "failed",
+    failure: { kind: "model_api", message: apiError },
+  })
+})
+
+// Bug: a prompt that is too long says "The run ended with success.", and the
+// owner cannot see the cause.
+test("a prompt that is too long stays a result failure, with the text of the result", () => {
+  const tooLong = "Prompt is too long"
+  expect(errorResultOutcome(tooLong, "prompt_too_long")).toMatchObject({
+    status: "failed",
+    failure: {
+      kind: "result",
+      message: "The run ended with an error: Prompt is too long",
+    },
   })
 })
 
