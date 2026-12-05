@@ -94,12 +94,10 @@ const codingAgent = defineAgent({
     `Add the file ${notePath} with the one line "A live check of the coding agent." Commit it with git. Then call pr.open with a short title and a one-line body. Reply with one short sentence.`,
 })
 
-let postgres: TestPostgres
+let postgres: TestPostgres | undefined
 let db: Db
-let dataDir: string
+let dataDir: string | undefined
 let harness: ReturnType<typeof startGitHubHarness>
-/** The pull request to close at the end, when the run opened one. */
-let opened: { number: number; branch: string } | undefined
 const instance = testInstance()
 
 beforeAll(async () => {
@@ -118,16 +116,32 @@ beforeAll(async () => {
   })
 }, POSTGRES_START_TIMEOUT_MS)
 
+// Each step runs even when one before it throws, so a failed check leaves
+// no pull request, branch, container or database behind.
 afterAll(async () => {
   if (!ready) return
-  if (opened !== undefined) await closePullRequest(opened)
-  await harness?.executor.close()
-  for (const entry of (await harness?.sandbox.list()) ?? []) {
-    await harness.sandbox.remove(entry.runId)
+  const steps: [string, () => Promise<unknown> | undefined][] = [
+    ["the pull requests", () => harness && cleanGitHub()],
+    ["the executor", () => harness?.executor.close()],
+    [
+      "the sandboxes",
+      async () => {
+        for (const entry of (await harness?.sandbox.list()) ?? []) {
+          await harness.sandbox.remove(entry.runId)
+        }
+      },
+    ],
+    ["the database", () => db?.close()],
+    ["Postgres", () => postgres?.stop()],
+  ]
+  for (const [name, step] of steps) {
+    try {
+      await step()
+    } catch (error) {
+      console.error(`cleanup of ${name} failed: ${String(error)}`)
+    }
   }
-  await db?.close()
-  await postgres?.stop()
-  rmSync(dataDir, { recursive: true, force: true })
+  if (dataDir !== undefined) rmSync(dataDir, { recursive: true, force: true })
 })
 
 async function settled(runId: string, states: string[]): Promise<RunRecord> {
@@ -155,26 +169,39 @@ async function read<T>(
 }
 
 // The client of the service has no call to close or delete, on purpose
-// (M4 6.7). The check sends these two with a write token of its own.
-async function closePullRequest(pull: { number: number; branch: string }) {
+// (M4 6.7). The check sends these with a write token of its own. It closes
+// each open pull request and deletes each branch of this agent, also when
+// the run failed after pr.open made them.
+async function cleanGitHub() {
+  const prefix = `agent/${codingAgent.id}/`
   const token = await harness.client.token(repository, "write")
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
   }
   const base = `https://api.github.com/repos/${repository}`
-  const closed = await fetch(`${base}/pulls/${pull.number}`, {
-    method: "PATCH",
-    headers,
-    body: JSON.stringify({ state: "closed" }),
-  })
-  const deleted = await fetch(`${base}/git/refs/heads/${pull.branch}`, {
-    method: "DELETE",
-    headers,
-  })
-  console.log(
-    `cleanup: close ${closed.status}, delete branch ${deleted.status}`
+  const pulls = await read<{ number: number; head: { ref: string } }[]>(
+    "pulls?state=open&per_page=100",
+    "pull_requests"
   )
+  for (const pull of pulls.filter((one) => one.head.ref.startsWith(prefix))) {
+    const closed = await fetch(`${base}/pulls/${pull.number}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ state: "closed" }),
+    })
+    console.log(`cleanup: close #${pull.number} ${closed.status}`)
+  }
+  const refs = await read<{ ref: string }[]>(
+    `git/matching-refs/heads/${prefix}`
+  )
+  for (const { ref } of refs) {
+    const deleted = await fetch(`${base}/git/${ref}`, {
+      method: "DELETE",
+      headers,
+    })
+    console.log(`cleanup: delete ${ref} ${deleted.status}`)
+  }
 }
 
 live("a coding task to a real pull request, live", () => {
@@ -216,7 +243,6 @@ live("a coding task to a real pull request, live", () => {
       head: { ref: string; sha: string }
       base: { ref: string }
     }>(`pulls/${number}`, "pull_requests")
-    opened = { number, branch: pull.head.ref }
     expect(pull.state).toBe("open")
     expect(pull.head.ref.startsWith(`agent/${codingAgent.id}/`)).toBe(true)
     const { default_branch: defaultBranch } = await read<{
@@ -229,7 +255,7 @@ live("a coding task to a real pull request, live", () => {
     const head = await read<{ tree: { sha: string } }>(
       `git/commits/${pull.head.sha}`
     )
-    expect(head.tree.sha).toBe(mirrorTree(dataDir, commit))
+    expect(head.tree.sha).toBe(mirrorTree(dataDir ?? "", commit))
     const file = await read<{ path: string }>(
       `contents/${notePath}?ref=${pull.head.sha}`
     )
