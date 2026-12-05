@@ -320,6 +320,15 @@ function launch(
   // until the next turn starts. A remove that takes the last queued steer
   // then leaves nothing to run.
   let idleAfterTurn = false
+  // After a result with an open `/` steer: ends the stream as a last result
+  // does when `claude` starts no turn in the time, for example a `/` text
+  // that it answers with no turn. The live run saw the start 3 ms after
+  // the result.
+  let slashWaitTimer: ReturnType<typeof setTimeout> | null = null
+  const clearSlashWait = () => {
+    if (slashWaitTimer !== null) clearTimeout(slashWaitTimer)
+    slashWaitTimer = null
+  }
   watchers.add(() => {
     if (idleAfterTurn && !turnActive && !hasOpenSteer()) endIdle()
   })
@@ -463,7 +472,9 @@ function launch(
     lastResult?.status !== "deferred" &&
     [...steers.values()].some(
       (steer) =>
-        (steer.state === "sent" || steer.state === "queued") &&
+        (steer.state === "sent" ||
+          steer.state === "queued" ||
+          steer.state === "removing") &&
         startsAfterTurn(steer)
     )
 
@@ -658,6 +669,7 @@ function launch(
         ) {
           turnActive = true
           idleAfterTurn = false
+          clearSlashWait()
         }
         // A steer.read comes before the events of the frame that proves
         // it, so it sits before the step.start of the model call.
@@ -698,6 +710,7 @@ function launch(
         }
         if (message.type === "result") {
           turnActive = false
+          clearSlashWait()
           // The child is alive and the turn is over: the grace timer of a
           // Send now has nothing more to watch.
           clearSendNowTimer()
@@ -710,8 +723,13 @@ function launch(
           slashTurnNext(message)
         ) {
           // The result counts no queued turn, but the CLI starts the `/`
-          // steer next.
+          // steer next. A Send now has nothing to cut, as at a last result.
+          clearSendNow()
           idleAfterTurn = true
+          slashWaitTimer = setTimeout(() => {
+            slashWaitTimer = null
+            if (idleAfterTurn && !turnActive) endIdle()
+          }, queuedWaitMs)
           changed()
         } else if (message.type === "result" && isLastResult(message)) {
           // A Send now that found the turn at its end has nothing to cut.
@@ -763,6 +781,7 @@ function launch(
       closeInput()
       clearTimeout(graceTimer)
       clearSendNow()
+      clearSlashWait()
       settleEnded()
       changed()
       channel.close()
