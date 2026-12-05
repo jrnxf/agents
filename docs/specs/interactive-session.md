@@ -140,7 +140,7 @@ Why it holds when the sandbox is hostile:
 - GitHub checks the fast-forward itself (`force: false`). A race between the read of the head and the update fails on GitHub with 422, and the handler refuses.
 - G4 still holds for the code of the service only, not for a thief of the App key (M4 S20).
 
-The update path is the first service write to a branch that exists. M4 6.7 said "No ruleset is needed", because the service only created references. That reason is gone. A ruleset that blocks a force push and a deletion on the default branch is now worth more, where GitHub offers it for free (M4 S20).
+The update path is the first service write to a branch that exists. M4 6.7 said "No ruleset is needed", because the service only created references. The reason is now narrower: the service moves only the branch of a chat under `agent/`, by a fast-forward. A ruleset that blocks a force push and a deletion on the default branch stays one more guard, where GitHub offers it for free (M4 S20).
 
 ### 4.3 Uploads into the sandbox
 
@@ -171,7 +171,7 @@ An image travels in the user message from the service, through the stdin of `cla
 A chat is a list of runs. Its first run is a run as today. Each later run is a follow-up: it continues the session and the workspace of the run before it.
 
 - `runs.continues` names the run that a follow-up continues. It is null for the first run.
-- `runs.chain` names the first run of the chat. The first run names itself. A follow-up and a retry take the `chain` of the run that they continue or retry. So the conversation view reads the runs of a chat with one indexed query, and needs no recursive query.
+- `runs.chain` names the first run of the chat. The first run names itself. A follow-up, a retry from the step and a retry from the start of a follow-up take the `chain` of the run that they continue or retry. A retry from the start of the first run of a chat starts a new chat, as a retry starts over today. So the conversation view reads the runs of a chat with one indexed query, and needs no recursive query.
 - A retry stays a retry: `retry_of` and the retry card stay. A retry of a follow-up keeps the `continues` of the run that it retries.
 - A run is interactive when its trigger is `manual` or `followup`, or when it is a retry of an interactive run. A run of a schedule, a webhook or a ticket stays unattended. A follow-up of an unattended run is interactive.
 
@@ -184,18 +184,20 @@ The route refuses when:
 - X has not ended (`not_ended`). A message to a live run is a steer.
 - X is a ticket run (`ticket_run`). The ticket loop owns its branches, as for a retry (M4 6.7).
 - The workspace of X is not `kept` (`workspace_gone`).
-- A run that continues X is queued, running or waiting (`has_follow_up`).
+- X is not the newest run of its chat (`not_newest`): another run continues X or retries X, and that run has not ended or has a session. A run that ended before `claude` started does not count. The retry route gets the same check, so a follow-up and a retry never work from the same run. Today a run can get a second retry. That stops once a first retry has a session: the owner retries the newest run.
 - X has no session id (`no_session`). The run failed before `claude` started.
 
 The run starts the retry way, which spike 4 proved: `workspaces.open` with `copyFrom: X`, then a resume of the session of X with `forkSession: true`. The fork gives the follow-up its own session id and leaves the session of X as it was. The first message is the text of the owner, with its image blocks. It is not the recovery prompt and not the retry prompt. The branch and the base commit of the workspace row are copied from X, as a retry copies the base commit, so the chat keeps one branch. When it starts, the follow-up pins that base commit in the mirror under its own run id, because the sweeper removes the refs of X with its workspace.
 
-After the copy, the service removes the volume of X and marks its row `removed` with the reason `follow_up`. So a chat holds one volume at a time, not one for each run. At 500 MiB a volume, a chat of 4 runs holds 500 MiB, not 2 GiB. The cost: a retry of X from its failed step is no longer possible. The follow-up is the way on.
+When the follow-up records its own session id, the service removes the volume of X and marks its row `removed` with the reason `follow_up`. So a chat holds one volume at a time once its newest run works, not one for each run. At 500 MiB a volume, a chat of 4 runs holds 500 MiB, not 2 GiB. A follow-up that fails before its session starts leaves the volume of X kept, so the owner can send the message again or retry the follow-up from the start. After the removal, X is not the newest run, so nothing needs its volume.
 
 `end()` in `platform/runs/workspace.ts` changes. A succeeded run removes its container and keeps its volume, as a failed run does, with `keep_until` = the end + `SANDBOX_KEEP_DAYS`. The egress rule and the socket of the model proxy go at once, as today.
 
-Early removal at low disk (recommended answer to the keep question). When a run waits for disk (`diskHold` in `platform/runs/admission.ts`), the sweeper removes kept workspaces until the free disk is at `SANDBOX_MIN_FREE_DISK_GB` again. The order: the workspaces of succeeded runs first, then those of failed and cancelled runs, the oldest `keep_until` first in each. A live workspace never goes. Each removal sets the reason `disk`. The sweeper runs this step at once when admission holds a run for disk, not only at its hourly pass.
+Early removal at low disk (recommended answer to the keep question). When a run waits for disk (`diskHold` in `platform/runs/admission.ts`), the sweeper removes kept workspaces until the free disk is at `SANDBOX_MIN_FREE_DISK_GB` again. The order: the workspaces of succeeded runs first, then those of failed and cancelled runs, the oldest `keep_until` first in each. A live workspace never goes, nor a kept workspace that a queued or waiting run will copy (the run that it continues or retries). Each removal sets the reason `disk`. The sweeper runs this step at once when admission holds a run for disk, not only at its hourly pass.
 
-Retry of a follow-up: from the failed step, as today, on the volume of the follow-up. A retry in a chat copies the branch and the pull request fields of the workspace row (5.8) from the run that it retries, so it stays on the branch of the chat. M4 6.7 gives a retry a new branch only when its chat has none. From the start: the same message again as a follow-up of the run that the failed follow-up continued, when that workspace is still kept. Else the route refuses with `workspace_gone`.
+Retry of a follow-up: from the failed step, as today, on the volume of the follow-up. From the start: the same message again as a follow-up of the run that the failed follow-up continued. That works while that workspace is kept, which is the case when the follow-up failed before its session started. Else the route refuses with `workspace_gone` and names the retry from the step.
+
+A retry from the step, and a retry from the start of a follow-up, copy the branch name and the GitHub record of the workspace row (5.8) from the run that they retry. So every run of a chat uses one branch, and a retried follow-up updates the pull request of its chat. A retry from the start of the first run of a chat gets a new branch, as M4 6.7 says.
 
 ### 5.3 Send now
 
@@ -203,17 +205,21 @@ Send now stops the turn in flight and runs one queued steer as the next turn of 
 
 `RunHandle` gains `sendNow(steerId)`. In `platform/runtime/sdk-runner.ts`:
 
-1. `sendNow` moves the steer to the head of the queue, if another steer waits before it, and calls `run.interrupt()`. It does not withdraw the queue, close the input, or set `interrupted`. Those are what `stop()` does.
+1. `sendNow` checks that the steer is still queued: pushed to `claude` and not read. Else it answers `read`, `removed` or `dropped` and sends no interrupt. Then it calls `run.interrupt()`. It does not withdraw the queue, close the input, or set `interrupted`. Those are what `stop()` does.
 2. While a Send now is in flight, the pump takes the next result with `terminal_reason` `aborted_streaming` or `aborted_tools` as the end of a turn, not the end of the run. Today `isLastResult` returns true for it.
 3. The mapper does not keep that result as the outcome of the run. It has `is_error: true`. The next `success` result replaces it.
 4. A grace timer of `interruptGraceMs` (2s, as `stop()`) waits for the interrupt result. On a time-out the run takes the cancel path and ends as cancelled.
 5. The steer states stay. `command_lifecycle started` marks the steer read, as today.
 
-The service writes the event `steer.now` when the interrupt result comes, with what the cut stopped: a reply in flight (`text`) or a tool call (`tool`). The UI shows "Sent now. It stopped the Bash call." from it. One Send now at a time: a second one while the first waits for its result gets `in_flight`.
+The queue is inside `claude`: `steer()` pushes each steer at once with `priority: "next"`, so the service cannot reorder it. So Send now sends the whole queue in its order, and the button shows on the first queued steer only. The spike tested one queued steer. The live test of Send now (section 9) queues two, and records if `claude` runs them as one turn or as two. Both are correct for the owner.
+
+A race: the turn can end by itself, and the steer can start, before the interrupt reaches `claude`. The interrupt then cuts the turn of the steer. When the aborted result comes, the runner checks if the steer started before it. If so, the runner pushes the text of the steer again, once, with `priority: "next"`. So the message of the owner is never lost. A unit test holds this order of events.
+
+The service writes the event `steer.now` when the interrupt result comes, with what the cut stopped: a reply in flight (`text`), a tool call (`tool`), or the turn of the steer itself in the race above (`steer`). The UI shows "Sent now. It stopped the Bash call." from it. One Send now at a time: a second one while the first waits for its result gets `in_flight`.
 
 ### 5.4 Skills and the slash rule
 
-The mirror gains `skills(repository, commit)`. Inside the turn lock of the mirror, it lists `.claude/skills/*/SKILL.md` at the commit with `git ls-tree`, reads each file with `git cat-file`, and parses its front matter with a parser that builds plain data only. Limits: 100 skills, 64 KiB for each file, 4 KiB of front matter. A skill whose name breaks the Agent Skills rule (3.2), or whose description is over 1024 characters, is left out. The bundled skills of `claude` are never in the list (spike 2).
+The mirror gains `skills(repository, commit)`. Inside the turn lock of the mirror, it lists `.claude/skills/*/SKILL.md` at the commit with `git ls-tree`, reads each file with `git cat-file`, and parses its front matter with a parser that builds plain data only. Limits: 100 skills, 64 KiB for each file, 4 KiB of front matter. A skill whose name breaks the Agent Skills rule (3.2), or whose description is over 1024 characters, is left out. The bundled skills of `claude` are never in the list (spike 2). The list also leaves out a skill of the repository whose name is a built-in command or a bundled skill of `claude`, such as `clear`, `compact` or `code-review`. Such a skill would pass the slash rule, and no spike showed which one `claude` runs. The names are a constant in `platform/runs/slash.ts`, from the `slash_commands` and `skills` of the init frame of the pinned `claude` in a repository with no skill. A live test compares the constant with that init frame, so a new built-in command of a `claude` update fails the test before a release.
 
 The list of a run is the list at the base commit of its chat. The menu says "From the base commit". The service keeps the list of a live run in memory.
 
@@ -225,7 +231,7 @@ The chip. The composer sends `/name` and the arguments as the text. The transcri
 
 1. The composer uploads each file with `POST /api/attachments` before the send. The answer gives the attachment id.
 2. The send (the start, a follow-up, a steer or a note) names the ids. The service checks the limits of section 8 for the message and for the chat, and links each attachment to the run.
-3. Images go to the model as base64 image blocks in the user message, before the text block. `userMessage` in `sdk-runner.ts` takes a list of blocks, and `PromptContext`, `StartRunInput` and `ResumeRunInput` carry the blocks of the first message.
+3. Images go to the model as base64 image blocks in the user message, before the text block. When the text starts with `/`, the text block goes first, so `claude` sees the skill call at the start. Spike 2 tested a slash call with text only, so a live test checks a skill call with an image after it. `userMessage` in `sdk-runner.ts` takes a list of blocks, and `PromptContext`, `StartRunInput` and `ResumeRunInput` carry the blocks of the first message.
 4. Other files go to `/work/attachments/` in the sandbox through `Sandbox.writeFile`: at the start for the first message, before the push of a steer or a follow-up message. The text of the message gets one line for each file: `Attached: /work/attachments/<name> (<size>)`.
 5. The events of the run keep an `AttachmentRef` (id, name, kind, size), never the bytes.
 6. The bytes are in the data folder, under `attachments/<id>`, and the `attachments` table describes them.
@@ -257,13 +263,13 @@ After the end, the run writes no more events. The chip then reads `ApiRun.worksp
 
 The workspace row of a run records what the service wrote on GitHub: `pull_request` (the number), `branch_head` (the commit on GitHub that the service last wrote) and `pushed_commit` (the imported commit in the mirror whose tree that head holds). The create path of `pr.open` fills them. A follow-up copies them from the run that it continues, with the branch.
 
-The mode. `pr.open` uses the update mode when the workspace row of the run has a `pull_request`. That covers a follow-up and a second call in the same run. Else it uses the create mode of M4 6.7, with the branch of the row.
+The mode. `pr.open` uses the create mode of M4 6.7, with the branch of the row, when the row has no `branch_head`: no run of the chat wrote the branch yet. It uses the update mode when the row has a `branch_head`. That covers a follow-up, a retry in the chat, and a second call in the same run. The create mode records `branch_head` and `pushed_commit` as soon as it creates the reference, before it opens the pull request. So after a cut between the two, the next call of the chat goes on in the update mode.
 
 The update mode, inside `pr.open`:
 
-1. Steps 1 to 3 of M4 6.7 run as today: the bundle, the intake into the mirror, the check that the head descends from the base commit. The list of changed files comes from `git diff` of `pushed_commit` and the new head in the mirror. When the trees are the same, the call returns the URL of the pull request and writes nothing.
+1. Steps 1 to 3 of M4 6.7 run as today: the bundle, the intake into the mirror, the check that the head descends from the base commit. The list of changed files comes from `git diff` of `pushed_commit` and the new head in the mirror. When the trees are the same, the call makes no commit. It opens the pull request when the row has none, and returns its URL.
 2. The card asks "Update pull request #128?" with the effect "Adds 1 commit to the branch `agent/coding-agent/42` of `owner/repo`. Nothing merges." The fields are those of M4 6.7. The approval binds to the imported commit (G5).
-3. After the approval, the handler reads the pull request. It must be open, with the branch of the row as its head. Else the call fails with the reason, for example "The pull request #128 is merged. Start a new run for more changes."
+3. After the approval, the handler reads the pull request of the row, when the row has one. It must be open, with the branch of the row as its head. Else the call fails with the reason, for example "The pull request #128 is merged. Start a new run for more changes." When the row has no pull request (a cut after the reference), the handler opens it after step 6, as step 5 of M4 6.7 does, and records its number.
 4. It reads the head of the branch. It must be `branch_head`. Else the call fails: "The branch has a commit that this chat did not make. Tell the owner."
 5. It makes one blob for each changed file, one tree on the tree of `branch_head`, and checks that the tree is the tree of the imported commit, as today. It makes one commit with `branch_head` as its one parent, no author and no committer. The message is the title and the body of the call.
 6. It moves the branch with "Update a reference" and `force: false`. A refusal of GitHub fails the call.
@@ -329,7 +335,7 @@ type FollowUpRequest = {
 }
 // 404: no run. 400: bad text, model or effort.
 // 409 with the code: "not_ended", "ticket_run", "workspace_gone",
-//   "has_follow_up", "no_session", "attachment_limit".
+//   "not_newest", "no_session", "attachment_limit".
 // 503: Podman failed the copy, as for a retry.
 
 // POST /api/runs/:id/steer. 200 SteerRunResponse, as today.
@@ -346,10 +352,11 @@ type RetryRunRequest = {
   model?: string // Default: the model of the run it retries
   effort?: Effort
 }
+// 409 "not_newest" as for a follow-up (5.2), and "workspace_gone".
 
 // POST /api/attachments?name=<file name>. The body is the bytes of the file,
 // of any content type. 201 { attachment: ApiAttachment }.
-// 400: no name, or a name over 255 characters. 413: over the limit of its
+// 400: no name, a name over 255 characters, or an empty file. 413: over the limit of its
 // kind. 422: an image over 8000 pixels on a side. 507: low disk.
 type ApiAttachment = {
   id: string
@@ -421,7 +428,11 @@ type NoteEvent = {
 
 // New: the owner sent the steer `id` now, and the interrupt result came.
 // `cut` says what the interrupt stopped.
-type SteerNowEvent = { type: "steer.now"; id: string; cut: "text" | "tool" }
+type SteerNowEvent = {
+  type: "steer.now"
+  id: string
+  cut: "text" | "tool" | "steer"
+}
 
 // New: the service saw the container of the run change state (5.7).
 type SandboxEvent = {
@@ -564,15 +575,19 @@ Each test names the bug that it catches, per `docs/testing.md`. Each one sits at
 | Level | Test | The bug it catches | Task |
 |---|---|---|---|
 | Integration | A follow-up of a succeeded run copies its volume, resumes its session as a fork, and sends the text of the owner as the first message | "A message after the pull request starts in an empty workspace, and the agent forgets its work" | Follow-up run |
-| Integration | The follow-up route refuses a live run, a ticket run, a run whose workspace is gone, and a run with a follow-up in flight, with the code of each | "Two follow-ups of one run work on two copies, and the work of one is lost" | Follow-up run |
+| Integration | The follow-up route refuses a live run, a ticket run, a run whose workspace is gone, and a run that is not the newest of its chat, with the code of each. The retry route refuses a run that is not the newest | "A follow-up and a retry work from the same run, and the work of one is lost" | Follow-up run |
+| Integration | A follow-up that fails before its session starts leaves the volume of the run that it continues, and a second follow-up of that run works | "A follow-up that fails at its start ends the chat for good" | Follow-up run |
+| Integration | A retry from the step of a follow-up copies the branch and the GitHub record of its workspace row | "A retried follow-up opens a second pull request" | Follow-up run |
 | Unit | The sweeper removes the kept volume of a succeeded run after its keep time | "The disk fills with the workspaces of succeeded runs" | Follow-up run |
-| Unit | At low disk, the sweeper removes the oldest kept workspace of a succeeded run first and never a live one, and the run that waited starts | "A full disk holds every new run for days" | Follow-up run |
+| Unit | At low disk, the sweeper removes the oldest kept workspace of a succeeded run first, never a live one and never one that a queued run will copy, and the run that waited starts | "A full disk holds every new run for days" | Follow-up run |
 | Unit | With a fake query, Send now ends the turn, the steer runs as the next turn, the run stays live, and the aborted result is not the outcome | "Send now ends the run as failed, or takes the queued message back" | Send now |
 | Unit | An interrupt with no answer in the grace time takes the cancel path | "A stuck `claude` keeps a Send now pending for ever" | Send now |
-| Live, fake model API | Send now during a `Bash` call: the steer is the next user message, in the same session, in the real `claude` | "An SDK update makes an interrupt close the session, and Send now kills the run". The SDK changed its behavior two times before (M4 S13) | Send now |
-| Unit, real git | The skill list reads the name and the description of each `SKILL.md` at a commit, and leaves out a file over the cap or with a bad name | "The menu shows a skill that the repository does not have, or a hostile `SKILL.md` stalls the service" | Skill list |
+| Unit | When the steer starts before the interrupt arrives, the runner pushes the steer again once | "Send now at the end of a turn cuts the message of the owner" | Send now |
+| Live, fake model API | Send now during a `Bash` call with two queued steers: the steers are the next user messages, in the same session, in the real `claude` | "An SDK update makes an interrupt close the session, and Send now kills the run". The SDK changed its behavior two times before (M4 S13) | Send now |
+| Unit, real git | The skill list reads the name and the description of each `SKILL.md` at a commit, and leaves out a file over the cap, a bad name, and the name of a built-in command | "The menu shows a skill that the repository does not have, or a hostile `SKILL.md` stalls the service" | Skill list |
+| Live, fake model API | `/name` with an image after the text starts the skill, and the built-in names of the init frame of the pinned `claude` match the constant | "An update of `claude` adds a built-in command that a skill can shadow, or an image stops a skill call" | Skill list |
 | Unit | The slash rule passes `/name args` for a listed skill, and puts a space before `/clear`, `/compact` and an unknown name, at the start, in a steer and in a follow-up | "A message `/clear` wipes the session of the run" | Skill list |
-| Integration, HTTP | An upload over its kind's limit, a sixth file in a message, an eleventh image of a chat, and a chat over 20 MiB of images are refused with the limit | "A chat grows past the cap of the proxy and can never go on" | Attachments |
+| Integration, HTTP | An empty upload, an upload over its kind's limit, a sixth file in a message, an eleventh image of a chat, and a chat over 20 MiB of images are refused with the limit | "A chat grows past the cap of the proxy and can never go on" | Attachments |
 | Integration, HTTP | A file named `.png` with other bytes is stored as a file. The read of an upload sends `nosniff` and the sandbox policy, and an HTML file as a download | "An uploaded file runs a script on the origin of the app" | Attachments |
 | Integration, HTTP | A JSON route refuses a body over 64 KiB after the server limit rose | "The new upload limit lets every route take a 25 MiB body" | Attachments |
 | Integration | The first message and a steer carry the image blocks to the runner. Other files reach `/work/attachments` in the fake sandbox. The events hold the reference and no bytes | "The image never reaches the model, or each image grows the event log by megabytes" | Attachments |
@@ -638,7 +653,8 @@ This change makes these edits to [the M4 spec](m4-coding-agent.md):
 
 - Section 4.4: the new G4 of 4.2, with a link here.
 - Section 6.6: a succeeded run keeps its volume for the keep time. The sweeper can remove a kept volume early at low disk.
-- Section 6.7: the line "No ruleset is needed" now gives the reason of 4.2.
+- Section 6.7: step 4 says that a later run of the chat adds a commit. The retry line keeps a new branch only for a retry from the start of the first run of a chat. The ticket retry paragraph keeps its refusal, with the reason of 4.2. The line "No ruleset is needed" now covers the default branch only, with the reason of 4.2.
+- Section 12.1: D4 says that the service moves only the branch of a chat, by a fast-forward.
 - Section 11: criteria 41, 42 and 45 change for the PR update and the keep time.
 - Section 13: assumption B5 changes. A follow-up goes on with an open pull request.
 - Section 15: a second run that goes on with an open pull request is now in scope, here. A review read and a CI log read stay out.
@@ -664,16 +680,16 @@ Merge order: the follow-up run first, then Send now, then attachments, then mode
 
 | Task | Files it owns | Depends on | Model, effort | Time | Change from the plan |
 |---|---|---|---|---|---|
-| Follow-up run | `platform/runs/workspace.ts` (`end` keeps the volume of a succeeded run), `platform/runs/executor.ts` (a follow-up submit), new `platform/controls/follow-up.ts` and its route in `platform/http/routes/controls.ts`, `platform/controls/retry.ts` (the retry of a follow-up), `platform/sandbox/sweeper.ts` and `platform/runs/admission.ts` (early removal), `platform/runtime/sandboxed.ts` and `options.ts` (the prompt lines), migration `0039` | The spec | Opus 5.5, xhigh | 4h45m | Changed by a spike: the own first message and the route checks (spike 4). Changed by the keep question: early removal (+45m). The removal of the source volume after the copy |
-| Send now | `platform/runtime/sdk-runner.ts` (`sendNow`, the turn end, the outcome), `platform/controls/steer.ts`, the route in `controls.ts`, the event `steer.now`, the live test with the fake model API (from the spike branch) | The spec | Opus 5.5, high | 2h | Changed by a spike: the result rule, the outcome rule and the grace timer (spike 1). The live test (+30m) |
+| Follow-up run | `platform/runs/workspace.ts` (`end` keeps the volume of a succeeded run), `platform/runs/executor.ts` (a follow-up submit), new `platform/controls/follow-up.ts` and its route in `platform/http/routes/controls.ts`, `platform/controls/retry.ts` (the retry of a follow-up), `platform/sandbox/sweeper.ts` and `platform/runs/admission.ts` (early removal), `platform/runtime/sandboxed.ts` and `options.ts` (the prompt lines), migration `0039` | The spec | Opus 5.5, xhigh | 4h45m | Changed by a spike: the own first message and the route checks (spike 4). Changed by the keep question: early removal (+45m). The removal of the source volume once the follow-up has a session, the newest-run rule for the follow-up and the retry routes, and a retry that keeps the branch of its chat |
+| Send now | `platform/runtime/sdk-runner.ts` (`sendNow`, the turn end, the outcome, the race), `platform/controls/steer.ts`, the route in `controls.ts`, the event `steer.now`, `tests/live/fake-model-api.ts` (from the spike branch) and the live test of Send now | The spec | Opus 5.5, high | 2h15m | Changed by a spike: the result rule, the outcome rule and the grace timer (spike 1). The whole queue goes, and the race push (+15m). The live test (+30m) |
 | Attachments | New `platform/attachments/` (store, limits, sniff, sweep), the upload and read routes, the `acceptsBytes` flag in `platform/http/guards.ts`, `server.ts` (body limit), `userMessage` and the prompt types in `sdk-runner.ts` and `runner.ts`, the steer and note events, migration `0040` | The spec | Opus 5.5, xhigh | 4h30m | Changed by a spike: the limits count the whole chat (spike 3). The pixel check (+30m) |
 | Model and effort | `platform/define/agent.ts` (`assertPricedModel` for a run model), `platform/model-proxy/proxy.ts` (`modelProxyRun`), `fixedContainerEnv`, `buildSandboxQueryOptions`, the start, follow-up and retry bodies, `GET /api/agents/:id`, migration `0041` | The spec | Opus 5.5, high | 2h30m | Changed by a spike: the effort goes on every query (spike 3) |
-| Skill list | `platform/repo/mirror.ts` (`skills`), new `platform/runs/slash.ts`, the two skills routes, the slash rule at the start, the steer and the follow-up | The spec | Opus 5.5, high | 2h30m | Changed by a spike: the slash rule and no bundled skills (spike 2) (+30m) |
+| Skill list | `platform/repo/mirror.ts` (`skills`), new `platform/runs/slash.ts` (the rule and the built-in names), the two skills routes, the slash rule at the start, the steer and the follow-up, the live test of the built-in names (on the fake model API of the Send now task, after a rebase) | The spec | Opus 5.5, high | 2h45m | Changed by a spike: the slash rule, no bundled skills and no shadowed built-in names (spike 2) (+45m) |
 | Chat primitives | `web/src/components/ai/` (the AI Elements ports), `web/src/index.css` (the keyframes), `ApprovalCard`, `RetryCard` and the markers moved out of `steps.tsx`, new `agent-message.tsx` and `chat-tool.tsx` in place of `turn-row.tsx`. Uses the data of today only | The spec | Opus 5.5, high | 5h | None |
 
 The follow-up, Send now and attachments tasks all touch `executor.ts` or `sdk-runner.ts`. Each keeps its diff small there and puts new logic in new files.
 
-### Wave 2: four tasks in parallel (about 4h wall)
+### Wave 2: four tasks in parallel (about 3h wall)
 
 | Task | Files it owns | Depends on | Model, effort | Time | Change from the plan |
 |---|---|---|---|---|---|
@@ -682,7 +698,7 @@ The follow-up, Send now and attachments tasks all touch `executor.ts` or `sdk-ru
 | Composer | `web/src/components/run/composer.tsx`: the prompt input, the queue with Send now, uploads with chips, a follow-up after the end and a steer while live | Attachments, model and effort, skill list, Send now, chat primitives | Opus 5.5, high | 3h | None |
 | Composer menus | New `model-menu.tsx` and `skill-menu.tsx`, standalone with props. The composer mounts them | Model and effort, skill list, chat primitives | Opus 5.5, high | 2h | None |
 
-### Wave 3: the conversation and the finish (about 3h wall)
+### Wave 3: the conversation and the finish (about 4h wall)
 
 | Task | What | Depends on | Model, effort | Time | Change from the plan |
 |---|---|---|---|---|---|
@@ -691,4 +707,4 @@ The follow-up, Send now and attachments tasks all touch `executor.ts` or `sdk-ru
 | Docs | `docs/agents.md`, `docs/host.md` (the keep time and the disk of succeeded runs, the upload store) | Wave 2 | Sonnet 5.5, high | 30m | This spec makes the M4 edits, so the docs task does not (-15m) |
 | Live check | One whole conversation on the host: a task, a pull request, a follow-up with an image, a skill, Send now, a model change, the same pull request updated. It measures the copy time of a volume and tries a follow-up on another model | Wave 2, conversation view | Opus 5.5, high | 1h | It also checks two risks of section 11 |
 
-Totals: about 38h of agent time, and about 14h of wall-clock time with the waves (2h, 5h, 3h and 4h), plus the owner's waits for the spec read, the decisions and each merge.
+Totals: about 39h of agent time, and about 14h of wall-clock time with the waves (2h, 5h, 3h and 4h), plus the owner's waits for the spec read, the decisions and each merge.
