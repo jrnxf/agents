@@ -110,7 +110,6 @@ export function Transcript({
   const last = rows.at(-1)
   // The next turn joins the reply before it, or starts a reply of its own.
   const thinkingAlone = thinking && last?.type !== "reply"
-  const latest = rows.findLast((row) => row.type === "reply")
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label="Run transcript">
@@ -134,7 +133,6 @@ export function Transcript({
                 cards={cards}
                 failure={failure}
                 thinking={thinking && row === last}
-                latest={row === latest}
                 registerAnchor={registerAnchor}
               />
             )}

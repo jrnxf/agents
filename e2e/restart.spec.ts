@@ -1,6 +1,11 @@
 import { join } from "node:path"
 
-import { expect, test, type APIRequestContext } from "@playwright/test"
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test"
 
 import { startFakeService, type FakeService } from "../scripts/fake-service"
 import { delayMs, deltaDelayMs, recording } from "./support/service"
@@ -34,6 +39,13 @@ async function startRun(request: APIRequestContext): Promise<string> {
   return run.id
 }
 
+/** A finished reply shows its work closed: open each one to read its turns. */
+async function openTimelines(page: Page): Promise<void> {
+  const headers = page.locator("[data-slot=chain-of-thought-header]")
+  await expect(headers.first()).toBeVisible()
+  for (const header of await headers.all()) await header.click()
+}
+
 async function waitForState(
   request: APIRequestContext,
   runId: string,
@@ -64,6 +76,7 @@ test("every run and every step is still in the UI after a restart", async ({
   const before = new Map<string, string[]>()
   for (const id of runs) {
     await page.goto(`${service.url}/runs/${id}`)
+    await openTimelines(page)
     const steps = page.locator("[data-turn]")
     await expect(steps.first()).toBeVisible()
     before.set(id, await steps.allInnerTexts())
@@ -78,6 +91,7 @@ test("every run and every step is still in the UI after a restart", async ({
       "data-run-state",
       "succeeded"
     )
+    await openTimelines(page)
     // The same read as before the restart, so the texts compare as equals.
     await expect
       .poll(() => page.locator("[data-turn]").allInnerTexts())
