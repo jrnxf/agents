@@ -123,6 +123,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
               : {
                   state: row.state,
                   keepUntil: row.keepUntil?.toISOString() ?? null,
+                  removedReason: row.removedReason,
                   copy: await copyOf(run, row, late.promise),
                 },
         }

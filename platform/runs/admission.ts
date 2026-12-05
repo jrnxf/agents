@@ -58,6 +58,11 @@ export type AdmissionDeps = {
    * held run can have room.
    */
   onRoom: () => void
+  /**
+   * The free disk held a new run. The sweeper then removes kept volumes
+   * before their keep time (interactive session 5.2).
+   */
+  onDiskHold?: () => void
   log: (message: string) => void
 }
 
@@ -86,6 +91,7 @@ export function createAdmission(deps: AdmissionDeps): Admission {
     try {
       const free = await read("free disk")
       if (free >= minFreeDiskGb * GIB) return null
+      deps.onDiskHold?.()
       const gb = (free / GIB).toFixed(1)
       return `Waits for free disk. The container storage has ${gb} GB free, and a new workspace needs ${minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`
     } catch (error) {

@@ -5,9 +5,9 @@
 //                       clone of the repository
 //   the run waits       pause: the container stops, the volume stays
 //   the run goes on     open: the proxy and the container start again
-//   the run succeeds    end: the container and the volume go
-//   it fails or stops   end: the container goes, the volume stays until the
-//                       keep time
+//   the run ends        end: the container goes, the volume stays until the
+//                       keep time, so a follow-up can go on in it
+//                       (interactive session 5.2)
 //
 // A cancel calls kill() before it interrupts the run (D15). The stop for a
 // deploy calls nothing here: a command must outlive it (M4 6.5).
@@ -19,7 +19,15 @@
 // copy as pending until it ends, so an open after a crash during the copy
 // makes it again.
 //
-// A copy holds the clone of the failed run, so it gets no new clone.
+// A follow-up starts on a copy of the volume of the run that it continues in
+// the same way (interactive session 5.2). A copy takes the base commit and
+// the repository of its source row, so each run of a chat works on one
+// repository. A follow-up also takes the branch of its source (branchOfCopy).
+// The first run of a chat records the repository of its agent.
+//
+// A copy holds the clone of the failed run, so it gets no new clone. It pins
+// its base commit in the mirror under its own run id before the copy counts
+// as done: the sweeper removes the refs of the source with its volume.
 //
 // The sweeper (platform/sandbox/sweeper.ts) removes what is left.
 //
@@ -34,17 +42,18 @@
 import { resolveModel } from "../budget/prices"
 import type { Agent, ToolSandbox } from "../define"
 import { defaultImage } from "../define/agent"
+import { isFollowUpKind } from "./chain"
 import type { Db } from "../db/pool"
 import {
   getWorkspace,
   insertWorkspace,
   keepWorkspace,
   markWorkspaceCopied,
-  markWorkspaceRemoved,
   setBaseCommit,
   setWorkspaceSession,
+  type RunWorkspace,
 } from "../db/workspaces"
-import type { RunTicket } from "../db/runs"
+import type { RunRecord, RunTicket } from "../db/runs"
 import type { GitHubClient } from "../github/app"
 import { hasClone, type Mirrors } from "../repo/mirror"
 import { createRunRepository } from "../repo/pull-request"
@@ -106,6 +115,25 @@ export function workspaceBranch(
 }
 
 /**
+ * The branch of a new workspace row. A chat keeps one branch (interactive
+ * session 5.2), so a follow-up and a retry from the start of one take the
+ * branch of their source. Until the PR update task lands, `pr.open` never
+ * moves a branch that exists, so a retry from the failed step keeps its own
+ * branch. The PR update task removes this rule, and a step retry then also
+ * takes the branch of the chat.
+ */
+function branchOfCopy(
+  agentId: string,
+  run: Pick<RunRecord, "number" | "trigger" | "retryOf" | "continues"> & {
+    ticket?: RunTicket | null
+  },
+  source: RunWorkspace | null
+): string {
+  if (source !== null && isFollowUpKind(run)) return source.branch
+  return workspaceBranch(agentId, run)
+}
+
+/**
  * The branch of any run of an agent, for a reader: `<run>` is the number. An
  * agent with a tickets trigger also names the branch of a ticket run.
  */
@@ -151,17 +179,19 @@ export type Workspaces = {
   open(
     // `model`: the model of the run that the executor checked (interactive
     // session spec 5.6). Null or absent: the model of the agent.
-    run: {
-      id: string
-      number: number
+    run: Pick<
+      RunRecord,
+      "id" | "number" | "trigger" | "retryOf" | "continues"
+    > & {
       ticket?: RunTicket | null
       model?: string | null
     },
     agent: Agent,
     options?: {
       /**
-       * The failed run of a retry from the failed step. The first open copies
-       * its volume. The failed run and its workspace do not change.
+       * The failed run of a retry from the failed step, or the run that a
+       * follow-up continues. The first open copies its volume. That run and
+       * its workspace do not change.
        */
       copyFrom?: string
       /** Stops the fetch and the clone of the repository. */
@@ -171,10 +201,11 @@ export type Workspaces = {
   /** Stops the container and the proxy of a run that waits. Never throws. */
   pause(runId: string, agent: Agent): Promise<void>
   /**
-   * Removes what the end of a run leaves (M4 6.6). A run with no workspace
-   * costs one query. Never throws: the run has ended already.
+   * Removes what the end of a run leaves (M4 6.6), and keeps its volume for
+   * the keep time. A run with no workspace costs one query. Never throws: the
+   * run has ended already.
    */
-  end(runId: string, state: "succeeded" | "failed" | "cancelled"): Promise<void>
+  end(runId: string): Promise<void>
   /** Kills every command of a run, before a cancel. Never throws. */
   kill(runId: string): Promise<void>
 }
@@ -339,11 +370,17 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         row = await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
-          branch: workspaceBranch(agent.id, run),
+          branch: branchOfCopy(agent.id, run, source),
           // The copy holds the clone of the failed run, from its base.
           ...(source?.baseCommit == null
             ? {}
             : { baseCommit: source.baseCommit }),
+          // A row from before the record has none, and a copy of it has none.
+          ...(source === null
+            ? { repository: workspace.repository }
+            : source.repository === null
+              ? {}
+              : { repository: source.repository }),
           copyPending: copyFrom !== undefined,
           // The copy holds the session files of the failed run (M4 6.5).
           ...(isSessionId(source?.sessionId)
@@ -359,6 +396,20 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // copy starts again.
         if (known !== null) await sandbox.remove(run.id)
         await copyVolume(sandbox, copyFrom, run.id, workspace.image)
+        // Before the mark: a done copy proves its pin, and the lease of the
+        // source ends at the mark (source-lease.ts).
+        if (row.baseCommit !== null) {
+          await mirrors.pin(
+            {
+              agentId: agent.id,
+              repository: row.repository ?? workspace.repository,
+              runId: run.id,
+              branch: row.branch,
+              baseCommit: row.baseCommit,
+            },
+            signal
+          )
+        }
         await markWorkspaceCopied(db, run.id)
       }
       // A row with no container is a run that a crash cut off between the
@@ -420,7 +471,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         const checkout = await mirrors.prepare(
           {
             agentId: agent.id,
-            repository: workspace.repository,
+            repository: row.repository ?? workspace.repository,
             runId: run.id,
             branch: row.branch,
             baseCommit: row.baseCommit,
@@ -441,7 +492,8 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         bound.repository = createRunRepository({
           github,
           mirrors,
-          name: workspace.repository,
+          // The repository of the chat. A row from before its record has none.
+          name: row.repository ?? workspace.repository,
           runId: run.id,
           branch: row.branch,
           baseCommit,
@@ -484,29 +536,23 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       await closeModel(runId)
     },
 
-    async end(runId, state) {
+    async end(runId) {
       if (sandbox === undefined) return
       await quietly(
         `The end of the workspace of the run ${runId}`,
         async () => {
           const row = await getWorkspace(db, runId)
           if (row === null || row.state !== "live") return
-          if (state === "succeeded") {
-            await sandbox.remove(runId)
-          } else {
-            await sandbox.removeContainer(runId)
-          }
+          // A succeeded run keeps its volume too: a follow-up goes on in a
+          // copy of it (interactive session 5.2).
+          await sandbox.removeContainer(runId)
           // After the sandbox: its container mounts the folder of the proxy.
           await egress?.remove(runId)
-          if (state === "succeeded") {
-            await markWorkspaceRemoved(db, runId)
-          } else {
-            await keepWorkspace(
-              db,
-              runId,
-              new Date(now().getTime() + keepDays * dayMs)
-            )
-          }
+          await keepWorkspace(
+            db,
+            runId,
+            new Date(now().getTime() + keepDays * dayMs)
+          )
         }
       )
       // After the sandbox: its container mounts the folder of the socket.

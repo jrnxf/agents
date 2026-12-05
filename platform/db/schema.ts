@@ -136,6 +136,9 @@ export const workspaces = pgTable("workspaces", {
   keepUntil: timestamp("keep_until", { withTimezone: true, mode: "date" }),
   copyPending: boolean("copy_pending").default(false).notNull(),
   sessionId: text("session_id"),
+  removedReason: text("removed_reason"),
+  heldBy: uuid("held_by"),
+  repository: text("repository"),
 })
 
 export const ticketLists = pgTable("ticket_lists", {
@@ -221,6 +224,8 @@ export const runs = pgTable("runs", {
   resultLevel: text("result_level"),
   model: text("model"),
   effort: text("effort"),
+  continues: uuid("continues"),
+  chain: uuid("chain").notNull(),
 })
 
 export const modelRequests = pgTable("model_requests", {

@@ -5,7 +5,7 @@ import type { Registry } from "../../registry"
 
 import { AttachmentError, type Attachments } from "../../attachments/service"
 import type { AttachmentRecord } from "../../db/attachments"
-
+import { listChain } from "../../db/chains"
 import {
   listAllMissedSlots,
   listMissedSlots,
@@ -65,7 +65,7 @@ export const runModelFields = {
  * The model of a new run (`pickRunModel`), with its errors as HTTP errors:
  * 400 for a model that the body named and the agent does not allow, 409 for
  * the model of the run before (`previous`) when the agent no longer allows
- * it. The follow-up route calls it with the run that it continues.
+ * it.
  */
 export function runModelOf(
   agent: Agent,
@@ -111,6 +111,8 @@ export function toApiRun(run: RunRecord): ApiRun {
     state: run.state,
     trigger: run.trigger,
     retryOf: run.retryOf,
+    continues: run.continues,
+    chain: run.chain,
     input: run.input,
     title: run.title,
     pool: run.pool,
@@ -250,6 +252,7 @@ const triggerKinds: readonly TriggerKind[] = [
   "manual",
   "retry",
   "ticket",
+  "followup",
 ]
 
 // The cursor is `<ms>_<run id>`: the time and the id of the last run of the
@@ -486,6 +489,10 @@ export function runRoutes(deps: {
             toApiStep(step, deps.registry.getAgent(found.run.agentId))
           ),
           retries: await listRetries(deps.db, id),
+          chain: (await listChain(deps.db, found.run.chain)).map((entry) => ({
+            ...entry,
+            createdAt: entry.createdAt.toISOString(),
+          })),
         }
         return json(body)
       },

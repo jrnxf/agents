@@ -4,7 +4,7 @@ import { priceOf, resolveModel } from "../budget/prices"
 import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
 import type { AnyTool } from "./tool"
-import { isEgressHost } from "../sandbox/hosts"
+import { isEgressHost, MODEL_API_HOST } from "../sandbox/hosts"
 import type { SandboxLimits } from "../sandbox/types"
 import { schedulePeriodMs } from "../triggers/slots"
 import { ticketRepositories, type Trigger } from "./triggers"
@@ -222,6 +222,13 @@ function resolveWorkspace(
         id,
         "workspace.egress",
         `${JSON.stringify(host)} is not a plain host name. The list takes host names only, not IP addresses, patterns or ports`
+      )
+    }
+    if (host.toLowerCase() === MODEL_API_HOST) {
+      fail(
+        id,
+        "workspace.egress",
+        `${MODEL_API_HOST} is the model API. Model requests pass the model proxy, which holds the spend cap of the run`
       )
     }
   }

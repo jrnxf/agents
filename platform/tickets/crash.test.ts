@@ -289,6 +289,23 @@ async function settled(db: Db) {
   })
 }
 
+// Waits until no run is live and the loop moved the claim of each run. The
+// end of a run and the move of its claim are two writes, so a read between
+// them sees an ended run with a running claim.
+async function settledClaims(db: Db) {
+  return waitUntil(
+    "the end of the runs and the move of their claims",
+    async () => {
+      const state = await claimsAndRuns(db)
+      const live = state.runs.some((run) =>
+        ["queued", "running", "waiting"].includes(run.state)
+      )
+      const moving = state.claims.some((claim) => claim.state === "running")
+      return state.runs.length > 0 && !live && !moving ? state : null
+    }
+  )
+}
+
 // The run of ticket 2 ended with its pull request, and it is the one run.
 function expectOneRunWithItsPullRequest(state: {
   claims: ClaimRow[]
@@ -356,7 +373,7 @@ test.each([
     )
     await shut.open()
 
-    const state = await settled(db)
+    const state = await settledClaims(db)
     expectNoStrandedClaim(state)
     expectOneRunWithItsPullRequest(state)
   },
@@ -380,7 +397,7 @@ test("a kill after the claim commits and before its run starts keeps the queued 
   expect(second.recovered).toEqual(killed.runs.map((run) => run.id))
   // A tick while the run goes on claims nothing more.
   await tick(db)
-  const state = await settled(db)
+  const state = await settledClaims(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
 }, 60_000)
@@ -418,7 +435,7 @@ test("a kill after the queue worker takes the job of a tick and before the tick 
   // The job used its one attempt, so the fire of the next minute claims.
   await start(setupDone, "finish")
   await tick(db)
-  const state = await settled(db)
+  const state = await settledClaims(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
   // The start freed the lock of the dead worker.
@@ -450,7 +467,7 @@ test("a kill while the run of a claim streams resumes the run at the next start,
   const second = await start(setupDone, "finish")
   expect(second.recovered).toEqual([runId])
   await tick(db)
-  const state = await settled(db)
+  const state = await settledClaims(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
 }, 60_000)
@@ -474,7 +491,7 @@ test("a kill in the end write of a run, between the run's end and the move of it
 
   const second = await start(setupDone, "finish")
   expect(second.recovered).toEqual(killed.runs.map((run) => run.id))
-  const state = await settled(db)
+  const state = await settledClaims(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
 }, 60_000)

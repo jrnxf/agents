@@ -113,6 +113,11 @@ export type StartRunInput = {
    * message of the run, or of the notes that a resume carries.
    */
   attachments?: MessageAttachments
+  /**
+   * True for a run that a person started, or a follow-up or a retry of one
+   * (interactive session 5.1). Its system prompt says that a person reads it.
+   */
+  interactive?: boolean
 }
 
 /** A new stream of a run after a defer, from the state that the last one saved. */
