@@ -149,6 +149,13 @@ export type AgentResponse = ApiAgentEntry
 // the agent list and the agent do not wait for it. Null when the image is
 // not on the machine, has no label, or Podman does not answer.
 export type WorkspaceToolsResponse = { tools: string[] | null }
+
+// GET /api/agents/:id/skills: the skills at the head of the default branch
+// in the mirror. GET /api/runs/:id/skills: at the base commit of the chat
+// (interactive session spec 5.4). A skill that `claude` cannot run from a
+// slash, or that has the name of a built-in command, is not in the list.
+export type ApiSkill = { name: string; description: string }
+export type SkillsResponse = { commit: string; skills: ApiSkill[] }
 export type AgentSourceResponse = {
   path: string
   language: "typescript"

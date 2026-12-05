@@ -23,6 +23,13 @@ import {
 import { SandboxError } from "../sandbox/types"
 import { follow, REPO } from "../tools/sandbox"
 import { bundleLimits, checkBundle } from "./intake"
+import {
+  canList,
+  parseSkill,
+  skillLimits,
+  skillsDir,
+  type Skill,
+} from "./skills"
 
 // The origin of the clone in the sandbox. It does not exist, and the image is
 // read-only there, so `git push` and `git fetch` fail.
@@ -132,6 +139,22 @@ export type Mirrors = {
     keep: (runIds: string[]) => Promise<ReadonlySet<string>>,
     signal?: AbortSignal
   ): Promise<number>
+  /**
+   * Fetches the head of the default branch of a repository into its mirror,
+   * under a ref that only the service uses, and returns its commit.
+   */
+  head(repository: string, signal?: AbortSignal): Promise<string>
+  /**
+   * The skills of a repository at a commit of its mirror (interactive
+   * session spec 5.4), with the caps of `skillLimits`. A skill whose file or
+   * front matter breaks a rule, or whose name is a built-in command of
+   * `claude`, is not in the list. Throws when the mirror has no such commit.
+   */
+  skills(
+    repository: string,
+    commit: string,
+    signal?: AbortSignal
+  ): Promise<Skill[]>
 }
 
 export type MirrorOptions = {
@@ -230,6 +253,34 @@ type GitOptions = {
   scope?: GitScope
   /** What the command reads. With none, it reads nothing. */
   input?: string
+  /**
+   * The most bytes of output that the command may print. Past it, the
+   * command is killed, and the result is the first `limitBytes` bytes.
+   */
+  limitBytes?: number
+}
+
+// The output of a command, up to its limit. Past the limit, it kills the
+// command and says so.
+async function readUpTo(
+  stream: ReadableStream<Uint8Array>,
+  limitBytes: number | undefined,
+  kill: () => void
+): Promise<{ bytes: Uint8Array; cut: boolean }> {
+  if (limitBytes === undefined) {
+    return { bytes: await new Response(stream).bytes(), cut: false }
+  }
+  const parts: Uint8Array[] = []
+  let size = 0
+  for await (const part of stream) {
+    parts.push(part)
+    size += part.byteLength
+    if (size > limitBytes) {
+      kill()
+      return { bytes: Buffer.concat(parts).subarray(0, limitBytes), cut: true }
+    }
+  }
+  return { bytes: Buffer.concat(parts), cut: false }
 }
 
 // systemd-run starts the scope and then runs git in its own process, so the
@@ -266,7 +317,7 @@ function inScope(scope: GitScope | undefined, command: string[]) {
 
 async function runGit(
   args: string[],
-  { timeoutMs, signal, signIn, scope, input }: GitOptions
+  { timeoutMs, signal, signIn, scope, input, limitBytes }: GitOptions
 ): Promise<Uint8Array> {
   signal?.throwIfAborted()
   const scoped = inScope(scope, ["git", ...args])
@@ -303,11 +354,13 @@ async function runGit(
   signal?.addEventListener("abort", kill, { once: true })
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).bytes(),
+      readUpTo(child.stdout, limitBytes, kill),
       new Response(child.stderr).text(),
       child.exited,
     ])
     signal?.throwIfAborted()
+    // The kill at the limit ends the command, and its output is enough.
+    if (stdout.cut) return stdout.bytes
     // The first word that is no option and no value of `-c`.
     const command =
       args.find(
@@ -336,7 +389,7 @@ async function runGit(
         exitCode === 1 && stderr.trim() === ""
       )
     }
-    return stdout
+    return stdout.bytes
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener("abort", kill)
@@ -463,6 +516,60 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     return next
   }
 
+  // Makes the mirror of a repository. Safe on a mirror that exists. With no
+  // template it has no hooks.
+  async function made(mirror: string, signal: AbortSignal | undefined) {
+    await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })
+    await runGit(["init", "--bare", "--quiet", "--template=", mirror], {
+      timeoutMs,
+      signal,
+    })
+  }
+
+  // One fetch of `source` into `ref` of the mirror, and once more with a new
+  // token when GitHub refused the token, which the provider can have kept.
+  async function fetchInto(
+    repository: string,
+    source: string,
+    ref: string,
+    signal: AbortSignal | undefined,
+    again = true
+  ): Promise<void> {
+    const url = remoteUrl(repository)
+    const secret = await token?.(repository, signal)
+    try {
+      await runGit(
+        [
+          `--git-dir=${mirrorPath(dir, repository)}`,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--no-write-fetch-head",
+          // The maintenance runs after the fetch, with no token in its env.
+          "--no-auto-maintenance",
+          url,
+          `+${source}:${ref}`,
+        ],
+        {
+          timeoutMs,
+          signal,
+          ...(secret === undefined ? {} : { signIn: credential(url, secret) }),
+        }
+      )
+    } catch (error) {
+      if (
+        secret === undefined ||
+        refused === undefined ||
+        !(error instanceof GitError && error.refused)
+      ) {
+        throw error
+      }
+      refused(repository, secret)
+      if (!again) throw error
+      await fetchInto(repository, source, ref, signal, false)
+    }
+  }
+
   async function prepare(
     run: CloneRun,
     signal: AbortSignal | undefined
@@ -472,52 +579,17 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     const mirror = mirrorPath(dir, run.repository)
     // The ref keeps the commit in the mirror, and a bundle needs a ref.
     const ref = `refs/runs/${run.runId}`
-    const git = (args: string[], signIn?: Credential) =>
-      runGit(args, { timeoutMs, signal, signIn })
-    const inMirror = (args: string[], signIn?: Credential) =>
-      git([`--git-dir=${mirror}`, ...args], signIn)
+    const inMirror = (args: string[]) =>
+      runGit([`--git-dir=${mirror}`, ...args], { timeoutMs, signal })
     const has = (commit: string) =>
       inMirror(["cat-file", "-e", `${commit}^{commit}`]).then(
         () => true,
         () => false
       )
 
-    // One fetch into the ref, and once more with a new token when GitHub
-    // refused the token, which the provider can have kept.
-    const fetchRef = async (source: string, again = true): Promise<void> => {
-      const url = remoteUrl(run.repository)
-      const secret = await token?.(run.repository, signal)
-      try {
-        await inMirror(
-          [
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            // The maintenance runs below, with no token in its env.
-            "--no-auto-maintenance",
-            url,
-            `+${source}:${ref}`,
-          ],
-          secret === undefined ? undefined : credential(url, secret)
-        )
-      } catch (error) {
-        if (
-          secret === undefined ||
-          refused === undefined ||
-          !(error instanceof GitError && error.refused)
-        ) {
-          throw error
-        }
-        refused(run.repository, secret)
-        if (!again) throw error
-        await fetchRef(source, false)
-      }
-    }
-
-    await mkdir(dirname(mirror), { recursive: true, mode: 0o700 })
-    // Safe on a mirror that exists. With no template it has no hooks.
-    await git(["init", "--bare", "--quiet", "--template=", mirror])
+    const fetchRef = (source: string) =>
+      fetchInto(run.repository, source, ref, signal)
+    await made(mirror, signal)
     const { baseCommit } = run
     if (baseCommit === null || !(await has(baseCommit))) {
       await fetchRef("HEAD")
@@ -759,6 +831,110 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     return git(["cat-file", "blob", sha])
   }
 
+  // The head of the default branch, as the last `head` fetched it. No run
+  // owns it, so `forget` keeps it.
+  const headRef = "refs/service/head"
+
+  async function head(
+    repository: string,
+    signal: AbortSignal | undefined
+  ): Promise<string> {
+    signal?.throwIfAborted()
+    const mirror = mirrorPath(dir, repository)
+    await made(mirror, signal)
+    await fetchInto(repository, "HEAD", headRef, signal)
+    return (
+      await text(
+        (args) =>
+          runGit([`--git-dir=${mirror}`, ...args], { timeoutMs, signal }),
+        ["rev-parse", "--verify", `${headRef}^{commit}`]
+      )
+    ).trim()
+  }
+
+  async function skills(
+    repository: string,
+    commit: string,
+    signal: AbortSignal | undefined
+  ): Promise<Skill[]> {
+    signal?.throwIfAborted()
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      throw new Error(`"${commit}" is not a commit id.`)
+    }
+    const mirror = mirrorPath(dir, repository)
+    // Literal paths: a folder name is never a pattern.
+    const git = (args: string[], options: Partial<GitOptions> = {}) =>
+      runGit([`--git-dir=${mirror}`, "--literal-pathspecs", ...args], {
+        timeoutMs,
+        signal,
+        ...options,
+      })
+    await git(["cat-file", "-e", `${commit}^{commit}`]).catch(
+      (error: unknown) => {
+        throw new Error(
+          `The mirror of ${repository} has no commit ${commit}: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error }
+        )
+      }
+    )
+    // No folder of skills, or a file or a link in its place: no skills.
+    const [dirEntry] = treeEntries(
+      await git(["ls-tree", "-z", commit, "--", skillsDir])
+    )
+    if (dirEntry?.type !== "tree") return []
+    // A hostile repository can hold a great many folders. The list needs
+    // only the first ones, so the read stops after enough bytes for them.
+    const folders = treeEntries(
+      await git(["ls-tree", "-z", dirEntry.oid], {
+        limitBytes: skillLimits.count * 512,
+      })
+    )
+      .filter((entry) => entry.type === "tree" && canList(entry.name))
+      .slice(0, skillLimits.count)
+      .map((entry) => entry.name)
+    if (folders.length === 0) return []
+    // The file of each folder, with its mode and its size. A link is not a
+    // file of the repository, so it is left out.
+    const files = treeEntries(
+      await git([
+        "ls-tree",
+        "-z",
+        "-l",
+        commit,
+        "--",
+        ...folders.map((folder) => `${skillsDir}/${folder}/SKILL.md`),
+      ])
+    ).filter(
+      (entry) =>
+        (entry.mode === "100644" || entry.mode === "100755") &&
+        entry.size !== null &&
+        entry.size <= skillLimits.fileBytes
+    )
+    if (files.length === 0) return []
+    const blobs = await git(["cat-file", "--batch"], {
+      input: files.map((file) => `${file.oid}\n`).join(""),
+    })
+    const found: Skill[] = []
+    let at = 0
+    for (const file of files) {
+      // Each blob is "<oid> blob <size>\n<bytes>\n".
+      const end = blobs.indexOf(10, at)
+      const [, type, size] = new TextDecoder()
+        .decode(blobs.subarray(at, end))
+        .split(" ")
+      const length = Number(size)
+      if (type !== "blob" || !Number.isSafeInteger(length)) {
+        throw new Error(`git cat-file gave no blob for ${file.oid}.`)
+      }
+      const body = blobs.subarray(end + 1, end + 1 + length)
+      at = end + 1 + length + 1
+      const folder = file.name.split("/")[2] ?? ""
+      const skill = parseSkill(folder, body)
+      if (skill !== null) found.push(skill)
+    }
+    return found
+  }
+
   // The refs of a run, by kind. The run id is the third part of each name.
   const runRefs = ["refs/runs/", "refs/calls/", "refs/imports/"]
 
@@ -860,7 +1036,47 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         signal
       ),
     blob: (repository, sha, signal) => blob(repository, sha, signal),
+    head: (repository, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, repository), () => head(repository, signal)),
+        signal
+      ),
+    skills: (repository, commit, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, repository), () =>
+          skills(repository, commit, signal)
+        ),
+        signal
+      ),
   }
+}
+
+type TreeEntry = {
+  mode: string
+  type: string
+  oid: string
+  /** Null for a tree, and with no `-l`. */
+  size: number | null
+  name: string
+}
+
+// The entries of `git ls-tree -z`, with or without `-l`: "<mode> <type>
+// <oid>[ <size>]\t<name>\0". An entry that a limit cut off has no "\0" and
+// is left out.
+function treeEntries(output: Uint8Array): TreeEntry[] {
+  const entries = new TextDecoder().decode(output).split("\0")
+  entries.pop()
+  return entries.flatMap((entry) => {
+    const tab = entry.indexOf("\t")
+    const [mode = "", type = "", oid = "", size] = entry
+      .slice(0, tab)
+      .trim()
+      .split(/ +/)
+    const bytes = size === undefined || size === "-" ? null : Number(size)
+    return tab < 0
+      ? []
+      : [{ mode, type, oid, size: bytes, name: entry.slice(tab + 1) }]
+  })
 }
 
 async function text(

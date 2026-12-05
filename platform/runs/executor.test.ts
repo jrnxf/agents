@@ -34,6 +34,7 @@ import type {
   Runner,
   StartRunInput,
 } from "../runtime/runner"
+import type { SkillLists } from "./skills"
 import {
   createExecutor,
   RunRejectedError,
@@ -193,7 +194,11 @@ function fakeRunner(delayMs = 0): Runner {
 
 function makeExecutor(
   runner: Runner,
-  options: { liveRunLimit?: number; log?: (line: string) => void } = {}
+  options: {
+    liveRunLimit?: number
+    log?: (line: string) => void
+    skills?: SkillLists
+  } = {}
 ): Executor {
   return createExecutor({
     db,
@@ -201,6 +206,7 @@ function makeExecutor(
     registry,
     liveRunLimit: options.liveRunLimit ?? 4,
     log: options.log ?? (() => undefined),
+    ...(options.skills === undefined ? {} : { skills: options.skills }),
   })
 }
 
@@ -848,5 +854,57 @@ describe("an agent whose tool needs a credential that is not set", () => {
     expect(failed?.failureKind).toBe("start")
     expect(failed?.failureMessage).toContain("EXAMPLE_TOKEN")
     expect(watch.starts).not.toContain(run.id)
+  })
+})
+
+// Bug: "a message /clear wipes the session of the run" (interactive session
+// spec 9). The first message and each steer go through the slash rule.
+describe("the slash rule of a run", () => {
+  test("sends a built-in command as text at the start and in a steer, and a skill of the repository as a call", async () => {
+    const names = new Set(["marker"])
+    const skills: SkillLists = {
+      ofAgent: () => Promise.reject(new Error("Not in this test.")),
+      ofRun: () => Promise.reject(new Error("Not in this test.")),
+      open: async () => names,
+      names: () => names,
+      close: () => undefined,
+    }
+    const prompts: string[] = []
+    const steers: string[] = []
+    const end = Promise.withResolvers<RunOutcome>()
+    const started = Promise.withResolvers<void>()
+    const runner = stubRunner(() => {
+      throw new Error("No resume in this test.")
+    })
+    runner.start = (input) => {
+      prompts.push(input.agent.prompt(input.context))
+      started.resolve()
+      return {
+        events: (async function* () {})(),
+        outcome: end.promise,
+        steer: (text) => {
+          steers.push(text)
+          return { id: `steer-${steers.length}` }
+        },
+        removeSteer: async () => "not_found",
+        interrupt: async () => undefined,
+      }
+    }
+    const executor = makeExecutor(runner, { skills })
+    const run = await executor.submit({
+      agentId: "echo",
+      trigger: manualTrigger,
+      input: "/clear",
+    })
+    await started.promise
+
+    await executor.steer(run.id, "/compact")
+    await executor.steer(run.id, "/marker go")
+    end.resolve(emptyOutcome())
+    await executor.idle()
+
+    expect(prompts).toEqual(["Read the note  /clear."])
+    expect((await getRun(db, run.id))?.input).toBe(" /clear")
+    expect(steers).toEqual([" /compact", "/marker go"])
   })
 })
