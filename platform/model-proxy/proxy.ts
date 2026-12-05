@@ -914,6 +914,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
     const reader = reply.body.getReader()
     void (async () => {
+      let cut: string | null = null
       try {
         for (;;) {
           const { value, done } = await reader.read()
@@ -926,14 +927,16 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
             }
           })
         }
-        finish(null)
-        toSandbox((c) => c.close())
       } catch (error) {
-        finish(redact(run, `The reply was cut: ${describe(error)}`))
+        cut = redact(run, `The reply was cut: ${describe(error)}`)
+      }
+      // Outside the try, so a reply is charged once.
+      finish(cut)
+      if (cut === null) toSandbox((c) => c.close())
+      else
         toSandbox((c) =>
           c.error(new Error("The reply of the model API was cut."))
         )
-      }
     })()
     return new Response(passed, { status: reply.status, headers: out })
   }
@@ -1062,8 +1065,15 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         return apiError(500, "api_error", "The model proxy failed.")
       },
     })
-    await chmod(socket, 0o666)
+    // Live before the chmod, so a failed chmod cannot leave a server that
+    // holds the credential with nothing to close it.
     live.set(runId, run)
+    try {
+      await chmod(socket, 0o666)
+    } catch (error) {
+      await closeNow(runId)
+      throw error
+    }
     return {
       socketDir,
       env: {
