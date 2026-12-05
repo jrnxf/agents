@@ -54,7 +54,7 @@ import {
   type Sandbox,
   type SandboxSpec,
 } from "../sandbox"
-import { modelProxyRun, type ModelProxy } from "../sandbox/model-proxy-contract"
+import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { bundledCliVersion } from "../runtime/child-detail"
 import {
   CLAUDE_CONFIG_DIR,

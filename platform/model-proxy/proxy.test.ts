@@ -202,6 +202,9 @@ describe("the credential", () => {
       headers: {
         authorization: "Bearer sandbox-token",
         "anthropic-beta": "claude-code-20250219",
+        // The proxy sends the plain JSON it read, so the model API must not
+        // decode it.
+        "content-encoding": "gzip",
       },
     })
     expect(reply.status).toBe(200)
@@ -209,6 +212,7 @@ describe("the credential", () => {
     const [request] = seen
     expect(request?.headers.get("authorization")).toBe(`Bearer ${PLAN_TOKEN}`)
     expect(request?.headers.get("x-api-key")).toBeNull()
+    expect(request?.headers.get("content-encoding")).toBeNull()
     expect(request?.headers.get("anthropic-beta")).toBe(
       "claude-code-20250219,oauth-2025-04-20"
     )

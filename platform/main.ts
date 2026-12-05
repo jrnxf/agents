@@ -39,6 +39,7 @@ import {
 import { createSdkRunner } from "./runtime/sdk-runner"
 import { createGitHubClient } from "./github/app"
 import { createMirrors } from "./repo/mirror"
+import { createModelProxy } from "./model-proxy"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
@@ -123,9 +124,19 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // folders must outlive a reboot, so they sit in the data dir.
     const sandbox = createPodmanSandbox({ instance: config.sandbox.instance })
+    const egressDir = join(resolve(config.dataDir), "egress")
     const egress = createEgress({
-      dir: join(resolve(config.dataDir), "egress"),
+      dir: egressDir,
       instance: config.sandbox.instance,
+    })
+    // The model proxy holds the plan token and the API key, so `claude` in
+    // the sandbox never sees them (M4 6.11). Its socket sits in the socket
+    // folder of the egress of the run, which the container mounts.
+    const modelProxy = createModelProxy({
+      dir: egressDir,
+      db,
+      credentials: { planToken: config.planToken, apiKey: config.apiKey },
+      log,
     })
     // One GitHub App for all agents (M4 6.7). The mirror fetches with a read
     // token for the repository of the run.
@@ -140,6 +151,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       log,
       sandbox,
       egress,
+      modelProxy,
       mirrors: createMirrors({
         dir: join(resolve(config.dataDir), "mirrors"),
         // Each git command that reads a bundle of a workspace runs with a
