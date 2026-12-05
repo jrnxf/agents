@@ -984,7 +984,7 @@ describe("the failure cause", () => {
       const cause = await readFailureCause(
         db,
         runId,
-        { kind: "model_api", facts: {}, sandboxed: true },
+        { kind: "model_api", facts: {}, sandboxed: true, since: null },
         () => undefined
       )
       expect(cause).toMatchObject({
@@ -998,6 +998,44 @@ describe("the failure cause", () => {
       expect(failureClass(cause)).toBe(frame.class)
     }
   )
+
+  // Bug: an overloaded_error event after the status 200 of a stream gave
+  // the class input, a later 200 of a side model hid the failed call, and a
+  // failed call of an earlier stream counted for the next one.
+  test("an error event in a stream gives its class, and only its own stream counts", async () => {
+    const { send, proxy, runId } = await openProxy({
+      models: ["sonnet", "haiku"],
+    })
+    answer = () =>
+      new Response(
+        `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })}\n\n`,
+        { headers: { "content-type": "text/event-stream" } }
+      )
+    await (await send(message())).text()
+    answer = () => streamed()
+    await (await send(message("claude-haiku-5-5"))).text()
+    await proxy.close(runId)
+    const input = { kind: "model_api", facts: {}, sandboxed: true } as const
+    const cause = await readFailureCause(
+      db,
+      runId,
+      { ...input, since: null },
+      () => undefined
+    )
+    expect(cause).toMatchObject({
+      layer: "model_api",
+      status: 200,
+      errorType: "overloaded_error",
+    })
+    expect(failureClass(cause)).toBe("unreachable")
+    const next = await readFailureCause(
+      db,
+      runId,
+      { ...input, since: new Date(Date.now() + 60_000) },
+      () => undefined
+    )
+    expect(next).toMatchObject({ layer: "model_api", status: null })
+  })
 
   test("a run that the proxy refused at its spend cap gives the class limit", async () => {
     const maxUsd = usageCost / 2
@@ -1015,6 +1053,7 @@ describe("the failure cause", () => {
         kind: "model_api",
         facts: runLimitFacts("run_spend", maxUsd, null),
         sandboxed: true,
+        since: null,
       },
       () => undefined
     )

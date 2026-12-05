@@ -247,7 +247,7 @@ export type ApiRun = {
   // run that is not failed, or that failed before the cause was kept.
   failureCause: ApiFailureCause | null
   // Why a queued run waits: a budget limit, the sandbox memory or the free
-  // disk. Null for a run that does not wait for one, and in a read that
+  // disk. A waiting run that resumes can wait for the sandbox memory. Null for a run that does not wait for one, and in a read that
   // does not know.
   hold: ApiFailureCause | null
   // The cost is an estimate (spec risk R8).

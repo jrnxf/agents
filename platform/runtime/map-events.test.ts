@@ -600,7 +600,7 @@ test.each([
       kind: outcome.failure.kind,
       facts: runFailureFacts(outcome.failure),
       sandboxed: false,
-      lastRequest: null,
+      failedRequest: null,
     })
     expect(cause).toMatchObject({
       layer: "model_api",

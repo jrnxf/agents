@@ -131,6 +131,9 @@ export function startNotifier(options: {
       }
       case "state": {
         const { run, ticket } = notice
+        if (run.state === "running" || isTerminalState(run.state)) {
+          budgetPusher.release(run.id)
+        }
         if (ticket?.state === "needs_human") {
           if (claimEnd(run.id)) {
             const ask = needsHumanNotice(ticket, runUrl(run.id))

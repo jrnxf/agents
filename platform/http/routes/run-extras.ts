@@ -29,7 +29,7 @@ const LIST_WAIT_MS = 5_000
 export type RunExtrasDeps = {
   registry: Pick<Registry, "getAgent">
   db: Db
-  /** The hold of a queued run. With none, a run has no hold. */
+  /** The hold of a queued or waiting run. With none, a run has no hold. */
   executor?: Pick<Executor, "hold">
   /** With none, the size of a volume is not checked. */
   sandbox?: Sandbox
@@ -116,8 +116,9 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
+          // A resume waits for sandbox memory in the state waiting.
           hold:
-            run.state === "queued"
+            run.state === "queued" || run.state === "waiting"
               ? toApiCause(deps.executor?.hold(run.id))
               : null,
           workspace:

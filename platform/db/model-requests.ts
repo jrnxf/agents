@@ -6,7 +6,20 @@
 // statement, so every reader of runs.cost_usd reads the records, and a
 // record that is written twice counts once.
 
-import { desc, eq, sql } from "drizzle-orm"
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  gte,
+  isNotNull,
+  isNull,
+  lt,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm"
+import { alias } from "drizzle-orm/pg-core"
 
 import type { Pool } from "../define"
 import { run, type Db } from "./pool"
@@ -134,18 +147,49 @@ const rowColumns = {
 }
 
 /**
- * The last request record of a run, by its insert order. Null when the run
- * made no request.
+ * The request that failed the stream of a run: the newest failed record at
+ * or after `since` (the start of the stream), with no later success of the
+ * same model. So a failure of an earlier stream does not count, and a side
+ * request that ends later with a 200 does not hide the failure. A record
+ * fails with an error status, a refusal of the proxy, or an error event in
+ * a stream. Null when no such record exists.
  */
-export async function readLastModelRequest(
+export async function readFailedModelRequest(
   db: Db,
-  runId: string
+  runId: string,
+  since: Date | null
 ): Promise<ModelRequestRow | null> {
+  const later = alias(modelRequests, "later")
   const [row] = await run(
     db.orm
       .select(rowColumns)
       .from(modelRequests)
-      .where(eq(modelRequests.runId, runId))
+      .where(
+        and(
+          eq(modelRequests.runId, runId),
+          since === null ? undefined : gte(modelRequests.at, since),
+          or(
+            gte(modelRequests.status, 400),
+            isNotNull(modelRequests.refusal),
+            isNotNull(modelRequests.errorType)
+          ),
+          notExists(
+            db.orm
+              .select({ one: sql`1` })
+              .from(later)
+              .where(
+                and(
+                  eq(later.runId, modelRequests.runId),
+                  gt(later.id, modelRequests.id),
+                  lt(later.status, 400),
+                  isNull(later.refusal),
+                  isNull(later.errorType),
+                  sql`${later.model} IS NOT DISTINCT FROM ${modelRequests.model}`
+                )
+              )
+          )
+        )
+      )
       .orderBy(desc(modelRequests.id))
       .limit(1)
   )

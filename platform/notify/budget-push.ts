@@ -174,6 +174,8 @@ export function budgetPushText(
 
 export type BudgetPusher = {
   push(run: HeldRun & { approvalId?: string }): void
+  /** The run left its hold: it runs, or it ended. */
+  release(runId: string): void
   stop(): void
 }
 
@@ -195,16 +197,18 @@ export function createBudgetPusher(options: {
     string,
     { runs: HeldRun[]; timer: ReturnType<typeof setTimeout> }
   >()
-  // The keys that sent. A held run is checked again and again, so a key
-  // must outlive its runs. It holds the newest ones only.
-  const sent = new Set<string>()
+  // The keys that sent, each with the runs that it holds now. A held run is
+  // checked again and again, so a key stays until each of its runs leaves
+  // its hold (release). A key with no reset time is then free for the next
+  // hold. It holds the newest keys only.
+  const sent = new Map<string, Set<string>>()
   const sentLimit = 1000
 
-  function claim(key: string): boolean {
+  function claim(key: string, runIds: string[]): boolean {
     if (sent.has(key)) return false
-    sent.add(key)
+    sent.set(key, new Set(runIds))
     if (sent.size > sentLimit) {
-      const oldest = sent.values().next().value
+      const oldest = sent.keys().next().value
       if (oldest !== undefined) sent.delete(oldest)
     }
     return true
@@ -226,16 +230,21 @@ export function createBudgetPusher(options: {
       const { budget } = run
       if (budget.action === "ask") {
         const key = `ask:${run.approvalId ?? `${run.runId}:${budget.reason}`}`
-        if (claim(key)) send([run])
+        if (claim(key, [run.runId])) send([run])
         return
       }
       if (budget.action === "paused") {
-        if (claim(`paused:${run.runId}:${budget.resumeAt}`)) send([run])
+        const key = `paused:${run.runId}:${budget.resumeAt}`
+        if (claim(key, [run.runId])) send([run])
         return
       }
       const scope = budget.reason === "agent" ? run.agentId : "all"
       const key = `queued:${budget.reason}:${scope}:${budget.resumeAt}`
-      if (sent.has(key)) return
+      const held = sent.get(key)
+      if (held !== undefined) {
+        held.add(run.runId)
+        return
+      }
       const group = pending.get(key)
       if (group !== undefined) {
         if (!group.runs.some((held) => held.runId === run.runId)) {
@@ -246,9 +255,23 @@ export function createBudgetPusher(options: {
       const timer = setTimeout(() => {
         const done = pending.get(key)
         pending.delete(key)
-        if (done !== undefined && claim(key)) send(done.runs)
+        if (
+          done !== undefined &&
+          claim(
+            key,
+            done.runs.map((held) => held.runId)
+          )
+        ) {
+          send(done.runs)
+        }
       }, groupMs)
       pending.set(key, { runs: [run], timer })
+    },
+    release(runId) {
+      for (const [key, runIds] of sent) {
+        runIds.delete(runId)
+        if (runIds.size === 0) sent.delete(key)
+      }
     },
     stop() {
       for (const group of pending.values()) clearTimeout(group.timer)

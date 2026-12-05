@@ -102,7 +102,7 @@ The class reads the limit records, the status and the layer, in this order. It r
 | Failure | Layer | Status and error type | Limit records |
 |---|---|---|---|
 | The site of the failure names its layer: a limit of the run, the sandbox start, a GitHub error | That layer | What the site knows | What the site knows |
-| The last model request of the run failed, and the run failed on the model (kind `model_api`, `result` or `process`) | `model_proxy` when the proxy refused it, else `model_api` | The record: status, error type, request ids | `run_spend`, held, when the spend cap ended the run |
+| The stream has a failed model request (an error status, a refusal or an error event, with no later success of the same model), and the run failed on the model (kind `model_api`, `result` or `process`) | `model_proxy` when the proxy refused it, else `model_api` | The record: status, error type, request ids | `run_spend`, held, when the spend cap ended the run |
 | The model API failed the run, with no failed record (a run with no sandbox) | `model_api` | The `api_error_status` of the result | None |
 | A tool failed, on an error of GitHub (the class `GitHubError`) | `github` | The HTTP status of GitHub | None |
 | A tool failed, on another error | `tool` | Null | None |

@@ -480,6 +480,8 @@ class UsageMeter {
   started = false
   /** True when the reply gave its final usage. */
   ended = false
+  /** The `error.type` of an error event of the stream, or null. */
+  errorType: string | null = null
   /**
    * The bytes of output that passed: the text of the deltas of a stream, or
    * the whole of a plain reply.
@@ -535,13 +537,19 @@ class UsageMeter {
       message?: { usage?: unknown }
       usage?: unknown
       delta?: Record<string, unknown>
+      error?: { type?: unknown }
     }
     try {
       event = JSON.parse(line.slice(5))
     } catch {
       return
     }
-    if (event.type === "message_start") {
+    if (event.type === "error") {
+      // The model API can end a stream with an error event after its
+      // status 200, such as overloaded_error.
+      const type = event.error?.type
+      if (typeof type === "string") this.errorType = type
+    } else if (event.type === "message_start") {
       takeUsage(this.tokens, this.writes, event.message?.usage)
       this.found = true
       this.started = true
@@ -1356,6 +1364,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         cacheReadTokens: tokens.cacheReadTokens,
         cacheWriteTokens: tokens.cacheWrite5mTokens + tokens.cacheWrite1hTokens,
         costUsd,
+        errorType: meter.errorType,
         upstreamRequestId,
         durationMs: performance.now() - started,
         error:
