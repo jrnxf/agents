@@ -16,12 +16,11 @@
 // ticket until the owner approves a new list.
 
 import { count, inArray, isNotNull, sql } from "drizzle-orm"
-import { drizzle } from "drizzle-orm/node-postgres"
 import type { PgTable } from "drizzle-orm/pg-core"
 
 import { migrate } from "./migrate"
 import { run, type Db } from "./pool"
-import { inTransaction } from "./runs"
+import { inTransaction, ormOf } from "./runs"
 import * as schema from "./schema"
 
 export const resetUsage = `Usage:
@@ -79,7 +78,7 @@ async function liveRuns(db: Db): Promise<number> {
 async function resetHistory(db: Db): Promise<void> {
   // inTransaction keeps the error of the reset when the ROLLBACK fails too.
   await inTransaction(db, async (client) => {
-    const tx = drizzle({ client, schema })
+    const tx = ormOf(client)
     // The slot and delivery rows stay, so a reset never fires them again.
     // Their foreign keys are ON DELETE RESTRICT, so the links go first. A slot
     // with no run and no matching run can be claimed again after 5 minutes,
