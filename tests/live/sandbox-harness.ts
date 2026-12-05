@@ -138,7 +138,7 @@ export type SandboxStep = "kill" | "stop" | "remove" | "removeContainer"
 /** The service with the fake GitHub API on the bare repository `bare`. */
 export function startHarness(options: HarnessOptions): Harness {
   const github = startFakeGitHub({ installed: [REPOSITORY] })
-  const repo = addGitRoutes(github, options.bare)
+  const repo = addGitRoutes(github, options.bare, REPOSITORY)
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
   const client = createGitHubClient(
     { appId: 1, privateKey },
