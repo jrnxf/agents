@@ -59,7 +59,7 @@ export default defineAgent({
 | `limits` | yes | `maxTurns`: the most turns of the model in one run. `maxMinutes`: the most minutes of a run, from 1 to 60. The default is 60. |
 | `title` | yes | `({ now, input }) => string`. The title of a run in the run feed. It is made before the run starts. |
 | `prompt` | yes | `({ now, input }) => string`. The first message to the model. `input` is the input of the trigger: the text of a manual start or the parsed body of a webhook. |
-| `result` | no | A zod object schema of the final answer: `{ sentence, foldLabel?, level?, url? }`. The run feed shows `sentence`. It folds passed runs that share a `foldLabel`. `level` is what the agent found: `"ok"` (a green check), `"warn"` (an amber mark) or `"alert"` (a red mark). With no level, the icon shows the run state. `url` is a link, such as a pull request. The root must be one `z.object`, not a union. |
+| `result` | no | A zod object schema of the final answer: `{ sentence, foldLabel?, level?, url? }`. The run feed shows `sentence`. `level` is what the agent found: `"ok"` (a green check), `"warn"` (an amber mark) or `"alert"` (a red mark). With no level, the icon shows the run state. `url` is a link, such as a pull request. The root must be one `z.object`, not a union. |
 | `workspace` | no | A sandbox for each run, with one repository cloned in it. See [Workspace](#workspace). |
 
 ### Triggers
