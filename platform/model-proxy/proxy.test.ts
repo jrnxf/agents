@@ -15,10 +15,11 @@ import { join } from "node:path"
 
 import { replyCostUsd } from "../budget/prices"
 import { migrate } from "../db/migrate"
-import { insertModelRequest } from "../db/model-requests"
+import { insertModelRequest, readModelSpend } from "../db/model-requests"
 import { createDb, type Db } from "../db/pool"
-import { addRunCost, createRun } from "../db/runs"
+import { addRunCost, createRun, getRun } from "../db/runs"
 import { sumCostByAgent } from "../db/usage"
+import type { ModelRefusalEvent, ServiceLineEvent } from "../runtime/events"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -29,8 +30,8 @@ import {
   MAX_IN_FLIGHT,
   MODEL_SOCKET,
   type ModelProxy,
+  planSamples,
   type ModelProxyRun,
-  type ModelRefusalNote,
 } from "./proxy"
 
 const PLAN_TOKEN = "fake-plan-token-0123456789"
@@ -139,19 +140,20 @@ async function newRun(pool: "plan" | "api" = "plan") {
 
 async function openProxy(
   run: Partial<ModelProxyRun> & { pool?: "plan" | "api" } = {},
-  extra: { logs?: string[]; notes?: ModelRefusalNote[] } = {}
+  extra: { logs?: string[]; lines?: ServiceLineEvent[]; db?: Db } = {}
 ) {
   const pool = run.pool ?? "plan"
-  const { id } = await newRun(pool)
+  const { id, agentId } = await newRun(pool)
   const proxy = createModelProxy({
     dir: root,
-    db,
+    db: extra.db ?? db,
     credentials: { planToken: PLAN_TOKEN, apiKey: API_KEY },
     upstream: upstream.url.origin,
     log: (line) => extra.logs?.push(line),
-    onRefusal: (_, note) => extra.notes?.push(note),
+    onLine: (_, line) => extra.lines?.push(line),
   })
   const opened = await proxy.open(id, {
+    agentId,
     pool,
     models: run.models ?? ["sonnet"],
     maxUsd: run.maxUsd ?? 5,
@@ -182,7 +184,16 @@ async function openProxy(
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
     })
-  return { proxy, runId: id, opened, send }
+  return { proxy, runId: id, agentId, opened, send }
+}
+
+function refusals(lines: ServiceLineEvent[]): ModelRefusalEvent[] {
+  return lines.filter((l): l is ModelRefusalEvent => l.type === "model.refusal")
+}
+
+// The cost of a run from the records of its proxy, after the close.
+async function spentUsd(runId: string): Promise<number> {
+  return (await readModelSpend(db, runId)).usd
 }
 
 const message = (model = "claude-sonnet-5-5", stream = true) => ({
@@ -202,6 +213,9 @@ describe("the credential", () => {
       headers: {
         authorization: "Bearer sandbox-token",
         "anthropic-beta": "claude-code-20250219",
+        // The proxy sends the plain JSON it read, so the model API must not
+        // decode it.
+        "content-encoding": "gzip",
       },
     })
     expect(reply.status).toBe(200)
@@ -209,6 +223,7 @@ describe("the credential", () => {
     const [request] = seen
     expect(request?.headers.get("authorization")).toBe(`Bearer ${PLAN_TOKEN}`)
     expect(request?.headers.get("x-api-key")).toBeNull()
+    expect(request?.headers.get("content-encoding")).toBeNull()
     expect(request?.headers.get("anthropic-beta")).toBe(
       "claude-code-20250219,oauth-2025-04-20"
     )
@@ -257,8 +272,8 @@ describe("the rules", () => {
   // Bug: a process in the sandbox uses a dearer model than the agent names,
   // or another endpoint of the model API, with the credential of the host.
   test("a model off the list and a path other than messages never reach the model API", async () => {
-    const notes: ModelRefusalNote[] = []
-    const { send } = await openProxy({ models: ["sonnet"] }, { notes })
+    const lines: ServiceLineEvent[] = []
+    const { send } = await openProxy({ models: ["sonnet"] }, { lines })
     const opus = await send(message("claude-opus-5-5"))
     expect(opus.status).toBe(402)
     const files = await send({}, { path: "/v1/files", method: "GET" })
@@ -268,16 +283,18 @@ describe("the rules", () => {
     })
     expect(counted.status).toBe(200)
     expect(seen.map((s) => s.path)).toEqual(["/v1/messages/count_tokens"])
-    expect(notes.map((n) => [n.reason, n.status, n.model])).toEqual([
-      ["model", 402, "claude-opus-5-5"],
-      ["endpoint", 404, null],
+    expect(refusals(lines).map((n) => [n.reason, n.status])).toEqual([
+      ["model", 402],
+      ["endpoint", 404],
     ])
   })
 
   // Bug: a run spends past its cap, or a restart of the service gives it a
   // new count.
   test("a run at its cap gets 402, also after the socket opens again", async () => {
-    const { send, proxy, runId } = await openProxy({ maxUsd: usageCost / 2 })
+    const { send, proxy, runId, agentId } = await openProxy({
+      maxUsd: usageCost / 2,
+    })
     answer = streamed
     const first = await send(message())
     expect(first.status).toBe(200)
@@ -287,13 +304,11 @@ describe("the rules", () => {
     expect(await capped.text()).toContain("model spend limit")
     expect(seen).toHaveLength(1)
 
-    const spend = await proxy.spend(runId)
-    expect(spend.usd).toBeCloseTo(usageCost, 6)
-    expect(spend.capReached).toBe(true)
-    expect(spend.requests).toBe(1)
-
     // The service restarts: a new proxy reads the records of the run.
-    await proxy.close(runId)
+    expect((await proxy.close(runId)).capRefused).toBe(true)
+    const spend = await readModelSpend(db, runId)
+    expect(spend.usd).toBeCloseTo(usageCost, 6)
+    expect(spend.requests).toBe(1)
     const again = createModelProxy({
       dir: root,
       db,
@@ -302,6 +317,7 @@ describe("the rules", () => {
       log: () => undefined,
     })
     const opened = await again.open(runId, {
+      agentId,
       pool: "plan",
       models: ["sonnet"],
       maxUsd: usageCost / 2,
@@ -323,7 +339,8 @@ describe("the rules", () => {
     answer = () => Response.json({ content: [], usage })
     const reply = await send(message("claude-sonnet-5-5", false))
     await reply.json()
-    expect((await proxy.spend(runId)).usd).toBeCloseTo(usageCost, 6)
+    await proxy.close(runId)
+    expect(await spentUsd(runId)).toBeCloseTo(usageCost, 6)
   })
 
   // Bug: a stream gives the cache-write total in one event and its split in
@@ -369,7 +386,7 @@ describe("the rules", () => {
       }
       await (await send(message())).text()
       await proxy.close(runId)
-      expect((await proxy.spend(runId)).usd).toBeCloseTo(expected, 6)
+      expect(await spentUsd(runId)).toBeCloseTo(expected, 6)
     }
   })
 
@@ -408,18 +425,19 @@ describe("the rules", () => {
       read += new TextDecoder().decode(value)
     }
     await reader.cancel()
-    await proxy.close(runId)
-    const spend = await proxy.spend(runId)
-    expect(spend.usd).toBeCloseTo(
-      replyCostUsd("claude-sonnet-5-5", {
-        inputTokens: 10,
-        outputTokens: 10_000,
-        cacheReadTokens: 0,
-        cacheWrite5mTokens: 0,
-        cacheWrite1hTokens: 0,
-      }),
-      6
-    )
+    const end = await proxy.close(runId)
+    const cost = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 10,
+      outputTokens: 10_000,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    expect(await spentUsd(runId)).toBeCloseTo(cost, 6)
+    // Bug: a run that waits after the close showed the worst cost of the
+    // request that the close cut until it resumed. The close gives the
+    // spend that the run shows then.
+    expect(end.spendUsd).toBeCloseTo(cost, 6)
   })
 
   // Bug: a sandbox drops a plain request before its reply arrives, so the
@@ -443,8 +461,11 @@ describe("the rules", () => {
     dropped.abort()
     await sent
     replyNow()
-    while ((await proxy.spend(runId)).requests === 0) await Bun.sleep(5)
-    expect((await proxy.spend(runId)).usd).toBeCloseTo(usageCost, 6)
+    while ((await readModelSpend(db, runId)).requests === 0) {
+      await Bun.sleep(5)
+    }
+    await proxy.close(runId)
+    expect(await spentUsd(runId)).toBeCloseTo(usageCost, 6)
   })
 
   // Bug: parallel requests all pass the cap check before the first reply
@@ -459,7 +480,9 @@ describe("the rules", () => {
       cacheWrite5mTokens: 0,
       cacheWrite1hTokens: 0,
     })
-    const { send } = await openProxy({ maxUsd: worst * 1.5 })
+    const { proxy, runId, agentId, send } = await openProxy({
+      maxUsd: worst * 1.5,
+    })
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => (release = resolve))
     answer = async () => {
@@ -470,17 +493,164 @@ describe("the rules", () => {
     while (seen.length === 0) await Bun.sleep(5)
     const second = await send(big)
     expect(second.status).toBe(429)
+    // The weekly budget sees the open request too (M4 6.11).
+    expect(proxy.pending.agent(agentId)).toBeGreaterThanOrEqual(worst)
+    expect(proxy.pending.pool("plan")).toBeGreaterThanOrEqual(worst)
     release()
     await (await first).text()
     expect(seen).toHaveLength(1)
+    // At the end the run row holds the cost, and nothing is counted twice.
+    await proxy.close(runId)
+    expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost, 6)
+    expect(proxy.pending.agent(agentId)).toBe(0)
+  })
+
+  // Bug: a database error at the write of a record loses the cost of the
+  // reply, so the run and the budget count less than the model API bills.
+  test("a cost whose record write failed still counts, and is written later", async () => {
+    let failures = 0
+    let failing = true
+    const flaky: Db = {
+      ...db,
+      query: (text, values) => {
+        if (failing && text.includes("INSERT INTO model_requests")) {
+          failures += 1
+          return Promise.reject(new Error("The database is down."))
+        }
+        return db.query(text, values)
+      },
+    }
+    const { proxy, runId, agentId, send } = await openProxy({}, { db: flaky })
+    answer = streamed
+    await (await send(message())).text()
+    // The close waits for the 3 tries, and the record then waits in memory.
+    await proxy.close(runId)
+    expect(failures).toBe(3)
+    expect(proxy.pending.agent(agentId)).toBeCloseTo(usageCost, 6)
+    failing = false
+    while (proxy.pending.agent(agentId) > 0) await Bun.sleep(20)
+    expect(await spentUsd(runId)).toBeCloseTo(usageCost, 6)
+    expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost, 6)
+  })
+
+  // Bug: the service stops while a record waits in memory, and its cost
+  // leaves the run row and the budget.
+  test("a flush at the stop writes a record that waits", async () => {
+    let failing = true
+    const flaky: Db = {
+      ...db,
+      query: (text, values) =>
+        failing && text.includes("INSERT INTO model_requests")
+          ? Promise.reject(new Error("The database is down."))
+          : db.query(text, values),
+    }
+    const { proxy, runId, agentId, send } = await openProxy({}, { db: flaky })
+    answer = streamed
+    await (await send(message())).text()
+    await proxy.close(runId)
+    expect(proxy.pending.agent(agentId)).toBeGreaterThan(0)
+    failing = false
+    await proxy.flush()
+    expect(proxy.pending.agent(agentId)).toBe(0)
+    expect(await spentUsd(runId)).toBeCloseTo(usageCost, 6)
+  })
+
+  // Bug: a record that the database can never take, as one whose run is
+  // gone, stays at the head of the queue, and no later record is written.
+  test("a record that the database refuses for its data does not wait", async () => {
+    const refusing: Db = {
+      ...db,
+      query: (text, values) =>
+        text.includes("INSERT INTO model_requests")
+          ? Promise.reject(
+              Object.assign(new Error("The run is gone."), { code: "23503" })
+            )
+          : db.query(text, values),
+    }
+    const logs: string[] = []
+    const { proxy, runId, agentId, send } = await openProxy(
+      {},
+      { db: refusing, logs }
+    )
+    answer = streamed
+    await (await send(message())).text()
+    await proxy.close(runId)
+    expect(proxy.pending.agent(agentId)).toBe(0)
+    expect(logs.some((line) => line.includes("is lost"))).toBe(true)
+  })
+
+  // Bug: a write that the database made but whose answer was lost is tried
+  // again, and the run counts the reply two times.
+  test("a record written two times counts once", async () => {
+    const { id } = await newRun()
+    const record = {
+      requestId: crypto.randomUUID(),
+      runId: id,
+      path: "/v1/messages",
+      model: "claude-sonnet-5-5",
+      status: 200,
+      refusal: null,
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.25,
+      durationMs: 1,
+      error: null,
+    }
+    await insertModelRequest(db, record)
+    await insertModelRequest(db, record)
+    expect(await spentUsd(id)).toBeCloseTo(0.25, 6)
+    const run = await getRun(db, id)
+    expect(run?.costUsd).toBeCloseTo(0.25, 6)
+    expect(run?.tokens.inputTokens).toBe(10)
+  })
+
+  // Bug: a run stops for an owner answer and the service closes its proxy
+  // while a record waits for the database. The next open forgets that cost,
+  // so the run passes its cap.
+  test("a reopen counts a record that still waits for its write", async () => {
+    let failing = true
+    const flaky: Db = {
+      ...db,
+      query: (text, values) =>
+        failing && text.includes("INSERT INTO model_requests")
+          ? Promise.reject(new Error("The database is down."))
+          : db.query(text, values),
+    }
+    const { proxy, runId, agentId, send } = await openProxy(
+      { maxUsd: usageCost / 2 },
+      { db: flaky }
+    )
+    answer = streamed
+    await (await send(message())).text()
+    await proxy.close(runId)
+    const opened = await proxy.open(runId, {
+      agentId,
+      pool: "plan",
+      models: ["sonnet"],
+      maxUsd: usageCost / 2,
+    })
+    proxies.push({ proxy, runId })
+    // The waiting record is past the cap. With no count of it, the run
+    // would spend from 0 again.
+    const later = await fetch("http://localhost/v1/messages", {
+      unix: join(opened.socketDir, MODEL_SOCKET),
+      method: "POST",
+      body: JSON.stringify(message()),
+    })
+    expect(later.status).toBe(402)
+    expect(seen).toHaveLength(1)
+    failing = false
+    while (proxy.pending.agent(agentId) > 0) await Bun.sleep(20)
   })
 
   // Bug: code in a sandbox with no egress asks the model API to fetch a
   // URL, through a tool or an image source, or to call an MCP server, and so sends data past the egress proxy
   // with the credential of the host.
   test("a server tool, an MCP server or a URL source never reaches the model API", async () => {
-    const notes: ModelRefusalNote[] = []
-    const { send } = await openProxy({}, { notes })
+    const lines: ServiceLineEvent[] = []
+    const { send } = await openProxy({}, { lines })
     const fetchTool = await send({
       ...message(),
       tools: [{ type: "web_fetch_20260209", name: "web_fetch" }],
@@ -515,7 +685,7 @@ describe("the rules", () => {
     })
     expect(image.status).toBe(402)
     expect(seen).toHaveLength(0)
-    expect(notes.map((n) => n.reason)).toEqual([
+    expect(refusals(lines).map((n) => n.reason)).toEqual([
       "feature",
       "feature",
       "feature",
@@ -582,7 +752,7 @@ describe("the socket", () => {
   // Bug: a run stops while its proxy still opens, and the socket with the
   // credential of the host stays open after the run.
   test("a close during an open leaves no socket", async () => {
-    const { id } = await newRun()
+    const { id, agentId } = await newRun()
     const proxy = createModelProxy({
       dir: root,
       db,
@@ -591,6 +761,7 @@ describe("the socket", () => {
       log: () => undefined,
     })
     const opening = proxy.open(id, {
+      agentId,
       pool: "plan",
       models: ["sonnet"],
       maxUsd: 5,
@@ -613,9 +784,9 @@ describe("the budget", () => {
       title: "A run with no sandbox",
       pool: "plan",
     })
-    await addRunCost(db, proxied.id, 0.01)
     await addRunCost(db, plain.id, 0.5)
     await insertModelRequest(db, {
+      requestId: crypto.randomUUID(),
       runId: proxied.id,
       path: "/v1/messages",
       model: "claude-sonnet-5-5",
@@ -634,5 +805,106 @@ describe("the budget", () => {
       since: new Date(0),
     })
     expect(spent.get(proxied.agentId)).toBeCloseTo(2.5, 6)
+  })
+})
+
+describe("the plan windows", () => {
+  // Bug: a sandbox run reads no plan window, so it runs on past the plan
+  // limit where a host run pauses (M4 6.11).
+  test("the rate limit headers of a reply become plan samples", () => {
+    const samples = planSamples(
+      new Headers({
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-reset": "1800000000",
+        "anthropic-ratelimit-unified-representative-claim": "seven_day",
+        "anthropic-ratelimit-unified-5h-utilization": "0.25",
+        "anthropic-ratelimit-unified-5h-reset": "1790000000",
+        "anthropic-ratelimit-unified-5h-status": "allowed",
+        "anthropic-ratelimit-unified-7d-utilization": "1",
+        "anthropic-ratelimit-unified-7d-reset": "1800000000",
+        "anthropic-ratelimit-unified-overage-utilization": "0",
+        "anthropic-ratelimit-unified-overage-reset": "1900000000",
+      })
+    )
+    expect(
+      samples.map((s) => [s.window, s.status, s.utilization, s.resetsAt])
+    ).toEqual(
+      expect.arrayContaining([
+        ["seven_day", "rejected", 1, 1800000000],
+        ["five_hour", "allowed", 0.25, 1790000000],
+        // The status of the reply is the claim's, not the overage's, so the
+        // run does not wait for the later reset of the overage.
+        ["overage", "allowed", 0, 1900000000],
+      ])
+    )
+  })
+
+  // Bug: a rejection that names no window gives no rejected sample, so the
+  // run fails where a host run pauses.
+  test("a rejection with no claim still rejects", () => {
+    const statuses = (headers: Record<string, string>) =>
+      planSamples(new Headers(headers)).map((s) => [s.window, s.status])
+    expect(
+      statuses({
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-7d-utilization": "1",
+      })
+    ).toEqual([["seven_day", "rejected"]])
+    expect(
+      statuses({ "anthropic-ratelimit-unified-status": "rejected" })
+    ).toEqual([[null, "rejected"]])
+  })
+
+  // Bug: a rejection that names no window stays in the budget after the
+  // plan allows the run again, so a later failure of another cause pauses
+  // the run.
+  test("an allowed reply ends a rejection that named no window", async () => {
+    const replies = [
+      { "anthropic-ratelimit-unified-status": "rejected" },
+      {
+        "anthropic-ratelimit-unified-status": "allowed",
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+        "anthropic-ratelimit-unified-5h-utilization": "0.5",
+      },
+    ]
+    answer = () =>
+      new Response(streamed().body, {
+        headers: { "content-type": "text/event-stream", ...replies.shift() },
+      })
+    const lines: ServiceLineEvent[] = []
+    const { send } = await openProxy({ pool: "plan" }, { lines })
+    await (await send(message())).text()
+    await (await send(message())).text()
+    expect(
+      lines.flatMap((l) =>
+        l.type === "rate_limit.sample" && l.window !== "five_hour"
+          ? [[l.window, l.status]]
+          : []
+      )
+    ).toEqual([
+      [null, "rejected"],
+      [null, "allowed"],
+    ])
+  })
+
+  test("a plan reply sends each changed window into the run, and an api reply none", async () => {
+    const headers = {
+      "content-type": "text/event-stream",
+      "anthropic-ratelimit-unified-status": "allowed",
+      "anthropic-ratelimit-unified-representative-claim": "five_hour",
+      "anthropic-ratelimit-unified-5h-utilization": "0.5",
+      "anthropic-ratelimit-unified-5h-reset": "1790000000",
+    }
+    answer = () => new Response(streamed().body, { headers })
+    for (const pool of ["plan", "api"] as const) {
+      const lines: ServiceLineEvent[] = []
+      const { send } = await openProxy({ pool }, { lines })
+      await (await send(message())).text()
+      await (await send(message())).text()
+      const windows = lines.flatMap((l) =>
+        l.type === "rate_limit.sample" ? [l.window] : []
+      )
+      expect(windows).toEqual(pool === "plan" ? ["five_hour"] : [])
+    }
   })
 })
