@@ -10,7 +10,6 @@ import {
   desc,
   eq,
   gt,
-  inArray,
   isNotNull,
   lt,
   max,
@@ -996,31 +995,38 @@ export async function nextEventSeq(db: Db, runId: string): Promise<number> {
 
 /**
  * The state of the last `sandbox` event of each run (interactive session
- * 5.7). A run with no such event is not in the map.
+ * 5.7). A run with no such event is not in the map. One query per run: the
+ * primary key reads the log from its end and stops at the first match, so a
+ * long log is not read in full. The callers pass the live runs only.
  */
 export async function lastSandboxStates(
   db: Db,
   runIds: readonly string[]
 ): Promise<Map<string, SandboxEvent["state"]>> {
-  if (runIds.length === 0) return new Map()
-  const rows = await run(
+  const states = await Promise.all(
+    runIds.map((runId) => lastSandboxState(db, runId))
+  )
+  const found = new Map<string, SandboxEvent["state"]>()
+  runIds.forEach((runId, index) => {
+    const state = states[index]
+    if (state !== undefined) found.set(runId, state)
+  })
+  return found
+}
+
+async function lastSandboxState(
+  db: Db,
+  runId: string
+): Promise<SandboxEvent["state"] | undefined> {
+  const [row] = await run(
     db.orm
-      .selectDistinctOn([runEvents.runId], {
-        runId: runEvents.runId,
-        event: runEvents.event,
-      })
+      .select({ event: runEvents.event })
       .from(runEvents)
-      .where(
-        and(
-          inArray(runEvents.runId, [...runIds]),
-          eq(runEvents.type, "sandbox")
-        )
-      )
-      .orderBy(runEvents.runId, desc(runEvents.seq))
+      .where(and(eq(runEvents.runId, runId), eq(runEvents.type, "sandbox")))
+      .orderBy(desc(runEvents.seq))
+      .limit(1)
   )
-  return new Map(
-    rows.map((row) => [row.runId, (row.event as SandboxEvent).state])
-  )
+  return (row?.event as SandboxEvent | undefined)?.state
 }
 
 // The time of each new row by its seq.
