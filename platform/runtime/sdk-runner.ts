@@ -15,6 +15,13 @@
 // read. cancelAsyncMessage is a method of the Query of the pinned SDK that
 // its types leave out, while the request it sends is in them.
 //
+// `claude` 2.1.332 starts a queued message whose text starts with `/`, after
+// white space, only after the turn in flight. It takes a plain message into
+// the next model call of that turn. So a plain steer after a `/` steer would
+// reach the model first (tests/live/steer-order.live.ts). The runner keeps a
+// steer back while an earlier `/` steer is open, and pushes it when the CLI
+// starts that steer or the steer ends.
+//
 // The order of the init check: every tool call passes the PreToolUse hook,
 // which fails closed (onFailure "block"), and the hook waits for the verdict
 // of the check on system:init. The CLI writes system:init before its first
@@ -23,7 +30,7 @@
 // system:init is the deferred call of a resume, which the owner answered,
 // so the gate lets the waiting tools of the saved state pass.
 
-import { randomUUID } from "node:crypto"
+import { randomUUID, type UUID } from "node:crypto"
 import {
   query,
   type Options,
@@ -111,8 +118,9 @@ const defaultCancelWaitMs = 2_000
 const defaultRemoveWaitMs = 60_000
 
 /**
- * Where a steer is. sent: pushed, with no queued frame yet. queued: in the
- * queue of the CLI. removing: a remove of the owner is in flight. withdrawing:
+ * Where a steer is. waiting: not pushed yet, behind an open `/` steer. sent:
+ * pushed, with no queued frame yet. queued: in the queue of the CLI.
+ * removing: a remove of the owner is in flight. withdrawing:
  * the runner takes it back at the end of the stream. taken: a take-back
  * found it out of the queue, so the CLI runs it. held: a Send now cut the
  * turn that it started, during a tool call, so the runner did not push it
@@ -120,6 +128,7 @@ const defaultRemoveWaitMs = 60_000
  * again. read, removed, dropped: the end states.
  */
 type SteerState =
+  | "waiting"
   | "sent"
   | "queued"
   | "removing"
@@ -144,6 +153,11 @@ const openStates: ReadonlySet<SteerState> = new Set([
   "withdrawing",
   "taken",
 ])
+
+// The text of a steer that `claude` 2.1.332 starts only after the turn in
+// flight. The slash rule puts one space before an escaped text, and the CLI
+// defers that text too.
+const startsAfterTurn = (steer: Steer) => steer.text.trimStart().startsWith("/")
 
 // The SDK passes frames through that its message types leave out, such as
 // command_lifecycle, so the runner reads the fields by name.
@@ -302,11 +316,12 @@ function launch(
     for (const watcher of [...watchers]) watcher()
   }
 
-  // True from the end of a cut turn until the next turn starts. A remove
-  // that takes the last queued steer then leaves nothing to run.
-  let idleAfterCut = false
+  // True from the end of a cut turn, or of a turn with an open `/` steer,
+  // until the next turn starts. A remove that takes the last queued steer
+  // then leaves nothing to run.
+  let idleAfterTurn = false
   watchers.add(() => {
-    if (idleAfterCut && !turnActive && !hasOpenSteer()) endIdle()
+    if (idleAfterTurn && !turnActive && !hasOpenSteer()) endIdle()
   })
 
   // Resolves when the check passes, at the end of the stream, or after the
@@ -333,7 +348,8 @@ function launch(
     steer: Steer,
     state: "read" | "removed" | "dropped"
   ): boolean => {
-    if (ended || !openStates.has(steer.state)) return false
+    if (ended) return false
+    if (!openStates.has(steer.state) && steer.state !== "waiting") return false
     steer.state = state
     if (state === "read") {
       channel.push(mapper.record({ type: "steer.read", id: steer.id }))
@@ -341,8 +357,25 @@ function launch(
     if (state === "removed") {
       channel.push(mapper.record({ type: "steer.remove", id: steer.id }))
     }
+    pushWaiting()
     changed()
     return true
+  }
+
+  // Pushes the waiting steers in their order, up to the first open `/`
+  // steer. So `claude` gets a steer only when no `/` steer before it waits
+  // in its queue.
+  function pushWaiting() {
+    if (ended || !inputOpen) return
+    for (const steer of steers.values()) {
+      if (steer.state === "waiting") {
+        steer.state = "sent"
+        // The first push uses the id, which steer() made with randomUUID.
+        const uuid = steer.uuid as UUID
+        prompt.push(userMessage(steer.text, { priority: "next", uuid }))
+      }
+      if (openStates.has(steer.state) && startsAfterTurn(steer)) return
+    }
   }
 
   // A frame for an old push of a steer is about a cut turn, and does not
@@ -422,6 +455,18 @@ function launch(
     undeliveredSteers: undelivered(),
   })
 
+  // `claude` 2.1.332 leaves a queued `/` message out of the queued_turn_count
+  // of a result, and starts it a few ms after that result. A pause or a
+  // failure ends the stream all the same.
+  const slashTurnNext = (result: SDKResultMessage) =>
+    result.subtype === "success" &&
+    lastResult?.status !== "deferred" &&
+    [...steers.values()].some(
+      (steer) =>
+        (steer.state === "sent" || steer.state === "queued") &&
+        startsAfterTurn(steer)
+    )
+
   const hasOpenSteer = () =>
     [...steers.values()].some((steer) => openStates.has(steer.state))
 
@@ -429,7 +474,7 @@ function launch(
   // does (the owner's pick of 2026-12-05). The outcome is the result of the
   // turn before the cut. With none, the run ends as cancelled.
   function endIdle() {
-    idleAfterCut = false
+    idleAfterTurn = false
     if (ended || afterLast || !inputOpen) return
     afterLast = true
     lastSeen = backgroundAgents.size === 0
@@ -612,7 +657,7 @@ function launch(
           (message.type === "system" && message.subtype === "init")
         ) {
           turnActive = true
-          idleAfterCut = false
+          idleAfterTurn = false
         }
         // A steer.read comes before the events of the frame that proves
         // it, so it sits before the step.start of the model call.
@@ -659,6 +704,15 @@ function launch(
         }
         if (cut !== null) {
           endCutTurn(cut)
+        } else if (
+          message.type === "result" &&
+          isLastResult(message) &&
+          slashTurnNext(message)
+        ) {
+          // The result counts no queued turn, but the CLI starts the `/`
+          // steer next.
+          idleAfterTurn = true
+          changed()
         } else if (message.type === "result" && isLastResult(message)) {
           // A Send now that found the turn at its end has nothing to cut.
           clearSendNow()
@@ -762,13 +816,13 @@ function launch(
     steer(text) {
       if (!inputOpen) throw new RunNotLiveError(input.run.id)
       const id = randomUUID()
-      // "next" lets the current tool calls end, and the message starts the
-      // next model call (spec 5.8).
-      prompt.push(userMessage(text, { priority: "next", uuid: id }))
-      const steer: Steer = { id, text, state: "sent", uuid: id }
+      const steer: Steer = { id, text, state: "waiting", uuid: id }
       steers.set(id, steer)
       byUuid.set(id, steer)
       channel.push(mapper.record({ type: "steer", id, text }))
+      // "next" lets the current tool calls end, and the message starts the
+      // next model call (spec 5.8). Behind an open `/` steer, it waits.
+      pushWaiting()
       // A steer that reaches the CLI after it wrote its last result, and
       // before the pump reads that result, would start an extra turn. The
       // pump takes it back at that result (withdrawOpen), so it ends as
@@ -811,7 +865,15 @@ function launch(
         changed()
         return "sending"
       }
-      if (steer.state !== "sent" && steer.state !== "queued") return "not_live"
+      // A waiting steer is behind a `/` steer in the queue of the CLI. The
+      // cut starts that steer, and the runner then pushes this one.
+      if (
+        steer.state !== "sent" &&
+        steer.state !== "queued" &&
+        steer.state !== "waiting"
+      ) {
+        return "not_live"
+      }
       if (sendNowTimer !== null) return "in_flight"
       interruptForSendNow(id)
       return "sending"
@@ -928,7 +990,8 @@ function launch(
       if (turn.held.includes(steer.id)) steer.state = "held"
       else pushAgain(steer)
     }
-    idleAfterCut = true
+    pushWaiting()
+    idleAfterTurn = true
     changed()
   }
 
@@ -1064,6 +1127,10 @@ function launch(
         case "held":
           // The cut turn holds it in the session history.
           return "read"
+        case "waiting":
+          // The CLI never got it.
+          if (settle(steer, "removed")) return "removed"
+          return "dropped"
         case "withdrawing":
           await waitUntil(() => steer.state !== "withdrawing", cancelWaitMs * 2)
           if (steer.state === "withdrawing") return "dropped"
