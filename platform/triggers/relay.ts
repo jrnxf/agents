@@ -400,7 +400,7 @@ export function startRelayPuller(options: {
         rejectedNoticeSent = true
         notify({
           title: "Relay messages rejected",
-          body: `The service rejected ${rejectedInARow} relay messages in a row (the last reason: ${reason}). Check that WEBHOOK_SECRET_<AGENT_ID> is the same on the host and at the relay.`,
+          body: `The service rejected ${rejectedInARow} relay messages in a row (the last reason: ${reason}). Check that the webhook secret (WEBHOOK_SECRET_<SOURCE> for an agent with a source, else WEBHOOK_SECRET_<AGENT_ID>) is the same on the host and at the relay.`,
         })
       }
       return
