@@ -410,7 +410,17 @@ function play(
             }
             return null
           }
-          if (check.ok) await container?.onSession?.(sessionId)
+          if (check.ok) {
+            try {
+              await container?.onSession?.(sessionId)
+            } catch (error) {
+              failure = {
+                kind: "start",
+                message: `The service could not save the session id of the child: ${error instanceof Error ? error.message : String(error)}`,
+              }
+              return null
+            }
+          }
           if (!check.ok) {
             failure = {
               kind: "init_tools",
