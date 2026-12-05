@@ -19,6 +19,8 @@ export type FakeModelProxy = ModelProxy & {
   runs: Map<string, ModelProxyRun>
   /** The spend that spend() gives for a run. Default: nothing. */
   spends: Map<string, Awaited<ReturnType<ModelProxy["spend"]>>>
+  /** What liveUsd() gives for a run. Default: 0. */
+  live: Map<string, number>
 }
 
 export function createFakeModelProxy(): FakeModelProxy {
@@ -26,10 +28,12 @@ export function createFakeModelProxy(): FakeModelProxy {
   const calls: string[] = []
   const runs = new Map<string, ModelProxyRun>()
   const spends: FakeModelProxy["spends"] = new Map()
+  const live = new Map<string, number>()
   return {
     calls,
     runs,
     spends,
+    live,
     async open(runId, run) {
       calls.push(`open ${runId}`)
       open.add(runId)
@@ -45,6 +49,7 @@ export function createFakeModelProxy(): FakeModelProxy {
     async spend(runId) {
       return spends.get(runId) ?? { usd: 0, requests: 0, capReached: false }
     },
+    liveUsd: (runId) => live.get(runId) ?? 0,
     async close(runId) {
       calls.push(`close ${runId}`)
       open.delete(runId)

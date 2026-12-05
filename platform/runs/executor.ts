@@ -82,6 +82,7 @@ import {
   moveRun,
   setRunSession,
   setRunUsage,
+  setRunCost,
   addRunCost,
   storeRunResult,
   upsertStep,
@@ -105,6 +106,7 @@ import { sandboxDefaults } from "../sandbox/defaults"
 import {
   isStored,
   type Json,
+  type ModelRefusalEvent,
   type NoteEvent,
   type PlatformEvent,
   type StoredEvent,
@@ -356,6 +358,13 @@ export type Executor = {
    * Throws RunNotLiveError when the stream takes no more input.
    */
   steer(runId: string, text: string): Promise<{ id: string } | null>
+  /**
+   * Writes one line for a model request that the proxy refused into the
+   * transcript of a live run (M4 6.11, section 8). The line names the
+   * reason and never holds a credential or a request body. A run with no
+   * live stream drops it, as the record of the proxy holds it.
+   */
+  modelRefusal(runId: string, note: Omit<ModelRefusalEvent, "type">): void
   /** Takes a steer back. Null when this executor has no such live run. */
   removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
   /**
@@ -938,7 +947,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         mapperState: outcome.mapperState,
       })
     }
-    if (outcome.result !== null) {
+    // The cost of a run whose `claude` runs in the sandbox comes from the
+    // records of its model proxy, in every end state: the cost of its stream
+    // comes from the sandbox (M4 6.11). The records belong to this run alone,
+    // so a step retry starts a new count. The tokens are shown as the stream
+    // gave them.
+    const proxySpend =
+      stream.proxied && deps.modelProxy !== undefined
+        ? await deps.modelProxy.spend(run.id)
+        : null
+    if (proxySpend !== null) {
+      if (outcome.result === null) {
+        await setRunCost(db, run.id, proxySpend.usd)
+      } else {
+        const { tokens } = usageAfter(
+          { costUsd: 0, tokens: outcome.result.usage },
+          usageBase === null ? null : { ...usageBase, costUsd: 0 }
+        )
+        await setRunUsage(db, run.id, { costUsd: proxySpend.usd, tokens })
+      }
+    } else if (outcome.result !== null) {
       await setRunUsage(
         db,
         run.id,
@@ -983,13 +1011,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       )
       for (const event of ended) notifyEvent(run, event)
     }
-    // The model proxy refused a request for the spend cap of the run. The
-    // run fails with the reason from the records of the proxy: the result
-    // of the stream comes from the sandbox, and after a refusal it says
-    // success with an error (M4 6.11).
+    // The model proxy refused a request for the spend cap of the run, and
+    // the run failed. The run fails with the reason from the records of the
+    // proxy: the result of the stream comes from the sandbox, and after a
+    // refusal it says success with an error (M4 6.11). A run that ended by
+    // itself with its result is a success, also past its cap, and its spend
+    // counts as it is.
     if (
       stream.proxied &&
-      (outcome.status === "finished" || outcome.status === "failed") &&
+      outcome.status === "failed" &&
       !stopRequested.has(run.id) &&
       !breached.has(run.id)
     ) {
@@ -997,7 +1027,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (capped !== null) {
         await fail(run, capped, stream.lastStep, {
           kind: "result",
-          detail: outcome.status === "failed" ? outcome.failure.message : null,
+          detail: outcome.failure.message,
         })
         return
       }
@@ -1688,11 +1718,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         views,
         approvedCalls
       )
-      const proxied = container !== undefined
+      const proxy = container === undefined ? undefined : deps.modelProxy
+      const proxied = proxy !== undefined
       budget =
-        enforcer?.openStream(run, entry, decide, {
-          spendFromProxy: proxied,
-        }) ?? null
+        enforcer?.openStream(
+          run,
+          entry,
+          decide,
+          proxy === undefined ? {} : { proxySpend: () => proxy.liveUsd(run.id) }
+        ) ?? null
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
@@ -1864,6 +1898,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (!handles.has(runId)) await startGate.get(runId)
       const handle = handles.get(runId)
       return handle === undefined ? null : handle.steer(text)
+    },
+    modelRefusal(runId, note) {
+      handles.get(runId)?.serviceLine?.({
+        type: "model.refusal",
+        reason: note.reason,
+        status: note.status,
+        message: note.message,
+      })
     },
     async removeSteer(runId, steerId) {
       const handle = handles.get(runId)

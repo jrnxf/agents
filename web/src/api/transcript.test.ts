@@ -746,4 +746,19 @@ describe("header numbers", () => {
     )
     expect(totals).toEqual({ tokens: 1_000, costUsd: 0.02 })
   })
+
+  // Bug: an ended sandbox run shows the cost that the sandbox claimed, and
+  // not the cost from the records of the model proxy.
+  test("an ended sandbox run shows its stored cost", () => {
+    const totals = liveTotals(
+      apiRun({
+        state: "succeeded",
+        endedAt: "2026-11-27T15:00:00.000Z",
+        costUsd: 0.02,
+        workspace: { state: "removed", keepUntil: null, copy: "gone" },
+      }),
+      view({ totalCostUsd: 0.5 })
+    )
+    expect(totals.costUsd).toBe(0.02)
+  })
 })

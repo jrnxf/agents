@@ -463,7 +463,7 @@ describe("the rules", () => {
       cacheWrite5mTokens: 0,
       cacheWrite1hTokens: 0,
     })
-    const { send } = await openProxy({ maxUsd: worst * 1.5 })
+    const { proxy, runId, send } = await openProxy({ maxUsd: worst * 1.5 })
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => (release = resolve))
     answer = async () => {
@@ -474,9 +474,15 @@ describe("the rules", () => {
     while (seen.length === 0) await Bun.sleep(5)
     const second = await send(big)
     expect(second.status).toBe(429)
+    // The weekly budget sees the open request too (M4 6.11).
+    expect(proxy.liveUsd(runId)).toBeGreaterThanOrEqual(worst)
     release()
     await (await first).text()
     expect(seen).toHaveLength(1)
+    // At the end the record holds the cost, and nothing is counted twice.
+    const spend = await proxy.spend(runId)
+    expect(spend.usd).toBeGreaterThan(0)
+    expect(proxy.liveUsd(runId)).toBe(0)
   })
 
   // Bug: code in a sandbox with no egress asks the model API to fetch a

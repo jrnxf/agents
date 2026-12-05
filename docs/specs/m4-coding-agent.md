@@ -655,14 +655,14 @@ What it does with each request:
 | Model | It allows the model of the agent definition, and the models of `workspace.models` if the definition names any, for subagents. It refuses another model. An alias such as `sonnet` maps to model ids through one table in the platform, which also holds the price of each id. An id with no price is refused |
 | Credential | It removes every credential header that comes from the sandbox, then adds the credential of the host. See "Sign-in" below |
 | Spend | It reads the token counts of each reply, also of a streamed one, and prices them with the table. It refuses a new request when the run is at its cap (`limits.maxUsd`, 6.9). It allows at most 4 requests of a run at one time. No data supports 4 |
-| Log | One record for each request, in the database: the run, the model, the tokens, the cost, the status. A refused request also writes one line into the transcript, as the egress proxy does |
+| Log | One record for each request, in the database: the run, the model, the tokens, the cost, the status. A refused request also writes one line into the transcript, as the egress proxy does. The line names the reason, and never holds a credential or a request body |
 | Secrets | It never returns, logs or stores the credential |
 
 The cap can be passed by the cost of the requests that are in flight when the run reaches it: 4 replies at most.
 
-When the proxy refuses a request for the cap, the executor fails the run with the reason "The run reached its model spend limit of N USD". The owner can retry from the failed step, which starts a new count.
+When the proxy refused a request of the run for the cap, and the run failed, the executor gives it the reason "The run reached its model spend limit of N USD". The owner can retry from the failed step, which starts a new count. A run whose last request took it over the cap, and that then ended by itself with its result, is a success. Its spend counts as it is.
 
-The weekly or monthly budget of V1 5.10 counts the records of the proxy for a run with a workspace. The cost in the result message of the stream is shown and not counted, because it comes from the sandbox.
+The weekly or monthly budget of V1 5.10 counts the records of the proxy for a run with a workspace. The live spend of such a run also counts the worst cost that the proxy holds for its open requests. The cost that the run shows comes from the records of the proxy, for every end state. The cost in the result message of the stream comes from the sandbox, so it is not counted, and an ended run does not show it.
 
 **Sign-in.** On 2026-12-04 the owner picked the plan token, added by the proxy. The options were:
 

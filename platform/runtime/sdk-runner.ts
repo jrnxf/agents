@@ -418,6 +418,7 @@ function launch(
       },
       removeSteer: async () => "not_found",
       interrupt: async () => {},
+      serviceLine: () => {},
     }
   }
 
@@ -538,6 +539,10 @@ function launch(
   return {
     events: channel.iterable,
     outcome,
+    serviceLine(body) {
+      if (ended) return
+      channel.push(mapper.record(body))
+    },
     steer(text) {
       if (!inputOpen) throw new RunNotLiveError(input.run.id)
       const id = randomUUID()
