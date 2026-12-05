@@ -2,6 +2,7 @@
 // its built-in tools (M4 6.3, design B). Both runners and the executor use
 // them, so this file imports no SDK: the fake runner must load without it.
 
+import { resolveModel } from "../budget/prices"
 import type { Agent } from "../define"
 import type { AttachedProcess, AttachOptions } from "../sandbox/types"
 
@@ -180,9 +181,15 @@ export function fixedContainerEnv(
     BASH_MAX_OUTPUT_LENGTH: "30000",
     DISABLE_AUTOUPDATER: "1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    // The alias map of the platform (platform/budget/prices.ts), so a
+    // subagent of the repository that names an alias asks the model proxy
+    // for the id that the proxy maps that alias to (M4 6.11).
+    ANTHROPIC_DEFAULT_FABLE_MODEL: resolveModel("fable"),
+    ANTHROPIC_DEFAULT_OPUS_MODEL: resolveModel("opus"),
+    ANTHROPIC_DEFAULT_SONNET_MODEL: resolveModel("sonnet"),
     // The proxy refuses a model that the run does not list (402). The side
     // requests of `claude` use its small model, so it is the model of the
-    // agent. 2.1.332 reads both names.
+    // agent. The binary of 2.1.332 reads both names.
     ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
     ANTHROPIC_SMALL_FAST_MODEL: model,
   }
