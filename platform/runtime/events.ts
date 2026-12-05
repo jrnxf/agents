@@ -229,6 +229,11 @@ export type SteerEvent = {
   text: string
   /** The files that the steer sent, in order. */
   attachments?: AttachmentRef[]
+  /**
+   * The `Attached:` lines of its files in the sandbox. A Send now after a
+   * restart sends them again (spec 5.3).
+   */
+  lines?: string[]
 }
 
 /**

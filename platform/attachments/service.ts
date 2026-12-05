@@ -117,6 +117,8 @@ export type Attachments = {
   removeSteerFiles(runId: string, steerId: string): Promise<void>
   /** Forgets the files of a steer that ended and keeps them. */
   forgetSteerFiles(steerId: string): void
+  /** The image blocks of the uploads `ids` that the store still has, in order. */
+  images(ids: readonly string[]): Promise<ImageBlock[]>
 }
 
 export type AttachmentsDeps = {
@@ -214,14 +216,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
           `Attached: ${cleanName(record.name)} was removed, so this run does not have it.`
         )
       } else if (record.kind === "image" && record.mediaType !== null) {
-        images.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: record.mediaType,
-            data: Buffer.from(bytes).toString("base64"),
-          },
-        })
+        images.push(imageBlock(record.mediaType, bytes))
       } else {
         lines.push(await writeFile(run, record, bytes, written))
       }
@@ -317,8 +312,33 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
       }
     },
 
+    async images(ids) {
+      const images: ImageBlock[] = []
+      for (const record of await listAttachments(db, ids)) {
+        if (record.kind !== "image" || record.mediaType === null) continue
+        const bytes =
+          record.removedAt === null ? await store.read(record.id) : null
+        if (bytes !== null) images.push(imageBlock(record.mediaType, bytes))
+      }
+      return images
+    },
+
     forgetSteerFiles(steerId) {
       steerFiles.delete(steerId)
+    },
+  }
+}
+
+function imageBlock(
+  mediaType: ImageBlock["source"]["media_type"],
+  bytes: Uint8Array
+): ImageBlock {
+  return {
+    type: "image",
+    source: {
+      type: "base64",
+      media_type: mediaType,
+      data: Buffer.from(bytes).toString("base64"),
     },
   }
 }

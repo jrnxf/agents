@@ -94,7 +94,12 @@ export function createSteerer(deps: {
   /** The uploads of the owner. With none, a steer takes no attachment. */
   attachments?: Pick<
     Attachments,
-    "claim" | "release" | "forSteer" | "removeSteerFiles" | "forgetSteerFiles"
+    | "claim"
+    | "release"
+    | "forSteer"
+    | "removeSteerFiles"
+    | "forgetSteerFiles"
+    | "images"
   >
 }): Steerer {
   const { db, executor } = deps
@@ -242,7 +247,23 @@ export function createSteerer(deps: {
       // stream again, and the session holds the cut turn.
       if (answer === "not_found") {
         const held = await readHeldSteer(db, runId, steerId)
-        if (held !== null) answer = await executor.sendNow(runId, steerId, held)
+        if (held !== null) {
+          // A steer with images only has no text and no lines, and the
+          // model API refuses an empty message, so it sends its images
+          // again (spec 5.5).
+          const imageIds = held.refs
+            .filter((ref) => ref.kind === "image")
+            .map((ref) => ref.id)
+          const images =
+            held.text === "" && held.lines.length === 0 && service !== undefined
+              ? await service.images(imageIds)
+              : []
+          answer = await executor.sendNow(runId, steerId, {
+            text: held.text,
+            lines: held.lines,
+            images,
+          })
+        }
       }
       if (answer === null) throw notLive(await readRun(runId))
       switch (answer) {
