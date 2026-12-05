@@ -1302,10 +1302,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (run.sessionId === null) return "The run has no session to fork."
     const mapperState = savedMapperState(run.mapperState)
     if (mapperState === null) return "The run has no valid saved stream state."
+    // The failed stream stopped its background subagents, as a pause does.
     return {
       sessionId: run.sessionId,
-      mapperState,
-      prompt: retryPrompt,
+      mapperState: resumedMapperState(mapperState),
+      prompt: [retryPrompt, stoppedSubagentsPrompt(mapperState, { sure: true })]
+        .filter((part) => part !== "")
+        .join("\n\n"),
       forkSession: true,
     }
   }
@@ -1340,7 +1343,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (mapperState === null) return "The run has no valid saved stream state."
     const prompt = [
       await answeredPrompt(db, run.id),
-      stoppedSubagentsPrompt(mapperState),
+      stoppedSubagentsPrompt(mapperState, { sure: true }),
     ]
       .filter((part) => part !== "")
       .join("\n\n")

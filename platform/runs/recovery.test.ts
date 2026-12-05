@@ -54,6 +54,7 @@ import type { Registry } from "../registry"
 import type {
   JsonObject,
   ResultEvent,
+  RunStartEvent,
   StoredEvent,
   StoredEventBody,
 } from "../runtime/events"
@@ -555,6 +556,42 @@ describe("the rebuild of a stream from its log", () => {
     expect(ended.mapperState.backgroundAgents).toBeUndefined()
   })
 
+  // Bug: the saved row keeps the list after a resume names it. A crash in
+  // the resumed stream named the same subagent a second time, and the model
+  // ran its work again.
+  test("names a saved background subagent at one stream start only", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 },
+      { ...result(0.01), status: "deferred", seq: 2 },
+      // The resumed stream, which named toolu_agent in its first message.
+      { ...(runStart() as RunStartEvent), resumed: true, seq: 3 },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_again",
+        input: { prompt: "go", run_in_background: true },
+        seq: 4,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+    const saved: MapperState = {
+      nextSeq: 3,
+      nextStep: 1,
+      costBaselineUsd: 0,
+      waitingTools: [],
+      backgroundAgents: ["toolu_agent"],
+    }
+
+    expect(rebuildStream(log, saved).mapperState.backgroundAgents).toEqual([
+      "toolu_again",
+    ])
+    // Before the resumed stream began, the model has not seen the name.
+    expect(
+      rebuildStream(log.slice(0, 2), saved).mapperState.backgroundAgents
+    ).toEqual(["toolu_agent"])
+  })
+
   test("keeps a newer cost baseline of the saved state, and has no session with no run.start", () => {
     const events: StoredEvent[] = [
       { type: "step.start", step: 1, kind: "text", reused: true, seq: 1 },
@@ -936,8 +973,12 @@ describe("recovery at start", () => {
 
       expect(script.resumes).toHaveLength(1)
       const resume = script.resumes[0]
+      // After a crash, the log cannot show that the subagent ended, so the
+      // recovery says only that a report that did not come will not come.
       expect(resume?.prompt).toContain(
-        "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+        path === "the answer"
+          ? "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+          : "The run stopped the background subagent of your Agent call toolu_agent if it still ran. If you got no report from it, none will come."
       )
       expect(resume?.prompt).toContain("start it again")
       // The new stream starts with no live subagent, so the end of its
@@ -946,6 +987,43 @@ describe("recovery at start", () => {
       expect((await getRun(db, runId))?.state).toBe("succeeded")
     }
   )
+})
+
+// Bug: a retry from the failed step forked the session with the Agent call
+// of a background subagent that the failure stopped. The model waited for a
+// report that never came, and the mapper kept the call live.
+test("a retry from the failed step names the background subagent that the failure ended", async () => {
+  await freshDb()
+  const script = scriptedRunner()
+  const executor = executorWith(script.runner)
+  const run = await executor.submit({
+    agentId: askAgent.id,
+    trigger: { kind: "retry", detail: { from: "step" } },
+    fork: {
+      sessionId,
+      mapperState: {
+        nextSeq: 1,
+        nextStep: 1,
+        costBaselineUsd: 0,
+        waitingTools: [],
+        backgroundAgents: ["toolu_agent"],
+      },
+      events: [],
+      steps: [],
+    },
+  })
+  await executor.idle()
+  await executor.close()
+
+  expect(script.resumes).toHaveLength(1)
+  const resume = script.resumes[0]
+  expect(resume?.forkSession).toBe(true)
+  expect(resume?.prompt).toContain("This is a retry")
+  expect(resume?.prompt).toContain(
+    "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+  )
+  expect(resume?.mapperState.backgroundAgents).toBeUndefined()
+  expect((await getRun(db, run.id))?.state).toBe("succeeded")
 })
 
 // A run that deferred a mail call, with the answer of the owner. The run
