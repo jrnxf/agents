@@ -207,6 +207,10 @@ function launch(
   let failure: RunFailure | null = null
   let interrupted = false
   let lastResult: ResultEvent | null = null
+  // True after the last result of the stream (isLastResult). A child that
+  // dies before it, after the result of a turn with queued turns, did not
+  // end its work.
+  let lastSeen = false
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -454,6 +458,7 @@ function launch(
           channel.push(event)
         }
         if (message.type === "result" && isLastResult(message)) {
+          lastSeen = true
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
           inputOpen = false
@@ -474,26 +479,42 @@ function launch(
     }
   }
 
-  const outcome = pump().then((thrown) =>
-    streamOutcome({
+  const outcome = pump().then((thrown) => {
+    const thrownDetail =
+      thrown === null
+        ? null
+        : childFailureDetail(thrown, options, {
+            cliVersion: bundledCliVersion(),
+            executable:
+              container === undefined
+                ? deps.executable
+                : `${CLAUDE_PATH} in the sandbox`,
+          })
+    // The result of an earlier turn is not the end of a child that died in
+    // the next one, as the kill of a cancel or a limit ends `claude` in the
+    // sandbox. The run must not succeed with that result.
+    const cut =
+      thrown !== null &&
+      failure === null &&
+      !interrupted &&
+      lastResult !== null &&
+      !lastSeen
+    return streamOutcome({
       ...outcomeBase(),
-      failure,
+      failure: cut
+        ? {
+            kind: "process",
+            message: `The child failed: ${firstLine(thrown)}`,
+            detail: thrownDetail,
+          }
+        : failure,
       interrupted,
       lastResult,
       deferred,
       thrown: thrown === null ? null : firstLine(thrown),
-      thrownDetail:
-        thrown === null
-          ? null
-          : childFailureDetail(thrown, options, {
-              cliVersion: bundledCliVersion(),
-              executable:
-                container === undefined
-                  ? deps.executable
-                  : `${CLAUDE_PATH} in the sandbox`,
-            }),
+      thrownDetail,
     })
-  )
+  })
 
   return {
     events: channel.iterable,
