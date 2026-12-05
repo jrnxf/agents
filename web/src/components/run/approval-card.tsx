@@ -1,0 +1,221 @@
+import * as React from "react"
+import { ShieldCheckIcon, ShieldQuestionIcon, ShieldXIcon } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+import type { ApiJson } from "@platform/http/api-types"
+import type { StreamStep } from "@/api/sse"
+import { Button } from "@/components/ui/button"
+import {
+  Item,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+} from "@/components/ui/item"
+import { useRunControls } from "./controls"
+import type { AnchorRef } from "./pinned-bar"
+
+function fieldLabel(key: string): string {
+  const words = key.replaceAll("_", " ")
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+function fieldValue(value: ApiJson): string {
+  return typeof value === "string" ? value : JSON.stringify(value)
+}
+
+// As many lines of the body as the card shows before "Show more".
+const BODY_LINES = 2
+
+/**
+ * The start of the body of a call, with a control for the rest. The phone
+ * approval screen shows it too, with a larger control.
+ */
+export function ApprovalBody({
+  text,
+  toggleClassName,
+}: {
+  text: string
+  toggleClassName?: string
+}) {
+  const [open, setOpen] = React.useState(false)
+  const lines = text.split("\n")
+  const more = lines.length - BODY_LINES
+  // One hidden line is not worth a control.
+  const folds = more > 1
+  return (
+    <>
+      <pre className="font-sans wrap-break-word whitespace-pre-wrap text-foreground">
+        {(open || !folds ? lines : lines.slice(0, BODY_LINES)).join("\n")}
+      </pre>
+      {folds && (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className={cn(
+            "mt-1 rounded-sm text-xs text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+            toggleClassName
+          )}
+        >
+          {open ? "Show less" : `Show ${more} more lines`}
+        </button>
+      )}
+    </>
+  )
+}
+
+/**
+ * AI Elements: Confirmation. An Item outside Trace. The card has the
+ * buttons while its call waits, and then the answer of the owner until the
+ * run goes on.
+ */
+export function ApprovalCard({
+  step,
+  anchorRef,
+}: {
+  step: StreamStep
+  anchorRef?: AnchorRef
+}) {
+  const controls = useRunControls()
+  const approval = step.approval
+  const id = approval?.id ?? null
+  const state = approval?.state ?? "pending"
+  const denied = state === "denied"
+  // The stored approval has the view of the tool. Before it comes, the card
+  // shows the raw input.
+  const fields =
+    id !== null
+      ? (approval?.fields ?? []).map((field) => ({
+          key: field.label,
+          ...field,
+        }))
+      : Object.entries(approval?.input ?? {}).map(([key, value]) => ({
+          key,
+          label: fieldLabel(key),
+          value: fieldValue(value),
+        }))
+  const hasFacts = fields.length > 0 || !!approval?.body || !!approval?.reason
+  // One answer is on its way at a time, so a second click cannot race it.
+  const busy = id === null || controls.answering !== null
+  return (
+    <div
+      data-slot="approval-card"
+      data-approval-card
+      data-approval-state={state}
+      className="overflow-hidden rounded-xl border bg-card shadow-xs"
+    >
+      <Item size="sm" className="rounded-none border-0 px-3.5 pt-3 pb-2.5">
+        <ItemMedia
+          variant="icon"
+          className={
+            state === "pending"
+              ? "bg-attn-soft text-attn"
+              : "bg-muted text-muted-foreground"
+          }
+        >
+          {state === "pending" ? (
+            <ShieldQuestionIcon />
+          ) : denied ? (
+            <ShieldXIcon />
+          ) : (
+            <ShieldCheckIcon />
+          )}
+        </ItemMedia>
+        <ItemContent>
+          <ItemTitle>{approval?.question ?? "Allow this call?"}</ItemTitle>
+          <ItemDescription className="line-clamp-none">
+            <span className="font-mono text-[0.8125rem] text-foreground">
+              {approval?.toolName ?? step.toolName}
+            </span>{" "}
+            · {approval?.effect || "The agent asks before it runs this tool."}
+          </ItemDescription>
+        </ItemContent>
+      </Item>
+      {hasFacts && (
+        <dl className="grid grid-cols-[minmax(3.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 border-t px-3.5 py-3 text-[0.8125rem] leading-5">
+          {fields.map((field) => (
+            <React.Fragment key={field.key}>
+              <dt className="text-muted-foreground">{field.label}</dt>
+              <dd className="min-w-0 wrap-break-word whitespace-pre-wrap text-foreground">
+                {field.value}
+              </dd>
+            </React.Fragment>
+          ))}
+          {approval?.body && (
+            <>
+              <dt className="text-muted-foreground">Body</dt>
+              <dd className="min-w-0">
+                <ApprovalBody text={approval.body} />
+              </dd>
+            </>
+          )}
+          {approval?.reason && (
+            <>
+              <dt className="text-muted-foreground">Why</dt>
+              <dd className="min-w-0 wrap-break-word text-muted-foreground">
+                "{approval.reason}"
+              </dd>
+            </>
+          )}
+        </dl>
+      )}
+      {state === "pending" ? (
+        <div className="border-t bg-subtle px-3.5 py-2.5">
+          <div
+            ref={anchorRef}
+            data-slot="approval-actions"
+            className="flex items-center justify-end gap-2 [&>button]:shrink-0"
+          >
+            <span className="mr-auto min-w-0 text-xs text-muted-foreground">
+              The run waits until you answer.
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => id !== null && controls.answer(id, "deny")}
+            >
+              Deny
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => id !== null && controls.answer(id, "approve")}
+            >
+              Approve
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div
+          data-slot="approval-answer"
+          className="flex flex-col gap-0.5 border-t bg-subtle px-3.5 py-2.5 text-xs leading-5 text-muted-foreground"
+        >
+          <p>
+            <span className="font-medium text-foreground">
+              {denied ? "You denied this call." : "You approved this call."}
+            </span>{" "}
+            The run goes on after your last answer.
+          </p>
+          {approval?.note && (
+            <p className="wrap-break-word whitespace-pre-wrap">
+              Your note: "{approval.note}"
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Why the last answer of this approval did not count. It stays at the step. */
+export function AnswerError({ approvalId }: { approvalId: string }) {
+  const { answerError } = useRunControls()
+  if (answerError?.approvalId !== approvalId) return null
+  return (
+    <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
+      {answerError.message}
+    </p>
+  )
+}

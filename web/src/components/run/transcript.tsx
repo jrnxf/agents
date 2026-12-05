@@ -1,91 +1,88 @@
-import { Link } from "@tanstack/react-router"
-
 import { cn } from "@/lib/utils"
 import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
 import {
-  MessageScroller,
-  MessageScrollerButton,
-  MessageScrollerContent,
-  MessageScrollerItem,
-  MessageScrollerViewport,
-} from "@/components/ui/message-scroller"
-import { Marker, MarkerContent } from "@/components/ui/marker"
-import {
-  MarkerRow,
-  RetryCard,
-  type FailureContext,
-  ThinkingLine,
-  UserRow,
-} from "./steps"
-import { TurnRow } from "./turn-row"
+  Conversation,
+  ConversationContent,
+  ConversationItem,
+} from "@/components/ai/conversation"
+import { Message, MessageContent } from "@/components/ai/message"
+import { Shimmer } from "@/components/ai/shimmer"
+import { AgentMessage, type ReplyTurn } from "./agent-message"
+import { MarkerRow } from "./markers"
 import { useAnchorRef } from "./pinned-bar"
+import { RetryCard, type FailureContext } from "./retry-card"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 
-function ItemView({
-  item,
-  cards,
+/**
+ * A row of the chat: a message of the owner, a marker, a failure with no
+ * step, or the reply of the agent. A reply holds the turns between two
+ * messages of the owner.
+ */
+type Row =
+  | Exclude<TranscriptItem, { type: "turn" }>
+  | { type: "reply"; id: string; turns: ReplyTurn[] }
+
+function rowsOf(items: readonly TranscriptItem[]): Row[] {
+  const rows: Row[] = []
+  for (const item of items) {
+    if (item.type !== "turn") {
+      rows.push(item)
+      continue
+    }
+    const turn = { turn: item.turn, failedStep: item.failedStep }
+    const last = rows.at(-1)
+    if (last?.type === "reply") last.turns.push(turn)
+    // The id of the first turn stays while the run goes on.
+    else rows.push({ type: "reply", id: `reply-${item.id}`, turns: [turn] })
+  }
+  return rows
+}
+
+/** The task of the run, or a message that the owner steered in. */
+function UserMessage({ text, note }: { text: string; note?: string }) {
+  return (
+    <Message from="user">
+      <MessageContent className="whitespace-pre-wrap">{text}</MessageContent>
+      {note !== undefined && (
+        <p className="text-xs text-muted-foreground">{note}</p>
+      )}
+    </Message>
+  )
+}
+
+function FailureRow({
+  id,
+  message,
   failure,
   registerAnchor,
 }: {
-  item: TranscriptItem
-  cards: ReadonlyMap<number, ApprovalCardState>
+  id: string
+  message: string
   failure: FailureContext | null
   registerAnchor: RegisterAnchor
 }) {
-  // The buttons of the item report here, for the pinned bar.
-  const anchorRef = useAnchorRef(registerAnchor, item.id)
-  switch (item.type) {
-    case "marker":
-      return item.link === undefined ? (
-        <MarkerRow text={item.text} />
-      ) : (
-        <Marker variant="separator" className="text-xs">
-          <MarkerContent>
-            <Link
-              to="/runs/$runId"
-              params={{ runId: item.link.runId }}
-              className="rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
-              {item.text}
-            </Link>
-          </MarkerContent>
-        </Marker>
-      )
-    case "user":
-      return <UserRow text={item.text} note={item.note} />
-    case "failure":
-      return (
-        <div className="border-t pt-2.5 md:pl-8">
-          <RetryCard
-            failure={{
-              kind: failure?.failure.kind ?? null,
-              message: item.message,
-              detail: failure?.failure.detail ?? null,
-              step: null,
-            }}
-            saidAt={failure?.saidAt}
-            agentId={failure?.agentId}
-            anchorRef={anchorRef}
-          />
-        </div>
-      )
-    case "turn":
-      return (
-        <TurnRow
-          turn={item.turn}
-          cards={cards}
-          failedStep={item.failedStep}
-          failure={item.failedStep === null ? null : failure}
-          registerAnchor={registerAnchor}
-        />
-      )
-  }
+  // The buttons of the card report here, for the pinned bar.
+  const anchorRef = useAnchorRef(registerAnchor, id)
+  return (
+    <RetryCard
+      failure={{
+        kind: failure?.failure.kind ?? null,
+        message,
+        detail: failure?.failure.detail ?? null,
+        step: null,
+      }}
+      saidAt={failure?.saidAt}
+      agentId={failure?.agentId}
+      anchorRef={anchorRef}
+    />
+  )
 }
 
 /**
- * AI Elements: Chat, on Message Scroller. The scroller follows the newest
- * turn while the view is at the end, and stops when the owner scrolls up.
+ * AI Elements: Conversation, on Message Scroller. The scroller follows the
+ * newest reply while the view is at the end, and stops when the owner
+ * scrolls up.
  */
 export function Transcript({
   items,
@@ -101,50 +98,58 @@ export function Transcript({
   cards: ReadonlyMap<number, ApprovalCardState>
   /** Why the run failed. Null for a run that did not fail. */
   failure: FailureContext | null
-  /** The number of the next turn, shown with a spinner line. */
-  thinking: number | null
+  /** True while the model works on its next turn. */
+  thinking: boolean
   /** Receives the buttons of each item that has some, for the pinned bar. */
   registerAnchor: RegisterAnchor
   /** What shows above the turns and scrolls with them, as the phone hero. */
   head?: React.ReactNode
   className?: string
 }) {
+  const rows = rowsOf(items)
+  const last = rows.at(-1)
+  // The next turn joins the reply before it, or starts a reply of its own.
+  const thinkingAlone = thinking && last?.type !== "reply"
+  const latest = rows.findLast((row) => row.type === "reply")
   return (
-    <MessageScroller className={cn("@container/tr", className)}>
-      <MessageScrollerViewport
-        aria-label="Run transcript"
-        className="px-4 md:px-5"
-      >
-        <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-0 py-4 md:py-5">
-          {head}
-          {items.map((item) => (
-            <MessageScrollerItem
-              key={item.id}
-              messageId={item.id}
-              className={cn(
-                "[content-visibility:visible]",
-                (item.type === "marker" || item.type === "user") && "py-2"
-              )}
-            >
-              <ItemView
-                item={item}
-                cards={cards}
+    <Conversation className={cn("@container/tr", className)}>
+      <ConversationContent label="Run transcript">
+        {head}
+        {rows.map((row) => (
+          <ConversationItem key={row.id} id={row.id}>
+            {row.type === "marker" ? (
+              <MarkerRow text={row.text} link={row.link} />
+            ) : row.type === "user" ? (
+              <UserMessage text={row.text} note={row.note} />
+            ) : row.type === "failure" ? (
+              <FailureRow
+                id={row.id}
+                message={row.message}
                 failure={failure}
                 registerAnchor={registerAnchor}
               />
-            </MessageScrollerItem>
-          ))}
-          {thinking !== null && (
-            <MessageScrollerItem
-              messageId="thinking"
-              className="border-t py-2.5 [content-visibility:visible]"
-            >
-              <ThinkingLine n={thinking} />
-            </MessageScrollerItem>
-          )}
-        </MessageScrollerContent>
-      </MessageScrollerViewport>
-      <MessageScrollerButton />
-    </MessageScroller>
+            ) : (
+              <AgentMessage
+                turns={row.turns}
+                cards={cards}
+                failure={failure}
+                thinking={thinking && row === last}
+                latest={row === latest}
+                registerAnchor={registerAnchor}
+              />
+            )}
+          </ConversationItem>
+        ))}
+        {thinkingAlone && (
+          <ConversationItem id="thinking">
+            <Message from="assistant">
+              <Shimmer className="text-sm leading-7 text-muted-foreground">
+                Thinking
+              </Shimmer>
+            </Message>
+          </ConversationItem>
+        )}
+      </ConversationContent>
+    </Conversation>
   )
 }
