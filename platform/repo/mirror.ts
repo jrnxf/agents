@@ -883,16 +883,21 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         signal,
         ...options,
       })
-    await git(["cat-file", "-e", `${commit}^{commit}`]).catch(
-      (error: unknown) => {
-        // `cat-file -e` ends with 1 and prints nothing for a missing object.
-        // Every other failure, such as a time limit, can pass.
-        if (error instanceof GitError && error.silent) {
-          throw new MissingCommitError(repository, commit)
-        }
-        throw error
+    // `cat-file -e <id>` ends with 1 and prints nothing for a missing
+    // object. With `^{commit}` it ends with 128 and a message, so the type
+    // is a second check. Every other failure, such as a time limit, can pass.
+    await git(["cat-file", "-e", commit]).catch((error: unknown) => {
+      if (error instanceof GitError && error.silent) {
+        throw new MissingCommitError(repository, commit)
       }
-    )
+      throw error
+    })
+    const type = new TextDecoder()
+      .decode(await git(["cat-file", "-t", commit]))
+      .trim()
+    if (type !== "commit") {
+      throw new Error(`${commit} is a ${type}, not a commit.`)
+    }
     // No folder of skills, or a file or a link in its place: no skills.
     const [dirEntry] = treeEntries(
       await git(["ls-tree", "-z", commit, "--", skillsDir])

@@ -11,7 +11,12 @@ import { join } from "node:path"
 
 import { ToolError, type ToolSandbox } from "../define"
 import type { CommandStatus } from "../sandbox"
-import { createMirrors, hasClone, type Mirrors } from "./mirror"
+import {
+  createMirrors,
+  hasClone,
+  MissingCommitError,
+  type Mirrors,
+} from "./mirror"
 
 const repository = "example/repo"
 
@@ -684,5 +689,18 @@ describe("the skills of a repository", () => {
       { name: "deploy-notes", description: "Writes the notes." },
       { name: "marker", description: "Gives the project marker word." },
     ])
+  })
+
+  // Bug: for a base commit that the mirror no longer holds, the run skills
+  // route answered 503 "could not be read", not 404 "gone".
+  test("a commit the mirror does not hold is a missing commit", async () => {
+    const remote = github()
+    await remote.commit("one")
+    const mirrors = localMirrors()
+    await mirrors.head(repository)
+
+    await expect(
+      mirrors.skills(repository, "1".repeat(40))
+    ).rejects.toBeInstanceOf(MissingCommitError)
   })
 })
