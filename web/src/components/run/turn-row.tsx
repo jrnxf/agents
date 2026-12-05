@@ -3,6 +3,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CircleSlashIcon,
   CircleXIcon,
   LoaderCircleIcon,
 } from "lucide-react"
@@ -108,6 +109,14 @@ function CallIcon({ group }: { group: CallGroup }) {
   if (group.errors > 0) {
     return (
       <CircleXIcon aria-label="Failed" className="size-3.5 text-destructive" />
+    )
+  }
+  if (group.ok === 0 && group.stopped > 0) {
+    return (
+      <CircleSlashIcon
+        aria-label="Stopped"
+        className="size-3.5 text-muted-foreground"
+      />
     )
   }
   return <CheckIcon aria-label="Done" className="size-3.5 text-pass" />
