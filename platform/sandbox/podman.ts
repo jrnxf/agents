@@ -14,6 +14,15 @@
 // of the container, so a kill of the run spares it, and a start runs it
 // again.
 //
+// A sandbox with a model proxy (M4 6.11) mounts the socket folder of that
+// proxy the same way, and a second relay carries port 3129 of its loopback to
+// it. `claude` reaches the model API only through it.
+//
+// `attach` starts `claude` with a `podman exec` whose standard input and
+// output stay open to the service (M4 6.3). Its env has the marker
+// AGENTS_ATTACHED=1, and the kill of a run ends it by that marker: see
+// exec-wrapper.sh.
+//
 // Bytes move in and out through standard input and output of an exec, never
 // through a host path. A command runs detached in the container, under the
 // wrapper in exec-wrapper.sh, which keeps its record under
@@ -25,8 +34,11 @@
 // the wrapper in a second container that joins the processes of the run and
 // has a limit of its own.
 
+import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
+import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
+import { resolve } from "node:path"
 
 import { readDisk } from "../disk"
 import { inVolume, WORK } from "./paths"
@@ -37,11 +49,15 @@ import {
   SandboxError,
   sandboxName,
   checkInstance,
+  CLAUDE_LABEL,
   hasInstance,
   INSTANCE_LABEL,
+  MODEL_PORT,
+  MODEL_SOCKET,
   SANDBOX_PREFIX,
   TOOLS_LABEL,
   toolsOfLabel,
+  type AttachedProcess,
   type CommandOutput,
   type CommandStatus,
   type Sandbox,
@@ -82,7 +98,29 @@ const ISOLATION = [
 const EGRESS_DIR = "/run/egress"
 /** The relay on the loopback of the container. */
 const PROXY_URL = "http://127.0.0.1:3128"
-const RELAY = `socat TCP-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:${EGRESS_DIR}/${EGRESS_SOCKET} & exec sleep infinity`
+/** Where the socket folder of the model proxy is in the container. */
+const MODEL_DIR = "/run/model"
+
+function relay(port: number, socket: string): string {
+  return `socat TCP-LISTEN:${port},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:${socket} &`
+}
+
+/**
+ * The first command of a container: the relays that its spec needs, then a
+ * sleep that keeps it up. With no relay, only the sleep.
+ */
+function firstCommand(spec: SandboxSpec): string[] {
+  const relays = [
+    ...(spec.egress ? [relay(3128, `${EGRESS_DIR}/${EGRESS_SOCKET}`)] : []),
+    ...(spec.model ? [relay(MODEL_PORT, `${MODEL_DIR}/${MODEL_SOCKET}`)] : []),
+  ]
+  return relays.length === 0
+    ? ["sleep", "infinity"]
+    : ["sh", "-c", `${relays.join(" ")} exec sleep infinity`]
+}
+
+// An env name that `podman exec --env` takes as one pair.
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 // A call id becomes a folder name in the container.
 const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -126,6 +164,31 @@ mv -fT -- "$tmp" "$target"`
 
 type Result = { exitCode: number; stdout: Uint8Array; stderr: string }
 
+// The env of an attached `podman exec` on the host side: what rootless
+// Podman reads to find its runtime and its storage. `podman exec` passes no
+// variable of its own env into the container.
+const PODMAN_ENV = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "XDG_RUNTIME_DIR",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "CONTAINERS_CONF",
+  "CONTAINERS_STORAGE_CONF",
+  "DBUS_SESSION_BUS_ADDRESS",
+]
+
+function podmanEnv(): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const name of PODMAN_ENV) {
+    const value = process.env[name]
+    if (value !== undefined) env[name] = value
+  }
+  return env
+}
+
 /**
  * How long a command of a read that a screen or a new run waits for may take.
  * Measured on a host with 40 volumes of 40,000 files: an image inspect takes
@@ -140,6 +203,12 @@ const READ_LIMITS = {
 }
 
 type Container = { pid: number; image: string }
+
+// Podman can name a mount by the resolved path of its source.
+async function samePath(one: string, other: string): Promise<boolean> {
+  const real = (path: string) => realpath(path).catch(() => resolve(path))
+  return (await real(one)) === (await real(other))
+}
 
 export type PodmanSandboxOptions = {
   /**
@@ -483,17 +552,43 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
               `--env=HTTPS_PROXY=${PROXY_URL}`,
               `--env=https_proxy=${PROXY_URL}`,
               "--env=NODE_USE_ENV_PROXY=1",
-              spec.image,
-              "sh",
-              "-c",
-              RELAY,
             ]
-          : [spec.image, "sleep", "infinity"]),
+          : []),
+        ...(spec.model
+          ? [`--volume=${spec.model.socketDir}:${MODEL_DIR}:ro`]
+          : []),
+        spec.image,
+        ...firstCommand(spec),
       ])
     },
 
     async start(runId) {
       await ok(runId, ["start", sandboxName(runId)])
+    },
+
+    async fits(runId, spec) {
+      const found = await podman(["container", "inspect", sandboxName(runId)])
+      if (found.exitCode !== 0) {
+        if (/no such container/i.test(found.stderr)) return false
+        fail(runId, "inspect", found)
+      }
+      const [container] = JSON.parse(
+        new TextDecoder().decode(found.stdout)
+      ) as {
+        Mounts?: { Source?: string; Destination?: string }[] | null
+        Config?: { Cmd?: string[] | null }
+      }[]
+      const mount = container?.Mounts?.find(
+        (one) => one.Destination === MODEL_DIR
+      )
+      const relayed = (container?.Config?.Cmd ?? []).some((part) =>
+        part.includes(`TCP-LISTEN:${MODEL_PORT},`)
+      )
+      return spec.model === undefined
+        ? mount === undefined && !relayed
+        : mount?.Source !== undefined &&
+            (await samePath(mount.Source, spec.model.socketDir)) &&
+            relayed
     },
 
     async stop(runId) {
@@ -559,6 +654,56 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         container.pid
       )
       if (result.exitCode !== 0) fail(runId, "kill", result)
+    },
+
+    attach(runId, command, { env, cwd }): AttachedProcess {
+      const pairs = Object.entries(env).map(([name, value]) => {
+        if (!ENV_NAME.test(name)) {
+          throw new Error(`The env name ${JSON.stringify(name)} is not valid.`)
+        }
+        return `--env=${name}=${value}`
+      })
+      // Node streams, as the Agent SDK reads them. The cwd of the host side
+      // is a temp folder for the `oom` file of conmon, as in podman().
+      return spawn(
+        binary,
+        [
+          "exec",
+          "--interactive",
+          `--workdir=${cwd}`,
+          ...pairs,
+          // Last, so no pair replaces it: the kill of the run finds the
+          // attached process by it (exec-wrapper.sh).
+          "--env=AGENTS_ATTACHED=1",
+          sandboxName(runId),
+          ...command,
+        ],
+        {
+          cwd: tmpdir(),
+          // Only what Podman needs to find its storage: never a value of the
+          // service reaches the container, which gets the pairs above.
+          env: podmanEnv(),
+          // The SDK reads only stdin and stdout. A stderr pipe that no one
+          // reads fills, and then `claude` blocks on its next write.
+          stdio: ["pipe", "pipe", "ignore"],
+        }
+      )
+    },
+
+    async claudeVersion(runId) {
+      const container = await inspect(runId)
+      if (container === undefined) {
+        throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
+      }
+      const result = await ok(runId, [
+        "image",
+        "inspect",
+        "--format",
+        `{{index .Labels "${CLAUDE_LABEL}"}}`,
+        container.image,
+      ])
+      const version = new TextDecoder().decode(result.stdout).trim()
+      return version === "" || version === "<no value>" ? null : version
     },
 
     async readFile(runId, path, maxBytes) {

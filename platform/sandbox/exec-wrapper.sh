@@ -17,6 +17,9 @@
 # A wrapper leads its own session, so every process of its command is in that
 # session, also one with a process group of its own, as under `timeout`. A
 # process that calls `setsid` leaves it, and only `kill-all` reaches that one.
+# `kill-all` also ends the attached `claude` and all that it started, but not
+# another `podman exec` of the service, as a status, a file read or a second
+# kill.
 #
 # The wrapper uses only shell builtins after it starts the command. At the
 # process limit no fork works, and the shell exits at the first one that fails.
@@ -91,10 +94,49 @@ of_command() {
   [ "$sid" = "$1" ] && [ "$p" != "$1" ]
 }
 
-# A process that a command left behind: not of the container itself (session
-# 1), and not in a session that Podman started from outside, as this one.
+# A process to end at a kill of the run: any but those of the container
+# itself (session 1), those of this kill (session $mine), and those of a
+# `podman exec` or a helper container of the service, as a status, a file
+# read or a second kill. Podman starts those from outside, so the leader of
+# their session has no parent in the container (ppid 0). No process of the
+# run can make such a session. The attached `claude` (M4 6.3) is one too, and
+# its leader has the marker AGENTS_ATTACHED=1 in its env from podman.ts, so it
+# dies with every process that it started. A process of the run cannot
+# remove the marker: with the Yama ptrace scope of 1 it cannot trace `claude`,
+# its ancestor. A record in the volume, which it can write, would not do.
+# The verdict on each session is kept, as the env read forks.
 stray() {
-  [ "$sid" != 1 ] && [ "$p" != "$$" ] && ! { look "$sid" && [ "$ppid" = 0 ]; }
+  [ "$sid" != 1 ] && [ "$sid" != "$mine" ] || return 1
+  case " $spared " in *" $sid "*) return 1 ;; esac
+  case " $doomed " in *" $sid "*) return 0 ;; esac
+  leader=$sid
+  if look "$leader" && [ "$ppid" = 0 ] && [ "$state" != Z ] &&
+    ! attached "$leader"; then
+    spared="$spared $leader"
+    return 1
+  fi
+  doomed="$doomed $leader"
+}
+
+# Is process $1 the leader of the attached session? Each env pair ends in a
+# zero byte. A process that Podman starts has an env to read only after its
+# exec, so a read that fails is tried again for 1 s. An env that stays closed
+# counts as attached: a failed read kills and never spares.
+attached() {
+  reads=0
+  until pairs=$(tr '\0' '\n' < "/proc/$1/environ" 2> /dev/null); do
+    [ "$reads" -lt 100 ] && look "$1" && [ "$state" != Z ] || return 0
+    sleep 0.01
+    reads=$((reads + 1))
+  done
+  case "
+$pairs
+" in
+    *"
+AGENTS_ATTACHED=1
+"*) return 0 ;;
+  esac
+  return 1
 }
 
 # Kills the command of the record in $1 and waits for its wrapper to write the
@@ -213,6 +255,10 @@ case $action in
     ;;
   kill-all)
     in_sandbox
+    look $$
+    mine=$sid
+    spared=
+    doomed=
     left=0
     for dir in "$1"/*; do
       stop "$dir" || left=1

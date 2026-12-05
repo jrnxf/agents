@@ -5,10 +5,18 @@
 
 import { z } from "zod"
 
-import type { Agent, ApprovalView, ToolContext, ToolSandbox } from "../define"
+import type {
+  Agent,
+  ApprovalView,
+  ApprovedCall,
+  ToolContext,
+  ToolName,
+  ToolSandbox,
+} from "../define"
 import {
   listApprovals,
   takeAnswer,
+  takenAnswer,
   type ApprovalRecord,
   type NewApproval,
 } from "../db/approvals"
@@ -17,7 +25,7 @@ import type { Db } from "../db/pool"
 import { readPendingNotes } from "../db/runs"
 import { createAgentStore } from "../db/store"
 import type { Json, JsonObject } from "../runtime/events"
-import { shortMessage } from "../runtime/ledger"
+import { shortMessage, type CallApprovals } from "../runtime/ledger"
 import type { MapperState } from "../runtime/map-events"
 import { policyDecision } from "../runtime/policy"
 import type { ToolCall, ToolDecider } from "../runtime/runner"
@@ -120,6 +128,7 @@ export async function approvalView(
     effect: view.effect,
     fields: view.fields.map((field) => ({ ...field })),
     body: view.body,
+    ...(view.commit === undefined ? {} : { commit: view.commit }),
   }
 }
 
@@ -152,6 +161,7 @@ export function newApprovals(
       effect: view.effect,
       fields: [...view.fields],
       body: view.body ?? null,
+      commit: view.commit ?? null,
       calls: (known?.calls ?? 0) + 1,
     })
   }
@@ -188,7 +198,7 @@ export function approvalDecider(
   runId: string,
   scope: CallScope = {},
   views: Map<string, ApprovalView> = new Map(),
-  approvedCalls = new Map<string, NonNullable<ToolContext["approvedCall"]>>()
+  approvedCalls = new Map<string, ApprovedCall>()
 ): ToolDecider {
   return async (call) => {
     const policy = policyDecision(agent, call.toolName)
@@ -205,10 +215,7 @@ export function approvalDecider(
       if (answer.state !== "approved") {
         return { decision: "deny", reason: denyReason(answer.note) }
       }
-      approvedCalls.set(call.toolUseId, {
-        toolUseId: answer.toolUseId,
-        fields: answer.fields,
-      })
+      approvedCalls.set(call.toolUseId, approvedOf(answer))
       return { decision: "allow" }
     }
     const context = callContext(
@@ -230,6 +237,59 @@ export function approvalDecider(
       }
     }
     return { decision: "defer" }
+  }
+}
+
+/** The approved card of an answer, as a handler gets it. */
+export function approvedOf(answer: ApprovalRecord): ApprovedCall {
+  return {
+    toolUseId: answer.toolUseId,
+    input: answer.input,
+    commit: answer.commit,
+  }
+}
+
+/**
+ * The check of the service before the handler of an `ask` call runs (M4
+ * 6.4). The answer that the decider of the stream took for the call comes
+ * first. A call that reached the service with no hook before it takes an
+ * answer of the run itself, one use as the decider would. With no answer
+ * left, the call does not run.
+ */
+export function callApprovals(
+  db: Db,
+  agent: Agent,
+  runId: string,
+  approvedCalls: ReadonlyMap<string, ApprovedCall>
+): CallApprovals {
+  return async (call) => {
+    if (policyDecision(agent, call.toolName as ToolName).decision === "allow") {
+      return { state: "auto" }
+    }
+    const key = {
+      toolName: call.toolName,
+      matchKey: matchKey(call.input),
+      toolUseId: call.toolUseId,
+    }
+    // The sandbox picks the call id, so the answer that the hook took counts
+    // only for the input that the hook asked about.
+    const taken = approvedCalls.get(call.toolUseId)
+    // The map holds only approvedOf answers, whose input is a JsonObject.
+    if (
+      taken !== undefined &&
+      matchKey(taken.input as JsonObject) === key.matchKey
+    ) {
+      return { state: "approved", approved: taken }
+    }
+    // A read that runs again took its answer on its first attempt, so it
+    // does not spend the answer of a later call.
+    const answer =
+      (call.restart ? await takenAnswer(db, runId, key) : null) ??
+      (await takeAnswer(db, runId, key))
+    if (answer === null) return null
+    return answer.state === "approved"
+      ? { state: "approved", approved: approvedOf(answer) }
+      : { state: "denied", note: answer.note }
   }
 }
 

@@ -4,7 +4,7 @@
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm"
 import type { PoolClient } from "pg"
 
-import type { ApprovalField, ToolEffect } from "../define"
+import type { ToolEffect } from "../define"
 import type { JsonObject, StoredEvent } from "../runtime/events"
 import { openApprovalsIn, type NewApproval } from "./approvals"
 import { run, type Db, type Orm } from "./pool"
@@ -222,6 +222,47 @@ async function listCalls(
   return rows.map(toToolCall)
 }
 
+/** The run that a retry from the failed step forked, or null. */
+const FORKED_FROM = sql.raw(`CASE WHEN trigger_kind = 'retry'
+  AND trigger_detail->>'from' = 'step' THEN retry_of END`)
+
+/**
+ * The URL of the last pull request that `pr.open` of the run opened, from the
+ * result that the service itself recorded, or null (M4 6.7). A retry from
+ * the failed step works on a copy of the workspace of the failed run, and does
+ * not call `pr.open` again for a pull request that the failed run opened, so
+ * the run that it retries counts too. A retry from the start makes a new
+ * workspace and a new branch, so the chain stops there.
+ */
+export async function openedPullRequest(
+  db: Db,
+  runId: string
+): Promise<string | null> {
+  // Drizzle has no recursive CTE, so the query is SQL.
+  const { rows } = await run(
+    db.orm.execute<{ output: string }>(
+      sql`WITH RECURSIVE chain (id, forked_from) AS (
+            SELECT id, ${FORKED_FROM} FROM runs WHERE id = ${runId}
+            UNION
+            SELECT r.id, ${FORKED_FROM} FROM runs r
+            JOIN chain c ON r.id = c.forked_from
+          )
+          SELECT output FROM tool_calls
+          WHERE run_id IN (SELECT id FROM chain) AND tool_name = 'pr.open'
+            AND state = 'done' AND NOT is_error AND output IS NOT NULL
+          ORDER BY ended_at DESC LIMIT 1`
+    )
+  )
+  const output = rows[0]?.output
+  if (output === undefined) return null
+  try {
+    const { url } = JSON.parse(output) as { url?: unknown }
+    return typeof url === "string" ? url : null
+  } catch {
+    return null
+  }
+}
+
 /** The calls of a run, in the order of their first start. */
 export async function listToolCalls(
   db: Db,
@@ -341,7 +382,11 @@ function takeRerun(
           eq(approvalRows.uses, 0)
         )
       )
-      .returning({ fields: approvalRows.fields, note: approvalRows.note })
+      .returning({
+        input: approvalRows.input,
+        commitSha: approvalRows.commitSha,
+        note: approvalRows.note,
+      })
   )
 }
 
@@ -354,7 +399,10 @@ export async function claimRerun(
   db: Db,
   runId: string,
   toolUseId: string
-): Promise<{ call: ToolCallRecord; fields: ApprovalField[] } | null> {
+): Promise<{
+  call: ToolCallRecord
+  approved: { input: JsonObject; commit: string | null }
+} | null> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const taken = await takeRerun(tx, runId, toolUseId, "approved")
@@ -371,7 +419,10 @@ export async function claimRerun(
     if (call === null) {
       throw new Error(`The call ${toolUseId} is not waiting for a rerun.`)
     }
-    return { call, fields: answer.fields as ApprovalField[] }
+    return {
+      call,
+      approved: { input: answer.input as JsonObject, commit: answer.commitSha },
+    }
   })
 }
 
