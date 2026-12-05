@@ -3,7 +3,7 @@ import { basename, join, resolve } from "node:path"
 
 import { githubAppVariables, type Env } from "./config"
 import type { Agent, AgentEntry, Placeholder } from "./define"
-import { ticketRepositories } from "./define/triggers"
+import { ticketRepositories, type WebhookTrigger } from "./define/triggers"
 
 export type Registry = {
   // Real agents first (by id), then placeholders by `order`, so the build
@@ -79,6 +79,65 @@ function assertOneTicketAgent(agents: readonly Agent[]): void {
       owners.set(key, agent.id)
     }
   }
+}
+
+function webhookOf(agent: Agent): WebhookTrigger | undefined {
+  return agent.triggers.find(
+    (item): item is WebhookTrigger => item.kind === "webhook"
+  )
+}
+
+// A delivery to a source is checked once, for all its agents, so they must
+// read the signature, the delivery id and the event from the same headers.
+// The route takes a source name and an agent id in one place, so they must
+// not collide.
+function assertWebhookSources(agents: readonly Agent[]): void {
+  const first = new Map<string, { agent: Agent; trigger: WebhookTrigger }>()
+  const ids = new Set(agents.map((agent) => agent.id))
+  for (const agent of agents) {
+    const trigger = webhookOf(agent)
+    if (trigger?.source === undefined) continue
+    const { source } = trigger
+    if (ids.has(source)) {
+      throw new Error(
+        `The webhook source "${source}" of ${agent.id} is also an agent id. Give the source another name.`
+      )
+    }
+    const known = first.get(source)
+    if (known === undefined) {
+      first.set(source, { agent, trigger })
+      continue
+    }
+    for (const field of [
+      "signatureHeader",
+      "deliveryIdHeader",
+      "eventHeader",
+    ] as const) {
+      if (known.trigger[field] !== trigger[field]) {
+        throw new Error(
+          `The agents ${known.agent.id} and ${agent.id} share the webhook source "${source}" but not its ${field}.`
+        )
+      }
+    }
+  }
+}
+
+/**
+ * The agents that a delivery to /hooks/<name> goes to: every agent whose
+ * webhook names the source `name`, else the agent with the id `name` and a
+ * webhook with no source. An agent of a source is not reached by its own id.
+ */
+export function webhookAgents(
+  registry: Pick<Registry, "agents">,
+  name: string
+): { agent: Agent; trigger: WebhookTrigger }[] {
+  const targets: { agent: Agent; trigger: WebhookTrigger }[] = []
+  for (const agent of registry.agents()) {
+    const trigger = webhookOf(agent)
+    if (trigger === undefined) continue
+    if ((trigger.source ?? agent.id) === name) targets.push({ agent, trigger })
+  }
+  return targets
 }
 
 /**
@@ -180,6 +239,7 @@ export async function loadRegistry(
     .filter((entry): entry is Placeholder => entry.kind === "placeholder")
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   assertOneTicketAgent(agents)
+  assertWebhookSources(agents)
   const list: readonly AgentEntry[] = [...agents, ...placeholders]
   const byId = new Map(list.map((entry) => [entry.id, entry]))
   const missing = new Map(

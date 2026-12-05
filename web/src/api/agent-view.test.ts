@@ -149,6 +149,7 @@ describe("triggerRows", () => {
         triggers: [
           {
             kind: "webhook",
+            source: null,
             signatureHeader: "x-sig",
             deliveryIdHeader: "x-id",
             checksInput: true,
