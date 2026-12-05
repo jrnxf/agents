@@ -97,6 +97,7 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
     case "webhook":
       return {
         kind: "webhook",
+        source: trigger.source ?? null,
         signatureHeader: trigger.signatureHeader,
         deliveryIdHeader: trigger.deliveryIdHeader,
         checksInput: trigger.input !== undefined,

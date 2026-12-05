@@ -13,7 +13,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 import type { Agent, WebhookTrigger } from "../define"
 import { isGroupedInput } from "../define/triggers"
-import type { Registry } from "../registry"
+import { webhookAgents, type Registry } from "../registry"
 import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
 import { getRun, type RunRecord } from "../db/runs"
 import type { Db } from "../db/pool"
@@ -200,7 +200,7 @@ export async function deliver(deps: {
 }
 
 type ReceiveDeps = {
-  registry: Pick<Registry, "getAgent">
+  registry: Pick<Registry, "agents">
   db: Db
   executor: Pick<Executor, "submit">
   webhookSecrets: Readonly<Record<string, string>>
@@ -208,6 +208,7 @@ type ReceiveDeps = {
 }
 
 type Delivery = {
+  /** The name in the route: an agent id, or a source of many agents. */
   agentId: string
   headers: Headers
   // The bytes as sent: the signature covers them.
@@ -215,63 +216,73 @@ type Delivery = {
   receivedAt: Date
 }
 
+// The outcome of one delivery that went to many agents. A run that started
+// wins over a repeat, and a busy agent wins over both, so the sender tries
+// again and the agents that took it see a repeat then. Only when every agent
+// rejects it does the sender see a rejection.
+const outcomeRank: Record<ReceiveOutcome["kind"], number> = {
+  busy: 4,
+  started: 3,
+  repeat: 2,
+  ignored: 1,
+  rejected: 0,
+}
+
+function combine(outcomes: readonly ReceiveOutcome[]): ReceiveOutcome {
+  let best = outcomes[0]
+  for (const outcome of outcomes) {
+    if (
+      best === undefined ||
+      outcomeRank[outcome.kind] > outcomeRank[best.kind]
+    ) {
+      best = outcome
+    }
+  }
+  if (best === undefined) throw new Error("A delivery reached no agent.")
+  return best
+}
+
 /**
- * The receive steps (M2 spec 5.2, 5.3): signature, delivery id, JSON, schema,
- * `select`, claim, run. The caller limits the size of the body. Each call
- * writes one log line with its outcome, or with `error` when it throws.
+ * The receive steps (M2 spec 5.2, 5.3): signature, delivery id, JSON, then for
+ * each agent of the route: schema, `select`, claim, run. The caller limits the
+ * size of the body. Each agent gets one log line with its outcome, or with
+ * `error` when its steps throw. A delivery that fails before the agents gets
+ * one line with the name of the route.
  */
 export async function receiveDelivery(
   deps: ReceiveDeps,
   delivery: Delivery
 ): Promise<ReceiveOutcome> {
   const log = deps.log ?? warn
-  const { agentId, headers } = delivery
-  const agent = deps.registry.getAgent(agentId)
-  const trigger = agent && webhookTrigger(agent)
-  // An agent with no webhook trigger names no header, so the line takes the
-  // default of `webhook()` or the name that GitHub uses.
-  const deliveryId =
-    trigger === undefined
-      ? (headers.get("x-delivery-id") ?? headers.get("x-github-delivery"))
-      : headers.get(trigger.deliveryIdHeader)
-  const line = (outcome: ReceiveOutcome["kind"] | "error") =>
-    log(outcomeLine(agentId, deliveryId, outcome))
-  let outcome: ReceiveOutcome
-  try {
-    outcome = await receiveSteps(deps, delivery)
-  } catch (error) {
-    line("error")
-    throw error
-  }
-  line(outcome.kind)
-  return outcome
-}
-
-async function receiveSteps(
-  deps: ReceiveDeps,
-  delivery: Delivery
-): Promise<ReceiveOutcome> {
-  const { agentId, headers, receivedAt } = delivery
-  const log = deps.log ?? warn
-  const agent = deps.registry.getAgent(agentId)
-  const trigger = agent && webhookTrigger(agent)
-  const secret = Object.hasOwn(deps.webhookSecrets, agentId)
-    ? deps.webhookSecrets[agentId]
+  const { agentId: name, headers } = delivery
+  const targets = webhookAgents(deps.registry, name)
+  const first = targets[0]?.trigger
+  const secret = Object.hasOwn(deps.webhookSecrets, name)
+    ? deps.webhookSecrets[name]
     : undefined
+  // The route names no agent with a webhook trigger, so the line takes the
+  // default of `webhook()` or the name that GitHub uses.
+  const deliveryIdHeader =
+    first === undefined
+      ? (headers.get("x-delivery-id") ?? headers.get("x-github-delivery"))
+      : headers.get(first.deliveryIdHeader)
+  const line = (agentId: string, outcome: ReceiveOutcome["kind"] | "error") =>
+    log(outcomeLine(agentId, deliveryIdHeader, outcome))
 
   // The raw bytes are signed, so they are checked before any parse. A delivery
-  // without a valid signature gets one outcome for every agent id, whether the
-  // agent exists, has a webhook trigger or has a secret, so a stranger cannot
-  // learn which ids exist. The check runs against a secret that nobody knows
-  // when the agent has none, so the time is the same too. An agent that is not
-  // real never gets past this check.
-  const real = trigger !== undefined && secret !== undefined
+  // without a valid signature gets one outcome for every name, whether an
+  // agent of that name exists, has a webhook trigger or has a secret, so a
+  // stranger cannot learn which names exist. The check runs against a secret
+  // that nobody knows when the name has none, so the time is the same too. A
+  // name that is not real never gets past this check.
+  const real = first !== undefined && secret !== undefined
   const signed = verifySignature(
     real ? secret : unknownSecret,
     delivery.body,
-    headers.get(trigger?.signatureHeader ?? defaultSignatureHeader)
+    headers.get(first?.signatureHeader ?? defaultSignatureHeader)
   )
   if (!signed || !real) {
+    line(name, "rejected")
     return {
       kind: "rejected",
       reason: "unauthorized",
@@ -279,11 +290,13 @@ async function receiveSteps(
     }
   }
 
+  // The agents of one source share the headers, as the registry checks.
   const deliveryId = validateDeliveryId(
-    trigger,
-    headers.get(trigger.deliveryIdHeader)
+    first,
+    headers.get(first.deliveryIdHeader)
   )
   if (typeof deliveryId !== "string") {
+    line(name, "rejected")
     const { kind: reason, message } = deliveryId
     return { kind: "rejected", reason, message }
   }
@@ -292,20 +305,62 @@ async function receiveSteps(
   try {
     body = JSON.parse(new TextDecoder().decode(delivery.body))
   } catch {
+    line(name, "rejected")
     return {
       kind: "rejected",
       reason: "bad_json",
       message: "The body is not valid JSON.",
     }
   }
+
+  const event =
+    first.eventHeader === undefined ? null : headers.get(first.eventHeader)
+  const outcomes: ReceiveOutcome[] = []
+  // One agent that throws, such as one with a missing env variable, does not
+  // keep the delivery from the others. The first error is thrown at the end,
+  // so the sender tries again, and the agents that took it see a repeat.
+  let failure: { error: unknown } | null = null
+  for (const { agent, trigger } of targets) {
+    try {
+      const outcome = await agentSteps(deps, {
+        agentId: agent.id,
+        trigger,
+        deliveryId,
+        event,
+        body,
+        receivedAt: delivery.receivedAt,
+      })
+      line(agent.id, outcome.kind)
+      outcomes.push(outcome)
+    } catch (error) {
+      line(agent.id, "error")
+      failure ??= { error }
+    }
+  }
+  if (failure !== null) throw failure.error
+  return combine(outcomes)
+}
+
+/** The steps of one agent, after the checks that all agents of a route share. */
+async function agentSteps(
+  deps: ReceiveDeps,
+  delivery: {
+    agentId: string
+    trigger: WebhookTrigger
+    deliveryId: string
+    event: string | null
+    body: unknown
+    receivedAt: Date
+  }
+): Promise<ReceiveOutcome> {
+  const { agentId, trigger, deliveryId, event, body, receivedAt } = delivery
+  const log = deps.log ?? warn
   const problem = checkInput(trigger, body)
   if (problem !== null) {
     const { kind: reason, message } = problem
     return { kind: "rejected", reason, message }
   }
 
-  const event =
-    trigger.eventHeader === undefined ? null : headers.get(trigger.eventHeader)
   // Without `select`, stored as sent. The schema checked the body and did not
   // change it.
   let input = body as Json

@@ -67,6 +67,7 @@ export default defineAgent({
 - `schedule({ cron, timeZone, catchUp })`: a cron line with 5 fields, in an IANA time zone. If the service was down at a slot, a run still starts if the service is up again inside `catchUp` (for example `"30m"`, `"12h"` or `"1d"`). `catchUp` must be shorter than the shortest gap of the schedule.
 - `manual({ input })`: a start by hand from the console. `input` is optional. It takes a `label` and `required`, and the start dialog shows one text field.
 - `webhook({ input, signatureHeader, deliveryIdHeader })`: `POST /hooks/<id>` starts a run. The route checks an HMAC SHA-256 signature of the body with the secret in `WEBHOOK_SECRET_<ID>`, where `<ID>` is the id in upper case with `_` for `-`. `input` is an optional zod schema of the body. The headers default to `x-signature-256` and `x-delivery-id`. A second delivery with the same id starts no second run.
+- `webhook({ source, select, ... })`: `source` is optional. It lets several agents share one sender, for example one GitHub App with one webhook URL. The route is then `POST /hooks/<source>`, and the secret is `WEBHOOK_SECRET_<SOURCE>`. Each delivery goes to the `select` of every agent with that source. Each agent keeps or drops it, and each agent claims the delivery id on its own. The agents of one source must use the same three headers. A source must not equal an agent id.
 
 ### Workspace
 
