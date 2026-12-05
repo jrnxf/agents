@@ -127,6 +127,7 @@ function fakeContext() {
           return { url: "https://github.com/example/repo/pull/1" }
         },
         findPullRequest: async () => null,
+        hasBranch: async () => false,
       },
     },
   }
