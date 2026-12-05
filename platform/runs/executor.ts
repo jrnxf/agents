@@ -962,11 +962,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // that were still open, after the stream took its last line, so the
       // spend without their worst cost goes into the log of the run here. A
       // run that waits or pauses shows it until it resumes.
+      // A failed write leaves the last live figure, and does not stop the
+      // end of the run.
       if (proxyEnd.spendUsd !== null) {
-        const spend = await appendServiceEvents(db, run.id, [
-          { type: "model.spend", usd: proxyEnd.spendUsd },
-        ])
-        for (const event of spend) notifyEvent(run, event)
+        try {
+          const spend = await appendServiceEvents(db, run.id, [
+            { type: "model.spend", usd: proxyEnd.spendUsd },
+          ])
+          for (const event of spend) notifyEvent(run, event)
+        } catch (error) {
+          log(
+            `The spend of the run ${run.id} was not written into its log: ${describeError(error)}`
+          )
+        }
       }
     } else if (outcome.result !== null) {
       await setRunUsage(
