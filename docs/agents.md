@@ -130,6 +130,8 @@ A handler throws `ToolError` for a failure that the model can fix, such as a bad
 - `fs` (`fs.read`, `fs.search`, `fs.write`, `fs.edit`) and `shellRun` (`shell.run`): work in the sandbox of the run. They need a `workspace`.
 - `prOpen` (`pr.open`): opens a pull request with the commits of the workspace. The model gives the title and the body. The service makes the branch, with one commit of all the changes, through the GitHub App. It never pushes with git and never moves a branch that exists. It needs a `workspace` and the GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`). It refuses a closing keyword (such as `fixes #12`) in the title or the body. The one commit has the title as its message, so the messages of the workspace commits never reach GitHub.
 
+A tool of your own reads GitHub with `githubReader()`. It gives the reads of the GitHub App, or `undefined` when the App is not set up. Its one call, `request(repo, path, { permission })`, sends a GET with a token that has one read permission for that one repository. It cannot write and gives out no token. The built-in GitHub tools use the same reader, so all share one token cache. Set `requires: github.suite.requires` on your tool, so an agent with no App setup does not start. In a test, pass a fake reader to your tool, as `createGitHubTools({ client })` does for the built-in ones.
+
 ## The store
 
 Each agent has a key-value store in Postgres. It keeps its keys from one run to the next. A value is any JSON value. A tool reads and writes it through `context.store`:
