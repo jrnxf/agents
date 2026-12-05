@@ -292,7 +292,7 @@ export function createEventMapper(options: {
         endStep(step, "done")
       } else if (content.type === "tool_use") {
         // A frame that comes again opens no second step for its call.
-        if (tools.has(content.id)) continue
+        if (seen.has(content.id)) continue
         const step = openStep("tool", content.name, content.id, parentToolUseId)
         emit({
           type: "tool.input",

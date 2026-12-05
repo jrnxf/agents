@@ -202,10 +202,7 @@ export function matchCall(
   calls: readonly OpenCall[],
   alone = false
 ): string | undefined {
-  const command = evalCommand(shell)
-  const text = command ?? shell
-  const once = unquoteShell(text)
-  const forms = [text, once, unquoteShell(once)]
+  const forms = commandForms(shell)
   const oldest = (match: (call: OpenCall) => boolean) =>
     calls
       .filter((call) => call.command !== "" && match(call))
@@ -215,6 +212,13 @@ export function matchCall(
     oldest((call) => forms.some((form) => form.includes(call.command)))
   if (found !== undefined) return found.toolUseId
   return alone && calls.length === 1 ? calls[0]?.toolUseId : undefined
+}
+
+/** The forms of the command of a shell string, with its quotes out zero, one and two times. */
+function commandForms(shell: string): string[] {
+  const text = evalCommand(shell) ?? shell
+  const once = unquoteShell(text)
+  return [text, once, unquoteShell(once)]
 }
 
 export type LiveOutputFollower = {
@@ -272,6 +276,9 @@ export function createLiveOutputFollower(deps: {
       running = true
       void loop().finally(() => {
         running = false
+        // A call can start while the last poll of the loop runs, after its
+        // check of calls.size, so look again before the follower stops.
+        if (!closed && (calls.size > 0 || toRemove.size > 0)) kick()
       })
     }
   }
@@ -318,6 +325,7 @@ export function createLiveOutputFollower(deps: {
       ms < startedAt - 5000 ||
       ended.some(
         (call) =>
+          call.file === undefined &&
           ms >= call.at - EARLY_MS &&
           ms <= (call.endedAt ?? 0) &&
           matchCall(shell, [call]) !== undefined
@@ -465,7 +473,7 @@ export function createLiveOutputFollower(deps: {
         const mine =
           id === call.file ||
           (file.toolUseId === undefined &&
-            matchCall(file.shell, [call]) !== undefined)
+            commandForms(file.shell).includes(call.command))
         if (mine) drop(id)
       }
       kick()

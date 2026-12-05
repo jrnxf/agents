@@ -673,13 +673,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         "image",
         "inspect",
         "--format",
-        `{{index .Labels "${CLAUDE_LABEL}"}} {{index .Labels "${LIVE_OUTPUT_LABEL}"}}`,
+        `{{index .Labels "${CLAUDE_LABEL}"}}|{{index .Labels "${LIVE_OUTPUT_LABEL}"}}`,
         container.image,
       ])
       const [version = "", live = ""] = new TextDecoder()
         .decode(result.stdout)
         .trim()
-        .split(" ")
+        .split("|")
       if (version === "" || version === "<no value>") return null
       return live === "1" ? version : `${version} without live-output`
     },
