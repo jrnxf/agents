@@ -203,7 +203,11 @@ export function PromptInputSubmit({
       size="icon-sm"
       aria-label={stop ? "Stop" : "Send"}
       aria-disabled={!stop && disabled}
-      onClick={stop ? onStop : undefined}
+      // aria-disabled keeps the button in the tab order, so a key press
+      // on it must not send the form.
+      onClick={
+        stop ? onStop : disabled ? (event) => event.preventDefault() : undefined
+      }
       className={cn(
         "size-8 rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-30",
         className

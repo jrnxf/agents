@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils"
 import type { StreamStep } from "@/api/sse"
 import { agentCall } from "@/api/builtin-steps"
 import { commandLine, commandOf } from "@/api/steps"
+import { formatStepDuration } from "@/api/transcript"
 import {
   callArgument,
   callSummary,
@@ -185,7 +186,22 @@ function Summary({ step }: { step: StreamStep }) {
 }
 
 /** The short note at the end of the line: counts, an exit, a state. */
-function Meta({ group, state }: { group: CallGroup; state: ToolState }) {
+/** What the line says after the call: its count, note or result, then its time. */
+function callMeta(group: CallGroup, state: ToolState): React.ReactNode {
+  const what = metaOf(group, state)
+  const ms = group.durationMs
+  // A call under 1s gets no time, so the quick calls stay quiet.
+  const time = ms !== null && ms >= 1000 ? formatStepDuration(ms) : null
+  if (time === null) return what
+  if (what === null) return time
+  return (
+    <>
+      {what} · {time}
+    </>
+  )
+}
+
+function metaOf(group: CallGroup, state: ToolState): React.ReactNode {
   const [only] = group.steps
   if (group.steps.length > 1) return `×${group.steps.length}`
   if (only === undefined) return null
@@ -197,7 +213,11 @@ function Meta({ group, state }: { group: CallGroup; state: ToolState }) {
   const diff = callDiff(only)
   if (diff !== null) return <DiffCounts view={diff.view} />
   if (inTerminal(only) && only.output !== null) {
-    return <TerminalEndNote end={callTerminal(only).end} />
+    const { end } = callTerminal(only)
+    // A live, stopped or unknown end has no note.
+    if (end.kind === "running" || end.kind === "stopped") return null
+    if (end.kind === "unknown") return null
+    return <TerminalEndNote end={end} />
   }
   return null
 }
@@ -329,7 +349,7 @@ export function ChatTool({
           </>
         }
         summary={many ? callSummary(group).text : <Summary step={only} />}
-        meta={<Meta group={group} state={state} />}
+        meta={callMeta(group, state)}
         pill={pill}
       />
       <ToolContent>
