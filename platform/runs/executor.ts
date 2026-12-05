@@ -1006,9 +1006,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       outcome.status === "interrupted" &&
       suspending &&
       !stopRequested.has(run.id)
+    // The model proxy refused a model request for the spend cap of the run,
+    // let no later one through, and the run failed on its result: the
+    // refusal ended it. The run fails with the reason of the proxy, as the
+    // result of the stream comes from the sandbox (M4 6.11). Any other
+    // failure keeps its own reason, and a run that ended by itself is a
+    // success, also past its cap. The cap wins over a pause for the plan.
+    const capFails =
+      proxyEnd?.capRefused === true &&
+      outcome.status === "failed" &&
+      outcome.failure.kind === "result" &&
+      !stopRequested.has(run.id) &&
+      !breached.has(run.id)
     // A pause for the plan limit resumes on the same session, so its steers
     // stay as notes for that resume too.
-    const pauses = outcome.status === "failed" && budgetStop !== null
+    const pauses =
+      outcome.status === "failed" && budgetStop !== null && !capFails
     if (outcome.undeliveredSteers.length > 0) {
       const ended = await appendServiceEvents(
         db,
@@ -1021,19 +1034,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       )
       for (const event of ended) notifyEvent(run, event)
     }
-    // The model proxy refused a model request for the spend cap of the run,
-    // let no later one through, and the run failed on its result: the
-    // refusal ended it. The run fails with the reason of the proxy, as the
-    // result of the stream comes from the sandbox (M4 6.11). Any other
-    // failure keeps its own reason, and a run that ended by itself is a
-    // success, also past its cap.
-    if (
-      proxyEnd?.capRefused === true &&
-      outcome.status === "failed" &&
-      outcome.failure.kind === "result" &&
-      !stopRequested.has(run.id) &&
-      !breached.has(run.id)
-    ) {
+    if (capFails) {
       const { maxUsd } = agent.limits
       await fail(
         run,
@@ -1788,6 +1789,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         outcome = await handle.outcome
       } catch (error) {
         if (proxiedStream) await closeModelProxy(run.id)
+        else {
+          // As for a stream with no result: the queries that settled before
+          // the runner failed were paid for (finish does the same).
+          const settled = budget?.settledUsd() ?? 0
+          if (settled > 0) await addRunCost(db, run.id, settled)
+        }
         await fail(
           run,
           `The runner failed: ${describeError(error)}`,

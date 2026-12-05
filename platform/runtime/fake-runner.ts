@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
+import { resolveModel } from "../budget/prices"
 import type { Agent } from "../define"
 import type { AttachedProcess } from "../sandbox/types"
 import type { PlatformEvent, ResultEvent } from "./events"
@@ -374,7 +375,7 @@ function play(
           {
             env: containerEnv(
               {},
-              fixedContainerEnv(commandSec, agent.model),
+              fixedContainerEnv(commandSec, resolveModel(agent.model)),
               container.proxyEnv
             ),
             cwd: REPO_DIR,

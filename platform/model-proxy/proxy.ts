@@ -959,7 +959,23 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   // of the run when it differs from the last one of its window.
   function sample(run: Live, headers: Headers): void {
     if (run.pool !== "plan") return
-    for (const one of planSamples(headers)) {
+    const fresh = planSamples(headers)
+    // A reply that the plan allowed ends a rejection that named no window,
+    // as no later sample of a named window can end it.
+    if (
+      run.ledger.samples.has("") &&
+      headers.get(`${UNIFIED}status`) === "allowed" &&
+      !fresh.some((one) => one.window === null)
+    ) {
+      fresh.push({
+        type: "rate_limit.sample",
+        window: null,
+        utilization: null,
+        resetsAt: null,
+        status: "allowed",
+      })
+    }
+    for (const one of fresh) {
       const key = JSON.stringify(one)
       const window = one.window ?? ""
       if (run.ledger.samples.get(window) === key) continue

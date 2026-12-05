@@ -855,6 +855,38 @@ describe("the plan windows", () => {
     ).toEqual([[null, "rejected"]])
   })
 
+  // Bug: a rejection that names no window stays in the budget after the
+  // plan allows the run again, so a later failure of another cause pauses
+  // the run.
+  test("an allowed reply ends a rejection that named no window", async () => {
+    const replies = [
+      { "anthropic-ratelimit-unified-status": "rejected" },
+      {
+        "anthropic-ratelimit-unified-status": "allowed",
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+        "anthropic-ratelimit-unified-5h-utilization": "0.5",
+      },
+    ]
+    answer = () =>
+      new Response(streamed().body, {
+        headers: { "content-type": "text/event-stream", ...replies.shift() },
+      })
+    const lines: ServiceLineEvent[] = []
+    const { send } = await openProxy({ pool: "plan" }, { lines })
+    await (await send(message())).text()
+    await (await send(message())).text()
+    expect(
+      lines.flatMap((l) =>
+        l.type === "rate_limit.sample" && l.window !== "five_hour"
+          ? [[l.window, l.status]]
+          : []
+      )
+    ).toEqual([
+      [null, "rejected"],
+      [null, "allowed"],
+    ])
+  })
+
   test("a plan reply sends each changed window into the run, and an api reply none", async () => {
     const headers = {
       "content-type": "text/event-stream",
