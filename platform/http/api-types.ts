@@ -191,8 +191,17 @@ export type ApiRun = {
   // Where the failure came from. Null for a run that is not failed, or that
   // failed before the kind was kept. "result" means no valid result: then the
   // message is the last text of the model and the detail is the SDK error.
+  // "model_api" means the model API refused a request: the message is its
+  // error text.
   failureKind:
-    "start" | "init_tools" | "tool" | "result" | "process" | "platform" | null
+    | "start"
+    | "init_tools"
+    | "tool"
+    | "result"
+    | "model_api"
+    | "process"
+    | "platform"
+    | null
   failureDetail: string | null
   // The cost is an estimate (spec risk R8).
   costUsd: number

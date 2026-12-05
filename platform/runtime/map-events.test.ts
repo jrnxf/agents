@@ -14,7 +14,13 @@ import type {
   StoredEvent,
   ToolResultEvent,
 } from "./events"
-import { createEventMapper, costWeight, type MapperState } from "./map-events"
+import {
+  createEventMapper,
+  costWeight,
+  initialMapperState,
+  type MapperState,
+} from "./map-events"
+import { streamOutcome } from "./runner"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 
@@ -512,6 +518,44 @@ describe("error result", () => {
     expect(ends(events)).toEqual([
       expect.objectContaining({ step: 1, kind: "tool", status: "done" }),
     ])
+  })
+})
+
+// Bug: a revoked plan token shows as a schema failure, and the owner cannot
+// see the cause. `claude` 2.1.332 ends a run that the model API refused with
+// a result of subtype "success" and is_error true.
+test("a refusal of the model API fails the run with its own kind and the API text", () => {
+  const apiError =
+    "Failed to authenticate. API Error: 401 OAuth token revoked. Please log in again or contact your administrator."
+  const frame = load("text").find((message) => message.type === "result")
+  if (frame?.type !== "result" || frame.subtype !== "success") {
+    throw new Error("no success result frame")
+  }
+  const refused: SDKMessage = {
+    ...frame,
+    is_error: true,
+    result: apiError,
+    stop_reason: "stop_sequence",
+    terminal_reason: "api_error" as const,
+  }
+  const lastResult = finalResult(
+    createEventMapper({ now: () => 0 }).map(refused)
+  )
+
+  const outcome = streamOutcome({
+    sessionId: null,
+    mapperState: initialMapperState,
+    undeliveredSteers: [],
+    failure: null,
+    interrupted: false,
+    lastResult,
+    deferred: [],
+    thrown: null,
+  })
+
+  expect(outcome).toMatchObject({
+    status: "failed",
+    failure: { kind: "model_api", message: apiError },
   })
 })
 
