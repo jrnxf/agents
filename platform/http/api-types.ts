@@ -171,6 +171,9 @@ export type ApiRun = {
   pool: "plan" | "api"
   resultSentence: string | null
   foldLabel: string | null
+  // What the agent found: "ok", "warn" or "alert". Null when the agent gave
+  // no level. The feed icon of a passed run shows it.
+  resultLevel: "ok" | "warn" | "alert" | null
   // The link of the result, such as a pull request (M4 8, E4). An https URL,
   // or null. A list and a detail of runs give it. The answer of a control
   // has null.

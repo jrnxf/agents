@@ -14,7 +14,11 @@ import {
   type ApprovalView,
   type ToolContext,
 } from "../define"
-import { takenAnswer, type NewApproval } from "../db/approvals"
+import {
+  releaseCutAnswers,
+  takenAnswer,
+  type NewApproval,
+} from "../db/approvals"
 import {
   abandonToolCall,
   askToRerun,
@@ -164,6 +168,10 @@ export type SettleResult =
  * could not check fails its call, as the handler would have failed. So does
  * an approval view that throws, because no card can show what the rerun
  * does. No write handler runs here.
+ *
+ * First, an approved answer that a call took before a stop cut it off, with
+ * no start record, goes back to the approval: the call comes again at the
+ * resume and takes it, and the owner gets no second card.
  */
 export async function settleInterruptedCalls(
   db: Db,
@@ -171,6 +179,7 @@ export async function settleInterruptedCalls(
   runId: string,
   scope: CallScope = {}
 ): Promise<SettleResult> {
+  await releaseCutAnswers(db, runId)
   const toAsk: Omit<NewApproval, "kind">[] = []
   for (const call of await listOpenToolCalls(db, runId)) {
     if (scope.signal?.aborted) return { next: "stopped" }

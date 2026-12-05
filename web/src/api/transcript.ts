@@ -1,6 +1,6 @@
-// The transcript of the run view as plain data (spec 7): which steps show,
-// which fold into one group line, where the markers and the messages of the
-// owner sit, and how the numbers read. No React and no DOM, so `bun test`
+// The transcript of the run view as plain data (spec 7): the model turns,
+// where the markers and the messages of the owner sit, the head line, and
+// how the numbers read. No React and no DOM, so `bun test`
 // covers it.
 import type {
   ApiJson,
@@ -10,8 +10,12 @@ import type {
   ApiTokens,
 } from "@platform/http/api-types"
 
-import type { ApiJsonObject, RunView, StreamStep } from "./sse"
-import { formatCost, resultLink, type ResultLink } from "./view"
+import type { RunView, StreamStep } from "./sse"
+import { activeMs, buildTurns, placeSteps, type Turn } from "./turns"
+import { formatCost } from "./view"
+
+export { toolArgument, toolResultLine } from "./turns"
+export { placeSteps, type SubagentStep } from "./turns"
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
@@ -24,155 +28,6 @@ export function runStateOf(run: ApiRun, view: RunView): ApiRunState {
   return ENDED.includes(run.state) ? run.state : (view.state ?? run.state)
 }
 
-/* ------------------------------------------------------------------
-   Folding
------------------------------------------------------------------- */
-
-/** The newest steps that always show. */
-export const FOLD_KEEP = 4
-/**
- * Steps fold this many at a time. The fold line then moves one time for each
- * chunk and not for each new step, so the view of a live run stays calm.
- */
-export const FOLD_CHUNK = 4
-
-/**
- * How many of the first steps fold into the group line. A step that runs
- * never folds, and neither does a call that waits for the answer of the
- * owner: its card holds the buttons. `keepFrom` names a step number that
- * must stay in view.
- */
-export function foldedCount(
-  steps: StreamStep[],
-  keepFrom: number | null = null
-): number {
-  const byLength =
-    Math.floor(Math.max(0, steps.length - FOLD_KEEP) / FOLD_CHUNK) * FOLD_CHUNK
-  const firstKept = steps.findIndex(
-    (s) =>
-      s.status === "running" ||
-      s.approval?.state === "pending" ||
-      s.step === keepFrom
-  )
-  return firstKept === -1 ? byLength : Math.min(byLength, firstKept)
-}
-
-/**
- * The time the steps of a run worked. An Agent call that ended holds the
- * time of the steps of its subagent, so they count only while it is open.
- */
-export function activeMs(steps: readonly StreamStep[]): number {
-  const open = new Set(
-    steps
-      .filter((s) => s.toolUseId !== null && s.durationMs === null)
-      .map((s) => s.toolUseId)
-  )
-  return steps.reduce(
-    (sum, s) =>
-      s.parentToolUseId === null || open.has(s.parentToolUseId)
-        ? sum + (s.durationMs ?? 0)
-        : sum,
-    0
-  )
-}
-
-/**
- * A step of a subagent, with the steps of the subagent that it starts when
- * it is an Agent call too.
- */
-export type SubagentStep = { step: StreamStep; subagent: SubagentStep[] }
-
-/** The one empty list, so a row with no subagent keeps its props. */
-const NO_STEPS: SubagentStep[] = []
-
-/**
- * Where each step shows. A step of a subagent shows on the rail of the Agent
- * call that started it (M4 8, E6), and a subagent of a subagent is one more
- * rail. A step of a subagent that has an approval shows in the main list,
- * where its card can show. So does a step whose parent is no step of the run.
- */
-export function placeSteps(steps: StreamStep[]): {
-  main: StreamStep[]
-  subagentOf: (step: StreamStep) => SubagentStep[]
-} {
-  if (steps.every((s) => s.parentToolUseId === null)) {
-    return { main: steps, subagentOf: () => NO_STEPS }
-  }
-  const byCall = new Map<string, StreamStep>()
-  for (const step of steps) {
-    if (step.toolUseId !== null) byCall.set(step.toolUseId, step)
-  }
-  // False when a parent above the step is no step of the run, or when the
-  // parents make a loop.
-  const reachesMain = (step: StreamStep): boolean => {
-    const visited = new Set<StreamStep>()
-    let at = step
-    while (at.parentToolUseId !== null) {
-      const parent = byCall.get(at.parentToolUseId)
-      if (parent === undefined || visited.has(parent)) return false
-      visited.add(parent)
-      at = parent
-    }
-    return true
-  }
-  const main: StreamStep[] = []
-  const byParent = new Map<string, StreamStep[]>()
-  for (const step of steps) {
-    const parent = step.parentToolUseId
-    if (parent === null || step.approval !== null || !reachesMain(step)) {
-      main.push(step)
-      continue
-    }
-    const list = byParent.get(parent) ?? []
-    list.push(step)
-    byParent.set(parent, list)
-  }
-  // One list for each call, so a row keeps its props from one build to the
-  // next call of subagentOf.
-  const tree = new Map<string, SubagentStep[]>()
-  const subagentOf = (step: StreamStep): SubagentStep[] => {
-    const id = step.toolUseId
-    const children = id === null ? undefined : byParent.get(id)
-    if (id === null || children === undefined) return NO_STEPS
-    const known = tree.get(id)
-    if (known !== undefined) return known
-    const list = children.map((child) => ({
-      step: child,
-      subagent: subagentOf(child),
-    }))
-    tree.set(id, list)
-    return list
-  }
-  return { main, subagentOf }
-}
-
-/** The steps that show in the main list (placeSteps). */
-export function mainSteps(steps: StreamStep[]): StreamStep[] {
-  return placeSteps(steps).main
-}
-
-/** How many steps of this run fold when nothing holds the fold back. */
-export function foldTarget(run: ApiRun, view: RunView): number {
-  const failedStep = runStateOf(run, view) === "failed" ? run.failedStep : null
-  return foldedCount(mainSteps(view.steps), failedStep)
-}
-
-export type GroupLine =
-  | { kind: "tool"; toolName: string; count: number; durationMs: number }
-  | { kind: "thinking" | "text"; count: number; durationMs: number }
-  | { kind: "steer"; count: number }
-
-/** The folded steps as one line: their range, their totals, their work. */
-export type StepGroup = {
-  first: number
-  last: number
-  durationMs: number
-  /** Null until the first cost event of these steps. */
-  costUsd: number | null
-  tokens: number
-  lines: GroupLine[]
-}
-
 function tokenSum(tokens: ApiTokens | null): number {
   if (tokens === null) return 0
   return (
@@ -181,43 +36,6 @@ function tokenSum(tokens: ApiTokens | null): number {
     tokens.cacheReadTokens +
     tokens.cacheCreationTokens
   )
-}
-
-export function summarizeGroup(
-  steps: StreamStep[],
-  steerCount: number
-): StepGroup {
-  const lines: GroupLine[] = []
-  let durationMs = 0
-  let costUsd: number | null = null
-  let tokens = 0
-  for (const step of steps) {
-    const ms = step.durationMs ?? 0
-    durationMs += ms
-    tokens += tokenSum(step.tokens)
-    if (step.costUsd !== null) costUsd = (costUsd ?? 0) + step.costUsd
-    const toolName = step.kind === "tool" ? (step.toolName ?? "tool") : null
-    const line = lines.find((l) =>
-      l.kind === "tool" ? l.toolName === toolName : l.kind === step.kind
-    )
-    if (line !== undefined && line.kind !== "steer") {
-      line.count += 1
-      line.durationMs += ms
-    } else if (toolName !== null) {
-      lines.push({ kind: "tool", toolName, count: 1, durationMs: ms })
-    } else if (step.kind !== "tool") {
-      lines.push({ kind: step.kind, count: 1, durationMs: ms })
-    }
-  }
-  if (steerCount > 0) lines.push({ kind: "steer", count: steerCount })
-  return {
-    first: steps[0]?.step ?? 0,
-    last: steps.at(-1)?.step ?? 0,
-    durationMs,
-    costUsd,
-    tokens,
-    lines,
-  }
 }
 
 /* ------------------------------------------------------------------
@@ -281,28 +99,10 @@ export type TranscriptItem =
    * says why the model did not get the message.
    */
   | { type: "user"; id: string; text: string; note?: string }
-  | { type: "group"; id: string; group: StepGroup }
-  /** `subagent`: the steps of the subagent of an Agent call (M4 8, E6). */
-  | {
-      type: "step"
-      id: string
-      step: StreamStep
-      failed: boolean
-      subagent: SubagentStep[]
-    }
+  /** One model call and its tool calls. `failedStep` is in the turn. */
+  | { type: "turn"; id: string; turn: Turn; failedStep: number | null }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
-  /**
-   * The end card of a run whose result has a link (M4 8, E4): the result
-   * sentence, the numbers of the run, and the link as a button.
-   */
-  | {
-      type: "result"
-      id: string
-      sentence: string
-      meta: string
-      link: ResultLink
-    }
 
 export type RunLink = { runId: string; number: number }
 
@@ -340,14 +140,6 @@ export function modelName(model: string): string {
   return family === undefined
     ? model
     : family.charAt(0).toUpperCase() + family.slice(1)
-}
-
-const TRIGGER_WORDS: Record<ApiRun["trigger"]["kind"], string> = {
-  manual: "Started by hand",
-  schedule: "Started by schedule",
-  webhook: "Started by webhook",
-  retry: "Started as a retry",
-  ticket: "Started for a ticket",
 }
 
 const POOL_WORDS: Record<ApiRun["pool"], string> = {
@@ -424,108 +216,180 @@ function retryMarker(
     .join(" · ")
 }
 
-function startMarker(run: ApiRun, model: string | null, now: number): string {
-  if (run.startedAt === null) {
-    return `Queued · ${timeLabel(run.createdAt, now)}`
+/** "4m 12s", as the run feed writes it. */
+export function minutesLabel(ms: number): string {
+  const secs = Math.max(0, Math.round(ms / 1000))
+  return `${Math.floor(secs / 60)}m ${pad(secs % 60)}s`
+}
+
+/**
+ * The time that the run worked, waits for the owner left out, so it is the
+ * sum of its turns. Null before the run started.
+ */
+export function workedMs(
+  run: ApiRun,
+  view: RunView,
+  now: number
+): number | null {
+  const ended = run.endedAt === null ? null : Date.parse(run.endedAt)
+  if (view.startedAt !== null) {
+    return activeMs(
+      view.startedAt,
+      view.endedAt ?? ended ?? now,
+      view.waits,
+      now
+    )
   }
-  const retry = retryDetailOf(run)
-  if (retry !== null) return retryMarker(retry, run.startedAt, now)
-  const parts = [TRIGGER_WORDS[run.trigger.kind]]
+  if (run.startedAt === null) return null
+  return Math.max(0, (ended ?? now) - Date.parse(run.startedAt))
+}
+
+const TRIGGER_NAMES: Record<ApiRun["trigger"]["kind"], string> = {
+  manual: "by hand",
+  schedule: "schedule",
+  webhook: "webhook",
+  retry: "retry",
+  ticket: "ticket",
+}
+
+function leadWords(state: ApiRunState, cancelledAtStep: number | null): string {
+  switch (state) {
+    case "queued":
+      return "Queued"
+    case "running":
+      return "Running"
+    case "waiting":
+      return "Waiting for you"
+    case "succeeded":
+      return "Run finished"
+    case "failed":
+      return "Run failed"
+    case "cancelled":
+      return cancelledAtStep === null
+        ? "You cancelled the run"
+        : `You cancelled the run at step ${cancelledAtStep}`
+  }
+}
+
+/**
+ * The line above the turns: "Run finished", then the time, the cost, the
+ * model and how the run started.
+ */
+export function headLine(input: {
+  run: ApiRun
+  view: RunView
+  model: string | null
+  now: number
+}): { lead: string; parts: string[] } {
+  const { run, view, model, now } = input
+  const state = runStateOf(run, view)
+  const parts: string[] = []
+  const worked = workedMs(run, view, now)
+  if (worked !== null) parts.push(minutesLabel(worked))
+  const { costUsd } = liveTotals(run, view)
+  // The cost comes with the result of a query, so a live run has none
+  // before its first result.
+  if (costUsd > 0 || !(state === "running" || state === "queued")) {
+    const cost = formatAmount(costUsd)
+    parts.push(run.pool === "plan" ? `${cost} at API prices` : cost)
+  }
+  const pool = POOL_WORDS[run.pool]
+  parts.push(model === null ? `on ${pool}` : `${modelName(model)} on ${pool}`)
   const slot = scheduleSlot(run)
-  if (slot === null) {
-    parts.push(timeLabel(run.startedAt, now))
-  } else {
-    parts.push(`slot ${timeLabel(slot.slotAt, now)}`)
-    if (slot.late) {
+  if (slot !== null) {
+    parts.push(`schedule slot ${timeLabel(slot.slotAt, now)}`)
+    if (slot.late && run.startedAt !== null) {
       const started = new Date(run.startedAt)
       parts.push(
         `started late at ${pad(started.getHours())}:${pad(started.getMinutes())}`
       )
     }
+  } else {
+    parts.push(
+      `${TRIGGER_NAMES[run.trigger.kind]} ${timeLabel(run.startedAt ?? run.createdAt, now)}`
+    )
   }
-  const pool = POOL_WORDS[run.pool]
-  parts.push(model === null ? `On ${pool}` : `${modelName(model)} on ${pool}`)
-  return parts.join(" · ")
+  return { lead: leadWords(state, view.cancelledAtStep), parts }
 }
 
-/** "4m 12s", as the run feed writes it. */
-function runDuration(run: ApiRun): string | null {
-  if (run.startedAt === null || run.endedAt === null) return null
-  const secs = Math.max(
-    0,
-    Math.round((Date.parse(run.endedAt) - Date.parse(run.startedAt)) / 1000)
-  )
-  return `${Math.floor(secs / 60)}m ${pad(secs % 60)}s`
-}
-
-// The line after the last step of a run that ended. A failed run has none:
-// its failed step, or the failure item, says what happened.
-function endMarker(
-  run: ApiRun,
-  costUsd: number,
-  cancelledAtStep: number | null,
+/** The short line under the result on a phone: "Fri 07:00 · schedule · Haiku". */
+export function metaLine(input: {
+  run: ApiRun
+  model: string | null
   now: number
-): string | null {
-  if (run.endedAt === null) return null
-  if (run.state === "succeeded") {
-    return ["Run finished", runDuration(run), formatAmount(costUsd)]
-      .filter((part) => part !== null)
-      .join(" · ")
-  }
-  if (run.state === "cancelled") {
-    const at = cancelledAtStep === null ? "" : ` at step ${cancelledAtStep}`
-    return `You cancelled the run${at} · ${timeLabel(run.endedAt, now)}`
-  }
-  return null
+}): string[] {
+  const { run, model, now } = input
+  const slot = scheduleSlot(run)
+  const parts = [
+    timeLabel(slot?.slotAt ?? run.startedAt ?? run.createdAt, now),
+    TRIGGER_NAMES[run.trigger.kind],
+  ]
+  if (model !== null) parts.push(modelName(model))
+  return parts
 }
 
 export type TranscriptInput = {
   run: ApiRun
   view: RunView
-  /** The model of the run: from its stream, or from its agent. */
-  model: string | null
-  /**
-   * How many of the first steps are in the group line: `foldTarget`, or less
-   * when the view holds the fold back. 0 shows every step.
-   */
-  folded: number
-  /** Milliseconds, for the day names of the markers. */
+  /** Milliseconds, for the day names of the markers and a live turn. */
   now: number
 }
 
-export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
+/** The turns of the run, with the steps that stay a line of their own. */
+export function runTurns(input: TranscriptInput): Turn[] {
+  const { run, view, now } = input
+  const state = runStateOf(run, view)
+  const failedStep = state === "failed" ? run.failedStep : null
+  // The turns are the model calls of the main model. A step of a subagent
+  // shows on the rail of its Agent call (M4 8, E6).
+  const { main, subagentOf } = placeSteps(view.steps)
+  return buildTurns({
+    view: { ...view, steps: main },
+    subagentOf,
+    live: state === "running" || state === "waiting",
+    now,
+    finished:
+      state === "succeeded" && run.resultSentence !== null
+        ? run.resultSentence
+        : null,
+    // A call with an approval card holds its buttons, a running call shows
+    // its output as it comes, and the failed step holds the retry.
+    keepApart: (s) =>
+      s.status === "running" || s.approval !== null || s.step === failedStep,
+  })
+}
+
+export function buildTranscript(
+  input: TranscriptInput & { turns?: Turn[] }
+): TranscriptItem[] {
   const { run, view, now } = input
   const state = runStateOf(run, view)
   const failedStep = state === "failed" ? run.failedStep : null
   const retry = retryDetailOf(run)
-  const items: TranscriptItem[] = [
-    {
+  const items: TranscriptItem[] = []
+  if (retry !== null) {
+    items.push({
       type: "marker",
-      id: "start",
-      text: startMarker(run, input.model, now),
-      ...(retry !== null && run.retryOf !== null
+      id: "retry",
+      text: retryMarker(retry, run.startedAt ?? run.createdAt, now),
+      ...(run.retryOf !== null
         ? { link: { runId: run.retryOf, number: retry.retryOfNumber } }
         : {}),
-    },
-  ]
+    })
+  }
   if (typeof run.input === "string" && run.input.trim() !== "") {
     items.push({ type: "user", id: "task", text: run.input })
   }
 
-  const { main: steps, subagentOf } = placeSteps(view.steps)
-  const folded = Math.min(Math.max(0, input.folded), steps.length)
-  const lastFolded = folded > 0 ? (steps[folded - 1]?.step ?? null) : null
-  const inFold = (afterStep: number | null) =>
-    lastFolded !== null && afterStep !== null && afterStep <= lastFolded
   // A queued steer shows in the composer until the model reads it, and a
   // removed steer is gone. A dropped steer stays, so the owner sees that
   // the model never got it.
   const shown = view.steers.filter(
     (s) => s.status === "read" || s.status === "dropped"
   )
-  const steersAfter = (stepNumber: number | null) =>
+  const steersWhere = (at: (afterStep: number | null) => boolean) =>
     shown
-      .filter((s) => s.afterStep === stepNumber)
+      .filter((s) => at(s.afterStep))
       .map((s): TranscriptItem => ({
         type: "user",
         id: `steer-${s.id}`,
@@ -534,9 +398,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
           ? { note: "Not delivered. The run ended first." }
           : {}),
       }))
-
-  // A refused model request shows as one line after its step. A line of a
-  // step in the group line shows after the group line.
+  // A refused model request shows as one line after the turn of its step.
   const refusalsWhere = (at: (afterStep: number | null) => boolean) =>
     view.refusals.flatMap((r, index): TranscriptItem[] =>
       at(r.afterStep)
@@ -550,57 +412,41 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
         : []
     )
 
-  items.push(...steersAfter(null))
+  items.push(...steersWhere((after) => after === null))
   items.push(...refusalsWhere((after) => after === null))
-  if (folded > 0) {
-    const steerCount = shown.filter((s) => inFold(s.afterStep)).length
-    const group = summarizeGroup(steps.slice(0, folded), steerCount)
-    items.push({ type: "group", id: "group", group })
-    items.push(...refusalsWhere(inFold))
-  }
   let sawFailed = false
-  for (const step of steps.slice(folded)) {
-    const failed = step.step === failedStep
+  const turns = input.turns ?? runTurns(input)
+  turns.forEach((turn, i) => {
+    const first = turn.steps[0]?.step ?? 0
+    // A message after a step of this turn, or after a step the stream
+    // has not shown yet, sits after the turn.
+    const next = turns[i + 1]?.steps[0]?.step ?? Infinity
+    const inTurn = (after: number | null) =>
+      after !== null && after >= first && after < next
+    const failed = turn.steps.some((s) => s.step === failedStep)
     sawFailed ||= failed
     items.push({
-      type: "step",
-      id: `step-${step.step}`,
-      step,
-      failed,
-      subagent: subagentOf(step),
+      type: "turn",
+      id: turn.id,
+      turn,
+      failedStep: failed ? failedStep : null,
     })
-    items.push(...steersAfter(step.step))
-    items.push(...refusalsWhere((after) => after === step.step))
-  }
+    items.push(...steersWhere(inTurn))
+    items.push(...refusalsWhere(inTurn))
+  })
 
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
     items.push({ type: "failure", id: "failure", message: run.failureMessage })
   }
-  const costUsd = liveTotals(run, view).costUsd
-  const link = run.state === "succeeded" ? resultLink(run.resultUrl) : null
-  if (link !== null && run.endedAt !== null) {
-    // The card stands in place of the end marker, and says what it said.
-    // The steps of a subagent are part of their Agent call.
-    const count = steps.length
-    items.push({
-      type: "result",
-      id: "end",
-      sentence: run.resultSentence ?? run.title,
-      meta: [
-        "Passed",
-        count > 0 ? `${count} ${count === 1 ? "step" : "steps"}` : null,
-        runDuration(run),
-        formatAmount(costUsd),
-      ]
-        .filter((part) => part !== null)
-        .join(" · "),
-      link,
-    })
-    return items
-  }
-  const end = endMarker(run, costUsd, view.cancelledAtStep, now)
-  if (end !== null) items.push({ type: "marker", id: "end", text: end })
   return items
+}
+
+/** The id of the transcript item that shows a step: its turn. */
+export function itemIdOfStep(turns: readonly Turn[], step: number): string {
+  return (
+    turns.find((t) => t.steps.some((s) => s.step === step))?.id ??
+    `turn-${step}`
+  )
 }
 
 /* ------------------------------------------------------------------
@@ -680,29 +526,4 @@ export function liveTotals(
         ? Math.max(run.costUsd, view.totalCostUsd)
         : run.costUsd,
   }
-}
-
-function isPlain(value: ApiJson | undefined): value is string | number {
-  return typeof value === "string" || typeof value === "number"
-}
-
-/** What a tool line shows after the tool name: the first plain input value. */
-export function toolArgument(input: ApiJsonObject | null): string {
-  if (input === null) return ""
-  const value = Object.values(input).find(isPlain)
-  return value === undefined ? "" : String(value)
-}
-
-const RESULT_LINE_MAX = 48
-
-/** The first line of a tool result with text, cut to fit the tool line. */
-export function toolResultLine(output: string | null): string {
-  const line =
-    output
-      ?.split("\n")
-      .map((l) => l.trim())
-      .find((l) => l !== "") ?? ""
-  return line.length > RESULT_LINE_MAX
-    ? `${line.slice(0, RESULT_LINE_MAX - 1)}…`
-    : line
 }

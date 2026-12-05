@@ -105,6 +105,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     pool: "api",
     resultSentence: "Sent",
     foldLabel: null,
+    resultLevel: null,
     resultUrl: null,
     workspace: null,
     failedStep: null,

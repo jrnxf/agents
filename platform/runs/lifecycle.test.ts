@@ -92,12 +92,14 @@ describe("deriveResult", () => {
         structuredOutput: {
           sentence: "Digest sent, 4 items",
           foldLabel: "digest sent",
+          level: "warn",
         },
         text: "ignored",
       })
     ).toEqual({
       sentence: "Digest sent, 4 items",
       foldLabel: "digest sent",
+      level: "warn",
       notify: false,
       url: null,
       source: "structured",
@@ -110,6 +112,7 @@ describe("deriveResult", () => {
     ).toEqual({
       sentence: "Done",
       foldLabel: null,
+      level: null,
       notify: false,
       url: null,
       source: "structured",
@@ -167,6 +170,7 @@ describe("deriveResult", () => {
     ).toEqual({
       sentence: "Sent the mail.",
       foldLabel: null,
+      level: null,
       notify: false,
       url: null,
       source: "text",
@@ -185,6 +189,7 @@ describe("deriveResult", () => {
       {
         sentence: "All good.",
         foldLabel: null,
+        level: null,
         notify: false,
         url: null,
         source: "text",
@@ -211,6 +216,7 @@ describe("deriveResult", () => {
     ).toEqual({
       sentence: "The run ended with error_max_turns.",
       foldLabel: null,
+      level: null,
       notify: false,
       url: null,
       source: "failure",
@@ -231,6 +237,7 @@ describe("deriveResult", () => {
     expect(deriveResult({ structuredOutput: null, text: null })).toEqual({
       sentence: null,
       foldLabel: null,
+      level: null,
       notify: false,
       url: null,
       source: "none",
