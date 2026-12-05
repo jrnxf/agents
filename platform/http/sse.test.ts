@@ -573,7 +573,7 @@ describe("GET /api/runs/:id/events", () => {
       runId: run.id,
       agentId: run.agentId,
       event,
-      at: at!,
+      at,
     })
     const [live] = await client.until((frame) => frame.id === "2")
     client.close()

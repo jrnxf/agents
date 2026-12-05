@@ -124,8 +124,8 @@ function streamRun(
     return event
   }
 
-  // `loggedAt`: the time that the log took a stored event. A service event
-  // that comes live has none, and gets the time it is sent.
+  // `loggedAt`: the time that the log took a stored event. The notice of a
+  // live event carries it. The time of the send is only a fallback.
   function sendEvent(event: PlatformEvent, loggedAt?: Date): void {
     if ("seq" in event) {
       if (event.seq <= lastSent) return
