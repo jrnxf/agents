@@ -629,7 +629,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       head,
     ]).then(
       () => true,
-      () => false
+      // Only an exit of 1 with no output means "no". A scope that does not
+      // start or a kill for memory keeps its own message.
+      (error: unknown) => {
+        if (error instanceof GitError && error.silent) return false
+        throw error
+      }
     )
     if (!descends) {
       throw new ToolError(
