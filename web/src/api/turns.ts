@@ -1,0 +1,389 @@
+// The steps of a run as model turns, for the run view. One turn is one model
+// call: what the model thought and wrote, and the tool calls it made, up to
+// the next call. The times are wall times, so the turns add up to the run:
+// tool calls that ran at the same time count once, and a wait for the owner
+// counts in none. No React and no DOM, so `bun test` covers it.
+import type { RunView, StreamStep } from "./sse"
+import { toolArgument } from "./transcript"
+
+type Wait = RunView["waits"][number]
+
+/** The calls of one tool in a turn, as one line. A single call is a group of one. */
+export type CallGroup = {
+  id: string
+  toolName: string
+  steps: StreamStep[]
+  ok: number
+  errors: number
+  running: number
+  /** Wall time from the first input to the last result. Null when not known. */
+  durationMs: number | null
+  /** True when two calls of the group ran at the same time. */
+  parallel: boolean
+}
+
+export type Turn = {
+  /** From 1, in the order of the run. */
+  index: number
+  /** `turn-<first step>`, stable while the run goes on. */
+  id: string
+  steps: StreamStep[]
+  /** The text that the model wrote in the turn, in order. */
+  text: string
+  /** The thinking with text. Empty when the model shared none. */
+  thinking: string
+  calls: CallGroup[]
+  /** One line for the turn: its first text line, else its tools. */
+  title: string
+  /** Wall time of the turn, waits left out. Null when the events had no time. */
+  durationMs: number | null
+  /** The part of `durationMs` before the model call ended. */
+  modelMs: number | null
+  /** The rest: the tools ran, or the service waited for them. */
+  toolMs: number | null
+  /** Null until a cost event names a step of the turn. */
+  costUsd: number | null
+  inputTokens: number
+  outputTokens: number
+  /** A step of the turn runs now. */
+  live: boolean
+}
+
+/* ------------------------------------------------------------------
+   Grouping
+------------------------------------------------------------------ */
+
+function readInput(step: StreamStep): number {
+  const t = step.tokens
+  return t === null
+    ? 0
+    : t.inputTokens + t.cacheReadTokens + t.cacheCreationTokens
+}
+
+/**
+ * The steps in turns. The service names the first step of each model call
+ * on step.start (`turn`). An older event has none, so two fallbacks:
+ * - the first block of a model call holds what the call read, so a step
+ *   with input tokens starts a turn;
+ * - with no tokens, as for a sandbox run, a step starts a turn when the
+ *   turn before it made tool calls and each of them returned first.
+ */
+export function groupTurns(steps: readonly StreamStep[]): StreamStep[][] {
+  const turns: StreamStep[][] = []
+  let current: StreamStep[] = []
+  for (const step of steps) {
+    if (current.length > 0 && startsTurn(step, current)) {
+      turns.push(current)
+      current = []
+    }
+    current.push(step)
+  }
+  if (current.length > 0) turns.push(current)
+  return turns
+}
+
+function startsTurn(step: StreamStep, current: StreamStep[]): boolean {
+  const last = current.at(-1)
+  if (last === undefined) return true
+  if (step.turn !== null && last.turn !== null) return step.turn !== last.turn
+  if (step.tokens !== null) return readInput(step) > 0
+  const tools = current.filter((s) => s.kind === "tool")
+  if (tools.length === 0 || last.kind !== "tool") return false
+  if (step.kind !== "tool") return true
+  const opened = step.openedAt
+  return (
+    opened !== null &&
+    tools.every((t) => t.resultAt !== null && t.resultAt <= opened)
+  )
+}
+
+/* ------------------------------------------------------------------
+   Time
+------------------------------------------------------------------ */
+
+/** Milliseconds from `from` to `to`, less the time that the run waited. */
+export function activeMs(
+  from: number,
+  to: number,
+  waits: readonly Wait[],
+  now: number
+): number {
+  if (to <= from) return 0
+  let ms = to - from
+  for (const wait of waits) {
+    const end = wait.to ?? now
+    const overlap = Math.min(to, end) - Math.max(from, wait.from)
+    if (overlap > 0) ms -= overlap
+  }
+  return Math.max(0, ms)
+}
+
+const maxOf = (values: (number | null)[]): number | null => {
+  const known = values.filter((v): v is number => v !== null)
+  return known.length === 0 ? null : Math.max(...known)
+}
+
+const minOf = (values: (number | null)[]): number | null => {
+  const known = values.filter((v): v is number => v !== null)
+  return known.length === 0 ? null : Math.min(...known)
+}
+
+/** The last time that an event of the step came. */
+function lastSeen(step: StreamStep): number | null {
+  return maxOf([
+    step.openedAt,
+    step.inputAt,
+    step.resultAt,
+    step.usageAt,
+    step.startedAt !== null && step.durationMs !== null
+      ? step.startedAt + step.durationMs
+      : null,
+  ])
+}
+
+// The model call ends with its usage. A run in the sandbox gives no usage,
+// so then the call ends when its last block ended: the input of a tool call
+// is complete, or a text block stopped.
+function modelEnd(steps: StreamStep[]): number | null {
+  const usage = maxOf(steps.map((s) => s.usageAt))
+  if (usage !== null) return usage
+  return maxOf(
+    steps.map((s) =>
+      s.kind === "tool"
+        ? s.inputAt
+        : s.openedAt !== null && s.durationMs !== null
+          ? s.openedAt + s.durationMs
+          : null
+    )
+  )
+}
+
+function callGroup(
+  toolName: string,
+  steps: StreamStep[],
+  waits: readonly Wait[],
+  now: number,
+  live: boolean
+): CallGroup {
+  const running = steps.filter((s) => s.status === "running").length
+  const errors = steps.filter(
+    (s) => s.status === "error" || (s.kind === "tool" && s.isError)
+  ).length
+  const ok = steps.filter(
+    (s) => s.status === "done" && !s.isError && s.output !== null
+  ).length
+  const from = minOf(steps.map((s) => s.inputAt))
+  const results = steps.map((s) => s.resultAt)
+  const to =
+    running > 0 && live
+      ? now
+      : results.every((r) => r !== null)
+        ? maxOf(results)
+        : null
+  let durationMs: number | null = null
+  if (from !== null && to !== null) durationMs = activeMs(from, to, waits, now)
+  else if (steps.length === 1) durationMs = steps[0]?.durationMs ?? null
+  const sorted = steps
+    .filter((s) => s.inputAt !== null)
+    .sort((a, b) => (a.inputAt ?? 0) - (b.inputAt ?? 0))
+  let parallel = false
+  let reach = -Infinity
+  for (const s of sorted) {
+    if ((s.inputAt ?? 0) < reach) parallel = true
+    reach = Math.max(reach, s.resultAt ?? now)
+  }
+  return {
+    id: `call-${steps[0]?.step ?? 0}`,
+    toolName,
+    steps,
+    ok,
+    errors,
+    running,
+    durationMs,
+    parallel,
+  }
+}
+
+/* ------------------------------------------------------------------
+   Turns
+------------------------------------------------------------------ */
+
+const TITLE_MAX = 120
+
+/** The first line of a text with words, without markdown marks. */
+export function firstLine(text: string): string {
+  const line =
+    text
+      .split("\n")
+      .map((l) =>
+        l
+          .replace(/^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/, "")
+          .replace(/\*\*|__/g, "")
+          .trim()
+      )
+      .find((l) => l !== "") ?? ""
+  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line
+}
+
+/** "kv.get, rss.fetch ×13", for a turn with no text. */
+function toolsTitle(calls: CallGroup[]): string {
+  return calls
+    .map((c) =>
+      c.steps.length > 1 ? `${c.toolName} ×${c.steps.length}` : c.toolName
+    )
+    .join(", ")
+}
+
+export type TurnsInput = {
+  view: Pick<RunView, "steps" | "startedAt" | "endedAt" | "waits">
+  /** The run goes on, so a turn with no end runs to now. */
+  live: boolean
+  now: number
+  /**
+   * The result sentence of a run that passed. Its last turn reads
+   * 'Finished: "<sentence>"'.
+   */
+  finished: string | null
+  /** A step that must stay a line of its own, as a call with its approval card. */
+  keepApart?: (step: StreamStep) => boolean
+}
+
+export function buildTurns(input: TurnsInput): Turn[] {
+  const { view, live, now } = input
+  const { waits } = view
+  const groups = groupTurns(view.steps)
+  const starts = groups.map((g, i) =>
+    i === 0
+      ? (minOf([view.startedAt, g[0]?.openedAt ?? null]) ?? null)
+      : (g[0]?.openedAt ?? null)
+  )
+  return groups.map((steps, i): Turn => {
+    const last = i === groups.length - 1
+    const start = starts[i] ?? null
+    const end = last
+      ? (view.endedAt ?? (live ? now : maxOf(steps.map(lastSeen))))
+      : (starts[i + 1] ?? maxOf(steps.map(lastSeen)))
+    const turnLive = live && steps.some((s) => s.status === "running")
+
+    const calls: CallGroup[] = []
+    const byName = new Map<string, CallGroup>()
+    for (const step of steps) {
+      if (step.kind !== "tool") continue
+      const name = step.toolName ?? "tool"
+      const apart = input.keepApart?.(step) === true
+      const group = apart ? undefined : byName.get(name)
+      if (group === undefined) {
+        const made = callGroup(name, [step], waits, now, live)
+        calls.push(made)
+        if (!apart) byName.set(name, made)
+      } else {
+        group.steps.push(step)
+      }
+    }
+    // Each group with more calls gets its numbers again.
+    for (let c = 0; c < calls.length; c++) {
+      const group = calls[c]
+      if (group !== undefined && group.steps.length > 1) {
+        calls[c] = callGroup(group.toolName, group.steps, waits, now, live)
+      }
+    }
+
+    let durationMs: number | null = null
+    let modelMs: number | null = null
+    if (start !== null && end !== null) {
+      durationMs = activeMs(start, end, waits, now)
+      const callEnd = modelEnd(steps)
+      const modelTo =
+        callEnd === null
+          ? steps.some((s) => s.kind === "tool")
+            ? start
+            : end
+          : Math.min(callEnd, end)
+      modelMs = Math.min(durationMs, activeMs(start, modelTo, waits, now))
+    }
+
+    const text = steps
+      .filter((s) => s.kind === "text")
+      .map((s) => s.text.trim())
+      .filter((t) => t !== "")
+      .join("\n\n")
+    const thinking = steps
+      .filter((s) => s.kind === "thinking")
+      .map((s) => s.text.trim())
+      .filter((t) => t !== "")
+      .join("\n\n")
+    let title = firstLine(text) || toolsTitle(calls)
+    if (last && input.finished !== null) {
+      title = `Finished: "${input.finished}"`
+    } else if (title === "") {
+      title = turnLive ? "Thinking" : "Thought"
+    }
+    const costs = steps.map((s) => s.costUsd)
+    return {
+      index: i + 1,
+      id: `turn-${steps[0]?.step ?? i}`,
+      steps,
+      text,
+      thinking,
+      calls,
+      title,
+      durationMs,
+      modelMs,
+      toolMs:
+        durationMs === null || modelMs === null ? null : durationMs - modelMs,
+      costUsd: costs.some((c) => c !== null)
+        ? costs.reduce<number>((sum, c) => sum + (c ?? 0), 0)
+        : null,
+      inputTokens: steps.reduce((sum, s) => sum + readInput(s), 0),
+      outputTokens: steps.reduce(
+        (sum, s) => sum + (s.tokens?.outputTokens ?? 0),
+        0
+      ),
+      live: turnLive,
+    }
+  })
+}
+
+/** The model and tool time of the whole run: the sums of its turns. */
+export function runSplit(turns: readonly Turn[]): {
+  modelMs: number
+  toolMs: number
+  inputTokens: number
+  outputTokens: number
+  calls: number
+} {
+  let modelMs = 0
+  let toolMs = 0
+  let inputTokens = 0
+  let outputTokens = 0
+  let calls = 0
+  for (const t of turns) {
+    modelMs += t.modelMs ?? 0
+    toolMs += t.toolMs ?? 0
+    inputTokens += t.inputTokens
+    outputTokens += t.outputTokens
+    calls += t.calls.reduce((n, c) => n + c.steps.length, 0)
+  }
+  return { modelMs, toolMs, inputTokens, outputTokens, calls }
+}
+
+/**
+ * What a call line shows after the tool name: for a group, how the calls
+ * went ("13 ok, in parallel"), or their arguments when there are few.
+ */
+export function callSummary(group: CallGroup): string {
+  if (group.steps.length === 1)
+    return toolArgument(group.steps[0]?.input ?? null)
+  if (group.steps.length <= 3 && group.errors === 0 && group.running === 0) {
+    const args = group.steps.map((s) => toolArgument(s.input)).filter(Boolean)
+    if (args.length === group.steps.length) return args.join(", ")
+  }
+  const parts: string[] = []
+  if (group.ok > 0) parts.push(`${group.ok} ok`)
+  if (group.errors > 0) {
+    parts.push(`${group.errors} ${group.errors === 1 ? "error" : "errors"}`)
+  }
+  if (group.running > 0) parts.push(`${group.running} running`)
+  const head = parts.join(", ")
+  return group.parallel ? `${head}, in parallel` : head
+}
