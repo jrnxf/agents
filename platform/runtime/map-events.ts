@@ -393,6 +393,9 @@ export function createEventMapper(options: {
       })
       if (step) endStep(step, isError ? "error" : "done")
       if (!background.has(part.tool_use_id)) endSubagentCalls(part.tool_use_id)
+      // A background Agent call that fails starts no subagent, so no
+      // task_notification ends it.
+      else if (isError) endBackgroundAgent(part.tool_use_id)
     }
   }
 
@@ -400,9 +403,11 @@ export function createEventMapper(options: {
   // ended, so its open calls stop as at the end of a foreground Agent call.
   function onTaskNotification(message: SDKMessage): void {
     const toolUseId = field(message, "tool_use_id")
-    if (typeof toolUseId !== "string" || !backgroundAgents.has(toolUseId)) {
-      return
-    }
+    if (typeof toolUseId === "string") endBackgroundAgent(toolUseId)
+  }
+
+  function endBackgroundAgent(toolUseId: string): void {
+    if (!backgroundAgents.has(toolUseId)) return
     backgroundAgents.delete(toolUseId)
     endSubagentCalls(toolUseId)
     if (liveAgents.delete(toolUseId)) emitBackgroundAgents()
