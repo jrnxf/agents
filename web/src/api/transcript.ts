@@ -224,7 +224,8 @@ export function minutesLabel(ms: number): string {
 
 /**
  * The time that the run worked, waits for the owner left out, so it is the
- * sum of its turns. Null before the run started.
+ * sum of its turns. Null before the run started. `now` is on the clock of the
+ * service, as the times of the view and the run row are.
  */
 export function workedMs(
   run: ApiRun,

@@ -85,7 +85,7 @@ import {
   addRunCost,
   storeRunResult,
   upsertStep,
-  appendEvents,
+  appendEvent,
   type NewRun,
   type RunFork,
   type RunTicket,
@@ -200,7 +200,17 @@ function missingEnvMessage(
  * that replays the log and then follows has no gap.
  */
 export type ExecutorNotice =
-  | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
+  /**
+   * `at`: the time that the log took a stored event of the runner, so a live
+   * client gets the same time as a replay. A service event has none.
+   */
+  | {
+      type: "event"
+      runId: string
+      agentId: string
+      event: PlatformEvent
+      at?: Date
+    }
   /**
    * `notify`: the result of a passed run asks for a notification. `ticket`:
    * the claim of a ticket run that moved with the end of the run (ticket
@@ -661,14 +671,21 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
   function notifyEvent(
     run: { id: string; agentId: string },
-    event: PlatformEvent
+    event: PlatformEvent,
+    at?: Date
   ): void {
     for (const listener of runListeners.get(run.id) ?? []) {
       guarded(() => listener(event))
     }
     for (const listener of allListeners) {
       guarded(() =>
-        listener({ type: "event", runId: run.id, agentId: run.agentId, event })
+        listener({
+          type: "event",
+          runId: run.id,
+          agentId: run.agentId,
+          event,
+          ...(at === undefined ? {} : { at }),
+        })
       )
     }
   }
@@ -817,13 +834,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // Writes what one event changes. The event is in the log first, then the
-  // rows of the steps.
+  // rows of the steps. Returns the time that the log took the event.
   async function record(
     run: RunRecord,
     event: StoredEvent,
     stream: StreamState
-  ): Promise<void> {
-    await appendEvents(db, run.id, [event])
+  ): Promise<Date | null> {
+    const at = await appendEvent(db, run.id, event)
     switch (event.type) {
       case "step.start":
         if (event.parentToolUseId === undefined) {
@@ -885,6 +902,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       default:
         break
     }
+    return at
   }
 
   async function consume(
@@ -894,9 +912,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   ): Promise<string | null> {
     try {
       for await (const event of handle.events) {
+        let at: Date | null = null
         if (isStored(event)) {
           try {
-            await record(run, event, stream)
+            at = await record(run, event, stream)
           } catch (error) {
             // A listener must never see an event that the log lacks: a live
             // client would move its lastSeq past the hole. So the run stops
@@ -908,7 +927,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           }
           stream.budget?.observe(event)
         }
-        notifyEvent(run, event)
+        notifyEvent(run, event, at ?? undefined)
       }
       return null
     } catch (error) {
