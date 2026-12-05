@@ -191,7 +191,7 @@ A queued entry of the feed keeps its `reason` sentence. A budget hold now names 
 
 The admission rule: a run with an override for a reason passes that check of `startDecision`. Its live checks treat the override as an approved budget ask for the same reason, so the run goes on to its end and is not asked again. Another limit still holds it. The owner can override that one too, once.
 
-The event: the service sends a state notice for the run after the store, so the run list and the page get a `run` frame and read the hold again. A queued run has no event log yet: its first stream takes seq 1. So the override is not a stored event. The `budget_overrides` row is the record, and the limit record shows it as `override`.
+The event: the service sends a state notice for the run after the store, so the run list and the page get a `run` frame and read the hold again. A queued run has no event log yet: its first event takes seq 1. So the override is not a stored event. The `budget_overrides` row is the record, and the limit record shows it as `override`.
 
 ## 5. The push
 
