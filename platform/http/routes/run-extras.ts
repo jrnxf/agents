@@ -17,7 +17,7 @@ import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { safeResultUrl } from "../../runs/result-url"
 import { SandboxError, type Sandbox } from "../../sandbox"
 import type { ApiRun, ApiRunWorkspace } from "../api-types"
-import { remember } from "../remember"
+import { remember } from "../../remember"
 import { toApiRun } from "./runs"
 
 // The volume of an ended run does not change, so its size is read once in
