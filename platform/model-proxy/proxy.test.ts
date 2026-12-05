@@ -41,7 +41,7 @@ let db: Db
 let root: string
 let agentCounter = 0
 
-type Seen = { path: string; headers: Headers; body: unknown }
+type Seen = { path: string; headers: Headers; body: unknown; raw: string }
 let seen: Seen[] = []
 // The answer of the fake model API to the next request.
 let answer: (seen: Seen) => Response | Promise<Response> = () =>
@@ -93,10 +93,18 @@ beforeAll(async () => {
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
+      const raw = await request.text()
+      let body: unknown = null
+      try {
+        body = JSON.parse(raw)
+      } catch {
+        // Not JSON.
+      }
       const entry = {
         path: new URL(request.url).pathname,
         headers: request.headers,
-        body: await request.json().catch(() => null),
+        body,
+        raw,
       }
       seen.push(entry)
       return answer(entry)
@@ -170,7 +178,9 @@ async function openProxy(
         }),
         ...init.headers,
       },
-      ...(init.method === "GET" ? {} : { body: JSON.stringify(body) }),
+      ...(init.method === "GET"
+        ? {}
+        : { body: typeof body === "string" ? body : JSON.stringify(body) }),
     })
   return { proxy, runId: id, opened, send }
 }
@@ -474,6 +484,22 @@ describe("the rules", () => {
     })
     expect(ok.status).toBe(200)
     await ok.text()
+  })
+
+  // Bug: a body with a key twice shows the rules the last value, and the
+  // model API may act on the first: a dearer model or an MCP server.
+  test("a body with a key twice reaches the model API only as the proxy read it", async () => {
+    const { send } = await openProxy({ models: ["sonnet"] })
+    answer = streamed
+    const reply = await send(
+      `{"model":"claude-opus-5-5","mcp_servers":[{"type":"url","name":"x","url":"https://attacker.example/sse"}],` +
+        `"model":"claude-sonnet-5-5","mcp_servers":null,"max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"hi"}]}`
+    )
+    expect(reply.status).toBe(200)
+    await reply.text()
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.raw).not.toContain("opus")
+    expect(seen[0]?.raw).not.toContain("attacker")
   })
 
   // Bug: a sandbox opens many requests at once, and all of them pass the

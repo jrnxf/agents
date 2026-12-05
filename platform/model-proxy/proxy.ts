@@ -696,6 +696,11 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       )
     }
 
+    // The proxy sends the object that its rules read, not the bytes of the
+    // sandbox. A body with a key twice would show the rules one value and
+    // could show the model API the other.
+    const sent = JSON.stringify(fields)
+
     const headers = new Headers()
     const betas: string[] = []
     request.headers.forEach((value, name) => {
@@ -776,7 +781,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       reply = await fetch(`${upstream}${path}${url.search}`, {
         method: "POST",
         headers,
-        body,
+        body: sent,
         signal: run.abort.signal,
       })
     } catch (error) {
@@ -985,6 +990,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     runId: string,
     input: ModelProxyRun
   ): Promise<OpenModelProxy> {
+    // A reopen closes the old server first, also when a check below
+    // refuses the new input.
+    await closeNow(runId)
     const dir = folder(runId)
     const socketDir = join(dir, SOCKET_DIR)
     const socket = join(socketDir, MODEL_SOCKET)
@@ -1018,7 +1026,6 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       }
     }
 
-    await closeNow(runId)
     const { usd } = await readModelSpend(db, runId)
 
     // The folder of the run is the account's alone. The relay of the
