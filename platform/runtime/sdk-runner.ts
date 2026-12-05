@@ -53,6 +53,7 @@ import { policyDecision } from "./policy"
 import { abortReason, cutTurn, type AbortReason } from "./send-now"
 import {
   createEventChannel,
+  type ImageBlock,
   RunNotLiveError,
   type ResumeRunInput,
   type RunFailure,
@@ -144,6 +145,11 @@ type Steer = {
   attachments?: AttachmentRef[]
   /** The `Attached:` lines of its files in the sandbox. */
   lines?: string[]
+  /**
+   * The image blocks of a steer with no text and no files. A push again
+   * sends them, because the model API refuses an empty message.
+   */
+  images?: ImageBlock[]
 }
 
 // The steers that the CLI may still take into a model call.
@@ -797,6 +803,10 @@ function launch(
         message !== undefined && message.lines.length > 0
           ? { lines: message.lines }
           : {}
+      const images =
+        message !== undefined && text === "" && message.lines.length === 0
+          ? { images: message.images }
+          : {}
       const steer: Steer = {
         id,
         text,
@@ -804,6 +814,7 @@ function launch(
         uuid: id,
         ...attachments,
         ...lines,
+        ...images,
       }
       steers.set(id, steer)
       byUuid.set(id, steer)
@@ -940,7 +951,8 @@ function launch(
 
   // Pushes the text of the steer again, with a new uuid. The session holds
   // the user message of the cut turn already, with its image blocks, so the
-  // push carries the text and its `Attached:` lines only (spec 5.3, 5.5).
+  // push carries the text and its `Attached:` lines only. A steer with images
+  // only has neither, so its push carries its image blocks (spec 5.3, 5.5).
   function pushAgain(steer: Steer) {
     const uuid = randomUUID()
     steer.uuid = uuid
@@ -948,7 +960,10 @@ function launch(
     byUuid.set(uuid, steer)
     prompt.push(
       userMessage(
-        messageContent(steer.text, { images: [], lines: steer.lines ?? [] }),
+        messageContent(steer.text, {
+          images: steer.images ?? [],
+          lines: steer.lines ?? [],
+        }),
         { priority: "next", uuid }
       )
     )

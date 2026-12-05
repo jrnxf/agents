@@ -293,11 +293,12 @@ describe("Send now on a turn that started with steers", () => {
   // start the next turn. The owner then sends a third one now.
   async function cutSteerTurn(
     reason: "aborted_streaming" | "aborted_tools",
-    firstMessage?: SteerMessage
+    firstMessage?: SteerMessage,
+    firstText = "Use the map."
   ) {
     const run = sendNowRun()
     run.send(...init, ...turnStart)
-    const first = run.handle.steer("Use the map.", firstMessage).id
+    const first = run.handle.steer(firstText, firstMessage).id
     const second = run.handle.steer("And the key.").id
     run.send(frame(first, "queued"), frame(second, "queued"))
     run.send(...turn.slice(3), resultWithQueue(2))
@@ -370,6 +371,26 @@ describe("Send now on a turn that started with steers", () => {
         text: "Use the map.\n\nAttached: /work/attachments/notes.txt",
       },
     ])
+  })
+
+  // Bug: a steer with images only that Send now pushes again sends an empty
+  // text block, and the model API refuses it.
+  test("a steer with images only pushed again sends its image blocks", async () => {
+    const image = {
+      type: "image" as const,
+      source: {
+        type: "base64" as const,
+        media_type: "image/png" as const,
+        data: "aGk=",
+      },
+    }
+    const { run } = await cutSteerTurn(
+      "aborted_streaming",
+      { id: crypto.randomUUID(), refs: [], images: [image], lines: [] },
+      ""
+    )
+    const pushed = await run.pushes(6)
+    expect(pushed[4]?.message.content).toEqual([image])
   })
 
   test("after a cut during a tool call, the runner holds those steers, and a Send now of a held steer pushes it again with no interrupt", async () => {
