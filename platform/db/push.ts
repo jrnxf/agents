@@ -47,6 +47,13 @@ export async function removePushSubscription(
   return rows.length > 0
 }
 
+export async function countPushSubscriptions(db: Db): Promise<number> {
+  const rows = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM push_subscriptions"
+  )
+  return rows[0]?.count ?? 0
+}
+
 export async function listPushSubscriptions(
   db: Db
 ): Promise<PushSubscriptionRecord[]> {

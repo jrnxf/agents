@@ -782,6 +782,10 @@ export type PushSubscribeResponse = { subscribed: true }
 // DELETE /api/push/subscriptions. `removed` is false for an unknown endpoint.
 export type PushUnsubscribeResponse = { removed: boolean }
 
+// GET /api/push/devices: how many devices have notifications on. At 0, every
+// push reaches nobody, so the console warns.
+export type PushDevicesResponse = { count: number }
+
 // The ticket loop (ticket loop spec 8). A list holds no body text: the card
 // shows the title and the blockers of each ticket.
 export type ApiTicketListState = "pending" | "approved" | "denied" | "closed"
