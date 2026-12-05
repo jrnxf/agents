@@ -91,6 +91,25 @@ describe("groupTurns", () => {
   })
 })
 
+test("the steps that a retry reused are one turn with no time", () => {
+  const steps = [
+    tool(1, "rss.fetch", { reused: true, openedAt: 0, resultAt: 0 }),
+    tool(2, "rss.fetch", { reused: true, openedAt: 0, resultAt: 0 }),
+    tool(3, "kv.set", { reused: true, openedAt: 0, resultAt: 0 }),
+    step(4, { turn: 4, openedAt: 1000 }),
+  ]
+  const turns = buildTurns({
+    view: { steps, startedAt: 0, endedAt: 2000, waits: [] },
+    live: false,
+    now: 2000,
+    finished: null,
+  })
+  expect(numbers(turns.map((t) => t.steps))).toEqual([[1, 2, 3], [4]])
+  expect(turns[0]?.title).toBe("Steps 1 to 3, reused")
+  expect(turns[0]?.durationMs).toBeNull()
+  expect(turns[0]?.calls.map((c) => c.durationMs)).toEqual([null, null])
+})
+
 describe("activeMs", () => {
   test("a wait for the owner does not count", () => {
     const waits = [
@@ -153,7 +172,10 @@ describe("buildTurns", () => {
     expect(fetches?.steps).toHaveLength(13)
     expect(fetches?.durationMs).toBe(11_200)
     expect(fetches?.parallel).toBe(true)
-    expect(fetches && callSummary(fetches)).toBe("13 ok, in parallel")
+    expect(fetches && callSummary(fetches)).toEqual({
+      times: true,
+      text: "13 ok, in parallel",
+    })
     // The model output ends with the usage of its last block.
     expect(turns[0]?.modelMs).toBe(3300)
   })

@@ -3,8 +3,9 @@
 // the next call. The times are wall times, so the turns add up to the run:
 // tool calls that ran at the same time count once, and a wait for the owner
 // counts in none. No React and no DOM, so `bun test` covers it.
-import type { RunView, StreamStep } from "./sse"
-import { toolArgument } from "./transcript"
+import type { ApiJson } from "@platform/http/api-types"
+
+import type { ApiJsonObject, RunView, StreamStep } from "./sse"
 
 type Wait = RunView["waits"][number]
 
@@ -20,6 +21,10 @@ export type CallGroup = {
   durationMs: number | null
   /** True when two calls of the group ran at the same time. */
   parallel: boolean
+  /** Each call as a group of one, when the group has more. */
+  each: CallGroup[]
+  /** The call stays a line of its own, as a call with its approval card. */
+  apart: boolean
 }
 
 export type Turn = {
@@ -30,6 +35,8 @@ export type Turn = {
   steps: StreamStep[]
   /** The text that the model wrote in the turn, in order. */
   text: string
+  /** The text below the title: all of it, less the line the title shows. */
+  body: string
   /** The thinking with text. Empty when the model shared none. */
   thinking: string
   calls: CallGroup[]
@@ -67,6 +74,8 @@ function readInput(step: StreamStep): number {
  *   with input tokens starts a turn;
  * - with no tokens, as for a sandbox run, a step starts a turn when the
  *   turn before it made tool calls and each of them returned first.
+ * The steps that a retry reused from the failed run are one turn: they came
+ * with no times, and the failed run shows their turns.
  */
 export function groupTurns(steps: readonly StreamStep[]): StreamStep[][] {
   const turns: StreamStep[][] = []
@@ -85,6 +94,8 @@ export function groupTurns(steps: readonly StreamStep[]): StreamStep[][] {
 function startsTurn(step: StreamStep, current: StreamStep[]): boolean {
   const last = current.at(-1)
   if (last === undefined) return true
+  if (step.reused !== last.reused) return true
+  if (step.reused) return false
   if (step.turn !== null && last.turn !== null) return step.turn !== last.turn
   if (step.tokens !== null) return readInput(step) > 0
   const tools = current.filter((s) => s.kind === "tool")
@@ -201,7 +212,23 @@ function callGroup(
     running,
     durationMs,
     parallel,
+    each:
+      steps.length > 1
+        ? steps.map((s) => callGroup(toolName, [s], waits, now, live))
+        : [],
+    apart: false,
   }
+}
+
+function isPlain(value: ApiJson | undefined): value is string | number {
+  return typeof value === "string" || typeof value === "number"
+}
+
+/** What a tool line shows after the tool name: the first plain input value. */
+export function toolArgument(input: ApiJsonObject | null): string {
+  if (input === null) return ""
+  const value = Object.values(input).find(isPlain)
+  return value === undefined ? "" : String(value)
 }
 
 /* ------------------------------------------------------------------
@@ -273,24 +300,35 @@ export function buildTurns(input: TurnsInput): Turn[] {
       const apart = input.keepApart?.(step) === true
       const group = apart ? undefined : byName.get(name)
       if (group === undefined) {
-        const made = callGroup(name, [step], waits, now, live)
+        const made = { ...callGroup(name, [step], waits, now, live), apart }
         calls.push(made)
         if (!apart) byName.set(name, made)
       } else {
         group.steps.push(step)
       }
     }
-    // Each group with more calls gets its numbers again.
+    // Each group with more calls gets its numbers again. Reused calls ran
+    // in the failed run, so they have no time here.
+    const reused = steps.every((s) => s.reused)
     for (let c = 0; c < calls.length; c++) {
       const group = calls[c]
-      if (group !== undefined && group.steps.length > 1) {
-        calls[c] = callGroup(group.toolName, group.steps, waits, now, live)
-      }
+      if (group === undefined) continue
+      const made =
+        group.steps.length > 1
+          ? callGroup(group.toolName, group.steps, waits, now, live)
+          : group
+      calls[c] = reused
+        ? {
+            ...made,
+            durationMs: null,
+            each: made.each.map((e) => ({ ...e, durationMs: null })),
+          }
+        : made
     }
 
     let durationMs: number | null = null
     let modelMs: number | null = null
-    if (start !== null && end !== null) {
+    if (start !== null && end !== null && !reused) {
       durationMs = activeMs(start, end, waits, now)
       const callEnd = modelEnd(steps)
       const modelTo =
@@ -313,7 +351,24 @@ export function buildTurns(input: TurnsInput): Turn[] {
       .filter((t) => t !== "")
       .join("\n\n")
     let title = firstLine(text) || toolsTitle(calls)
-    if (last && input.finished !== null) {
+    let body = text
+    // A title cut to fit keeps the whole text below it.
+    if (title !== "" && title === firstLine(text) && !title.endsWith("…")) {
+      const lines = text.split("\n")
+      const at = lines.findIndex((l) => l.trim() !== "")
+      body = lines
+        .slice(at + 1)
+        .join("\n")
+        .trim()
+    }
+    if (reused) {
+      const first = steps[0]?.step
+      const final = steps.at(-1)?.step
+      title =
+        first === final
+          ? `Step ${first}, reused`
+          : `Steps ${first} to ${final}, reused`
+    } else if (last && input.finished !== null) {
       title = `Finished: "${input.finished}"`
     } else if (title === "") {
       title = turnLive ? "Thinking" : "Thought"
@@ -324,6 +379,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
       id: `turn-${steps[0]?.step ?? i}`,
       steps,
       text,
+      body,
       thinking,
       calls,
       title,
@@ -368,15 +424,26 @@ export function runSplit(turns: readonly Turn[]): {
 }
 
 /**
- * What a call line shows after the tool name: for a group, how the calls
- * went ("13 ok, in parallel"), or their arguments when there are few.
+ * What a call line shows after the tool name. A few calls show their
+ * arguments ("last-mail, seen"). More calls show a count ("×13") and how
+ * they went ("13 ok, in parallel").
  */
-export function callSummary(group: CallGroup): string {
-  if (group.steps.length === 1)
-    return toolArgument(group.steps[0]?.input ?? null)
+export function callSummary(group: CallGroup): {
+  times: boolean
+  text: string
+} {
+  const [only] = group.steps
+  if (group.steps.length === 1 && only !== undefined) {
+    return {
+      times: false,
+      text: toolArgument(only.input) || toolResultLine(only.output),
+    }
+  }
   if (group.steps.length <= 3 && group.errors === 0 && group.running === 0) {
     const args = group.steps.map((s) => toolArgument(s.input)).filter(Boolean)
-    if (args.length === group.steps.length) return args.join(", ")
+    if (args.length === group.steps.length) {
+      return { times: false, text: args.join(", ") }
+    }
   }
   const parts: string[] = []
   if (group.ok > 0) parts.push(`${group.ok} ok`)
@@ -385,5 +452,19 @@ export function callSummary(group: CallGroup): string {
   }
   if (group.running > 0) parts.push(`${group.running} running`)
   const head = parts.join(", ")
-  return group.parallel ? `${head}, in parallel` : head
+  return { times: true, text: group.parallel ? `${head}, in parallel` : head }
+}
+
+const RESULT_LINE_MAX = 48
+
+/** The first line of a tool result with text, cut to fit the tool line. */
+export function toolResultLine(output: string | null): string {
+  const line =
+    output
+      ?.split("\n")
+      .map((l) => l.trim())
+      .find((l) => l !== "") ?? ""
+  return line.length > RESULT_LINE_MAX
+    ? `${line.slice(0, RESULT_LINE_MAX - 1)}…`
+    : line
 }
