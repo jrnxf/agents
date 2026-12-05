@@ -234,7 +234,8 @@ export function NotificationsButton({ className }: { className?: string }) {
   // the row down after it shows. A failed count shows no warning. The
   // subscription read comes first (see the devices query).
   if (devices.isPending) return null
-  const noDevice = devices.data?.count === 0
+  // A failed refetch keeps the old data, so an error hides the warning too.
+  const noDevice = !devices.isError && devices.data?.count === 0
 
   if (!supported) {
     return (
