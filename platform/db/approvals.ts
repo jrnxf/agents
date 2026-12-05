@@ -292,6 +292,53 @@ export async function takenAnswer(
   return row ? toApproval(row) : null
 }
 
+/**
+ * Gives back each approved use that a call took and never started: the
+ * ledger has no row for its id. The decider takes the use before the call
+ * reaches the ledger, so a stop for a deploy or a crash between the two
+ * leaves the use spent on nothing. The call then comes again at the resume,
+ * and finds its answer, with no second card for the owner.
+ *
+ * Only an approved use goes back. A denied call never reaches the ledger,
+ * so a denied use stays spent. Call it only when no stream of the run is
+ * live: a live stream can still start a call that took its use. Returns the
+ * number of approvals that got a use back.
+ */
+export async function releaseCutAnswers(
+  db: Db,
+  runId: string
+): Promise<number> {
+  const rows = await db.query<{ id: string }>(
+    `WITH kept AS (
+       SELECT approvals.id,
+              coalesce(
+                array_agg(taken.call ORDER BY taken.n) FILTER (
+                  WHERE EXISTS (
+                    SELECT 1 FROM tool_calls
+                    WHERE tool_calls.run_id = approvals.run_id
+                      AND tool_calls.tool_use_id = taken.call
+                  )
+                ),
+                '{}'
+              ) AS calls
+       FROM approvals,
+            unnest(approvals.taken_by) WITH ORDINALITY AS taken(call, n)
+       WHERE approvals.run_id = $1 AND approvals.kind = 'call'
+         AND approvals.state = 'approved'
+       GROUP BY approvals.id
+     )
+     UPDATE approvals SET
+       uses = uses - (cardinality(taken_by) - cardinality(kept.calls)),
+       taken_by = kept.calls
+     FROM kept
+     WHERE approvals.id = kept.id
+       AND cardinality(kept.calls) < cardinality(approvals.taken_by)
+     RETURNING approvals.id`,
+    [runId]
+  )
+  return rows.length
+}
+
 export type AnswerResult =
   | { kind: "not_found" }
   | { kind: "run_ended"; run: RunRecord }
