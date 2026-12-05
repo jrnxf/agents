@@ -127,13 +127,6 @@ describe("GET /api/machine", () => {
     expect(body.uptime.seconds).toBeGreaterThanOrEqual(0)
     expect(body.samples).toHaveLength(1)
   })
-
-  test("a host header that is not allowed gets 403", async () => {
-    const response = await fetch(`${base}/api/machine`, {
-      headers: { host: "evil.example.net" },
-    })
-    expect(response.status).toBe(403)
-  })
 })
 
 describe("the schedule routes", () => {

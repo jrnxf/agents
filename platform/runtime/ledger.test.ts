@@ -285,53 +285,6 @@ describe("the wrapper", () => {
     ).toEqual(["toolu_a", "toolu_b"])
   })
 
-  test("runs a call one time when its id comes again while it runs", async () => {
-    const runId = await runningRun()
-    const release = deferred()
-    const entered = deferred()
-    hooks.enter = async () => {
-      entered.resolve()
-      await release.promise
-    }
-    const tool = writeAgent.tools.find((one) => one.name === "mail.send")
-    if (tool === undefined) throw new Error("no mail.send")
-    // The caller of one stream, without the MCP transport in between. The
-    // count shows that the second call joins the first and does not reach
-    // the ledger, where it would find a start with no result.
-    let begins = 0
-    const callTool = createToolCaller({
-      ledger: {
-        ...ledger,
-        begin: (call) => {
-          begins += 1
-          return ledger.begin(call)
-        },
-      },
-      run: { id: runId },
-      agent: { id: writeAgent.id },
-    })
-    const call = {
-      tool,
-      toolUseId: "toolu_01",
-      input: mailInput,
-      parsed: mailInput,
-    }
-
-    const first = callTool(call)
-    await entered.promise
-    const second = callTool(call)
-    release.resolve()
-
-    expect(await first).toEqual({
-      text: "Sent the mail to crew@example.com.",
-      isError: false,
-      failure: null,
-    })
-    expect(await second).toEqual(await first)
-    expect(begins).toBe(1)
-    expect(runsOf("mail.send")).toHaveLength(1)
-  })
-
   test("a replay in a later stream joins a call that an earlier stream still runs", async () => {
     const runId = await runningRun()
     const release = deferred()

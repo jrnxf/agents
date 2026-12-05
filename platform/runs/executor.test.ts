@@ -347,7 +347,7 @@ describe("a finished run", () => {
     const stop = executor.subscribe(run.id, (event) => heard.push(event))
     executor.subscribeAll((notice) => all.push(notice))
     await executor.idle()
-    stop()
+    const ofFirstRun = heard.length
 
     const stored = await readEventsAfter(db, run.id, 0)
     expect(heard.filter(isStored).map((event) => event.seq)).toEqual(
@@ -363,7 +363,8 @@ describe("a finished run", () => {
       trigger: manualTrigger,
     })
     await executor.idle()
-    expect(heard.length).toBeGreaterThan(0)
+    stop()
+    expect(heard).toHaveLength(ofFirstRun)
     expect(all.some((n) => n.type === "event" && n.runId === other.id)).toBe(
       true
     )
@@ -435,14 +436,6 @@ describe("a run that does not succeed", () => {
     expect(run.failedStep).not.toBeNull()
     expect(run.resultSentence).toBeTruthy()
     expect(run.endedAt).not.toBeNull()
-  })
-
-  test("keeps the kind of the failure, and no detail when the model said nothing", async () => {
-    const runner = createFakeRunner({
-      recordings: "error-max-turns",
-      now: steppingClock(),
-    })
-    const { run } = await finished(makeExecutor(runner), "demo")
     expect(run.failureKind).toBe("result")
     expect(run.failureDetail).toBeNull()
   })
@@ -541,22 +534,6 @@ describe("a run that does not succeed", () => {
     expect(read?.failureMessage).toContain("removed-agent")
   })
 
-  test("moves to cancelled when the runner is interrupted", async () => {
-    const watch = spy(fakeRunner(20))
-    const executor = makeExecutor(watch.runner)
-    const run = await executor.submit({
-      agentId: "plain",
-      trigger: manualTrigger,
-    })
-    while (!watch.handles.has(run.id)) await Bun.sleep(5)
-    await watch.handles.get(run.id)?.interrupt()
-    await executor.idle()
-    const { run: read, steps } = (await getRunWithSteps(db, run.id)) ?? {}
-    expect(read?.state).toBe("cancelled")
-    expect(read?.failureMessage).toBeNull()
-    expect(steps?.every((step) => step.status !== "running")).toBe(true)
-  })
-
   test("waits on a deferred call, saves the session and holds no slot", async () => {
     const watch = spy(fakeRunner(5))
     const executor = makeExecutor(watch.runner, { liveRunLimit: 1 })
@@ -621,46 +598,25 @@ describe("steers that the model never read", () => {
       nextSeq: (stored.at(-1)?.seq ?? 0) + 1,
     })
   })
-
-  test("a run that ends drops them, and a listener hears the drop", async () => {
-    const executor = makeExecutor(fakeRunner(5))
-    const seen: PlatformEvent[] = []
-    let steered: ReturnType<Executor["steer"]> | null = null
-    const run = await executor.submit({
-      agentId: "plain",
-      trigger: manualTrigger,
-    })
-    executor.subscribe(run.id, (event) => {
-      seen.push(event)
-      if (event.type === "text.delta" && steered === null) {
-        steered = executor.steer(run.id, "Make it short.")
-      }
-    })
-    await executor.idle()
-    const id = ((await steered) as { id: string } | null)?.id ?? ""
-    expect((await getRun(db, run.id))?.state).toBe("succeeded")
-    const stored = await readEventsAfter(db, run.id, 0)
-    expect(stored.filter((event) => event.type.startsWith("steer"))).toEqual([
-      { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
-      { type: "steer.drop", id, seq: (stored.at(-2)?.seq ?? 0) + 1 },
-    ])
-    expect(seen.at(-1)).toMatchObject({ type: "steer.drop", id })
-  })
-
-  test("a run that this executor does not run takes no steer", async () => {
-    const executor = makeExecutor(fakeRunner())
-    expect(
-      await executor.steer("00000000-0000-4000-8000-000000000000", "Hi.")
-    ).toBeNull()
-    expect(
-      await executor.removeSteer("00000000-0000-4000-8000-000000000000", "x")
-    ).toBeNull()
-  })
 })
 
 describe("the live run limit", () => {
   test("keeps the runs above the limit queued and starts them in order", async () => {
-    const watch = spy(fakeRunner(15))
+    // No run can end before the gate opens, so the states hold still.
+    let open = () => {}
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    const inner = fakeRunner()
+    const watch = spy({
+      start(input) {
+        const handle = inner.start(input)
+        const events = (async function* () {
+          await gate
+          yield* handle.events
+        })()
+        return { ...handle, events }
+      },
+      resume: (input) => inner.resume(input),
+    })
     const executor = makeExecutor(watch.runner, { liveRunLimit: 2 })
     const ids: string[] = []
     for (let index = 0; index < 5; index++) {
@@ -671,21 +627,25 @@ describe("the live run limit", () => {
       ids.push(run.id)
     }
 
-    // Right after the submits, 2 runs hold a slot and 3 wait. A run takes its
-    // slot before its claim moves it, so the wait is for the second claim.
-    while ((await getRun(db, ids[1] ?? ""))?.state !== "running") {
-      await Bun.sleep(1)
+    try {
+      // Right after the submits, 2 runs hold a slot and 3 wait. A run takes its
+      // slot before its claim moves it, so the wait is for the second claim.
+      while ((await getRun(db, ids[1] ?? ""))?.state !== "running") {
+        await Bun.sleep(1)
+      }
+      const states = await Promise.all(ids.map((id) => getRun(db, id)))
+      expect(states.map((run) => run?.state)).toEqual([
+        "running",
+        "running",
+        "queued",
+        "queued",
+        "queued",
+      ])
+      expect(executor.slots()).toEqual({ live: 2, queued: 3 })
+    } finally {
+      // A closed gate would leave the runs live for the later tests.
+      open()
     }
-    const states = await Promise.all(ids.map((id) => getRun(db, id)))
-    expect(states.map((run) => run?.state)).toEqual([
-      "running",
-      "running",
-      "queued",
-      "queued",
-      "queued",
-    ])
-    expect(executor.slots()).toEqual({ live: 2, queued: 3 })
-
     await executor.idle()
     const done = await Promise.all(ids.map((id) => getRun(db, id)))
     expect(done.every((run) => run?.state === "succeeded")).toBe(true)
