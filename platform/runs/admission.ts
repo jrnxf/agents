@@ -15,6 +15,11 @@
 import type { Agent } from "../define"
 import { remember } from "../remember"
 import { SandboxError, type Sandbox } from "../sandbox"
+import {
+  limitRecord,
+  type CauseFacts,
+  type FailureCause,
+} from "./failure-cause"
 
 const GIB = 1024 ** 3
 
@@ -23,7 +28,8 @@ const GIB = 1024 ** 3
  * `fail` is for a run that can never fit: the caller fails it with the
  * message.
  */
-export type AdmissionAnswer = "go" | "memory" | "disk" | { fail: string }
+export type AdmissionAnswer =
+  "go" | "memory" | "disk" | { fail: string; facts: CauseFacts }
 
 export type Admission = {
   /** Takes the room for one stream of a run, or says what it waits for. */
@@ -37,6 +43,8 @@ export type Admission = {
   release(runId: string): void
   /** Why a run is held, or undefined. */
   reason(runId: string): string | undefined
+  /** The typed cause of the hold of a run, or undefined. */
+  hold(runId: string): FailureCause | undefined
   /** The runs whose sandbox holds memory now, each with its MB. */
   reserved(): { runId: string; memoryMb: number }[]
 }
@@ -77,30 +85,61 @@ export function createAdmission(deps: AdmissionDeps): Admission {
   const reserved = new Map<string, number>()
   // The runs that wait for memory, in the order of their first try.
   const waiting = new Set<string>()
-  const reasons = new Map<string, string>()
+  const reasons = new Map<string, { text: string; cause: FailureCause }>()
 
-  function hold(runId: string, reason: string): void {
-    reasons.set(runId, reason)
+  function hold(runId: string, reason: string, cause: FailureCause): void {
+    reasons.set(runId, { text: reason, cause })
+  }
+
+  // The cause of a hold or a fail for the room of the sandbox.
+  function roomCause(
+    status: "refused" | null,
+    limits: ReturnType<typeof limitRecord>[]
+  ): FailureCause {
+    return {
+      layer: "sandbox",
+      status,
+      errorType: null,
+      upstreamRequestId: null,
+      requestId: null,
+      limits,
+    }
   }
 
   /** Why the disk holds a new run, or null. */
   async function diskHold(
     read: (key: string) => Promise<number>
-  ): Promise<string | null> {
+  ): Promise<{ text: string; cause: FailureCause } | null> {
     if (minFreeDiskGb === 0) return null
+    // Free disk with no answer is not known.
+    const freeDiskCause = (freeGb: number | null) =>
+      roomCause(null, [
+        limitRecord("free_disk", {
+          held: true,
+          used: freeGb,
+          max: minFreeDiskGb,
+          unit: "gb",
+        }),
+      ])
     try {
       const free = await read("free disk")
       if (free >= minFreeDiskGb * GIB) return null
       deps.onDiskHold?.()
       const gb = (free / GIB).toFixed(1)
-      return `Waits for free disk. The container storage has ${gb} GB free, and a new workspace needs ${minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`
+      return {
+        text: `Waits for free disk. The container storage has ${gb} GB free, and a new workspace needs ${minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`,
+        cause: freeDiskCause(Number(gb)),
+      }
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error)
       const line = text.split("\n")[0]
       log(`The free disk could not be read: ${line}`)
       // With no answer, the disk can be full, and the start can hang too.
       if (error instanceof SandboxError && error.code === "no_answer") {
-        return `Waits for free disk. The free disk of the container storage could not be read: ${line}`
+        return {
+          text: `Waits for free disk. The free disk of the container storage could not be read: ${line}`,
+          cause: freeDiskCause(null),
+        }
       }
       // A host with no working Podman: the run starts, and its start fails
       // with the real error. A hold would hide it.
@@ -115,29 +154,40 @@ export function createAdmission(deps: AdmissionDeps): Admission {
       if (newStart) {
         const reason = await diskHold(freeDisk)
         if (reason !== null) {
-          hold(runId, reason)
+          hold(runId, reason.text, reason.cause)
           // A resume needs no free disk, so it must not stay behind this run.
           if (waiting.delete(runId)) onRoom()
           return "disk"
         }
       }
       const total = `the total for all sandboxes (SANDBOX_MEMORY_TOTAL_MB) is ${memoryTotalMb} MB`
+      let used = 0
+      for (const mb of reserved.values()) used += mb
+      const memory = (held: boolean) =>
+        limitRecord("sandbox_memory", {
+          held,
+          used,
+          max: memoryTotalMb,
+          unit: "mb",
+          need,
+        })
       if (need > memoryTotalMb) {
         reasons.delete(runId)
         if (waiting.delete(runId)) onRoom()
+        const cause = roomCause("refused", [memory(true)])
         return {
           fail: `The run cannot start: the sandbox of the agent ${agent.id} needs ${need} MB of memory (workspace.limits.memoryMb), and ${total}. Lower the memory of the agent or raise SANDBOX_MEMORY_TOTAL_MB.`,
+          facts: cause,
         }
       }
-      let used = 0
-      for (const mb of reserved.values()) used += mb
       const [first] = waiting
       const behind = first !== undefined && first !== runId
       if (behind || used + need > memoryTotalMb) {
         waiting.add(runId)
         hold(
           runId,
-          `Waits for sandbox memory. It needs ${need} MB, and ${total}.`
+          `Waits for sandbox memory. It needs ${need} MB, and ${total}.`,
+          roomCause(null, [memory(true)])
         )
         return "memory"
       }
@@ -154,7 +204,8 @@ export function createAdmission(deps: AdmissionDeps): Admission {
       if (waiting.delete(runId) || held) onRoom()
     },
 
-    reason: (runId) => reasons.get(runId),
+    reason: (runId) => reasons.get(runId)?.text,
+    hold: (runId) => reasons.get(runId)?.cause,
 
     reserved: () =>
       [...reserved].map(([runId, memoryMb]) => ({ runId, memoryMb })),

@@ -98,6 +98,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     failureMessage: null,
     failureKind: null,
     failureDetail: null,
+    failureCause: null,
+    hold: null,
     costUsd: 0,
     tokens: zeroTokens,
     createdAt: new Date(2026, 10, 27, 14, 0, 0).toISOString(),

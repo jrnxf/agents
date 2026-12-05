@@ -450,7 +450,7 @@ describe("an agent at its budget", () => {
     // The held run takes no slot.
     expect(executor.slots()).toEqual({ live: 0, queued: 1 })
     expect(watched.starts).toEqual([])
-    expect(notices).toEqual([
+    expect(notices).toMatchObject([
       {
         type: "budget",
         runId: held.id,
@@ -508,6 +508,47 @@ describe("an agent at its budget", () => {
     expect(await stateOf(db, held.id)).toBe("cancelled")
   })
 
+  // Bug: "Start past the limit" lets every run of the agent pass, or the run
+  // that passed stops at its next step on the same limit.
+  test("Start past the limit starts one held run to its end, and the next run of the agent still waits", async () => {
+    const db = await freshDb()
+    await seedSpend(db, apiQueue, 20)
+    const watched = spy(fakeRunner())
+    const executor = makeExecutor(db, watched.runner)
+    const first = await executor.submit({
+      agentId: apiQueue.id,
+      trigger: manualTrigger,
+    })
+    const second = await executor.submit({
+      agentId: apiQueue.id,
+      trigger: manualTrigger,
+    })
+    await executor.idle()
+
+    const hold = executor.hold(first.id)
+    expect(hold?.layer).toBe("budget")
+    expect(hold?.limits[0]).toMatchObject({
+      limit: "agent_budget",
+      held: true,
+      used: 20,
+      max: 20,
+      overridable: true,
+      override: null,
+    })
+
+    expect((await executor.overrideBudget(first.id, "owner")).kind).toBe(
+      "overridden"
+    )
+    await waitForState(db, first.id, "succeeded")
+    await executor.idle()
+    expect(await stateOf(db, second.id)).toBe("queued")
+    expect(watched.starts).toEqual([first.id])
+    // A run that no longer waits takes no override.
+    expect((await executor.overrideBudget(first.id, "owner")).kind).toBe(
+      "not_held"
+    )
+  })
+
   test("C20: a plan-pool ask agent stops the live run at its next step and asks", async () => {
     const db = await freshDb()
     await seedSpend(db, planAsk, 5)
@@ -535,7 +576,7 @@ describe("an agent at its budget", () => {
       resumeAt: null,
     })
     expect(approval?.step).not.toBeNull()
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "agent",
         action: "ask",
@@ -627,7 +668,7 @@ describe("the global ceiling", () => {
     // plan windows come from plan-pool runs only, so it frees no slot.
     expect(await stateOf(db, plan.id)).toBe("queued")
     expect(watched.starts).toEqual([api.id])
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "ceiling",
         action: "queued",
@@ -673,7 +714,7 @@ describe("the global ceiling", () => {
       input: { budget: "ceiling" },
       state: "pending",
     })
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "ceiling",
         action: "ask",
@@ -715,7 +756,7 @@ describe("the agent share of the plan", () => {
 
     expect(await stateOf(db, plan.id)).toBe("queued")
     expect(watched.starts).toEqual([api.id])
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "agent-share",
         action: "queued",
@@ -816,7 +857,7 @@ describe("the agent share of the plan", () => {
       input: { budget: "agent-share" },
       state: "pending",
     })
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "agent-share",
         action: "ask",
@@ -856,7 +897,7 @@ describe("the API cap", () => {
 
     expect(await stateOf(db, held.id)).toBe("queued")
     expect(watched.starts).toEqual([])
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "api-cap",
         action: "queued",

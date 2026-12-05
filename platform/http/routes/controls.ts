@@ -17,6 +17,7 @@ import type { Sandbox } from "../../sandbox"
 import type {
   AnswerApprovalResponse,
   ApiApproval,
+  BudgetOverrideResponse,
   CancelRunResponse,
   FollowUpResponse,
   RemoveSteerResponse,
@@ -182,6 +183,28 @@ export function controlRoutes(deps: {
           }
           throw error
         }
+      },
+    },
+    {
+      // "Start past the limit" (docs/specs/run-failure.md 4.3). The service
+      // has no user identity, so the owner made it.
+      method: "POST",
+      path: "/api/runs/:id/budget-override",
+      handler: async ({ params }) => {
+        const id = runId(params)
+        const answer = await deps.executor.overrideBudget(id, "owner")
+        if (answer.kind === "not_found") {
+          throw new HttpError(404, "not_found", `No run with id "${id}".`)
+        }
+        if (answer.kind === "not_held") {
+          throw new HttpError(
+            409,
+            "conflict",
+            "The run is not queued, or no budget limit holds it now."
+          )
+        }
+        const body: BudgetOverrideResponse = { run: toApiRun(answer.run) }
+        return json(body)
       },
     },
     {
