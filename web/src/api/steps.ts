@@ -199,11 +199,16 @@ export function diffView(step: StreamStep): DiffView | null {
   let next: number | null = null
   for (const row of body) {
     const hunk = hunkHead.exec(row)
+    // The first row after a cut can start in the middle of a line, so its
+    // first character is not a mark. It shows as it is.
+    const partial = lines.at(-1)?.kind === "cut"
     if (hunk !== null) {
       if (lines.length > 0 && lines.at(-1)?.kind !== "cut") {
         lines.push({ kind: "gap" })
       }
       next = Number(hunk[1])
+    } else if (partial) {
+      lines.push({ kind: "same", text: row, line: null })
     } else if (diffCutLine.test(row)) {
       lines.push({ kind: "cut" })
       wasCut = true
@@ -215,8 +220,6 @@ export function diffView(step: StreamStep): DiffView | null {
       removed += 1
     } else {
       const kind = row.startsWith("+") ? "added" : "same"
-      // The first line after a cut can start in the middle of a line, with
-      // no mark. It shows as it is.
       const marked = kind === "added" || row.startsWith(" ")
       lines.push({ kind, text: marked ? row.slice(1) : row, line: next })
       if (kind === "added") added += 1
