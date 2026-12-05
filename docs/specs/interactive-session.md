@@ -1,6 +1,6 @@
 # Spec: the interactive session
 
-Status: draft. Only the Send now task (5.3), the model and effort task and the follow-up run task are built. Until the PR update task lands, a retry from the failed step keeps its own branch, not the branch of the chat (5.2, `branchOfCopy` in `platform/runs/workspace.ts`). The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
+Status: draft. Only the Send now task (5.3), the model and effort task, the follow-up run task and the sandbox state events task (5.7) are built. Until the PR update task lands, a retry from the failed step keeps its own branch, not the branch of the chat (5.2, `branchOfCopy` in `platform/runs/workspace.ts`). The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
 Date: 2026-12-05.
 
 This is a delta spec on [the M4 spec](m4-coding-agent.md). It changes only what it names. Where it is silent, the M4 spec holds. "M4 6.7" means section 6.7 of the M4 spec. Section 13 lists the edits that this spec makes to the M4 spec.
