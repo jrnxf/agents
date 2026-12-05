@@ -1,7 +1,12 @@
 # The image of the sandbox of a run (M4 7): Debian 13 with git, ripgrep, Bun,
-# Node, a compiler tool chain, and socat for the relay to the egress proxy.
+# Node, a compiler tool chain, socat for the relays to the egress and model
+# proxies, and the `claude` binary of the pinned Agent SDK (M4 6.12).
 # Build it with `agents sandbox build`. It is for Linux on x86_64, as the
 # host is (docs/host.md).
+#
+# The build gets the binary from the installed SDK, as the build context
+# `claude`, with its version and the checksum of the SDK manifest as ARGs.
+# `agents sandbox build` passes all three. Nothing is downloaded for it.
 #
 # Each tool has a pinned version. To change one, change its ARG, and for Bun
 # and Node also the checksum from the release page of that version. The label
@@ -88,3 +93,16 @@ ENV BUN_INSTALL_CACHE_DIR=/work/.cache/bun \
 # No WORKDIR: a /work folder in the image would give the volume its owner.
 # The service reads this label for the list of installed tools.
 LABEL agents.tools="{\"git\":\"${GIT_VERSION}\",\"ripgrep\":\"${RIPGREP_VERSION}\",\"bun\":\"${BUN_VERSION}\",\"node\":\"${NODE_VERSION}\",\"build-essential\":\"${BUILD_ESSENTIAL_VERSION}\"}"
+
+# The `claude` binary, last, so a bump of the SDK rebuilds one layer. The
+# service compares the label with the version of its SDK at the start of a
+# run. A binary that does not match the manifest, or does not run on this
+# Debian, fails the build here.
+ARG CLAUDE_VERSION
+ARG CLAUDE_SHA256
+COPY --from=claude --chmod=0755 claude /usr/local/bin/claude
+RUN set -eu; \
+    test -n "${CLAUDE_VERSION}"; \
+    echo "${CLAUDE_SHA256}  /usr/local/bin/claude" | sha256sum -c -; \
+    test "$(HOME=/tmp DISABLE_AUTOUPDATER=1 claude --version)" = "${CLAUDE_VERSION} (Claude Code)"
+LABEL agents.claude="${CLAUDE_VERSION}"
