@@ -67,10 +67,6 @@ export function createSkillLists(deps: {
   registry: Pick<Registry, "getAgent">
   mirrors?: Mirrors
   log?: (message: string) => void
-  /** Default: 45 s. */
-  routeWaitMs?: number
-  /** Default: 30 s. */
-  openWaitMs?: number
 }): SkillLists {
   const { db, registry, mirrors, log = () => undefined } = deps
   const live = new Map<string, SkillList>()
@@ -116,7 +112,7 @@ export function createSkillLists(deps: {
           "The skills of the repository could not be read."
         )
       }),
-      deps.routeWaitMs ?? ROUTE_WAIT_MS,
+      ROUTE_WAIT_MS,
       "The repository mirror did not answer in time. Try again soon."
     )
   }
@@ -160,7 +156,7 @@ export function createSkillLists(deps: {
         if (commit === null) return null
         const skills = await within(
           atCommit(`${repository}@${commit}`),
-          deps.openWaitMs ?? OPEN_WAIT_MS,
+          OPEN_WAIT_MS,
           "The repository mirror did not answer in time."
         )
         live.set(runId, { commit, skills })
