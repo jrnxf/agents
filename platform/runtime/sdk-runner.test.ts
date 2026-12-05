@@ -3,6 +3,8 @@
 // hooks and the in-process tools are the real ones. Only the model is not.
 
 import { afterAll, describe, expect, test } from "bun:test"
+import { spawn } from "node:child_process"
+import { EventEmitter } from "node:events"
 import {
   chmodSync,
   existsSync,
@@ -14,6 +16,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PassThrough, Readable } from "node:stream"
 import type { SDKMessage, SessionStore } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
@@ -39,6 +42,8 @@ import {
   type Runner,
 } from "./runner"
 import { runnerContract, type Scenario } from "./runner-contract"
+import type { AttachedProcess } from "../sandbox/types"
+import { CLAUDE_PATH, type RunContainer } from "./sandboxed"
 import { createSdkRunner, type SdkRunnerDeps } from "./sdk-runner"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
@@ -636,6 +641,136 @@ describe("SdkRunner", () => {
     expect(outcome.status).toBe("failed")
     if (outcome.status !== "failed") return
     expect(outcome.failure.kind).toBe("process")
+  })
+
+  // Bug: `claude` keeps a background subagent after the last result of the
+  // main turn. A child that died while the subagent worked ended the run as
+  // succeeded, with the word of the main turn as its result.
+  test("a child that dies while a background subagent works fails the run as a process", async () => {
+    const result = load("text").at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 28 },
+      {
+        type: "emit",
+        message: {
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "a1", task_type: "local_agent" }],
+          session_id: result.session_id,
+          uuid: "00000000-0000-4000-8000-0000000000b1",
+        },
+      },
+      { type: "emit", message: result },
+      { type: "exit", code: 137 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: plainAgent,
+        run: { id: "run-0036" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure.kind).toBe("process")
+  })
+
+  // Bug: the start result of a background Agent call ended the live output
+  // of the open calls of its subagent, so a Bash call of the subagent that
+  // started first showed no output while it ran.
+  test("the start result of a background Agent call keeps the live output of its subagent", async () => {
+    const recording = load("sandbox-builtins")
+    const line = (at: number) => {
+      const message = recording[at]
+      if (message === undefined) throw new Error(`no line ${at}`)
+      // Only the first block of each line changes.
+      return structuredClone(message) as unknown as {
+        message: { content: [Record<string, unknown>] }
+      }
+    }
+    const block = (frame: ReturnType<typeof line>) => frame.message.content[0]
+    // The Agent call of the recording, in the background, and the Bash call
+    // of its subagent before the start result of the Agent call.
+    const agentCall = line(143)
+    block(agentCall).input = {
+      ...Object(block(agentCall).input),
+      run_in_background: true,
+    }
+    const subagentBash = line(153)
+    block(subagentBash).input = {
+      ...Object(block(subagentBash).input),
+      command: "make",
+    }
+    const started = line(157)
+    block(started).content = "Async agent launched."
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "sandbox-builtins.jsonl", to: 3 },
+      { type: "emit", message: agentCall },
+      { type: "emit", message: subagentBash },
+      { type: "emit", message: started },
+      { type: "sleep", ms: 2500 },
+      { type: "emit", message: recording[230] },
+    ])
+    // The file of the Bash call, as the command prefix writes it.
+    const file = `1000000000-42`
+    const shell = "eval 'make' < /dev/null && pwd -P >| /tmp/claude-1-cwd"
+    const listing = [
+      `C ${file} ${Buffer.from(shell).toString("base64")}`,
+      `O ${file} 0 ${Buffer.from("building\n").toString("base64")}`,
+    ]
+    const container: RunContainer = {
+      attach: (command, options) => {
+        if (command[0] === CLAUDE_PATH) {
+          return spawn(claude.executable, command.slice(1), {
+            env: { ...options.env, PATH: process.env.PATH },
+            stdio: ["pipe", "pipe", "pipe"],
+          }) as unknown as AttachedProcess
+        }
+        const stdout = Readable.from([Buffer.from(listing.join("\n") + "\n")])
+        return Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout,
+          killed: false,
+          exitCode: null,
+          kill: () => true,
+        }) as unknown as AttachedProcess
+      },
+      proxyEnv: {},
+      branch: "agents/run-0037",
+    }
+    const agent = defineAgent({
+      ...base,
+      tools: [],
+      workspace: {
+        repository: "example/repo",
+        egress: [],
+        limits: { commandSec: 90 },
+      },
+    })
+    const { events, outcome } = await drain(
+      runner(claude).start({
+        agent,
+        run: { id: "run-0037" },
+        context,
+        container,
+      })
+    )
+    expect(outcome.status).toBe("finished")
+    const step = events.find(
+      (event) =>
+        event.type === "step.start" && event.toolUseId === "toolu_fixture_09"
+    )
+    expect(step).toBeDefined()
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "tool.output" &&
+          event.step === (step as { step: number }).step
+      )
+    ).not.toEqual([])
   })
 
   test("an error result fails the run, and the throw of the iterator after it keeps the result", async () => {

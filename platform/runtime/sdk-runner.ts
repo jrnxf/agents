@@ -169,6 +169,19 @@ function isLastResult(result: SDKResultMessage): boolean {
   return (result.queued_turn_count ?? 0) === 0
 }
 
+// The frame lists every live background task. A background Bash command
+// does not keep `claude` running, so only the subagents count.
+function countBackgroundAgents(message: object): number {
+  const tasks = frameField(message, "tasks")
+  if (!Array.isArray(tasks)) return 0
+  return tasks.filter(
+    (task: unknown) =>
+      typeof task === "object" &&
+      task !== null &&
+      Reflect.get(task, "task_type") === "local_agent"
+  ).length
+}
+
 function userMessage(
   text: string,
   extra: Partial<SDKUserMessage> = {}
@@ -213,6 +226,9 @@ function launch(
   // dies before it, after the result of a turn with queued turns, did not
   // end its work.
   let lastSeen = false
+  // The subagents that run in the background now, from the last
+  // background_tasks_changed frame.
+  let backgroundAgents = 0
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -434,17 +450,12 @@ function launch(
           ...(deps.now === undefined ? {} : { now: deps.now }),
         })
 
-  // The Agent call of each open call of a subagent. A subagent that its
-  // Agent call cut gives no result for its own open calls, so the result of
-  // the Agent call ends them for the follower.
-  const parentOf = new Map<string, string>()
-  const endLive = (toolUseId: string) => {
-    live?.end(toolUseId)
-    parentOf.delete(toolUseId)
-    for (const [child, parent] of [...parentOf]) {
-      if (parent === toolUseId) endLive(child)
-    }
-  }
+  // The call of each open tool step of this stream. The follower ends a
+  // call at the end of its step, so it keeps the rule of the mapper: a
+  // subagent that its Agent call cut gives no result for its own calls, and
+  // their steps stop with the Agent call, or for a background Agent call at
+  // the end of its subagent.
+  const callOfStep = new Map<number, string>()
 
   const pump = async (): Promise<unknown> => {
     try {
@@ -500,26 +511,33 @@ function launch(
         for (const event of mapper.map(message)) {
           if (event.type === "result") lastResult = event
           channel.push(event)
-          if (
-            live !== null &&
-            event.type === "step.start" &&
-            event.kind === "tool" &&
-            event.parentToolUseId !== undefined
-          ) {
-            parentOf.set(event.toolUseId, event.parentToolUseId)
-          }
-          if (event.type === "tool.input" && event.toolName === "Bash") {
+          if (live === null) continue
+          if (event.type === "step.start" && event.kind === "tool") {
+            callOfStep.set(event.step, event.toolUseId)
+          } else if (event.type === "tool.input" && event.toolName === "Bash") {
             const command = event.input.command
-            live?.start(
+            live.start(
               event.toolUseId,
               typeof command === "string" ? command : ""
             )
-          } else if (event.type === "tool.result") {
-            endLive(event.toolUseId)
+          } else if (event.type === "step.end") {
+            const toolUseId = callOfStep.get(event.step)
+            callOfStep.delete(event.step)
+            if (toolUseId !== undefined) live.end(toolUseId)
           }
         }
+        if (
+          message.type === "system" &&
+          frameField(message, "subtype") === "background_tasks_changed"
+        ) {
+          backgroundAgents = countBackgroundAgents(message)
+        }
         if (message.type === "result" && isLastResult(message)) {
-          lastSeen = true
+          // `claude` 2.1.332 keeps a background subagent running after the
+          // input closes, and then runs one more turn on its report, which
+          // writes the last result (tests/live/background-subagent.live.ts).
+          // A child that dies before that did not end its work.
+          lastSeen = backgroundAgents === 0
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
           inputOpen = false
