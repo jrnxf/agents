@@ -52,7 +52,8 @@ import {
   type PinnedTarget,
 } from "./pinned-bar"
 import { ResultIcon } from "./status"
-import { ResultLinkButton, type FailureContext } from "./steps"
+import type { FailureContext } from "./retry-card"
+import { ResultLinkButton } from "./steps"
 import { Transcript } from "./transcript"
 import { CallSheetProvider } from "./turn-row"
 
