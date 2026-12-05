@@ -24,6 +24,12 @@ export type ApiErrorCode =
   | "unsupported_media_type"
   | "unavailable"
   | "internal"
+  // The conflicts of Send now (interactive session spec 6.1).
+  | "not_live"
+  | "read"
+  | "removed"
+  | "dropped"
+  | "in_flight"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -280,6 +286,11 @@ export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
 // reads it. A 409 after the read, or after the run gave its last answer.
 export type RemoveSteerResponse = { id: string; state: "removed" }
+// POST /api/runs/:id/steer/:steerId/now (interactive session spec 5.3). No
+// body. 404: no run or no steer. 409 with the code "not_live", "read",
+// "removed", "dropped" or "in_flight". A held steer takes the route too: the
+// runner sends it again with no interrupt.
+export type SendNowResponse = { id: string; state: "sending" }
 // POST /api/runs/:id/retry (spec 5.8). Only a failed run. "step" forks the
 // failed session and reuses the steps before the failed step. "start" is a
 // new session with the same input. The new run is in the answer, queued.

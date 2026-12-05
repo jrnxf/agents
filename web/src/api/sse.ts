@@ -158,8 +158,16 @@ export type RunSteer = {
   /**
    * `queued` until the model reads it (`read`). The owner can take back a
    * queued steer (`removed`). `dropped`: the run gave its last answer first.
+   * `held`: a Send now cut the turn that the message started, during a tool
+   * call, so the runner did not send it again. The owner can send it again.
    */
-  status: "queued" | "read" | "removed" | "dropped"
+  status: "queued" | "read" | "removed" | "dropped" | "held"
+  /**
+   * What the Send now of this message stopped: a reply in flight, a tool
+   * call or a turn of earlier messages. Unset for a message that the owner
+   * did not send now, or before the interrupt result came.
+   */
+  cut?: "text" | "tool" | "steer"
 }
 
 /**
@@ -680,6 +688,23 @@ function applyStored(
       return patchSteer(view, event.id, { status: "removed" })
     case "steer.drop":
       return patchSteer(view, event.id, { status: "dropped" })
+    case "steer.now": {
+      // The interrupt result ended a turn, not the run. The queued
+      // messages run next.
+      let next: RunView = {
+        ...patchSteer(view, event.id, { cut: event.cut }),
+        result: null,
+        endedAt: null,
+        resultEnded: false,
+      }
+      for (const id of event.resent) {
+        next = patchSteer(next, id, { status: "queued" })
+      }
+      for (const id of event.held) {
+        next = patchSteer(next, id, { status: "held" })
+      }
+      return next
+    }
     case "note":
       // After a defer, a steer that the model never read becomes a note
       // with the same id.
@@ -857,6 +882,7 @@ const runEventNames = [
   "steer.read",
   "steer.remove",
   "steer.drop",
+  "steer.now",
   "note",
   "model.refusal",
   "model.spend",

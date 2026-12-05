@@ -243,6 +243,22 @@ export type SteerDropEvent = {
 }
 
 /**
+ * The owner sent the steer `id` now, and the interrupt result came
+ * (interactive session spec 5.3). `cut` says what the interrupt stopped: a
+ * reply in flight (`text`), a tool call (`tool`), or a turn of steers that
+ * had started (`steer`). `resent` names the steers that the runner pushed
+ * again, whole. `held` names the steers that it did not push again, because
+ * a tool of the cut turn may have run.
+ */
+export type SteerNowEvent = {
+  type: "steer.now"
+  id: string
+  cut: "text" | "tool" | "steer"
+  resent: string[]
+  held: string[]
+}
+
+/**
  * A message for the coming answer of the owner (spec 5.8). A message sent
  * while the run waits is a note, and so is a steer that a defer left
  * undelivered, with the id of that steer. The resume (T26) reads the notes
@@ -362,6 +378,7 @@ export type StoredEventBody =
   | SteerReadEvent
   | SteerRemoveEvent
   | SteerDropEvent
+  | SteerNowEvent
   | NoteEvent
   | RunCancelEvent
   | ModelRefusalEvent
