@@ -105,6 +105,13 @@ const notifyingAgent = defineAgent({
     notify: z.boolean().optional(),
   }),
 })
+// A chat: the first message is the input of the owner.
+const chatAgent = defineAgent({
+  ...base,
+  id: "chat",
+  tools: [],
+  prompt: ({ input }) => String(input),
+})
 const placeholder = definePlaceholder({
   id: "later",
   description: "A placeholder.",
@@ -117,6 +124,7 @@ const agents: Agent[] = [
   plainAgent,
   structuredAgent,
   notifyingAgent,
+  chatAgent,
 ]
 const registry: Registry = {
   list: () => [...agents, placeholder],
@@ -860,13 +868,13 @@ describe("an agent whose tool needs a credential that is not set", () => {
 // Bug: "a message /clear wipes the session of the run" (interactive session
 // spec 9). The first message and each steer go through the slash rule.
 describe("the slash rule of a run", () => {
-  test("sends a built-in command as text at the start and in a steer, and a skill of the repository as a call", async () => {
-    const names = new Set(["marker"])
+  // A runner that records the first message and each steer of one run.
+  async function slashRun(open: ReadonlySet<string> | null, input: string) {
     const skills: SkillLists = {
       ofAgent: () => Promise.reject(new Error("Not in this test.")),
       ofRun: () => Promise.reject(new Error("Not in this test.")),
-      open: async () => names,
-      names: () => names,
+      open: async () => open,
+      names: () => open ?? new Set(),
       close: () => undefined,
     }
     const prompts: string[] = []
@@ -876,8 +884,8 @@ describe("the slash rule of a run", () => {
     const runner = stubRunner(() => {
       throw new Error("No resume in this test.")
     })
-    runner.start = (input) => {
-      prompts.push(input.agent.prompt(input.context))
+    runner.start = (start) => {
+      prompts.push(start.agent.prompt(start.context))
       started.resolve()
       return {
         events: (async function* () {})(),
@@ -892,19 +900,40 @@ describe("the slash rule of a run", () => {
     }
     const executor = makeExecutor(runner, { skills })
     const run = await executor.submit({
-      agentId: "echo",
+      agentId: "chat",
       trigger: manualTrigger,
-      input: "/clear",
+      input,
     })
     await started.promise
+    return {
+      prompts,
+      steers,
+      executor,
+      async stored() {
+        end.resolve(emptyOutcome())
+        await executor.idle()
+        return (await getRun(db, run.id))?.input
+      },
+      runId: run.id,
+    }
+  }
 
-    await executor.steer(run.id, "/compact")
-    await executor.steer(run.id, "/marker go")
-    end.resolve(emptyOutcome())
-    await executor.idle()
+  test("sends a built-in command as text at the start and in a steer, and a skill of the repository as a call", async () => {
+    const run = await slashRun(new Set(["marker"]), "/clear")
+    await run.executor.steer(run.runId, "/compact")
+    await run.executor.steer(run.runId, "/marker go")
 
-    expect(prompts).toEqual(["Read the note  /clear."])
-    expect((await getRun(db, run.id))?.input).toBe(" /clear")
-    expect(steers).toEqual([" /compact", "/marker go"])
+    expect(await run.stored()).toBe(" /clear")
+    expect(run.prompts).toEqual([" /clear"])
+    expect(run.steers).toEqual([" /compact", "/marker go"])
+  })
+
+  test("keeps the input of the owner when the skill list cannot be read", async () => {
+    // Bug: a short mirror failure at the start stores a skill call as text,
+    // so a retry never runs the skill.
+    const run = await slashRun(null, "/marker go")
+
+    expect(await run.stored()).toBe("/marker go")
+    expect(run.prompts).toEqual([" /marker go"])
   })
 })

@@ -14,6 +14,7 @@ const statusOf = {
   not_found: [404, "not_found"],
   no_repository: [404, "not_found"],
   no_commit: [409, "conflict"],
+  gone: [404, "not_found"],
   unavailable: [503, "unavailable"],
 } as const
 

@@ -227,6 +227,20 @@ function oneLine(text: string, secrets: string[] = []): string {
  * `silent` is true when it exited with 1 and printed nothing, as
  * `rev-parse --verify --quiet` does for a ref that does not exist.
  */
+/**
+ * The mirror does not hold a commit, such as the base commit of an old run
+ * after `forget` and git maintenance.
+ */
+export class MissingCommitError extends Error {
+  constructor(repository: string, commit: string) {
+    super(`The mirror of ${repository} has no commit ${commit}.`)
+    this.name = "MissingCommitError"
+  }
+}
+
+// About 2 000 entries of a tree listing.
+const folderListBytes = 256 * 1024
+
 class GitError extends Error {
   constructor(
     message: string,
@@ -871,10 +885,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       })
     await git(["cat-file", "-e", `${commit}^{commit}`]).catch(
       (error: unknown) => {
-        throw new Error(
-          `The mirror of ${repository} has no commit ${commit}: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error }
-        )
+        // `cat-file -e` ends with 1 and prints nothing for a missing object.
+        // Every other failure, such as a time limit, can pass.
+        if (error instanceof GitError && error.silent) {
+          throw new MissingCommitError(repository, commit)
+        }
+        throw error
       }
     )
     // No folder of skills, or a file or a link in its place: no skills.
@@ -883,14 +899,16 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     )
     if (dirEntry?.type !== "tree") return []
     // A hostile repository can hold a great many folders. The list needs
-    // only the first ones, so the read stops after enough bytes for them.
+    // only the first ones, so the read stops after a fixed number of bytes.
+    // A folder with no SKILL.md is not a skill, so more folders than skills
+    // are read.
     const folders = treeEntries(
       await git(["ls-tree", "-z", dirEntry.oid], {
-        limitBytes: skillLimits.count * 512,
+        limitBytes: folderListBytes,
       })
     )
       .filter((entry) => entry.type === "tree" && canList(entry.name))
-      .slice(0, skillLimits.count)
+      .slice(0, skillLimits.count * 10)
       .map((entry) => entry.name)
     if (folders.length === 0) return []
     // The file of each folder, with its mode and its size. A link is not a
@@ -904,12 +922,14 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         "--",
         ...folders.map((folder) => `${skillsDir}/${folder}/SKILL.md`),
       ])
-    ).filter(
-      (entry) =>
-        (entry.mode === "100644" || entry.mode === "100755") &&
-        entry.size !== null &&
-        entry.size <= skillLimits.fileBytes
     )
+      .filter(
+        (entry) =>
+          (entry.mode === "100644" || entry.mode === "100755") &&
+          entry.size !== null &&
+          entry.size <= skillLimits.fileBytes
+      )
+      .slice(0, skillLimits.count)
     if (files.length === 0) return []
     const blobs = await git(["cat-file", "--batch"], {
       input: files.map((file) => `${file.oid}\n`).join(""),
