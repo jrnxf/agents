@@ -29,6 +29,7 @@ export async function readHeldSteer(
           inArray(runEvents.type, [
             "steer",
             "steer.read",
+            "steer.remove",
             "steer.drop",
             "note",
             "steer.now",
@@ -41,10 +42,12 @@ export async function readHeldSteer(
   let held = false
   for (const { event } of rows as { event: StoredEvent }[]) {
     if (event.type === "steer" && event.id === steerId) text = event.text
-    // A held steer that the owner sent again is read at its turn. One that
-    // a stream end left undelivered became a note or a drop.
+    // A held steer that the owner sent again is read at its turn, or the
+    // owner took it back. One that a stream end left undelivered became a
+    // note or a drop.
     if (
       (event.type === "steer.read" ||
+        event.type === "steer.remove" ||
         event.type === "steer.drop" ||
         event.type === "note") &&
       event.id === steerId

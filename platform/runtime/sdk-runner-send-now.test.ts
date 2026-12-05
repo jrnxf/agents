@@ -238,7 +238,9 @@ describe("Send now", () => {
   )
 
   // Bug: a Send now at the end of a turn cancels a healthy run. `claude`
-  // answers an interrupt with no turn in flight, and writes no result.
+  // answers an interrupt with no turn in flight, and writes no result. The
+  // queued turn then starts, and is still in flight at the end of the grace
+  // time.
   test("an interrupt that finds no turn in flight cuts nothing, and the run goes on", async () => {
     const run = sendNowRun({ graceMs: 50 })
     run.send(...init, ...turn)
@@ -246,14 +248,37 @@ describe("Send now", () => {
     run.send(frame(id, "queued"), resultWithQueue(1))
     await run.logged("result")
     expect(await run.handle.sendNow?.(id)).toBe("sending")
+    run.send(frame(id, "started"), ...turnStart)
     // The grace time passes with no result.
     await Bun.sleep(150)
-    run.send(frame(id, "started"), ...turn, success)
+    run.send(...turn.slice(3), success)
     await run.logged("result", 2)
     run.end()
     const outcome = await run.outcome
     expect(outcome.status).toBe("finished")
     expect(run.stored("steer.read")).toHaveLength(1)
+  })
+
+  // Bug: the run ends at the cut when a stamp of the next model call, not a
+  // "started" frame, is the first sign that the CLI read the steer.
+  test("a stamp that reads the steer after the cut starts the next turn", async () => {
+    const run = sendNowRun()
+    run.send(...init, ...turnStart)
+    const { id } = run.handle.steer("Use the map.")
+    run.send(frame(id, "queued"))
+    expect(await run.handle.sendNow?.(id)).toBe("sending")
+    run.send(aborted("aborted_streaming"))
+    await run.logged("steer.now")
+    const [start, ...rest] = turn
+    run.send({ ...start, user_message_uuids: [id] } as SDKMessage)
+    await run.logged("steer.read")
+    await Bun.sleep(30)
+    expect(run.inputClosed()).toBe(false)
+    run.send(...rest, success)
+    run.end()
+    const outcome = await run.outcome
+    expect(outcome.status).toBe("finished")
+    expect(outcome.result?.subtype).toBe("success")
   })
 })
 
@@ -380,6 +405,27 @@ describe("Send now on a turn that started with steers", () => {
       "Use the map.",
       "Stop that.",
     ])
+  })
+
+  // Bug: the run ends with no answer to the Send now message, when the CLI
+  // takes it into a call of the turn just before the interrupt lands.
+  test("the steer of the Send now that the cut call read goes to the queue again", async () => {
+    const run = sendNowRun()
+    run.send(...init, ...turn.slice(0, -1))
+    const now = run.handle.steer("Stop that.").id
+    run.send(frame(now, "queued"))
+    expect(await run.handle.sendNow?.(now)).toBe("sending")
+    run.send(frame(now, "started"), ...turnStart, aborted("aborted_streaming"))
+    await run.logged("steer.now")
+    expect(run.stored("steer.now")[0]).toMatchObject({
+      cut: "steer",
+      resent: [now],
+    })
+    const pushed = await run.pushes(3)
+    expect(textOf(pushed[2])).toBe("Stop that.")
+    run.send(frame(pushed[2]?.uuid ?? "", "started"), ...turn, success)
+    run.end()
+    expect((await run.outcome).status).toBe("finished")
   })
 
   test("a steer that the owner removes while a Send now waits is never pushed again", async () => {
