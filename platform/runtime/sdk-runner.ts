@@ -169,6 +169,26 @@ function isLastResult(result: SDKResultMessage): boolean {
   return (result.queued_turn_count ?? 0) === 0
 }
 
+// The frame lists every live background task. A background Bash command
+// does not keep `claude` running, so only the subagents count. Gives their
+// task ids.
+function backgroundAgentTasks(message: object): Set<string> {
+  const tasks = frameField(message, "tasks")
+  if (!Array.isArray(tasks)) return new Set()
+  const ids = new Set<string>()
+  tasks.forEach((task: unknown, index) => {
+    if (
+      typeof task === "object" &&
+      task !== null &&
+      Reflect.get(task, "task_type") === "local_agent"
+    ) {
+      const id: unknown = Reflect.get(task, "task_id")
+      ids.add(typeof id === "string" ? id : `#${index}`)
+    }
+  })
+  return ids
+}
+
 function userMessage(
   text: string,
   extra: Partial<SDKUserMessage> = {}
@@ -213,6 +233,19 @@ function launch(
   // dies before it, after the result of a turn with queued turns, did not
   // end its work.
   let lastSeen = false
+  // The task ids of the subagents that run in the background now, from the
+  // last background_tasks_changed frame. A task_notification ends one too,
+  // so the count does not hang on the order of the two frames.
+  let backgroundAgents = new Set<string>()
+  // True from a last result that came while a background subagent ran,
+  // until a later last result with none. The input is closed, but `claude`
+  // still works, so a stop must still reach it.
+  let backgroundWork = false
+  // True from the first last result of the stream.
+  let afterLast = false
+  // True after a call of interrupt(). A stop that came before the list of
+  // background tasks found no work to stop, so a late list still stops it.
+  let stopAsked = false
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -434,17 +467,18 @@ function launch(
           ...(deps.now === undefined ? {} : { now: deps.now }),
         })
 
-  // The Agent call of each open call of a subagent. A subagent that its
-  // Agent call cut gives no result for its own open calls, so the result of
-  // the Agent call ends them for the follower.
-  const parentOf = new Map<string, string>()
-  const endLive = (toolUseId: string) => {
-    live?.end(toolUseId)
-    parentOf.delete(toolUseId)
-    for (const [child, parent] of [...parentOf]) {
-      if (parent === toolUseId) endLive(child)
-    }
-  }
+  // The call of each open tool step of this stream. The follower ends a
+  // call at the end of its step, so it keeps the rule of the mapper: a
+  // subagent that its Agent call cut gives no result for its own calls, and
+  // their steps stop with the Agent call, or for a background Agent call at
+  // the end of its subagent.
+  // A tool that waited before a resume has no step.start in this stream.
+  const callOfStep = new Map<number, string>(
+    resume?.mapperState.waitingTools.map((tool) => [
+      tool.step,
+      tool.toolUseId,
+    ]) ?? []
+  )
 
   const pump = async (): Promise<unknown> => {
     try {
@@ -500,36 +534,71 @@ function launch(
         for (const event of mapper.map(message)) {
           if (event.type === "result") lastResult = event
           channel.push(event)
-          if (
-            live !== null &&
-            event.type === "step.start" &&
-            event.kind === "tool" &&
-            event.parentToolUseId !== undefined
-          ) {
-            parentOf.set(event.toolUseId, event.parentToolUseId)
-          }
-          if (event.type === "tool.input" && event.toolName === "Bash") {
+          if (live === null) continue
+          if (event.type === "step.start" && event.kind === "tool") {
+            callOfStep.set(event.step, event.toolUseId)
+          } else if (event.type === "tool.input" && event.toolName === "Bash") {
             const command = event.input.command
-            live?.start(
+            live.start(
               event.toolUseId,
               typeof command === "string" ? command : ""
             )
-          } else if (event.type === "tool.result") {
-            endLive(event.toolUseId)
+          } else if (event.type === "step.end") {
+            const toolUseId = callOfStep.get(event.step)
+            callOfStep.delete(event.step)
+            if (toolUseId !== undefined) live.end(toolUseId)
+          }
+        }
+        let settle = false
+        if (message.type === "system") {
+          const subtype = frameField(message, "subtype")
+          if (subtype === "background_tasks_changed") {
+            backgroundAgents = backgroundAgentTasks(message)
+            // A list that names a subagent after the last result keeps the
+            // stream open as well. The rule must not hang on the order of
+            // the two frames.
+            settle = afterLast && backgroundAgents.size > 0
+          } else if (subtype === "task_notification") {
+            backgroundAgents.delete(String(frameField(message, "task_id")))
           }
         }
         if (message.type === "result" && isLastResult(message)) {
-          lastSeen = true
+          afterLast = true
+          settle = true
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
           inputOpen = false
           void withdrawOpen().then(() => prompt.close())
+        }
+        if (settle) {
+          // `claude` 2.1.332 keeps a background subagent running after the
+          // input closes, and then runs one more turn on its report, which
+          // writes the last result (tests/live/background-subagent.live.ts).
+          // A child that dies before that did not end its work.
+          // A defer pauses the run, and a resume goes on from the session.
+          // A background subagent must not run one more turn after the
+          // defer, as that turn would replace the result of the pause. The
+          // runner stops `claude` here, and the subagent ends with it.
+          const pause = lastResult?.status === "deferred"
+          lastSeen = backgroundAgents.size === 0 || pause
+          backgroundWork = !lastSeen
+          if (pause && backgroundAgents.size > 0) {
+            abortController.abort()
+            break
+          }
+          if (backgroundWork && stopAsked) {
+            interrupted = true
+            abortController.abort()
+            break
+          }
         }
       }
       return null
     } catch (error) {
       return error
     } finally {
+      // The calls of a background subagent that the end of `claude` cut.
+      for (const event of mapper.endBackground()) channel.push(event)
       ended = true
       live?.close()
       settleInit(false)
@@ -607,9 +676,10 @@ function launch(
       return removal
     },
     interrupt(options = {}) {
+      stopAsked = true
       if (options.now === true) return stopNow()
       if (interrupting) return interrupting
-      if (!inputOpen) return Promise.resolve()
+      if (!inputOpen && !backgroundWork) return Promise.resolve()
       interrupting = stop()
       return interrupting
     },
@@ -619,10 +689,13 @@ function launch(
   // transcript (aborted_streaming), and the model could then call a write
   // again under a new id. The abort keeps the transcript as a crash leaves
   // it. A stream with its input closed has its last result or a failure
-  // already, so it ends on its own and keeps that outcome.
+  // already, so it ends on its own and keeps that outcome. Only a
+  // background subagent that still works after the last result keeps it
+  // open, so the abort ends that one too, and the run goes on at the next
+  // start.
   async function stopNow(): Promise<void> {
     if (ended) return
-    if (inputOpen) {
+    if (inputOpen || backgroundWork) {
       interrupted = true
       settleInit(false)
       closeInput()
