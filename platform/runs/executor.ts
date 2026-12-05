@@ -2061,6 +2061,25 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           firstInput = escaped
         }
       }
+      // The first message of a follow-up is the text of the owner, at the
+      // start of the prompt of its fork. A note of a recovery before it
+      // keeps the text from the start, so no `/` there can call a command.
+      const followUp = resume?.prompt ?? ""
+      if (
+        resume?.forkSession === true &&
+        isFollowUpKind(run) &&
+        typeof run.input === "string" &&
+        followUp.startsWith(run.input)
+      ) {
+        const escaped = slashRule(run.input, skillNames ?? new Set())
+        if (escaped !== run.input) {
+          if (skillNames !== null) await setRunInput(db, runId, escaped)
+          resume = {
+            ...resume,
+            prompt: escaped + followUp.slice(run.input.length),
+          }
+        }
+      }
       if (suspending) return
       const views = new Map<string, ApprovalView>()
       const approvedCalls = new Map<string, ApprovedCall>()
