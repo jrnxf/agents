@@ -280,6 +280,9 @@ export function buildSandboxQueryOptions(
     // The binary of the image (M4 6.12). The SDK runs a path with no script
     // suffix as it is, so the command is this path and its flags.
     pathToClaudeCodeExecutable: CLAUDE_PATH,
+    // Over stdin, not on the command line of `podman exec` on the host. The
+    // binary of the image is the one of the SDK, so it takes this way.
+    mcpServersDelivery: "initialize",
     spawnClaudeCodeProcess: ({ command, args, env, signal }) =>
       attachClaude(container, [command, ...args], {
         env: containerEnv(env, fixed, container.proxyEnv),
