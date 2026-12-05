@@ -115,6 +115,8 @@ const sandbox = createFakeSandbox()
 const starts = new Map<string, StartRunInput>()
 const resumes = new Map<string, ResumeRunInput>()
 const steers = new Map<string, (SteerMessage | undefined)[]>()
+// The model calls after the first wait for these, by agent id.
+const holds = new Map<string, Promise<void>>()
 const events: { runId: string; event: PlatformEvent }[] = []
 
 function recording(inner: Runner): Runner {
@@ -173,6 +175,9 @@ beforeAll(async () => {
             : { start: "echo-read" },
         delayMs: 40,
         deltaDelayMs: 20,
+        beforeModelCall: async ({ agentId, number }) => {
+          if (number > 1) await holds.get(agentId)
+        },
       })
     ),
   })
@@ -523,6 +528,9 @@ describe("the file of a steer", () => {
   test("leaves the sandbox when the owner removes the steer", async () => {
     // Bug: the owner removes a steer to take back a wrong or private file,
     // and the agent can still read the file in /work/attachments.
+    // The next model call reads the steer, so it waits for the remove.
+    const { promise: hold, resolve: letGo } = Promise.withResolvers<void>()
+    holds.set(filer.id, hold)
     const started = await postJson("/api/runs", {
       agentId: filer.id,
       input: "plan",
@@ -542,15 +550,19 @@ describe("the file of a steer", () => {
     const steered = await steer(run.id, "Read this.", [file.id])
     const { id } = (await steered.json()) as SteerRunResponse
     const path = "/work/attachments/a.txt"
-    expect(await sandbox.readFile(run.id, path)).toBeDefined()
+    try {
+      expect(await sandbox.readFile(run.id, path)).toBeDefined()
 
-    const removed = await fetch(`${base}/api/runs/${run.id}/steer/${id}`, {
-      method: "DELETE",
-      headers: { origin },
-    })
-    expect(removed.status).toBe(200)
-    expect(await sandbox.readFile(run.id, path)).toBeUndefined()
-    expect((await getAttachment(db, file.id))?.runId).toBeNull()
+      const removed = await fetch(`${base}/api/runs/${run.id}/steer/${id}`, {
+        method: "DELETE",
+        headers: { origin },
+      })
+      expect(removed.status).toBe(200)
+      expect(await sandbox.readFile(run.id, path)).toBeUndefined()
+      expect((await getAttachment(db, file.id))?.runId).toBeNull()
+    } finally {
+      letGo()
+    }
     await reachState(run.id, "succeeded")
   }, 20_000)
 })
