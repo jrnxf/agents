@@ -331,11 +331,11 @@ export type WorkspaceCard = {
   keep: string
 }
 
-/** "10 min" for whole minutes, else "90 s". */
+/** "10m" for whole minutes, else "90s". */
 function secondsWords(seconds: number): string {
   return seconds >= 60 && seconds % 60 === 0
-    ? `${seconds / 60} min`
-    : `${seconds} s`
+    ? `${seconds / 60}m`
+    : `${seconds}s`
 }
 
 export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
@@ -346,7 +346,8 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
     repository: workspace.repository,
     branch: workspace.branch,
     pullRequest: workspace.pullRequest,
-    hosts: workspace.egress,
+    // A host that the agent file names twice shows once.
+    hosts: [...new Set(workspace.egress)],
     tools: workspace.tools,
     limits: [
       { key: "memory", value: memoryWords(limits.memoryMb), label: "Memory" },
@@ -361,7 +362,7 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
         value: secondsWords(limits.commandSec),
         label: "One command",
       },
-      { key: "run", value: `${entry.limits.maxMinutes} min`, label: "One run" },
+      { key: "run", value: `${entry.limits.maxMinutes}m`, label: "One run" },
     ],
     keep: `${workspace.keepDays} ${workspace.keepDays === 1 ? "day" : "days"}`,
   }

@@ -4,6 +4,7 @@ import { z } from "zod"
 
 import type { Agent, AgentEntry, Trigger } from "../../define"
 import type { Registry } from "../../registry"
+import { ticketRepositories } from "../../define/triggers"
 import type { Json } from "../../runtime/events"
 import { kvLimits } from "../../tools/kv"
 
@@ -130,7 +131,10 @@ async function toApiWorkspace(
   const opens = agent.tools.some((tool) => tool.name === pullRequestTool)
   return {
     repository: workspace.repository,
-    branch: workspaceBranchPattern(agent.id),
+    branch: workspaceBranchPattern(
+      agent.id,
+      ticketRepositories(agent.triggers).length > 0
+    ),
     pullRequest: opens ? (agent.policy[pullRequestTool] ?? "ask") : null,
     egress: [...workspace.egress],
     // The name of the image stays on the server (M4 8, E3).

@@ -28,6 +28,7 @@ export const prLimits = {
 } as const
 
 const NAME = "pr.open"
+const COMMIT_FIELD = "Workspace commit"
 
 const input = z.object({
   title: z
@@ -46,10 +47,19 @@ const input = z.object({
 // it (closing keywords) in a pull request text. The commit messages of the
 // workspace never reach GitHub: the service makes one commit with the title as
 // its message.
+//
+// GitHub reads the rendered text, so the reference can be `#12`, `GH-12`,
+// `owner/repo#12`, an issue URL, or any link to an issue: `[text](url)`,
+// `[text][name]`, `[name]`, `<url>` or `<a href>`. A test on GitHub
+// (2026-12-04) showed each of them. The check cannot follow a link, so it
+// refuses a keyword before any `[` or `<`. A space, a tab or a colon can stand
+// between the two.
 const closingKeyword = new RegExp(
-  String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*` +
-    String.raw`(?:(?:[\w.-]+\/[\w.-]+)?#\d+` +
-    String.raw`|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`,
+  String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*` +
+    String.raw`(?:[[<]` +
+    String.raw`|(?:[\w.-]+\/[\w.-]+)?#\d+` +
+    String.raw`|GH-\d+` +
+    String.raw`|(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`,
   "i"
 )
 
@@ -72,7 +82,7 @@ function refuseClosingKeywords(text: { title: string; body: string }): void {
     const found = findClosingKeyword(value)
     if (found !== null) {
       throw new ToolError(
-        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12"), then call ${NAME} again.`
+        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12", and put no link right after the keyword), then call ${NAME} again.`
       )
     }
   }
@@ -185,7 +195,7 @@ function fileList(files: readonly ChangedFile[]): string {
 export function createPrOpenTool() {
   return defineTool({
     name: NAME,
-    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
+    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
     effect: "write",
     needsSandbox: true,
     requires: githubAppVariables,
@@ -201,6 +211,7 @@ export function createPrOpenTool() {
           { label: "Repository", value: repository.name },
           { label: "Branch", value: repository.branch },
           { label: "Title", value: text.title },
+          { label: COMMIT_FIELD, value: work.head },
           { label: "Files changed", value: String(work.files.length) },
           { label: "Lines", value: lineCount(work.files) },
         ],
@@ -211,15 +222,24 @@ export function createPrOpenTool() {
     // none, the call runs again: it finds its own branch if it made one.
     reconcile: async (context) => repositoryOf(context).findPullRequest(),
     handler: async (text, context) => {
+      const approval = context.approvedCall
+      if (approval === undefined) {
+        const { repository, work } = await prepare(text, context)
+        return repository.openPullRequest(work, text, context.signal)
+      }
       const repository = repositoryOf(context)
-      // The work that the card showed, when the card was made.
-      const kept = await repository.kept(context.toolCall.id, context.signal)
-      let work: Received
-      if (kept === null) {
-        work = (await prepare(text, context)).work
-      } else {
-        refuseClosingKeywords(text)
-        work = kept
+      refuseClosingKeywords(text)
+      const commit = approval.fields.find(
+        ({ label }) => label === COMMIT_FIELD
+      )?.value
+      const work =
+        commit === undefined
+          ? null
+          : await repository.kept(approval.toolUseId, context.signal)
+      if (work === null || work.head !== commit) {
+        throw new ToolError(
+          "The service could not find the workspace commit shown on the approval card. Call pr.open again so the owner can review the current commit."
+        )
       }
       return repository.openPullRequest(work, text, context.signal)
     },

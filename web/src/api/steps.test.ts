@@ -166,6 +166,25 @@ describe("diffView", () => {
     expect(view?.added).toBeNull()
   })
 
+  // Bug: the cut of a long diff falls inside a line whose rest starts with
+  // "-", and the view shows a removed line that the edit never removed.
+  test("shows the first row after a cut as it is", () => {
+    const output = [
+      "--- /work/repo/a.sql",
+      "+++ /work/repo/a.sql",
+      "@@ -1,3 +1,3 @@",
+      " select 1;",
+      "[The middle of the output is cut here. The full output is in /work/logs/x/diff]",
+      "-- a comment",
+      "+select 2;",
+    ].join("\n")
+    const view = diffView(tool({ format: "diff", output }))
+    expect(view?.lines.slice(-2)).toEqual([
+      { kind: "same", text: "-- a comment", line: null },
+      { kind: "added", text: "select 2;", line: null },
+    ])
+  })
+
   // Bug: a write that changed nothing shows an empty diff block, and its
   // sentence is lost.
   test("is null for a result that is not a diff", () => {

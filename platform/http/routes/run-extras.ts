@@ -1,6 +1,6 @@
 // The field of a run that its row does not hold (M4 8): what is left of its
 // workspace. The lists and the detail of the runs fill it, with one query for
-// a page of runs.
+// a page of runs. Only a failed run gets a Podman measure of its volume.
 
 import pLimit from "p-limit"
 
@@ -59,6 +59,10 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     (runId: string) => inTurn(measure, runId),
     SIZE_MS
   )
+  // The measures with no answer yet that a request waited for until its
+  // `late`. A later request does not wait for one again, so a hung Podman or a long queue costs one
+  // wait, not one for each request.
+  const waitedFor = new WeakSet<Promise<unknown>>()
 
   // Only a failed run has a retry, so only its volume is measured. A Podman
   // error, or no answer before `late`, is no answer: the retry then shows,
@@ -70,10 +74,23 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   ): Promise<ApiRunWorkspace["copy"]> {
     if (row.state === "removed") return "gone"
     if (run.state !== "failed") return "ok"
-    const bytes = await Promise.race([
-      volumeBytes(run.id).catch(() => null),
+    const read = volumeBytes(run.id)
+    if (waitedFor.has(read)) return "ok"
+    const answer = await Promise.race([
+      read.then(
+        (bytes) => ({ bytes }),
+        () => ({ bytes: null })
+      ),
       late,
     ])
+    if (answer === null) {
+      // Until its answer comes. Then the next request reads that.
+      waitedFor.add(read)
+      const settled = () => waitedFor.delete(read)
+      read.then(settled, settled)
+      return "ok"
+    }
+    const { bytes } = answer
     if (bytes === "gone") return "gone"
     const diskGb = registry.getAgent(run.agentId)?.workspace?.limits.diskGb
     if (bytes === null || diskGb === undefined) return "ok"
