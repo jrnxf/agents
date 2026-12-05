@@ -1092,6 +1092,61 @@ describe("SdkRunner", () => {
     )
   })
 
+  // Bug: "a plain steer after a /skill steer reaches the model before the
+  // skill". `claude` 2.1.332 takes a plain message into the turn in flight,
+  // but starts a `/` message only after the result of that turn, and that
+  // result counts no queued turn (tests/live/steer-order.live.ts). The fake
+  // plays that order.
+  test("a steer after a / steer reaches the CLI only when the CLI starts the / steer", async () => {
+    const text = load("text")
+    const result = text.at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const end = text.length - 1
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      // Time for a second message that the runner pushes at once.
+      { type: "sleep", ms: 300 },
+      { type: "fixture", file: "text.jsonl", from: 2, to: end },
+      { type: "emit", message: { ...result, queued_turn_count: 0 } },
+      { type: "mark", label: "start the / steer" },
+      { type: "wait_user" },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0049" },
+      context,
+    })
+    const { events, outcome } = await drain(handle, (event) => {
+      if (event.type !== "run.start") return
+      handle.steer("/marker Say the word.")
+      handle.steer("Also the sea.")
+    })
+    expect(outcome.status).toBe("finished")
+    expect(outcome.undeliveredSteers).toEqual([])
+    const order = claude
+      .log()
+      .flatMap((entry) =>
+        entry.kind === "mark"
+          ? [entry.label]
+          : entry.kind === "user"
+            ? userTexts([entry])
+            : []
+      )
+    expect(order).toEqual([
+      "Read the note groceries.",
+      "/marker Say the word.",
+      "start the / steer",
+      "Also the sea.",
+    ])
+    expect(events.filter((event) => event.type === "steer.read")).toHaveLength(
+      2
+    )
+  })
+
   test.each([
     ["does not stop after the interrupt", [], 100],
     [
