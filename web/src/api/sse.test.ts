@@ -821,6 +821,54 @@ describe("reduceRunView step clock", () => {
     )
   })
 
+  // Bug: the run clock stopped at the result of the main turn while a
+  // background subagent still worked, and caught up only at the last result.
+  test("the run clock runs on while a background subagent works", () => {
+    const result = (seq: number): StoredEvent => ({
+      seq,
+      type: "result",
+      status: "success",
+      subtype: "success",
+      stopReason: "end_turn",
+      terminalReason: null,
+      totalCostUsd: null,
+      costIsEstimate: true,
+      usage: zeroTokens,
+      text: null,
+      structuredOutput: null,
+      errors: [],
+    })
+    const agents = (seq: number, count: number): StoredEvent => ({
+      seq,
+      type: "background.agents",
+      count,
+    })
+    const turn = play([
+      at(stored(runStart), 1_000),
+      at(stored(agents(2, 1)), 2_000),
+      at(stored(result(3)), 3_000),
+    ])
+    // The subagent works, so the clock runs to now.
+    expect(turn.endedAt).toBeNull()
+    // It ended, and the main loop did not answer: the clock stops there.
+    const ended = play([at(stored(agents(4, 0)), 5_000)], turn)
+    expect(ended.endedAt).toBe(5_000)
+    // The main loop answers the end of the subagent: the clock runs again
+    // from the same time, so it does not jump back.
+    const answer = play(
+      [at(stored({ ...textStart, seq: 5, step: 2 }), 5_100)],
+      ended
+    )
+    expect(answer.endedAt).toBeNull()
+    expect(play([at(stored(result(6)), 7_000)], answer).endedAt).toBe(7_000)
+    // A run from before the event stops its clock at the result, as before.
+    const old = play([
+      at(stored(runStart), 1_000),
+      at(stored(result(2)), 3_000),
+    ])
+    expect(old.endedAt).toBe(3_000)
+  })
+
   // Bug: a step that runs counts from the time of the browser, which need
   // not match the clock of the service.
   test("a clock frame sets one offset for the clocks that run now", () => {
