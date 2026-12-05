@@ -345,6 +345,10 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
           ...(effort === undefined ? {} : { effort }),
         })
       } catch (error) {
+        // The agent changed after the check of followUpModel.
+        if (error instanceof RunModelError) {
+          throw new FollowUpError("conflict", error.message)
+        }
         // The agent is gone or is a placeholder now. A stop or a check that
         // could not decide is a 503 at the route.
         if (
