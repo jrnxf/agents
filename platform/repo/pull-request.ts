@@ -113,8 +113,11 @@ function pullOf(
 ): { number: number; url: string } | undefined {
   const number = body?.number
   const url = body?.html_url
-  return typeof number === "number" && typeof url === "string"
-    ? { number, url }
+  // The row takes the number, and its check wants a positive whole number.
+  return Number.isInteger(number) &&
+    (number as number) > 0 &&
+    typeof url === "string"
+    ? { number: number as number, url }
     : undefined
 }
 
@@ -160,11 +163,7 @@ export function createRunRepository(
     })
     if (!response.ok) throw await refusal(response, "the list of pull requests")
     const [first] = (await response.json()) as Record<string, unknown>[]
-    if (typeof first?.html_url !== "string") return null
-    return {
-      number: typeof first.number === "number" ? first.number : 0,
-      url: first.html_url,
-    }
+    return pullOf(first) ?? null
   }
 
   async function pullRequest(number: number): Promise<PullRequestState> {
@@ -421,6 +420,14 @@ export function createRunRepository(
         const earlier = await findPullRequest("all")
         if (earlier !== null) return { url: earlier.url }
       }
+      // The late write of another call, with other work: the branch holds
+      // that work, not the work on this card. The next call updates it.
+      if (own !== null && own !== write && own.importCommit !== work.head) {
+        await land(own)
+        throw new ToolError(
+          "An earlier pr.open of this chat landed late. Call pr.open again."
+        )
+      }
     }
     // Before the pull request: after a cut here, the next call of the chat
     // goes on in the update mode and opens it.
@@ -521,6 +528,17 @@ export function createRunRepository(
             : `The answer of GitHub to the move of the branch ${branch} was lost, and the branch did not move. Call pr.open again.`
         )
       }
+      if (now !== null && now !== commit) {
+        // A move of an earlier call of this chat that landed after this
+        // call read the head.
+        const late = await records.late(now)
+        if (late !== null) {
+          await land(late)
+          throw new ToolError(
+            "An earlier update of this chat landed late. Call pr.open again."
+          )
+        }
+      }
       if (now !== commit) {
         throw new ToolError(
           `The branch ${branch} now holds a commit that this chat did not make, so the update did not land. Tell the owner.`
@@ -530,7 +548,14 @@ export function createRunRepository(
     // Step 9.
     await land(write)
     // Step 10: GitHub cannot tie the move to the state of the pull request.
-    const after = await pullRequest(pull.number)
+    // The commit landed, so a failed read does not fail the call.
+    const after = await pullRequest(pull.number).catch(() => null)
+    if (after === null) {
+      return {
+        url: pull.url,
+        note: `The commit is on the branch. The service could not read the state of the pull request #${pull.number} after the move.`,
+      }
+    }
     if (after.state !== "open") {
       return {
         url: pull.url,

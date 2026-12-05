@@ -402,8 +402,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           copyFrom === undefined ? null : await getWorkspace(db, copyFrom)
         // The GitHub record comes from the run that this run continues or
         // retries (5.8). A retry from the start of a follow-up copies the
-        // volume of the run before it, and the record of the failed
-        // follow-up, which may have moved the branch.
+        // volume of the run before it, and takes the record of the failed
+        // follow-up. That volume is kept only when the follow-up ended
+        // before its checkpoint (5.2), so with no step and no write: its
+        // pushed commit is the one of the source, whose refs the lease holds
+        // for the pin below.
         const recorded =
           source !== null && run.retryOf !== null && run.retryOf !== copyFrom
             ? ((await getWorkspace(db, run.retryOf)) ?? source)

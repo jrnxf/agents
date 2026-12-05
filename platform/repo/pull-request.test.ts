@@ -141,7 +141,7 @@ function setup(
     { appId: 1, privateKey: appKey() },
     { apiUrl: github.url }
   )
-  const { records } = memoryRecords({
+  const { records, record, writes } = memoryRecords({
     repository,
     branch,
     pullRequest: null,
@@ -150,6 +150,8 @@ function setup(
   })
   return {
     github,
+    record,
+    writes,
     repo: createRunRepository({
       github: client,
       mirrors: {
@@ -222,6 +224,47 @@ describe("the branch of pr.open", () => {
       base: "main",
     })
   })
+})
+
+// Bug: the create of the branch meets a create of an earlier call with other
+// work, whose answer was lost, and the call returns the pull request without
+// the work on its card.
+test("lands the late create of an earlier call with other work, and asks for a new call", async () => {
+  const { github, repo, record, writes } = setup({
+    tree: "0".repeat(40),
+    parents: [base],
+  })
+  const earlier = "e".repeat(40)
+  writes.push({
+    toolUseId: "toolu_0",
+    attempt: 1,
+    runId: "run-1",
+    repository,
+    branch,
+    importCommit: earlier,
+    beforeOid: null,
+    afterOid: "a".repeat(40),
+    done: false,
+  })
+  await expect(
+    repo.openPullRequest(
+      work,
+      { title: "Add the answer", body: "Adds it." },
+      call
+    )
+  ).rejects.toThrow(
+    "An earlier pr.open of this chat landed late. Call pr.open again."
+  )
+  expect(record).toMatchObject({
+    branchHead: "a".repeat(40),
+    pushedCommit: earlier,
+    pullRequest: null,
+  })
+  expect(
+    github.requests.some(
+      ({ method, path }) => method === "POST" && path.endsWith("/pulls")
+    )
+  ).toBe(false)
 })
 
 // Bug (interactive session 5.8): a follow-up of a chat whose pull request
@@ -357,6 +400,7 @@ test("returns the run's earlier pull request when it has already closed", async 
       query.get("state") === "all"
         ? [
             {
+              number: 4,
               state: "closed",
               html_url: "https://github.com/example/repo/pull/4",
             },
@@ -576,6 +620,28 @@ describe("the update of the pull request of a chat", () => {
       pushedCommit: "d".repeat(40),
     })
     expect(chat.remote.pulls).toHaveLength(1)
+  })
+
+  // Bug: the read of the pull request after the move fails, and the call
+  // tells the model that an update failed whose commit is on the branch.
+  test("a failed read of the pull request after the move still returns the pull request", async () => {
+    let moved = false
+    const chat = await updateSetup((client) => ({
+      moveBranch: async (repo, move) => {
+        const result = await client.moveBranch(repo, move)
+        moved = true
+        return result
+      },
+      request: (repo, path, init) =>
+        moved && path === "pulls/1"
+          ? Promise.resolve(new Response("{}", { status: 404 }))
+          : client.request(repo, path, init),
+    }))
+    expect(await chat.update()).toEqual({
+      url: "https://github.com/example/repo/pull/1",
+      note: "The commit is on the branch. The service could not read the state of the pull request #1 after the move.",
+    })
+    expect(chat.record.branchHead).toBe(chat.head())
   })
 })
 
