@@ -2,6 +2,17 @@
 // transcript shows also appends its event in the same transaction, so the
 // table and the event log cannot disagree.
 
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  lt,
+  sql,
+} from "drizzle-orm"
 import type { PoolClient } from "pg"
 
 import {
@@ -16,13 +27,15 @@ import type {
   JsonObject,
   StoredEvent,
 } from "../runtime/events"
-import type { Db } from "./pool"
+import { run, type Db } from "./pool"
+import { approvals, runs, runSteps } from "./schema"
 import { settleTicketClaimIn, type TicketClaim } from "./tickets"
 import {
   appendServiceEventsIn,
   inTransaction,
   lockRunIn,
   moveRunIn,
+  ormOf,
   readPendingNotesIn,
   type RunRecord,
 } from "./runs"
@@ -89,53 +102,31 @@ export type NewApproval = {
   resumeAt?: Date
 }
 
-type ApprovalRow = {
-  id: string
-  run_id: string
-  kind: ApprovalKind
-  wait: number
-  step: number | null
-  tool_name: string
-  tool_use_id: string
-  input: JsonObject
-  reason: string | null
-  question: string
-  effect: string
-  fields: ApprovalField[]
-  body: string | null
-  commit_sha: string | null
-  calls: number
-  uses: number
-  state: ApprovalState
-  note: string | null
-  resume_at: Date | null
-  created_at: Date
-  answered_at: Date | null
-}
+type ApprovalRow = typeof approvals.$inferSelect
 
 function toApproval(row: ApprovalRow): ApprovalRecord {
   return {
     id: row.id,
-    runId: row.run_id,
-    kind: row.kind,
+    runId: row.runId,
+    kind: row.kind as ApprovalKind,
     wait: row.wait,
     step: row.step,
-    toolName: row.tool_name,
-    toolUseId: row.tool_use_id,
-    input: row.input,
+    toolName: row.toolName,
+    toolUseId: row.toolUseId,
+    input: row.input as JsonObject,
     reason: row.reason,
     question: row.question,
     effect: row.effect,
-    fields: row.fields,
+    fields: row.fields as ApprovalField[],
     body: row.body,
-    commit: row.commit_sha,
+    commit: row.commitSha,
     calls: row.calls,
     uses: row.uses,
-    state: row.state,
+    state: row.state as ApprovalState,
     note: row.note,
-    resumeAt: row.resume_at,
-    createdAt: row.created_at,
-    answeredAt: row.answered_at,
+    resumeAt: row.resumeAt,
+    createdAt: row.createdAt,
+    answeredAt: row.answeredAt,
   }
 }
 
@@ -144,9 +135,12 @@ export async function listApprovals(
   db: Db,
   runId: string
 ): Promise<ApprovalRecord[]> {
-  const rows = await db.query<ApprovalRow>(
-    "SELECT * FROM approvals WHERE run_id = $1 ORDER BY wait, position",
-    [runId]
+  const rows = await run(
+    db.orm
+      .select()
+      .from(approvals)
+      .where(eq(approvals.runId, runId))
+      .orderBy(approvals.wait, approvals.position)
   )
   return rows.map(toApproval)
 }
@@ -158,58 +152,56 @@ export async function listApprovals(
 export async function openApprovals(
   db: Db,
   runId: string,
-  approvals: readonly NewApproval[]
+  opening: readonly NewApproval[]
 ): Promise<{ run: RunRecord; events: StoredEvent[] }> {
-  return inTransaction(db, (client) =>
-    openApprovalsIn(client, runId, approvals)
-  )
+  return inTransaction(db, (client) => openApprovalsIn(client, runId, opening))
 }
 
 /** openApprovals in a transaction of the caller. */
 export async function openApprovalsIn(
   client: PoolClient,
   runId: string,
-  approvals: readonly NewApproval[]
+  opening: readonly NewApproval[]
 ): Promise<{ run: RunRecord; events: StoredEvent[] }> {
   await lockRunIn(client, runId)
-  const last = await client.query<{ wait: number }>(
-    "SELECT COALESCE(MAX(wait), 0) AS wait FROM approvals WHERE run_id = $1",
-    [runId]
+  const tx = ormOf(client)
+  const [last] = await run(
+    tx
+      .select({ wait: sql<number>`COALESCE(MAX(${approvals.wait}), 0)` })
+      .from(approvals)
+      .where(eq(approvals.runId, runId))
   )
-  const wait = (last.rows[0]?.wait ?? 0) + 1
+  const wait = (last?.wait ?? 0) + 1
   const opened: ApprovalRecord[] = []
-  for (const [index, approval] of approvals.entries()) {
-    const { rows } = await client.query<ApprovalRow>(
-      `INSERT INTO approvals
-           (run_id, wait, position, step, tool_name, tool_use_id, input,
-            match_key, reason, question, effect, fields, body, calls, kind,
-            resume_at, commit_sha)
-         VALUES ($1, $2, $3,
-           (SELECT step FROM run_steps WHERE run_id = $1 AND tool_use_id = $4
-            ORDER BY step DESC LIMIT 1),
-           $5, $4, $6::json, $7, $8, $9, $10, $11::json, $12, $13, $14, $15,
-           $16)
-         RETURNING *`,
-      [
-        runId,
-        wait,
-        index + 1,
-        approval.toolUseId,
-        approval.toolName,
-        JSON.stringify(approval.input),
-        approval.matchKey,
-        approval.reason,
-        approval.question,
-        approval.effect,
-        JSON.stringify(approval.fields),
-        approval.body,
-        approval.calls,
-        approval.kind ?? "call",
-        approval.resumeAt ?? null,
-        approval.commit ?? null,
-      ]
+  for (const [index, approval] of opening.entries()) {
+    const [row] = await run(
+      tx
+        .insert(approvals)
+        .values({
+          runId,
+          wait,
+          position: index + 1,
+          // The step of the call, from its step row.
+          step: sql`(SELECT ${runSteps.step} FROM ${runSteps}
+            WHERE ${runSteps.runId} = ${runId}
+              AND ${runSteps.toolUseId} = ${approval.toolUseId}
+            ORDER BY ${runSteps.step} DESC LIMIT 1)`,
+          toolName: approval.toolName,
+          toolUseId: approval.toolUseId,
+          input: approval.input,
+          matchKey: approval.matchKey,
+          reason: approval.reason,
+          question: approval.question,
+          effect: approval.effect,
+          fields: approval.fields,
+          body: approval.body,
+          calls: approval.calls,
+          kind: approval.kind ?? "call",
+          resumeAt: approval.resumeAt ?? null,
+          commitSha: approval.commit ?? null,
+        })
+        .returning()
     )
-    const row = rows[0]
     if (!row) throw new Error("The insert of the approval returned no row.")
     opened.push(toApproval(row))
   }
@@ -232,8 +224,8 @@ export async function openApprovalsIn(
       state: "pending" as const,
     }))
   )
-  const run = await moveRunIn(client, runId, "waiting")
-  return { run, events }
+  const moved = await moveRunIn(client, runId, "waiting")
+  return { run: moved, events }
 }
 
 /**
@@ -247,25 +239,32 @@ export async function takeAnswer(
   runId: string,
   call: { toolName: string; matchKey: string; toolUseId: string }
 ): Promise<ApprovalRecord | null> {
-  const rows = await db.query<ApprovalRow>(
-    `UPDATE approvals SET uses = uses + 1,
-       taken_by = array_append(taken_by, $4)
-     WHERE id = (
-       SELECT id FROM approvals
-       WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
-         AND kind = 'call'
-         AND state IN ('approved', 'denied') AND uses < calls
-       ORDER BY (tool_use_id = $4) DESC, wait, position
-       LIMIT 1
-       FOR UPDATE
-     )
-     -- Checked again after a wait for the row lock, so a use is never
-     -- given two times.
-     AND uses < calls
-     RETURNING *`,
-    [runId, call.toolName, call.matchKey, call.toolUseId]
+  // The first answer with a use left. The plain names in the subquery are
+  // the columns of its own FROM.
+  const next = sql`(SELECT id FROM ${approvals}
+    WHERE run_id = ${runId} AND tool_name = ${call.toolName}
+      AND match_key = ${call.matchKey} AND kind = 'call'
+      AND state IN ('approved', 'denied') AND uses < calls
+    ORDER BY (tool_use_id = ${call.toolUseId}) DESC, wait, position
+    LIMIT 1
+    FOR UPDATE)`
+  const [row] = await run(
+    db.orm
+      .update(approvals)
+      .set({
+        uses: sql`${approvals.uses} + 1`,
+        takenBy: sql`array_append(${approvals.takenBy}, ${call.toolUseId})`,
+      })
+      .where(
+        and(
+          eq(approvals.id, next),
+          // Checked again after a wait for the row lock, so a use is never
+          // given two times.
+          lt(approvals.uses, approvals.calls)
+        )
+      )
+      .returning()
   )
-  const row = rows[0]
   return row ? toApproval(row) : null
 }
 
@@ -279,16 +278,23 @@ export async function takenAnswer(
   runId: string,
   call: { toolName: string; matchKey: string; toolUseId: string }
 ): Promise<ApprovalRecord | null> {
-  const rows = await db.query<ApprovalRow>(
-    `SELECT * FROM approvals
-     WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
-       AND $4 = ANY(taken_by) AND kind = 'call'
-       AND state IN ('approved', 'denied')
-     ORDER BY wait DESC, position DESC
-     LIMIT 1`,
-    [runId, call.toolName, call.matchKey, call.toolUseId]
+  const [row] = await run(
+    db.orm
+      .select()
+      .from(approvals)
+      .where(
+        and(
+          eq(approvals.runId, runId),
+          eq(approvals.toolName, call.toolName),
+          eq(approvals.matchKey, call.matchKey),
+          sql`${call.toolUseId} = ANY(${approvals.takenBy})`,
+          eq(approvals.kind, "call"),
+          inArray(approvals.state, ["approved", "denied"])
+        )
+      )
+      .orderBy(desc(approvals.wait), desc(approvals.position))
+      .limit(1)
   )
-  const row = rows[0]
   return row ? toApproval(row) : null
 }
 
@@ -317,53 +323,62 @@ export async function answerApproval(
   answer: { state: "approved" | "denied"; note: string | null }
 ): Promise<AnswerResult> {
   return inTransaction(db, async (client) => {
-    const found = await client.query<{ run_id: string }>(
-      "SELECT run_id FROM approvals WHERE id = $1",
-      [approvalId]
+    const tx = ormOf(client)
+    const [found] = await run(
+      tx
+        .select({ runId: approvals.runId })
+        .from(approvals)
+        .where(eq(approvals.id, approvalId))
     )
-    const runId = found.rows[0]?.run_id
+    const runId = found?.runId
     if (runId === undefined) return { kind: "not_found" }
     // The run lock first, as every writer of the run takes it first.
-    const run = await lockRunIn(client, runId)
-    if (isTerminalState(run.state)) return { kind: "run_ended", run }
-    const locked = await client.query<ApprovalRow>(
-      "SELECT * FROM approvals WHERE id = $1 FOR UPDATE",
-      [approvalId]
+    const locked = await lockRunIn(client, runId)
+    if (isTerminalState(locked.state)) {
+      return { kind: "run_ended", run: locked }
+    }
+    const [current] = await run(
+      tx
+        .select()
+        .from(approvals)
+        .where(eq(approvals.id, approvalId))
+        .for("update")
     )
-    const current = locked.rows[0]
     if (!current) return { kind: "not_found" }
     if (current.state !== "pending") {
       return { kind: "already_answered", approval: toApproval(current) }
     }
-    if (run.state !== "waiting") return { kind: "not_waiting", run }
+    if (locked.state !== "waiting") return { kind: "not_waiting", run: locked }
     const notes = (await readPendingNotesIn(client, runId)).map(
       (note) => note.text
     )
     if (answer.note !== null) notes.push(answer.note)
     const note = notes.length === 0 ? null : notes.join("\n\n")
-    const { rows } = await client.query<ApprovalRow>(
-      `UPDATE approvals SET state = $2, note = $3, answered_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [approvalId, answer.state, note]
+    const [row] = await run(
+      tx
+        .update(approvals)
+        .set({ state: answer.state, note, answeredAt: sql`now()` })
+        .where(eq(approvals.id, approvalId))
+        .returning()
     )
-    const row = rows[0]
     if (!row) throw new Error("The update of the approval returned no row.")
     const [event] = await appendServiceEventsIn(client, runId, [
       { type: "approval.update", id: approvalId, state: answer.state, note },
     ])
     if (event === undefined)
       throw new Error("The answer event was not written.")
-    const left = await client.query<{ count: number }>(
-      "SELECT COUNT(*)::int AS count FROM approvals WHERE run_id = $1 AND state = 'pending'",
-      [runId]
+    const [left] = await run(
+      tx
+        .select({ count: count() })
+        .from(approvals)
+        .where(and(eq(approvals.runId, runId), eq(approvals.state, "pending")))
     )
     return {
       kind: "answered",
       approval: toApproval(row),
-      run,
+      run: locked,
       event,
-      pendingLeft: left.rows[0]?.count ?? 0,
+      pendingLeft: left?.count ?? 0,
     }
   })
 }
@@ -375,18 +390,26 @@ async function endApprovalsIn(
   client: PoolClient,
   runId: string
 ): Promise<StoredEvent[]> {
-  const { rows } = await client.query<ApprovalRow>(
-    `WITH ended AS (
-       UPDATE approvals SET
-         state = CASE WHEN state = 'pending' THEN 'cancelled' ELSE 'not_used' END
-       WHERE run_id = $1
-         AND (state = 'pending'
-              OR (state = 'approved' AND uses = 0 AND kind <> 'budget'))
-       RETURNING *
-     )
-     SELECT * FROM ended ORDER BY wait, position`,
-    [runId]
+  const tx = ormOf(client)
+  const rows = await run(
+    tx
+      .update(approvals)
+      .set({
+        state: sql`CASE WHEN ${approvals.state} = 'pending'
+          THEN 'cancelled' ELSE 'not_used' END`,
+      })
+      .where(
+        and(
+          eq(approvals.runId, runId),
+          sql`(${approvals.state} = 'pending'
+            OR (${approvals.state} = 'approved' AND ${approvals.uses} = 0
+                AND ${approvals.kind} <> 'budget'))`
+        )
+      )
+      .returning()
   )
+  // RETURNING gives no order, so the events follow the waits and the calls.
+  rows.sort((a, b) => a.wait - b.wait || a.position - b.position)
   return appendServiceEventsIn(
     client,
     runId,
@@ -429,10 +452,10 @@ export async function endRun(
         )
       }
     }
-    const run = await moveRunIn(client, runId, to, detail)
+    const moved = await moveRunIn(client, runId, to, detail)
     const events = await endApprovalsIn(client, runId)
-    const ticket = await settleTicketClaimIn(client, run, resultUrl)
-    return { run, events, ticket }
+    const ticket = await settleTicketClaimIn(client, moved, resultUrl)
+    return { run: moved, events, ticket }
   })
   return ended
 }
@@ -447,15 +470,20 @@ export async function claimResume(
   runId: string
 ): Promise<RunRecord | null> {
   return inTransaction(db, async (client) => {
-    const run = await lockRunIn(client, runId)
-    if (run.state !== "waiting") return null
-    const { rows } = await client.query<{ pending: number; total: number }>(
-      `SELECT COUNT(*) FILTER (WHERE state = 'pending')::int AS pending,
-              COUNT(*)::int AS total
-       FROM approvals WHERE run_id = $1`,
-      [runId]
+    const locked = await lockRunIn(client, runId)
+    if (locked.state !== "waiting") return null
+    const tx = ormOf(client)
+    const [counts] = await run(
+      tx
+        .select({
+          pending: count(
+            sql`CASE WHEN ${approvals.state} = 'pending' THEN 1 END`
+          ),
+          total: count(),
+        })
+        .from(approvals)
+        .where(eq(approvals.runId, runId))
     )
-    const counts = rows[0]
     if (counts === undefined || counts.total === 0 || counts.pending > 0) {
       return null
     }
@@ -465,13 +493,19 @@ export async function claimResume(
 
 /** The waiting runs whose approvals all have an answer, in creation order. */
 export async function listResumableRuns(db: Db): Promise<string[]> {
-  const rows = await db.query<{ id: string }>(
-    `SELECT r.id FROM runs r
-     WHERE r.state = 'waiting'
-       AND EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = r.id)
-       AND NOT EXISTS (SELECT 1 FROM approvals a
-                       WHERE a.run_id = r.id AND a.state = 'pending')
-     ORDER BY r.created_at`
+  const rows = await run(
+    db.orm
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.state, "waiting"),
+          sql`EXISTS (SELECT 1 FROM ${approvals} a WHERE a.run_id = ${runs.id})`,
+          sql`NOT EXISTS (SELECT 1 FROM ${approvals} a
+            WHERE a.run_id = ${runs.id} AND a.state = 'pending')`
+        )
+      )
+      .orderBy(runs.createdAt)
   )
   return rows.map((row) => row.id)
 }
@@ -481,11 +515,19 @@ export async function listResumableRuns(db: Db): Promise<string[]> {
  * that wait, in the order of their times.
  */
 export async function listTimedApprovals(db: Db): Promise<ApprovalRecord[]> {
-  const rows = await db.query<ApprovalRow>(
-    `SELECT a.* FROM approvals a JOIN runs r ON r.id = a.run_id
-     WHERE a.state = 'pending' AND a.resume_at IS NOT NULL
-       AND r.state = 'waiting'
-     ORDER BY a.resume_at, a.created_at`
+  const rows = await run(
+    db.orm
+      .select(getTableColumns(approvals))
+      .from(approvals)
+      .innerJoin(runs, eq(runs.id, approvals.runId))
+      .where(
+        and(
+          eq(approvals.state, "pending"),
+          isNotNull(approvals.resumeAt),
+          eq(runs.state, "waiting")
+        )
+      )
+      .orderBy(approvals.resumeAt, approvals.createdAt)
   )
   return rows.map(toApproval)
 }

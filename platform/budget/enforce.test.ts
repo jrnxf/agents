@@ -37,6 +37,7 @@ import {
   readEventsAfter,
   setRunUsage,
 } from "../db/runs"
+import { hookedDb } from "@/tests/support/faulty-db"
 import { listRunSamples } from "@/tests/support/samples"
 import type { Registry } from "../registry"
 import { createApprovals } from "../controls/approvals"
@@ -1142,7 +1143,7 @@ describe("the cost of a stream that ended with no result", () => {
   })
 })
 
-// A db whose query or connect can be made to fail or wait, to see the
+// A db whose statements or connect can be made to fail or wait, to see the
 // enforcer on a bad day.
 function shaky(
   db: Db,
@@ -1151,9 +1152,10 @@ function shaky(
     connectFails?: () => boolean
   }
 ): Db {
+  const hooked = hookedDb(db, (text) => hooks.query?.(text))
   return {
-    ...db,
-    pool: new Proxy(db.pool, {
+    ...hooked,
+    pool: new Proxy(hooked.pool, {
       get(target, prop) {
         if (prop === "connect") {
           return async () => {
@@ -1167,10 +1169,6 @@ function shaky(
           : value
       },
     }),
-    query: async (text, values) => {
-      await hooks.query?.(text)
-      return db.query(text, values)
-    },
   }
 }
 
@@ -1307,7 +1305,7 @@ describe("the checks at the steps of a live stream", () => {
     let failNext = true
     const bad = shaky(db, {
       query: (text) => {
-        if (failNext && text.includes("FROM approvals")) {
+        if (failNext && /from "approvals"/i.test(text)) {
           failNext = false
           throw new Error("db blip")
         }
