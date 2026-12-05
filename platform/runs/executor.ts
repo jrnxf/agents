@@ -675,6 +675,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // waits for it.
   const starting = new Map<string, () => void>()
   const startGate = new Map<string, Promise<void>>()
+  // The last steer of each run, so the steers of one run reach the model in
+  // the order they came, also when a `/` steer waits for the skill list.
+  const steerTails = new Map<string, Promise<unknown>>()
   // A cancel that came before the runner had a handle, as for a run that the
   // pump just took out of the queue.
   const stopRequested = new Set<string>()
@@ -2296,16 +2299,28 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   return {
-    async steer(runId, text) {
-      // A run that the pump took, whose runner has no handle yet.
-      if (!handles.has(runId)) await startGate.get(runId)
-      if (!handles.has(runId)) return null
-      // Only a text that starts with `/` needs the list.
-      const names = text.startsWith("/")
-        ? await skillLists.names(runId)
-        : new Set<string>()
-      const handle = handles.get(runId)
-      return handle === undefined ? null : handle.steer(slashRule(text, names))
+    steer(runId, text) {
+      const result = (steerTails.get(runId) ?? Promise.resolve()).then(
+        async () => {
+          // A run that the pump took, whose runner has no handle yet.
+          if (!handles.has(runId)) await startGate.get(runId)
+          if (!handles.has(runId)) return null
+          // Only a text that starts with `/` needs the list.
+          const names = text.startsWith("/")
+            ? await skillLists.names(runId)
+            : new Set<string>()
+          const handle = handles.get(runId)
+          return handle === undefined
+            ? null
+            : handle.steer(slashRule(text, names))
+        }
+      )
+      const tail = result.catch(() => undefined)
+      steerTails.set(runId, tail)
+      void tail.then(() => {
+        if (steerTails.get(runId) === tail) steerTails.delete(runId)
+      })
+      return result
     },
     serviceLine(runId, line) {
       handles.get(runId)?.serviceLine?.(line)
