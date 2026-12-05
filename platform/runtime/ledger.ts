@@ -282,6 +282,7 @@ export type ToolCallerInput = {
    * runner turns them into live events. With none, a chunk goes nowhere.
    */
   onOutput?: (toolUseId: string, chunk: string) => void
+  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
 }
 
 export type ToolCallInput = {
@@ -361,6 +362,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     call: ToolCallInput,
     attemptNumber: number
   ): Promise<ToolResult> {
+    const approvedCall = input.approvedCalls?.get(call.toolUseId)
     // A handler may keep the function. A chunk after its end is lost: the
     // result holds the output.
     let live = true
@@ -369,6 +371,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       agent: { id: agent.id },
       toolCall: { id: call.toolUseId },
       store,
+      ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
       emit: (chunk) => {
         if (live) input.onOutput?.(call.toolUseId, chunk)

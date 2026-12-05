@@ -297,6 +297,7 @@ function play(
       const event = mapper.toolOutput(toolUseId, chunk)
       if (event !== null) push([event])
     },
+    approvedCalls: input.approvedCalls,
   })
 
   // Runs one allowed call through the ledger, as wrap-tools does. Returns

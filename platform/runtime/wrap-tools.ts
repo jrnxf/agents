@@ -14,6 +14,7 @@ import {
   type AnyTool,
   type ToolName,
   type ToolSandbox,
+  type ToolContext,
   type ToolStore,
 } from "../define"
 import {
@@ -43,6 +44,7 @@ export type WrapToolsInput = {
   store?: ToolStore
   /** The sandbox of the run, for the tools of a workspace (M4 6.4). */
   sandbox?: ToolSandbox
+  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
   // The runner records the failure, stops the turn and ends the run as
   // failed (spec 5.3). The wrapper does not abort: an abort ends the input
   // of the child, and the runner then cannot interrupt the turn.
@@ -134,6 +136,7 @@ export function wrapTools(
     store: input.store,
     sandbox: input.sandbox,
     onOutput: input.onToolOutput,
+    approvedCalls: input.approvedCalls,
   })
   const groups = new Map<string, ReturnType<typeof wrapTool>[]>()
   for (const tool of input.agent.tools) {
