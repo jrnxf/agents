@@ -612,6 +612,45 @@ describe("steers that the model never read", () => {
       nextSeq: (stored.at(-1)?.seq ?? 0) + 1,
     })
   })
+
+  // Bug: a steer that Send now pushed again drops at the end of the run and
+  // frees its upload, while the session holds its image.
+  test("a steer that the model read before and Send now pushed again keeps its upload when it drops", async () => {
+    const steerId = crypto.randomUUID()
+    const ref = { id: "", name: "a.png", kind: "image" as const, bytes: 3 }
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>()
+    const runner = stubRunner(() => ({
+      events: (async function* () {
+        yield { seq: 1, type: "steer", id: steerId, text: "Look." } as const
+        yield { seq: 2, type: "steer.read", id: steerId } as const
+      })(),
+      outcome: gate.then(() => ({
+        ...emptyOutcome(),
+        undeliveredSteers: [{ id: steerId, text: "Look.", attachments: [ref] }],
+      })),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const executor = makeExecutor(runner)
+    const run = await executor.submit({
+      agentId: "echo",
+      trigger: manualTrigger,
+    })
+    const [row] = await db.query<{ id: string }>(
+      `INSERT INTO attachments (run_id, steer_id, name, kind, media_type,
+         width, height, bytes, sha256)
+       VALUES ($1, $2, 'a.png', 'image', 'image/png', 1, 1, 3, 'x')
+       RETURNING id`,
+      [run.id, steerId]
+    )
+    open()
+    await executor.idle()
+
+    expect(
+      await db.query("SELECT run_id FROM attachments WHERE id = $1", [row?.id])
+    ).toEqual([{ run_id: run.id }])
+  })
 })
 
 describe("the live run limit", () => {

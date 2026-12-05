@@ -577,6 +577,40 @@ describe("Send now", () => {
     expect(await reason(steerer.sendNow(run.id, steerId))).toBe("not_found")
   })
 
+  // Bug: the owner removes a steer that Send now pushed again, and its
+  // uploads go back to unsent while the session holds them.
+  test("a remove of a steer that the model read before keeps its uploads", async () => {
+    const run = await createRun(db, {
+      agentId: "echo",
+      trigger: manual,
+      title: "Resent",
+      pool: "api",
+    })
+    await moveRun(db, run.id, "running")
+    const steerId = randomUUID()
+    await appendEvent(db, run.id, {
+      type: "steer",
+      id: steerId,
+      text: "Look.",
+      seq: 1,
+    })
+    await appendEvent(db, run.id, { type: "steer.read", id: steerId, seq: 2 })
+    const executor = {
+      removeSteer: async () => "removed",
+      subscribeAll: () => () => undefined,
+    } as unknown as Executor
+    const released: unknown[] = []
+    const attachments = {
+      release: async (_run: string, ids: string[]) => released.push(...ids),
+      removeSteerFiles: async () => undefined,
+      forgetSteerFiles: () => undefined,
+    } as unknown as Attachments
+    const steerer = createSteerer({ db, executor, attachments })
+
+    await steerer.remove(run.id, steerId)
+    expect(released).toEqual([])
+  })
+
   test("the route answers 409 with the reason, and 404 for no run or no steer", async () => {
     const executor = createExecutor({
       db,
