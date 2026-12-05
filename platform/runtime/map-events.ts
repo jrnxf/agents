@@ -55,6 +55,12 @@ export type MapperState = {
    * before the field.
    */
   backgroundAgents?: string[]
+  /**
+   * True when a recovery rebuilt `backgroundAgents` from the log. The log
+   * does not show the end of a subagent, so the list can hold one that
+   * ended. A mapper never sets it.
+   */
+  backgroundAgentsUnsure?: boolean
 }
 
 export type EventMapper = {

@@ -1306,7 +1306,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return {
       sessionId: run.sessionId,
       mapperState: resumedMapperState(mapperState),
-      prompt: [retryPrompt, stoppedSubagentsPrompt(mapperState, { sure: true })]
+      prompt: [retryPrompt, stoppedSubagentsPrompt(mapperState)]
         .filter((part) => part !== "")
         .join("\n\n"),
       forkSession: true,
@@ -1343,7 +1343,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (mapperState === null) return "The run has no valid saved stream state."
     const prompt = [
       await answeredPrompt(db, run.id),
-      stoppedSubagentsPrompt(mapperState, { sure: true }),
+      stoppedSubagentsPrompt(mapperState),
     ]
       .filter((part) => part !== "")
       .join("\n\n")
