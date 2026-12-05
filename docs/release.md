@@ -25,7 +25,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 ## After the merge
 
 5. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
-6. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+6. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. If the release changes the version of the Agent SDK or `sandbox/Containerfile`, build the sandbox image again on the host first (step 5 of "Install" in `docs/host.md`). Once the service has a model proxy, a run of an agent with a workspace fails at its start when the label `agents.claude` of the image differs from the `claude` version that the SDK ships. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## The 7-day digest check
 

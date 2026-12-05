@@ -97,7 +97,7 @@ function setup(existing: { tree: string; parents: string[] }) {
       github: client,
       mirrors: {
         receive: () => Promise.reject(new Error("not used")),
-        kept: () => Promise.resolve(null),
+        imported: () => Promise.reject(new Error("not used")),
         blob: () => Promise.resolve(content),
       },
       name: repository,
@@ -158,6 +158,38 @@ describe("the branch of pr.open", () => {
       body: "Closes #12\n\nAdds it.",
       head: branch,
       base: "main",
+    })
+  })
+})
+
+describe("a stop during the GitHub writes of pr.open", () => {
+  // Bug: a deploy stops the run between the branch and the pull request,
+  // and the branch stays on GitHub with no pull request (M4 6.7).
+  test("writes nothing when it comes first, and opens the pull request when it comes after the branch", async () => {
+    const { github, repo } = setup({ tree: work.headTree, parents: [base] })
+    const text = { title: "Add the answer", body: "" }
+    const writes = () =>
+      github.requests.filter(
+        (request) =>
+          request.method === "POST" && request.path.startsWith("/repos/")
+      ).length
+
+    await expect(
+      repo.openPullRequest(work, text, AbortSignal.abort())
+    ).rejects.toThrow()
+    expect(writes()).toBe(0)
+
+    const stop = new AbortController()
+    github.route(
+      "git/refs",
+      () => {
+        stop.abort()
+        return Response.json({}, { status: 201 })
+      },
+      "POST"
+    )
+    expect(await repo.openPullRequest(work, text, stop.signal)).toEqual({
+      url: "https://github.com/example/repo/pull/5",
     })
   })
 })
