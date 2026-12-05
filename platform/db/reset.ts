@@ -21,6 +21,7 @@ import type { PgTable } from "drizzle-orm/pg-core"
 
 import { migrate } from "./migrate"
 import { run, type Db } from "./pool"
+import { inTransaction } from "./runs"
 import * as schema from "./schema"
 
 export const resetUsage = `Usage:
@@ -76,9 +77,8 @@ async function liveRuns(db: Db): Promise<number> {
 }
 
 async function resetHistory(db: Db): Promise<void> {
-  const client = await db.pool.connect()
-  try {
-    await client.query("BEGIN")
+  // inTransaction keeps the error of the reset when the ROLLBACK fails too.
+  await inTransaction(db, async (client) => {
     const tx = drizzle({ client, schema })
     // The slot and delivery rows stay, so a reset never fires them again.
     // Their foreign keys are ON DELETE RESTRICT, so the links go first. A slot
@@ -110,13 +110,7 @@ async function resetHistory(db: Db): Promise<void> {
           ${schema.missedSlots}, ${schema.machineSamples} RESTART IDENTITY`
       )
     )
-    await client.query("COMMIT")
-  } catch (error) {
-    await client.query("ROLLBACK")
-    throw error
-  } finally {
-    client.release()
-  }
+  })
 }
 
 /** The service writes its heartbeat each 15 s while it runs. */
