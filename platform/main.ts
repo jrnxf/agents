@@ -148,6 +148,22 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       config.githubApp === undefined
         ? undefined
         : createGitHubClient(config.githubApp)
+    // One instance: the executor and the sweeper share its turn of each mirror.
+    const mirrors = createMirrors({
+      dir: join(resolve(config.dataDir), "mirrors"),
+      // Each git command that reads a bundle of a workspace runs with a
+      // memory and a processor limit (M4 6.7). The host is Linux.
+      gitScope: process.platform === "linux" ? "systemd" : "none",
+      ...(github === undefined
+        ? {}
+        : {
+            token: (repository, signal) =>
+              github.token(repository, { read: "contents" }, signal),
+            refused: (repository, token) =>
+              github.forget(repository, { read: "contents" }, token),
+          }),
+      log,
+    })
     executor = createExecutor({
       db,
       registry,
@@ -156,21 +172,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       sandbox,
       egress,
       modelProxy,
-      mirrors: createMirrors({
-        dir: join(resolve(config.dataDir), "mirrors"),
-        // Each git command that reads a bundle of a workspace runs with a
-        // memory and a processor limit (M4 6.7). The host is Linux.
-        gitScope: process.platform === "linux" ? "systemd" : "none",
-        ...(github === undefined
-          ? {}
-          : {
-              token: (repository, signal) =>
-                github.token(repository, { read: "contents" }, signal),
-              refused: (repository, token) =>
-                github.forget(repository, { read: "contents" }, token),
-            }),
-        log,
-      }),
+      mirrors,
       ...(github === undefined ? {} : { github }),
       sandboxLimits: config.sandbox,
       budget: {
@@ -250,6 +252,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       db,
       sandbox,
       egress,
+      mirrors,
       keepDays: config.sandbox.keepDays,
       hasWorkspaceAgent: () =>
         registry.agents().some((agent) => agent.workspace !== undefined),
