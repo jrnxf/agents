@@ -17,7 +17,11 @@ import { defineAgent, manual } from "@/platform/define"
 import { until } from "@/tests/support/service-process"
 
 import type { PlatformEvent, StoredEvent } from "./events"
-import { createEventChannel, type RunOutcome } from "./runner"
+import {
+  createEventChannel,
+  type RunOutcome,
+  type SteerMessage,
+} from "./runner"
 import { createSdkRunner, type SdkRunnerDeps } from "./sdk-runner"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
@@ -287,10 +291,13 @@ describe("Send now", () => {
 describe("Send now on a turn that started with steers", () => {
   // The first turn ends by itself with two steers in the queue, and they
   // start the next turn. The owner then sends a third one now.
-  async function cutSteerTurn(reason: "aborted_streaming" | "aborted_tools") {
+  async function cutSteerTurn(
+    reason: "aborted_streaming" | "aborted_tools",
+    firstMessage?: SteerMessage
+  ) {
     const run = sendNowRun()
     run.send(...init, ...turnStart)
-    const first = run.handle.steer("Use the map.").id
+    const first = run.handle.steer("Use the map.", firstMessage).id
     const second = run.handle.steer("And the key.").id
     run.send(frame(first, "queued"), frame(second, "queued"))
     run.send(...turn.slice(3), resultWithQueue(2))
@@ -338,6 +345,31 @@ describe("Send now on a turn that started with steers", () => {
     expect(run.stored("steer.drop")).toEqual([])
     // The prompt, three steers and the two again. No more.
     expect(run.pushed).toHaveLength(6)
+  })
+
+  // Bug: a steer that Send now pushes again loses the `Attached:` lines of
+  // its files, so the model no longer knows where they are.
+  test("a steer pushed again keeps the Attached: lines of its files and sends no image again", async () => {
+    const lines = ["Attached: /work/attachments/notes.txt"]
+    const { run } = await cutSteerTurn("aborted_streaming", {
+      id: crypto.randomUUID(),
+      refs: [],
+      images: [
+        {
+          type: "image",
+          source: { type: "base64", media_type: "image/png", data: "aGk=" },
+        },
+      ],
+      lines,
+    })
+    const pushed = await run.pushes(6)
+    expect(pushed[1]?.message.content).toHaveLength(2)
+    expect(pushed[4]?.message.content).toEqual([
+      {
+        type: "text",
+        text: "Use the map.\n\nAttached: /work/attachments/notes.txt",
+      },
+    ])
   })
 
   test("after a cut during a tool call, the runner holds those steers, and a Send now of a held steer pushes it again with no interrupt", async () => {
