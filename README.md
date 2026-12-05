@@ -193,7 +193,8 @@ Run each command in the folder of your project. It loads the agents of `./agents
 | `./node_modules/.bin/agents migrate` | Applies the database migrations |
 | `./node_modules/.bin/agents store list\|get\|set` | Reads or writes the store of an agent |
 | `./node_modules/.bin/agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
-| `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace |
+| `./node_modules/.bin/agents sandbox ensure` | Builds the Podman image for agents with a workspace and pulls the egress proxy image, only when they are stale. Run it after each install |
+| `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace, always |
 | `./node_modules/.bin/agents dev` | Plays recorded runs with the fake service. It needs no key |
 
 [Run it on your own server](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.
