@@ -30,6 +30,7 @@ import type {
   RunDetailResponse,
   RunListResponse,
   RunResponse,
+  SkillsResponse,
   ScheduleResponse,
   StartRunRequest,
   StoreDeleteRequest,
@@ -96,6 +97,29 @@ export const agentQuery = (id: string) =>
     queryKey: keys.agent(id),
     queryFn: ({ signal }) =>
       api.get<AgentResponse>(`/api/agents/${encodeURIComponent(id)}`, signal),
+  })
+
+// Where a skill list comes from. The list of an agent is at the head of its
+// default branch, for the start of a run. The list of a run is at the base
+// commit of its chat, for the composer of the run.
+export type SkillSource = { agentId: string } | { runId: string }
+
+// The service keeps the list of an agent for 60s, and the list of a run does
+// not change, so the menu does not read it again on each open.
+export const skillsQuery = (source: SkillSource) =>
+  queryOptions({
+    queryKey:
+      "runId" in source
+        ? keys.runSkills(source.runId)
+        : keys.agentSkills(source.agentId),
+    queryFn: ({ signal }) =>
+      api.get<SkillsResponse>(
+        "runId" in source
+          ? `/api/runs/${encodeURIComponent(source.runId)}/skills`
+          : `/api/agents/${encodeURIComponent(source.agentId)}/skills`,
+        signal
+      ),
+    staleTime: "runId" in source ? Infinity : 60_000,
   })
 
 // The tools in the image of the workspace of an agent. A Podman read, so it
@@ -255,6 +279,11 @@ export function useSuspenseAgent(id: string) {
 }
 
 /** A Suspense boundary shows the skeleton of the tool row. */
+/** The skills of a repository, for the skill menu. */
+export function useSuspenseSkills(source: SkillSource) {
+  return useSuspenseQuery(skillsQuery(source))
+}
+
 export function useSuspenseWorkspaceTools(id: string) {
   return useSuspenseQuery(workspaceToolsQuery(id))
 }
