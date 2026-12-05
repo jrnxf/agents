@@ -332,6 +332,11 @@ export type Executor = {
    */
   holdReason(runId: string): string | undefined
   /**
+   * The sandboxes that run now, each with the memory that it takes from the
+   * memory total (M4 6.9). A run that waits for an answer has none.
+   */
+  liveSandboxes(): { runId: string; memoryMb: number }[]
+  /**
    * Ends a run as cancelled with the end marker, and tells the listeners.
    * Throws InvalidRunMoveError when the run has ended already.
    */
@@ -1886,6 +1891,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     dequeue: drop,
 
     holdReason: (runId) => admission.reason(runId),
+
+    liveSandboxes: () => admission.reserved(),
 
     settleCancelled,
 

@@ -76,7 +76,12 @@ function ended(
 }
 
 export function createFakeSandbox(
-  options: { script?: FakeScript; now?: () => Date } = {}
+  options: {
+    script?: FakeScript
+    now?: () => Date
+    /** The tools of each image that has the tools label. */
+    imageTools?: Record<string, string[]>
+  } = {}
 ): FakeSandbox {
   const script = options.script ?? endAtOnce
   const now = options.now ?? (() => new Date())
@@ -261,6 +266,23 @@ export function createFakeSandbox(
 
     async freeDiskBytes() {
       return freeDisk
+    },
+
+    async storage() {
+      let usedBytes = 0
+      for (const run of runs.values()) {
+        usedBytes += run.grown
+        for (const file of run.files.values()) usedBytes += file.length
+      }
+      return {
+        usedBytes,
+        totalBytes: usedBytes + freeDisk,
+        freeBytes: freeDisk,
+      }
+    },
+
+    async imageTools(image) {
+      return options.imageTools?.[image]
     },
 
     grow(runId, bytes) {

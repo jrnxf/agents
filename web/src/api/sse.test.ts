@@ -262,6 +262,74 @@ describe("reduceRunView stored events", () => {
     expect(view.steps[1]?.approval?.toolName).toBe("demo.send_mail")
   })
 
+  // Bug: a long command shows no output until it ends, or a reload during
+  // the command shows its output two times.
+  test("a tool call shows its output while it runs", () => {
+    const output = (text: string, snapshot?: true): RunStreamFrame => ({
+      event: "tool.output",
+      data: {
+        type: "tool.output",
+        step: 1,
+        toolUseId: "toolu_1",
+        text,
+        ...(snapshot ? { snapshot } : {}),
+      },
+    })
+    const start: RunStreamFrame[] = [
+      {
+        event: "step.start",
+        id: 1,
+        data: {
+          seq: 1,
+          type: "step.start",
+          step: 1,
+          kind: "tool",
+          toolName: "mcp__shell__run",
+          toolUseId: "toolu_1",
+          output: "terminal",
+        },
+      },
+      {
+        event: "tool.input",
+        id: 2,
+        data: {
+          seq: 2,
+          type: "tool.input",
+          step: 1,
+          toolName: "mcp__shell__run",
+          toolUseId: "toolu_1",
+          input: { command: "bun test" },
+          limitSec: 120,
+        },
+      },
+    ]
+    const live = play([...start, output("ok 1\n"), output("ok 2\n")])
+    expect(live.steps[0]).toMatchObject({
+      format: "terminal",
+      limitSec: 120,
+      liveOutput: "ok 1\nok 2\n",
+    })
+    expect(live.lastSeq).toBe(2)
+
+    // A client that connects during the call gets the output so far.
+    const again = reduceRunView(live, output("ok 1\nok 2\nok 3\n", true))
+    expect(again.steps[0]?.liveOutput).toBe("ok 1\nok 2\nok 3\n")
+
+    // The result holds the output, and a late chunk does not come back.
+    const done = [
+      stored({
+        seq: 3,
+        type: "tool.result",
+        step: 1,
+        toolUseId: "toolu_1",
+        isError: false,
+        output: "Exit code 0 after 0.1 s.\nok 1\nok 2\nok 3\n",
+      }),
+      output("late\n"),
+    ].reduce(reduceRunView, again)
+    expect(done.steps[0]?.liveOutput).toBeNull()
+  })
+
   test("a tool result with no step finds its step by tool use id", () => {
     const view = play([
       stored({
@@ -653,6 +721,15 @@ describe("reduceRunView step clock", () => {
       ),
     ])
     expect(input.steps[0]?.startedAt).toBe(2_000)
+  })
+
+  // Bug: after a reload during a command, its clock and its time bar start
+  // again at zero.
+  test("a replayed step counts from its start, not from the reload", () => {
+    const replayed = (event: StoredEvent, ageMs: number) =>
+      at({ ...stored(event), data: { ...event, ageMs } }, 100_000)
+    const view = play([replayed(runStart, 95_000), replayed(toolStart, 90_000)])
+    expect(view.steps[0]?.startedAt).toBe(10_000)
   })
 
   test("a resumed run starts the clock of its open step again", () => {

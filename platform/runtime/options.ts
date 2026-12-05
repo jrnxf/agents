@@ -65,6 +65,7 @@ export type QueryOptionsInput = {
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
   approvals?: CallApprovals
   onToolFailure: (failure: ToolFailure) => void
+  onToolOutput?: (toolUseId: string, chunk: string) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
 }
@@ -180,6 +181,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       sandbox: input.sandbox,
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,
+      onToolOutput: input.onToolOutput,
     }),
     hooks: input.hooks ?? policyHooks(agent),
     abortController: input.abortController,

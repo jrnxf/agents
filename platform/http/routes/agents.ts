@@ -4,6 +4,7 @@ import { z } from "zod"
 
 import type { Agent, AgentEntry, Trigger } from "../../define"
 import type { Registry } from "../../registry"
+import { ticketRepositories } from "../../define/triggers"
 import type { Json } from "../../runtime/events"
 import { kvLimits } from "../../tools/kv"
 
@@ -15,6 +16,8 @@ import {
 } from "../../db/store"
 import { checkStoreWrite, type StoreWriteIssue } from "../../db/store-checks"
 import type { Db } from "../../db/pool"
+import { workspaceBranchPattern } from "../../runs/workspace"
+import { sandboxDefaults } from "../../sandbox/defaults"
 
 import type {
   AgentListResponse,
@@ -22,6 +25,7 @@ import type {
   AgentResponse,
   ApiAgentEntry,
   ApiTrigger,
+  ApiWorkspace,
   ApiStoreEntry,
   StoreDeleteResponse,
   StoreResponse,
@@ -107,11 +111,50 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
   }
 }
 
-function toApiAgent(
+/** What the service knows of a workspace and its definition does not hold. */
+export type WorkspaceFacts = {
+  /** `config.sandbox.keepDays`. */
+  keepDays: number
+  /** The tools of an image, or null when the image or its label is absent. */
+  tools: (image: string) => Promise<string[] | null>
+}
+
+// The tool that opens the pull request of a run (M4 6.7).
+const pullRequestTool = "pr.open"
+
+async function toApiWorkspace(
+  agent: Agent,
+  facts: WorkspaceFacts | undefined
+): Promise<ApiWorkspace | null> {
+  const { workspace } = agent
+  if (workspace === undefined) return null
+  const opens = agent.tools.some((tool) => tool.name === pullRequestTool)
+  return {
+    repository: workspace.repository,
+    branch: workspaceBranchPattern(
+      agent.id,
+      ticketRepositories(agent.triggers).length > 0
+    ),
+    pullRequest: opens ? (agent.policy[pullRequestTool] ?? "ask") : null,
+    egress: [...workspace.egress],
+    // The name of the image stays on the server (M4 8, E3).
+    tools: (await facts?.tools(workspace.image)) ?? null,
+    limits: {
+      memoryMb: workspace.limits.memoryMb,
+      cpus: workspace.limits.cpus,
+      diskGb: workspace.limits.diskGb,
+      commandSec: workspace.limits.commandSec,
+    },
+    keepDays: facts?.keepDays ?? sandboxDefaults.keepDays,
+  }
+}
+
+async function toApiAgent(
   agent: Agent,
   file: string,
-  missingEnv: readonly string[]
-): ApiAgentEntry {
+  missingEnv: readonly string[],
+  facts: WorkspaceFacts | undefined
+): Promise<ApiAgentEntry> {
   // Named fields only, so a later field of the definition (a function, a
   // schema) cannot leak into a response by accident.
   const shared = {
@@ -125,9 +168,14 @@ function toApiAgent(
       name: tool.name,
       description: tool.description,
       effect: tool.effect,
+      output: tool.output ?? "text",
     })),
     policy: { ...agent.policy },
-    limits: { maxTurns: agent.limits.maxTurns },
+    limits: {
+      maxTurns: agent.limits.maxTurns,
+      maxMinutes: agent.limits.maxMinutes,
+    },
+    workspace: await toApiWorkspace(agent, facts),
     ...(missingEnv.length > 0 && { missingEnv: [...missingEnv] }),
   }
   return agent.pool === "plan"
@@ -135,13 +183,14 @@ function toApiAgent(
     : { ...shared, pool: "api", budget: { ...agent.budget } }
 }
 
-export function toApiEntry(
+export async function toApiEntry(
   entry: AgentEntry,
   file: string,
-  missingEnv: readonly string[] = []
-): ApiAgentEntry {
+  missingEnv: readonly string[] = [],
+  facts?: WorkspaceFacts
+): Promise<ApiAgentEntry> {
   return entry.kind === "agent"
-    ? toApiAgent(entry, file, missingEnv)
+    ? toApiAgent(entry, file, missingEnv, facts)
     : {
         kind: "placeholder",
         id: entry.id,
@@ -167,12 +216,17 @@ export function folderLabel(
   return inside ? `${path}${sep}` : null
 }
 
-export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
+export function agentRoutes(deps: {
+  registry: Registry
+  db: Db
+  workspaceFacts?: WorkspaceFacts
+}): Route[] {
   const toApi = (entry: AgentEntry) =>
     toApiEntry(
       entry,
       deps.registry.source(entry.id)?.path ?? "",
-      deps.registry.missingEnv?.(entry.id)
+      deps.registry.missingEnv?.(entry.id),
+      deps.workspaceFacts
     )
   const find = (id: string | undefined) => {
     const entry = deps.registry.get(id ?? "")
@@ -185,9 +239,9 @@ export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
     {
       method: "GET",
       path: "/api/agents",
-      handler: () => {
+      handler: async () => {
         const body: AgentListResponse = {
-          agents: deps.registry.list().map(toApi),
+          agents: await Promise.all(deps.registry.list().map(toApi)),
           folder: folderLabel(deps.registry.folder),
         }
         return json(body)
@@ -196,8 +250,8 @@ export function agentRoutes(deps: { registry: Registry; db: Db }): Route[] {
     {
       method: "GET",
       path: "/api/agents/:id",
-      handler: ({ params }) => {
-        const body: AgentResponse = toApi(find(params.id))
+      handler: async ({ params }) => {
+        const body: AgentResponse = await toApi(find(params.id))
         return json(body)
       },
     },

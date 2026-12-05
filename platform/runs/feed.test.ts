@@ -43,6 +43,8 @@ function run(
     pool: "plan",
     resultSentence: state === "succeeded" ? "Done" : null,
     foldLabel,
+    resultUrl: null,
+    workspace: null,
     failedStep: null,
     failureMessage: null,
     failureKind: null,
