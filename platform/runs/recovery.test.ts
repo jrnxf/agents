@@ -36,6 +36,8 @@ import {
 } from "../db/approvals"
 import { getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
+import { hookedDb } from "@/tests/support/faulty-db"
+
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
@@ -103,13 +105,9 @@ async function freshDb(): Promise<Db> {
 // transient error uses it, and a fresh executor on the plain db stands for
 // the next start.
 function faulty(base: Db, fails: (text: string) => boolean): Db {
-  return {
-    ...base,
-    query: ((text: string, values?: unknown[]) => {
-      if (fails(text)) return Promise.reject(new Error("connection reset"))
-      return base.query(text, values)
-    }) as Db["query"],
-  }
+  return hookedDb(base, (text) => {
+    if (fails(text)) throw new Error("connection reset")
+  })
 }
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }
@@ -608,7 +606,7 @@ describe("recovery at start", () => {
     await callTool(runId, "notes.read", { title: "trip" }, "toolu_read")
     let faults = 1
     const flaky = faulty(db, (text) => {
-      const fails = faults > 0 && text.includes("FROM run_events")
+      const fails = faults > 0 && /from "run_events"/i.test(text)
       if (fails) faults--
       return fails
     })
@@ -633,7 +631,7 @@ describe("recovery at start", () => {
     await freshDb()
     const runId = await runningRun()
     await logged(runId, [runStart(), toolStart(1, "notes.read", "toolu_read")])
-    const broken = faulty(db, (text) => text.includes("FROM run_events"))
+    const broken = faulty(db, (text) => /from "run_events"/i.test(text))
     const lost = scriptedRunner()
     const executor = createExecutor({
       db: broken,
@@ -666,7 +664,7 @@ describe("recovery at start", () => {
       { type: "step.start", step: 1, kind: "text" },
     ])
     // The first start dies at the write of the step row.
-    const dying = faulty(db, (text) => text.includes("INSERT INTO run_steps"))
+    const dying = faulty(db, (text) => /insert into "run_steps"/i.test(text))
     const first = createExecutor({
       db: dying,
       runner: scriptedRunner().runner,
