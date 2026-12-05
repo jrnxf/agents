@@ -64,6 +64,9 @@ export function foldedCount(
  * list, where its card can show. So does a step whose parent is no step of
  * the run.
  */
+/** The one empty list of children, so a row with none keeps its props. */
+const NO_CHILDREN: StreamStep[] = []
+
 export function placeSteps(steps: StreamStep[]): {
   main: StreamStep[]
   childrenOf: Map<string, StreamStep[]>
@@ -522,7 +525,8 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     const failed = step.step === failedStep
     sawFailed ||= failed
     const children =
-      step.toolUseId === null ? [] : (childrenOf.get(step.toolUseId) ?? [])
+      (step.toolUseId === null ? undefined : childrenOf.get(step.toolUseId)) ??
+      NO_CHILDREN
     items.push({
       type: "step",
       id: `step-${step.step}`,
