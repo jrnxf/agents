@@ -903,6 +903,7 @@ const runEventNames = [
   "model.refusal",
   "model.spend",
   "run.cancel",
+  "sandbox",
   "text.delta",
   "thinking.delta",
   "tool.output",
