@@ -12,8 +12,8 @@ const fitting: ImageLabels = {
   build: sandboxBuildHash(),
 }
 
-// A Podman with one sandbox image and a set of other images. A build gives
-// the sandbox image `built` and exits with `buildCode`.
+// A Podman with images by tag. A build gives its tag the labels `built` and
+// exits with `buildCode`.
 function fakePodman(
   start: ImageLabels | undefined,
   options: {
@@ -23,20 +23,30 @@ function fakePodman(
     custom?: Record<string, ImageLabels>
   } = {}
 ) {
-  let labels = start
+  const tags = new Map<string, ImageLabels>(
+    Object.entries(options.custom ?? {})
+  )
+  if (start !== undefined) tags.set(SANDBOX, start)
   const images = new Set(options.envoy === false ? [] : [ENVOY_IMAGE])
   const builds: string[] = []
   const pulls: string[] = []
   const out: string[] = []
   const err: string[] = []
   const deps: EnsureDeps = {
-    readLabels: async (image) =>
-      image === "agents-sandbox:2" ? labels : options.custom?.[image],
+    readLabels: async (image) => tags.get(image),
     build: async (image) => {
       builds.push(image)
       const code = options.buildCode ?? 0
-      if (code === 0) labels = options.built ?? fitting
+      if (code === 0) tags.set(image, options.built ?? fitting)
       return code
+    },
+    tag: async (source, target) => {
+      const labels = tags.get(source)
+      if (labels === undefined) throw new Error(`${source}: image not known`)
+      tags.set(target, labels)
+    },
+    removeTag: async (image) => {
+      tags.delete(image)
     },
     imageExists: async (image) => images.has(image),
     pull: async (image) => {
@@ -47,8 +57,10 @@ function fakePodman(
     print: (line) => out.push(line),
     printError: (line) => err.push(line),
   }
-  return { deps, builds, pulls, out, err }
+  return { deps, tags, builds, pulls, out, err }
 }
+
+const SANDBOX = "agents-sandbox:2"
 
 const run = (deps: EnsureDeps) => ensureSandbox(deps, { claude: CLAUDE })
 
@@ -63,7 +75,19 @@ describe("agents sandbox ensure", () => {
   ])("builds an image that %s", async (_, labels) => {
     const podman = fakePodman(labels)
     expect(await run(podman.deps)).toBe(0)
-    expect(podman.builds).toEqual(["agents-sandbox:2"])
+    expect(podman.builds).toHaveLength(1)
+    expect(podman.tags.get(SANDBOX)).toEqual(fitting)
+  })
+
+  // Bug: "ensure moved the tag of the service to a new image that did not
+  // fit, then failed", so the old version, which the failed deploy keeps
+  // running, refused each run with a workspace.
+  test("keeps the old image when the new build does not fit", async () => {
+    const old = { ...fitting, build: "old" }
+    const podman = fakePodman(old, { built: { ...fitting, claude: "9.9.9" } })
+    expect(await run(podman.deps)).toBe(1)
+    expect(podman.tags.get(SANDBOX)).toEqual(old)
+    expect([...podman.tags.keys()]).toEqual([SANDBOX])
   })
 
   // Bug: "each deploy rebuilds the image", which takes minutes and a
@@ -97,15 +121,15 @@ describe("agents sandbox ensure", () => {
       customImages: ["mine:1"],
     })
     expect(code).toBe(0)
-    expect(podman.builds).toEqual(["agents-sandbox:2"])
+    expect(podman.builds).toHaveLength(1)
     expect(podman.err.join("\n")).toContain("mine:1")
   })
 
   // Bug: "a failed build let the deploy restart the service", which then
   // failed late, at the first run with a workspace.
-  test("exits non-zero with the hand command when the build fails", async () => {
+  test("exits non-zero with the next command when the build fails", async () => {
     const podman = fakePodman(undefined, { buildCode: 125 })
     expect(await run(podman.deps)).toBe(1)
-    expect(podman.err.join("\n")).toContain("agents sandbox build")
+    expect(podman.err.join("\n")).toContain("agents sandbox ensure")
   })
 })
