@@ -20,6 +20,7 @@ import type {
 import type { CallApprovals, ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
 import type { RunContainer } from "./sandboxed"
+import type { ToolFailureFacts } from "./tool-failure"
 
 /** One call of an agent tool, as the policy hook sees it. */
 export type ToolCall = {
@@ -109,9 +110,22 @@ export type RunFailure =
       message: string
       toolName: string
       toolUseId: string | null
+      /** The layer and the status of the service that failed, when known. */
+      facts?: ToolFailureFacts
     }
   /** The last result is an error, for example error_max_turns. */
-  | { kind: "result"; message: string; subtype: string }
+  | {
+      kind: "result"
+      message: string
+      subtype: string
+      /**
+       * The terminal reason of an error result of subtype "success", such
+       * as prompt_too_long. Absent for another result.
+       */
+      terminalReason?: string | null
+      /** The api_error_status of that result, as for model_api. */
+      status?: number | null
+    }
   /**
    * The model API answered with an error, for example a 401 for a revoked
    * plan token, a 402 from the spend cap of the model proxy, a 429 for the
@@ -119,7 +133,16 @@ export type RunFailure =
    * subtype "success", is_error true and terminal reason api_error. The
    * message is the text of that result.
    */
-  | { kind: "model_api"; message: string }
+  | {
+      kind: "model_api"
+      message: string
+      /**
+       * The api_error_status of the result. Null for a stream from the
+       * sandbox, as code there can forge it: the record of the model proxy
+       * gives the status of such a run.
+       */
+      status?: number | null
+    }
   /**
    * The child failed or ended with no result. The detail holds the full
    * error and the facts of the start, null when the child threw nothing.
@@ -307,6 +330,7 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
       failure: {
         kind: "model_api",
         message: errorText || "The model API returned an error.",
+        status: lastResult.apiErrorStatus ?? null,
       },
       result: lastResult,
     }
@@ -323,6 +347,12 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
           errorText !== ""
             ? `The run ended with an error: ${errorText}`
             : `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
+        ...(lastResult.subtype === "success"
+          ? {
+              terminalReason: lastResult.terminalReason,
+              status: lastResult.apiErrorStatus ?? null,
+            }
+          : {}),
       },
       result: lastResult,
     }

@@ -16,6 +16,7 @@ import {
   withoutControlCodes,
   type GitHubReader,
 } from "./shared"
+import { GitHubError } from "../../github/error"
 
 // The limits of one call. They live here and nowhere else.
 export const contentLimits = {
@@ -54,7 +55,10 @@ function clientOf(options: GitHubContentToolOptions): () => GitHubReader {
 
 // The error says the status only. No text of an error answer goes on.
 function refusal(status: number, what: string): Error {
-  return new Error(`GitHub answered HTTP ${status} to the read of ${what}.`)
+  return new GitHubError(
+    status,
+    `GitHub answered HTTP ${status} to the read of ${what}.`
+  )
 }
 
 // Keeps the end of a text that grows, `max` characters at most.

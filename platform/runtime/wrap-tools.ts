@@ -24,6 +24,7 @@ import {
   type ToolCaller,
   type ToolLedger,
 } from "./ledger"
+import type { ToolFailureFacts } from "./tool-failure"
 
 // The CLI puts the tool_use_id of the model call in the `_meta` of each MCP
 // tools/call request (risk U1 of the V1 build plan).
@@ -33,6 +34,8 @@ export type ToolFailure = {
   toolName: ToolName
   toolUseId: string | null
   message: string
+  /** The layer and the status of the service that failed, when known. */
+  facts?: ToolFailureFacts
 }
 
 export type WrapToolsInput = {
@@ -115,6 +118,9 @@ function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
           toolName: tool.name,
           toolUseId,
           message: result.failure,
+          ...(result.failureFacts === undefined
+            ? {}
+            : { facts: result.failureFacts }),
         })
       }
       return text(result.text, result.isError)

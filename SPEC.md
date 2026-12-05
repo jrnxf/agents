@@ -306,6 +306,7 @@ The first channel is Web Push, sent by the service itself:
 | `POST /api/runs/:id/cancel` | Cancel |
 | `POST /api/runs/:id/steer`, `DELETE /api/runs/:id/steer/:steerId` | Queue a steer message, remove a queued one (a run can hold several) |
 | `POST /api/runs/:id/retry` | Retry from the failed step or from the start |
+| `POST /api/runs/:id/budget-override` | Start a queued run past the budget limit that holds it, once. See [the run failure spec](docs/specs/run-failure.md) 4.3 |
 | `POST /api/approvals/:id` | Approve or deny, with an optional note |
 | `GET /api/usage` | Plan window, API credits, budgets |
 | `GET /api/events` | SSE for live state of all runs |

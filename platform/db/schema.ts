@@ -226,6 +226,9 @@ export const runs = pgTable("runs", {
   effort: text("effort"),
   continues: uuid("continues"),
   chain: uuid("chain").notNull(),
+  failureLayer: text("failure_layer"),
+  failureRequest: uuid("failure_request"),
+  failureFacts: jsonb("failure_facts"),
 })
 
 export const modelRequests = pgTable("model_requests", {
@@ -254,7 +257,23 @@ export const modelRequests = pgTable("model_requests", {
     .notNull(),
   durationMs: integer("duration_ms").default(0).notNull(),
   error: text("error"),
+  pool: text("pool"),
+  errorType: text("error_type"),
+  upstreamRequestId: text("upstream_request_id"),
 })
+
+export const budgetOverrides = pgTable(
+  "budget_overrides",
+  {
+    runId: uuid("run_id").notNull(),
+    reason: text("reason").notNull(),
+    by: text("by").notNull(),
+    at: timestamp("at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.runId, table.reason] })]
+)
 
 export const scheduleControls = pgTable(
   "schedule_controls",

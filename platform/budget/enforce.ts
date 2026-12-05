@@ -26,8 +26,11 @@ import {
   type ApprovalRecord,
   type NewApproval,
 } from "../db/approvals"
+import { listBudgetOverrides } from "../db/budget-overrides"
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"
+import type { FailureCause, LimitRecord } from "../runs/failure-cause"
+import { holdCause, holdLimits } from "./hold"
 import { latestWindowSamples, sumCostByAgent } from "../db/usage"
 import type { ApprovalField, StoredEvent } from "../runtime/events"
 import type { RunOutcome, ToolDecider } from "../runtime/runner"
@@ -82,6 +85,13 @@ export type BudgetNotice = {
    * the paused run resumes. Null when no time is known. ISO 8601.
    */
   resumeAt: string | null
+  /**
+   * The limit records of a hold (docs/specs/run-failure.md): the held one,
+   * and the other budget limits of the agent. Absent for an ask or a pause.
+   */
+  limits?: LimitRecord[]
+  /** The pool of the agent. Absent for a pause, which is the plan pool. */
+  pool?: Pool
 }
 
 /** The sample of a window that rejected a query. resetsAt is in unix seconds. */
@@ -221,6 +231,16 @@ export type Enforcer = {
   liveSpend: LiveSpend
   checkStart(run: RunRecord, agent: Agent): Promise<StartCheck>
   /**
+   * The cause of the budget hold of a queued run, from its last check. Its
+   * held limit lists the other agents that the same limit holds now. Null
+   * for a run that the budget does not hold.
+   */
+  hold(runId: string): FailureCause | null
+  /** The reason of the budget hold of a queued run, or undefined. */
+  heldReason(runId: string): BudgetReason | undefined
+  /** Drops what the enforcer keeps for a run that left the queue. */
+  forget(runId: string): void
+  /**
    * With `costFromProxy`, the stream counts no spend of its own: `claude`
    * runs in the sandbox, so its stream is not trusted, and the model proxy
    * gives the spend of the run (M4 6.11), as the stored sums and
@@ -354,13 +374,14 @@ function noticeOf(
   now: Date
 ): BudgetNotice {
   const { view } = reading
+  const pool = { pool: view.pool }
   if (reason === "ceiling" && view.ceiling.reached) {
-    return ceilingNotice(action, view.ceiling, planCeiling)
+    return { ...ceilingNotice(action, view.ceiling, planCeiling), ...pool }
   }
   if (reason === "agent-share" || reason === "api-cap") {
-    return capNotice(action, reason, reading, now)
+    return { ...capNotice(action, reason, reading, now), ...pool }
   }
-  return agentNotice(action, reading, now)
+  return { ...agentNotice(action, reading, now), ...pool }
 }
 
 function askApproval(
@@ -491,6 +512,11 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
   const livePool = new Map<Pool, Set<Meter>>()
   // The held runs that the owner heard about.
   const notified = new Set<string>()
+  // The budget holds of the queued runs, from their last check.
+  const holds = new Map<
+    string,
+    { agentId: string; reason: BudgetReason; limits: LimitRecord[] }
+  >()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   let closed = false
 
@@ -608,24 +634,37 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
     liveSpend: { agent: liveSpend, pool: livePoolSpend },
 
     async checkStart(run, agent) {
-      const reading = await read(agent)
-      const decision = startDecision(reading.view)
+      const [reading, overrides] = await Promise.all([
+        read(agent),
+        listBudgetOverrides(db, run.id),
+      ])
+      const decision = startDecision(reading.view, new Set(overrides.keys()))
       // An `ask` agent at its budget starts: its live check asks at its
       // first tool call. An approval before the first stream would need a
       // stored event, and the first stream starts its seq at 1.
       if (decision.kind !== "hold") {
         notified.delete(run.id)
+        holds.delete(run.id)
         return { kind: "start" }
       }
       const { view, budget } = reading
       const at = now()
-      const notice = noticeOf(
-        "queued",
-        decision.reason,
-        reading,
+      const limits = holdLimits({
+        reason: decision.reason,
+        view,
+        budget,
         planCeiling,
-        at
-      )
+        overrides,
+      })
+      holds.set(run.id, {
+        agentId: run.agentId,
+        reason: decision.reason,
+        limits,
+      })
+      const notice: BudgetNotice = {
+        ...noticeOf("queued", decision.reason, reading, planCeiling, at),
+        limits,
+      }
       const first = !notified.has(run.id)
       notified.add(run.id)
       const ends = budget.period.end.getTime() > at.getTime()
@@ -640,6 +679,35 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
           at
         ),
       }
+    },
+
+    hold(runId) {
+      const own = holds.get(runId)
+      if (own === undefined) return null
+      // The other agents that the same limit holds now. The budget of an
+      // agent holds that agent alone.
+      const others = new Set<string>()
+      for (const held of holds.values()) {
+        if (
+          own.reason !== "agent" &&
+          held.reason === own.reason &&
+          held.agentId !== own.agentId
+        ) {
+          others.add(held.agentId)
+        }
+      }
+      return holdCause(
+        own.limits.map((limit) =>
+          limit.held ? { ...limit, holds: [...others].sort() } : limit
+        )
+      )
+    },
+
+    heldReason: (runId) => holds.get(runId)?.reason,
+
+    forget(runId) {
+      holds.delete(runId)
+      notified.delete(runId)
     },
 
     openStream(run, agent, inner, options = {}) {
@@ -670,10 +738,16 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
       let closedStream = false
       const hasAsked = () => asked !== null
       // The approved reasons load once for the stream. A failed load is not
-      // kept, so the next call tries again.
+      // kept, so the next call tries again. A limit that the owner let the
+      // run start past counts as approved, so the run is not asked again.
       function approvedOf(): Promise<Set<BudgetReason>> {
         if (approved === null) {
-          const loaded = listApprovals(db, run.id).then(approvedReasons)
+          const loaded = Promise.all([
+            listApprovals(db, run.id).then(approvedReasons),
+            listBudgetOverrides(db, run.id),
+          ]).then(
+            ([reasons, overrides]) => new Set([...reasons, ...overrides.keys()])
+          )
           loaded.catch(() => {
             if (approved === loaded) approved = null
           })
