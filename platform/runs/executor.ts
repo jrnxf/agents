@@ -135,7 +135,7 @@ import {
 import type { FailureKind } from "./lifecycle"
 import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
-import type { ModelProxy } from "../sandbox/model-proxy-contract"
+import type { ModelProxy } from "../model-proxy"
 import {
   sandboxRecoveryPrompt,
   sandboxSessionLostMessage,
@@ -439,6 +439,14 @@ export function timeLimitMessage(maxMinutes: number): string {
   return `The run passed its time limit of ${maxMinutes} ${unit} of running time.`
 }
 
+/**
+ * The failure of a run whose model proxy refused a request for its spend cap
+ * (M4 6.11).
+ */
+export function modelSpendLimitMessage(maxUsd: number): string {
+  return `The run reached its model spend limit of ${maxUsd} USD.`
+}
+
 /** The failure of a run at the disk limit of its workspace (M4 6.9). */
 export function diskLimitMessage(diskGb: number): string {
   return `The workspace passed its disk limit of ${diskGb} GB.`
@@ -484,6 +492,11 @@ type StreamState = {
   budget: BudgetStream | null
   /** The approval view of each call that the decider deferred, by call id. */
   views: ReadonlyMap<string, ApprovalView>
+  /**
+   * True when `claude` runs in the sandbox, so its model requests pass the
+   * model proxy of the run (M4 6.11).
+   */
+  proxied: boolean
 }
 
 /** The longest last text of the model that a failed run keeps as its reason. */
@@ -895,6 +908,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     await workspaces.end(run.id, "failed")
   }
 
+  // The reason of a run whose model proxy refused a request for its spend
+  // cap, or null. The proxy opened with the cap of this agent.
+  async function capReached(
+    runId: string,
+    agent: Agent
+  ): Promise<string | null> {
+    const proxy = deps.modelProxy
+    if (proxy === undefined) return null
+    const spend = await proxy.spend(runId)
+    if (!spend.capReached) return null
+    const { maxUsd } = agent.limits
+    return maxUsd === undefined
+      ? "The run reached its model spend limit."
+      : modelSpendLimitMessage(maxUsd)
+  }
+
   async function finish(
     run: RunRecord,
     agent: Agent,
@@ -953,6 +982,25 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
       )
       for (const event of ended) notifyEvent(run, event)
+    }
+    // The model proxy refused a request for the spend cap of the run. The
+    // run fails with the reason from the records of the proxy: the result
+    // of the stream comes from the sandbox, and after a refusal it says
+    // success with an error (M4 6.11).
+    if (
+      stream.proxied &&
+      (outcome.status === "finished" || outcome.status === "failed") &&
+      !stopRequested.has(run.id) &&
+      !breached.has(run.id)
+    ) {
+      const capped = await capReached(run.id, agent)
+      if (capped !== null) {
+        await fail(run, capped, stream.lastStep, {
+          kind: "result",
+          detail: outcome.status === "failed" ? outcome.failure.message : null,
+        })
+        return
+      }
     }
     // A stream that threw is a failure, also when the runner saw a result.
     if (streamError !== null && outcome.status !== "failed") {
@@ -1640,13 +1688,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         views,
         approvedCalls
       )
-      budget = enforcer?.openStream(run, entry, decide) ?? null
+      const proxied = container !== undefined
+      budget =
+        enforcer?.openStream(run, entry, decide, {
+          spendFromProxy: proxied,
+        }) ?? null
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
         lastText: null,
         budget,
         views,
+        proxied,
       }
       let handle: RunHandle
       try {

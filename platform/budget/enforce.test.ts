@@ -27,6 +27,7 @@ import {
 
 import { listApprovals, openApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
+import { insertModelRequest } from "../db/model-requests"
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
@@ -1400,6 +1401,37 @@ describe("review findings of the budget", () => {
     expect(await s2.decide(call("a"))).toEqual({ decision: "defer" })
     s2.close()
     first.enforcer.close()
+  })
+
+  // Bug: a run whose claude runs in the sandbox counts each model request
+  // two times, once from the proxy records and once from its stream, so the
+  // agent stops at half its budget.
+  test("a sandbox run counts the proxy records, not its stream", async () => {
+    const db = await freshDb()
+    const { enforcer } = enforcerOf(db)
+    const run = await liveRun(db, planAsk)
+    const stream = enforcer.openStream(run, planAsk, allow, {
+      spendFromProxy: true,
+    })
+    await insertModelRequest(db, {
+      runId: run.id,
+      path: "/v1/messages",
+      model: planAsk.model,
+      status: 200,
+      refusal: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 3,
+      durationMs: 1,
+      error: null,
+    })
+    stream.observe(costEvent(3))
+    // 3 USD of a 5 USD budget. Counted two times, it would be 6.
+    expect(await stream.decide(call("a"))).toEqual({ decision: "allow" })
+    stream.close()
+    enforcer.close()
   })
 
   test("a second close of an old stream keeps the pool meters of a newer stream", async () => {

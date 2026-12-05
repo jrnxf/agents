@@ -108,7 +108,9 @@ function estimateTokens(bytes: number): number {
 }
 
 // Headers that the proxy never forwards: the credential headers of the
-// sandbox, and the headers of one connection.
+// sandbox, and the headers of one connection. The proxy sends the JSON that
+// its rules read, not the bytes of the sandbox, so the encoding and the
+// length of the sandbox body no longer hold.
 const DROPPED_HEADERS = new Set([
   "authorization",
   "x-api-key",
@@ -123,6 +125,7 @@ const DROPPED_HEADERS = new Set([
   "trailer",
   "transfer-encoding",
   "content-length",
+  "content-encoding",
   "accept-encoding",
   "forwarded",
   "x-forwarded-for",

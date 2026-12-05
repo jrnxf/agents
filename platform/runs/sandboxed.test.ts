@@ -50,8 +50,8 @@ import {
 } from "../sandbox"
 import {
   createFakeModelProxy,
-  type ModelProxy,
-} from "../sandbox/model-proxy-contract"
+  type FakeModelProxy as ModelProxy,
+} from "../model-proxy/fake"
 import { createExecutor } from "./executor"
 import { createWorkspaces } from "./workspace"
 
@@ -261,6 +261,32 @@ describe("a run whose claude runs in its sandbox", () => {
       `open ${runId}`,
       `close ${runId}`,
     ])
+  })
+
+  // Bug: a run that the model proxy stops at its cap fails with the error
+  // text of the refused request, and the owner does not learn why.
+  test("a run that reached its spend cap fails with the cap", async () => {
+    const { executor, proxy } = setup()
+    const submitted = await executor.submit({ agentId: coder.id, trigger })
+    await executor.idle()
+    // The resumed stream ends after the proxy refused a request at the cap.
+    proxy.spends.set(submitted.id, { usd: 5, requests: 3, capReached: true })
+    const [approval] = await listApprovals(db, submitted.id)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    await waitFor(
+      async () => (await getRun(db, submitted.id))?.state === "failed",
+      "the resumed run to fail"
+    )
+    await executor.idle()
+
+    const run = await getRun(db, submitted.id)
+    expect(run?.failureMessage).toBe(
+      "The run reached its model spend limit of 5 USD."
+    )
+    expect(proxy.openRuns()).toEqual([])
   })
 
   // Bug: the SDK and a claude of another version speak another protocol.
