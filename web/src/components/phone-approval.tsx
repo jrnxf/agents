@@ -20,7 +20,7 @@ import {
   liveTotals,
   runStateOf,
   type ApprovalCardState,
-  activeMs,
+  workedMs,
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -224,7 +224,9 @@ function NothingWaits({
 
 /** The line under the buttons: what the run did before it asked. */
 function waitLine(run: ApiRun, stream: RunStream): string {
-  const active = activeMs(stream.steps)
+  // The time the run worked, waits for the owner left out, as the head line
+  // of the run page counts it. A subagent works inside its Agent call.
+  const active = workedMs(run, stream, Date.now()) ?? 0
   const cost = liveTotals(run, stream).costUsd
   const parts = [
     // Less than a second of work reads as "0:00", so it has no part.

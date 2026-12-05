@@ -41,17 +41,16 @@ export type FeedItem =
   | (Placed & {
       kind: "fold"
       label: string
-      /** Newest first. */
+      /** Newest first. The newest run leads the stack. */
       runs: Run[]
-      /** The day of the oldest run. The fold can span several days. */
-      firstDay: string
       /**
-       * When its runs were: "07:00 to 07:40" on one day, "one each day" with
-       * one run on each day. Empty for any other spread.
+       * When its runs were: "21:45–22:09" on one day, "24 Nov 07:00–26 Nov
+       * 07:00" over several days.
        */
       span: string
-      /** The sum of the durations and of the costs of its runs. */
-      dur: string
+      /** The start of the oldest run: "21:45", or "24 Nov 07:00". */
+      since: string
+      /** The sum of the costs of its runs. */
       cost: string
     })
   | (Placed & {
@@ -77,13 +76,9 @@ export function toFeedItems(
     .sort((a, b) => b.at - a.at)
 }
 
-function foldSpan(runs: readonly Run[]): string {
-  const newest = runs[0]
-  const oldest = runs[runs.length - 1]
-  if (!newest || !oldest) return ""
-  if (newest.day === oldest.day) return `${oldest.time} to ${newest.time}`
-  const days = new Set(runs.map((run) => run.day))
-  return days.size === runs.length ? "one each day" : ""
+/** The start of a run: its time, with its date when it is not on `day`. */
+function foldTime(run: Run, day: string): string {
+  return run.day === day ? run.time : `${dayMonth(run.day)} ${run.time}`
 }
 
 /**
@@ -129,9 +124,11 @@ function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
           at: Date.parse(first.createdAt),
           label: entry.label,
           runs,
-          firstDay: oldest.day,
-          span: foldSpan(runs),
-          dur: fmtDur(runs.reduce((sum, run) => sum + run.secs, 0)),
+          span:
+            oldest.day === newest.day
+              ? `${oldest.time}–${newest.time}`
+              : `${foldTime(oldest, "")}–${foldTime(newest, "")}`,
+          since: foldTime(oldest, newest.day),
           cost: formatCost(
             entry.runs.reduce((sum, run) => sum + run.costUsd, 0)
           ),
@@ -179,12 +176,9 @@ function toFeedItem(entry: ApiFeedEntry, nowMs: number): FeedItem[] {
 
 /**
  * The head of the day of an entry: "Today, Fri 27 Nov", "Yesterday, Thu 26
- * Nov", "Wed 25 Nov". A fold over several days has their range.
+ * Nov", "Wed 25 Nov". A fold sits on the day of its newest run.
  */
 export function feedHead(item: FeedItem, today: string): string {
-  if (item.kind === "fold" && item.firstDay !== item.day) {
-    return `${dayMonth(item.firstDay)} to ${dayMonth(item.day)}`
-  }
   if (item.day === today) return `Today, ${dayLabel(item.day)}`
   if (item.day === addDays(today, -1)) return `Yesterday, ${dayLabel(item.day)}`
   return dayLabel(item.day)

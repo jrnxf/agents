@@ -3,8 +3,20 @@
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
+import type { ApiJson } from "@platform/http/api-types"
+
 import { LIVE_OUTPUT_CHARS, type ApiJsonObject, type StreamStep } from "./sse"
-import { toolArgument } from "./transcript"
+
+function isPlain(value: ApiJson | undefined): value is string | number {
+  return typeof value === "string" || typeof value === "number"
+}
+
+/** What a tool line shows after the tool name: the first plain input value. */
+export function toolArgument(input: ApiJsonObject | null): string {
+  if (input === null) return ""
+  const value = Object.values(input).find(isPlain)
+  return value === undefined ? "" : String(value)
+}
 
 const pad = (n: number) => String(n).padStart(2, "0")
 

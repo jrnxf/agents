@@ -154,7 +154,13 @@ export function createEventMapper(options: {
       text: "",
       size: 1,
     }
-    const parent = parentToolUseId === undefined ? {} : { parentToolUseId }
+    // A block with no open call, as without stream events, is a turn of
+    // its own. A step of a subagent is in no turn of the main loop: the
+    // run page shows it under its Agent call.
+    const parent =
+      parentToolUseId === undefined
+        ? { turn: call?.steps[0]?.step ?? step.step }
+        : { parentToolUseId }
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId

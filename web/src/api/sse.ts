@@ -74,9 +74,22 @@ export type StreamStep = {
   /**
    * The start of the step on the browser clock, for the duration of a step
    * that runs now: the time its frame came, less the age that the replay
-   * gives. Null when the frame had no time.
+   * gives. Null when the frame had no time. A resume after a wait moves it.
    */
   startedAt: number | null
+  /**
+   * The first step of the model call that holds this step: one model turn.
+   * Null for an event from before the service named it.
+   */
+  turn: number | null
+  /** When the step began. A resume does not move it. */
+  openedAt: number | null
+  /** When the input of a tool call was complete, so the tool could start. */
+  inputAt: number | null
+  /** When the tool returned. */
+  resultAt: number | null
+  /** When the usage of the step came: about the end of its model call. */
+  usageAt: number | null
   durationMs: number | null
   tokens: ApiTokens | null
   /** An estimate (spec risk R8). */
@@ -175,6 +188,15 @@ export type RunView = {
   cancelledAtStep: number | null
   /** True after the `end` frame. The stream is closed and stays closed. */
   ended: boolean
+  /** When the first query began, on the browser clock. */
+  startedAt: number | null
+  /** When the last query gave its final result. Null while the run goes on. */
+  endedAt: number | null
+  /**
+   * The waits for the owner: from a deferred result to the resume. `to` is
+   * null while the run waits.
+   */
+  waits: { from: number; to: number | null }[]
 }
 
 /**
@@ -199,6 +221,9 @@ export function initialRunView(): RunView {
     notes: [],
     cancelledAtStep: null,
     ended: false,
+    startedAt: null,
+    endedAt: null,
+    waits: [],
   }
 }
 
@@ -282,7 +307,8 @@ function newStep(
   toolName: string | null,
   toolUseId: string | null,
   startedAt: number | null,
-  reused = false
+  reused = false,
+  turn: number | null = null
 ): StreamStep {
   return {
     step,
@@ -299,6 +325,11 @@ function newStep(
     limitSec: null,
     isError: false,
     startedAt,
+    turn,
+    openedAt: startedAt,
+    inputAt: null,
+    resultAt: null,
+    usageAt: null,
     durationMs: null,
     tokens: null,
     costUsd: null,
@@ -370,7 +401,19 @@ function applyStored(
             s.status === "running" ? { ...s, startedAt: at } : s
           )
         : view.steps
-      return { ...view, steps, state: "running", model: event.model }
+      const open = view.waits.at(-1)
+      const waits =
+        event.resumed && open !== undefined && open.to === null && at !== null
+          ? [...view.waits.slice(0, -1), { ...open, to: at }]
+          : view.waits
+      return {
+        ...view,
+        steps,
+        waits,
+        state: "running",
+        model: event.model,
+        startedAt: view.startedAt ?? at,
+      }
     }
     case "step.start": {
       if (indexOfStep(view.steps, event.step) !== -1) return view
@@ -383,7 +426,8 @@ function applyStored(
             : definitionToolName(event.toolName),
           event.toolUseId ?? null,
           at,
-          event.reused === true
+          event.reused === true,
+          event.turn ?? null
         ),
         format: ("output" in event ? event.output : undefined) ?? null,
         parentToolUseId: event.parentToolUseId ?? null,
@@ -417,12 +461,14 @@ function applyStored(
         const step = {
           ...newStep(event.step, "tool", toolName, event.toolUseId, at),
           input: event.input,
+          inputAt: at,
           limitSec,
         }
         return { ...view, steps: [...view.steps, step] }
       }
       return patchStep(view, index, {
         input: event.input,
+        inputAt: at,
         toolName,
         toolUseId: event.toolUseId,
         limitSec,
@@ -433,7 +479,12 @@ function applyStored(
         view,
         indexOfStep(view.steps, event.step, event.toolUseId),
         // The result holds the output, so the live copy goes.
-        { output: event.output, isError: event.isError, liveOutput: null }
+        {
+          output: event.output,
+          isError: event.isError,
+          liveOutput: null,
+          resultAt: at,
+        }
       )
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
@@ -499,7 +550,10 @@ function applyStored(
         cacheCreationTokens: event.cacheCreationTokens,
         thinkingTokens: event.thinkingTokens,
       }
-      return patchStep(view, indexOfStep(view.steps, event.step), { tokens })
+      return patchStep(view, indexOfStep(view.steps, event.step), {
+        tokens,
+        usageAt: at,
+      })
     }
     case "cost": {
       let next: RunView = { ...view, totalCostUsd: event.totalCostUsd }
@@ -523,6 +577,11 @@ function applyStored(
         },
         totalCostUsd: event.totalCostUsd ?? view.totalCostUsd,
         state: event.status === "deferred" ? "waiting" : view.state,
+        ...(at === null
+          ? {}
+          : event.status === "deferred"
+            ? { waits: [...view.waits, { from: at, to: null }] }
+            : { endedAt: at }),
         // The notes before a result went with an earlier answer. The server
         // reads the pending notes in the same way.
         notes: [],

@@ -582,3 +582,62 @@ describe("the work of a run", () => {
     expect((error as Error).message).toContain("large.bin")
   })
 })
+
+describe("the refs of a run", () => {
+  // Bug: "the mirror keeps a ref for each run and for each pr.open call for
+  // ever", so it grows with each run. Also: "the cleanup takes the approved
+  // commit of a failed run that keeps its workspace, so its rerun of pr.open
+  // fails".
+  test("go for a run that keep does not name, and stay for one it does", async () => {
+    const hub = github()
+    const base = await hub.commit("one")
+    const mirrors = localMirrors()
+    const work = join(root, "agent")
+    git(root, "clone", "--quiet", hub.bare, work)
+    const imports = new Map<string, string>()
+    for (const runId of ["ended", "kept"]) {
+      await mirrors.prepare(run(runId))
+      git(work, "reset", "--quiet", "--hard", base)
+      await Bun.write(join(work, runId), runId)
+      git(work, "add", runId)
+      git(work, "commit", "--quiet", "-m", runId)
+      const file = join(root, `${runId}.bundle`)
+      git(work, "bundle", "create", "--quiet", file, `${base}..HEAD`)
+      const received = await mirrors.receive(
+        { repository, runId, callId: "call-1", base },
+        await Bun.file(file).bytes()
+      )
+      imports.set(runId, received.head)
+    }
+    const asked: string[][] = []
+
+    const removed = await mirrors.forget(async (runIds) => {
+      asked.push([...runIds].sort())
+      return new Set(["kept"])
+    })
+
+    expect(asked).toEqual([["ended", "kept"]])
+    expect(removed).toBe(3)
+    const mirror = join(root, "mirrors", `${repository}.git`)
+    expect(
+      git(root, `--git-dir=${mirror}`, "for-each-ref", "--format=%(refname)")
+        .split("\n")
+        .sort()
+    ).toEqual([
+      "refs/calls/kept/call-1",
+      `refs/imports/kept/${imports.get("kept")}`,
+      "refs/runs/kept",
+    ])
+    const kept = { repository, runId: "kept", base }
+    expect(
+      (await mirrors.imported(kept, imports.get("kept")!)).files.map(
+        (file) => file.path
+      )
+    ).toEqual(["kept"])
+    expect(
+      await failureOf(
+        mirrors.imported({ ...kept, runId: "ended" }, imports.get("ended")!)
+      )
+    ).toContain("imported no commit")
+  })
+})

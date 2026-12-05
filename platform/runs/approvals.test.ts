@@ -30,6 +30,7 @@ import {
   answerApproval,
   listApprovals,
   openApprovals,
+  releaseCutAnswers,
   takeAnswer,
 } from "../db/approvals"
 import { beginToolCall, getToolCall } from "../db/ledger"
@@ -333,6 +334,73 @@ describe("an approval view", () => {
     expect(call?.error).toContain(noCommit)
     expect(await listApprovals(db, run.id)).toEqual([])
     expect(handled).toEqual([])
+  })
+})
+
+describe("an approval across a stop for a deploy", () => {
+  // Bug: a deploy stops the run after the hook took the approved answer and
+  // before the call reached the service. At the next start the call comes
+  // again, and the owner gets a second card for a call that they approved.
+  test("goes back to the call that the stop cut off, and covers one call", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const input = { name: "groceries" }
+    await openApprovals(db, run.id, [
+      {
+        toolName: "demo.send_mail",
+        toolUseId: "toolu_cut",
+        input,
+        matchKey: matchKey(input),
+        reason: null,
+        question: "Send the mail?",
+        effect: "Sends a mail.",
+        fields: [],
+        body: null,
+        calls: 1,
+      },
+    ])
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No approval.")
+    await answerApproval(db, approval.id, { state: "approved", note: null })
+    const call = (toolUseId: string) => ({
+      toolName: "demo.send_mail" as const,
+      toolUseId,
+      input,
+    })
+    // The stream before the stop: its hook takes the answer, and the stop
+    // kills the CLI before the call reaches the ledger.
+    expect(await approvalDecider(db, card, run.id)(call("toolu_cut"))).toEqual({
+      decision: "allow",
+    })
+
+    // The next start settles the run, and its new stream asks again.
+    await settleInterruptedCalls(db, card, run.id)
+    const views = new Map()
+    const approvedCalls = new Map()
+    const decide = approvalDecider(db, card, run.id, {}, views, approvedCalls)
+
+    expect(await decide(call("toolu_cut"))).toEqual({ decision: "allow" })
+    expect(approvedCalls.get("toolu_cut")).toMatchObject({ input })
+    expect(views.size).toBe(0)
+    // The call starts, then a second stop comes. The answer stays with the
+    // call, and no other call gets it.
+    await beginToolCall(db, {
+      runId: run.id,
+      ...call("toolu_cut"),
+      effect: "write",
+    })
+    expect(await releaseCutAnswers(db, run.id)).toBe(0)
+    expect(await decide(call("toolu_other"))).toEqual({ decision: "defer" })
+    expect([...views.keys()]).toEqual(["toolu_other"])
+    expect((await listApprovals(db, run.id))[0]).toMatchObject({
+      state: "approved",
+      uses: 1,
+    })
   })
 })
 

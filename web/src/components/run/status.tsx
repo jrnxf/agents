@@ -2,6 +2,7 @@ import {
   BanIcon,
   CheckIcon,
   CircleAlertIcon,
+  CircleXIcon,
   ClockIcon,
   PlayIcon,
   WebhookIcon,
@@ -74,6 +75,49 @@ export function StatusIcon({
       className={cn("size-4 shrink-0", iconTone[status], className)}
     />
   )
+}
+
+/** What the agent found, as an agent result can say: "ok", "warn" or "alert". */
+export type ResultLevel = "ok" | "warn" | "alert" | null
+
+/**
+ * The icon of a run with its result. A passed run with a level shows what the
+ * agent found: an amber "!" for warn, a red cross for alert. A run that
+ * failed has the red cross too. Else it is the icon of the state.
+ */
+export function ResultIcon({
+  status,
+  level,
+  className,
+}: {
+  status: RunStatus
+  level: ResultLevel
+  className?: string
+}) {
+  const found = status === "succeeded" ? level : null
+  if (found === "warn" || found === "alert" || status === "failed") {
+    const Icon = found === "warn" ? CircleAlertIcon : CircleXIcon
+    return (
+      <Icon
+        aria-hidden
+        data-state-icon={status}
+        data-level={found ?? undefined}
+        className={cn(
+          "size-4 shrink-0",
+          found === "warn" ? "text-attn-dot" : "text-destructive",
+          className
+        )}
+      />
+    )
+  }
+  return <StatusIcon status={status} className={className} />
+}
+
+/** The words of a result level, for a screen reader. */
+export const levelLabel: Record<"ok" | "warn" | "alert", string> = {
+  ok: "Nothing to act on",
+  warn: "Worth a look",
+  alert: "Needs action",
 }
 
 /** Icon and word, no box. For rows and headers. */

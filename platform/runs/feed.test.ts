@@ -43,6 +43,7 @@ function run(
     pool: "plan",
     resultSentence: state === "succeeded" ? "Done" : null,
     foldLabel,
+    resultLevel: null,
     resultUrl: null,
     workspace: null,
     failedStep: null,
@@ -99,7 +100,24 @@ describe("buildFeed folding", () => {
     })
   })
 
-  test("the newest entry stands alone, then three fold", () => {
+  test("an alert run never folds into a stack of quiet runs", () => {
+    const alert = {
+      ...run("succeeded", "x", at(30)),
+      resultLevel: "alert" as const,
+    }
+    const runs = [
+      run("succeeded", "x", at(50)),
+      run("succeeded", "x", at(45)),
+      run("succeeded", "x", at(40)),
+      alert,
+      run("succeeded", "x", at(20)),
+    ]
+    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
+    expect(kinds(entries)).toEqual(["fold", "run", "run"])
+    expect(entries[1]).toEqual({ kind: "run", run: alert })
+  })
+
+  test("the newest run leads its fold", () => {
     const runs = [
       run("succeeded", "digest sent", at(40)),
       run("succeeded", "digest sent", at(30)),
@@ -107,25 +125,14 @@ describe("buildFeed folding", () => {
       run("succeeded", "digest sent", at(10)),
     ]
     const { entries } = buildFeed({ runs, missed: [], filter: "all" })
-    expect(kinds(entries)).toEqual(["run", "fold"])
-    expect(entries[0]).toEqual({ kind: "run", run: runs[0] as ApiRun })
-    expect(entries[1]).toEqual({
-      kind: "fold",
-      label: "digest sent",
-      runs: runs.slice(1),
-    })
+    expect(entries).toEqual([{ kind: "fold", label: "digest sent", runs }])
   })
 
-  test("fewer than three runs after the newest do not fold", () => {
-    for (const minutes of [
-      [30, 20, 10],
-      [30, 20],
-    ]) {
-      const runs = minutes.map((m) => run("succeeded", "x", at(m)))
-      expect(
-        kinds(buildFeed({ runs, missed: [], filter: "all" }).entries)
-      ).toEqual(runs.map(() => "run"))
-    }
+  test("fewer than three runs in a row do not fold", () => {
+    const runs = [at(20), at(10)].map((m) => run("succeeded", "x", m))
+    expect(
+      kinds(buildFeed({ runs, missed: [], filter: "all" }).entries)
+    ).toEqual(["run", "run"])
   })
 
   test("a run with another state or label breaks the row", () => {

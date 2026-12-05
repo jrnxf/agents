@@ -613,6 +613,8 @@ describe("a subagent in the sandbox", () => {
       ["tool", "Glob"],
       ["tool", "Bash"],
     ])
+    // A model call of the subagent is no turn of the main model.
+    expect(children.map((e) => e.turn)).toEqual([undefined, undefined])
     const ids = children.flatMap((e) =>
       e.kind === "tool" ? [e.toolUseId] : []
     )

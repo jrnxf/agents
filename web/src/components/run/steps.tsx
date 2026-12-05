@@ -2,13 +2,10 @@ import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import {
   BotIcon,
-  BrainIcon,
   CheckIcon,
   ChevronRightIcon,
-  CircleCheckIcon,
   CircleXIcon,
   CopyIcon,
-  CornerDownLeftIcon,
   DatabaseIcon,
   ExternalLinkIcon,
   FilePenLineIcon,
@@ -16,14 +13,12 @@ import {
   GlobeIcon,
   LoaderCircleIcon,
   MailIcon,
-  PenLineIcon,
   RotateCcwIcon,
   SearchIcon,
   ShieldCheckIcon,
   ShieldQuestionIcon,
   ShieldXIcon,
   SquareTerminalIcon,
-  UnfoldVerticalIcon,
   WorkflowIcon,
   WrenchIcon,
 } from "lucide-react"
@@ -42,16 +37,9 @@ import {
   isBuiltinStep,
 } from "@/api/builtin-steps"
 import {
-  formatCount,
-  formatStepCost,
   formatStepDuration,
-  stepTokenLabel,
   toolArgument,
   toolResultLine,
-  type ApprovalCardState,
-  type GroupLine,
-  type StepGroup,
-  type SubagentStep,
 } from "@/api/transcript"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -94,7 +82,7 @@ import { DiffBlock, DiffCounts } from "./diff-block"
 import type { AnchorRef } from "./pinned-bar"
 import { TerminalBlock, TerminalEndNote } from "./terminal-block"
 
-function toolIcon(tool: string) {
+export function toolIcon(tool: string) {
   if (tool === "Agent") return <BotIcon />
   if (tool.includes("search")) return <SearchIcon />
   if (tool.startsWith("fetch") || tool.startsWith("rss")) return <GlobeIcon />
@@ -108,14 +96,14 @@ function toolIcon(tool: string) {
 
 // A step with a block has the icon of its block. The format of the tool
 // picks it, as it picks the block (M4 8, E1).
-function stepIcon(step: StreamStep) {
+export function stepIcon(step: StreamStep) {
   if (step.format === "terminal") return <SquareTerminalIcon />
   if (step.format === "diff") return <FilePenLineIcon />
   return toolIcon(step.toolName ?? "tool")
 }
 
 /** The clock of a step that runs now. */
-function LiveDuration({ startedAt }: { startedAt: number | null }) {
+export function LiveDuration({ startedAt }: { startedAt: number | null }) {
   const elapsed = useElapsedMs(startedAt)
   return elapsed === null ? null : formatStepDuration(elapsed)
 }
@@ -126,165 +114,7 @@ function LiveDuration({ startedAt }: { startedAt: number | null }) {
    for per-step time and cost.
 ------------------------------------------------------------------ */
 
-type Meta = {
-  /** The step runs now: the clock counts and the cost is not known. */
-  live?: { startedAt: number | null; word: string }
-  /** The step waits for the owner. */
-  waiting?: boolean
-  duration: string
-  cost: string
-  tokens: string
-  /** Set when the token line opens the token counts. */
-  onToggle?: () => void
-  open?: boolean
-}
-
-function StepMeta({ meta }: { meta: Meta }) {
-  const { live } = meta
-  return (
-    <div
-      data-slot="step-meta"
-      className="flex flex-col items-end gap-0.5 text-xs leading-5 text-muted-foreground num"
-    >
-      {meta.waiting ? (
-        <div className="whitespace-nowrap text-attn">waiting</div>
-      ) : (
-        <div className="flex items-baseline justify-end whitespace-nowrap">
-          <span className={cn("w-16 text-right", live && "text-live")}>
-            {live ? <LiveDuration startedAt={live.startedAt} /> : meta.duration}
-          </span>
-          {/* The word of a live step sits beside its time (M4 8, E2). */}
-          <span className={cn("w-16 text-right", live && "shimmer text-live")}>
-            {live ? live.word : meta.cost}
-          </span>
-        </div>
-      )}
-      {meta.tokens && !live && !meta.onToggle && (
-        <span className="text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground">
-          {meta.tokens}
-        </span>
-      )}
-      {meta.tokens && !live && meta.onToggle && (
-        <button
-          type="button"
-          onClick={meta.onToggle}
-          aria-expanded={meta.open}
-          className="-mr-1 inline-flex items-center gap-0.5 rounded-sm pl-1 text-[0.6875rem] leading-4 whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          {meta.tokens}
-          <ChevronRightIcon
-            className={cn(
-              "size-3 transition-transform",
-              meta.open && "rotate-90"
-            )}
-          />
-        </button>
-      )}
-    </div>
-  )
-}
-
-/** The same facts in one line, for a transcript too narrow for the column. */
-function InlineMeta({ meta }: { meta: Meta }) {
-  const { live } = meta
-  const bits = live
-    ? [live.word]
-    : meta.waiting
-      ? ["waiting"]
-      : [meta.duration, meta.cost, meta.tokens].filter(Boolean)
-  if (bits.length === 0) return null
-  return (
-    <div
-      className={cn(
-        "mt-1 text-xs leading-5 text-muted-foreground num @xl/tr:hidden",
-        live && "text-live",
-        meta.waiting && "text-attn"
-      )}
-    >
-      {live && live.startedAt !== null && (
-        <>
-          <LiveDuration startedAt={live.startedAt} />
-          {" · "}
-        </>
-      )}
-      {bits.join(" · ")}
-    </div>
-  )
-}
-
-function StepShell({
-  n,
-  meta,
-  children,
-  below,
-}: {
-  n?: number
-  meta: Meta
-  children: React.ReactNode
-  /** Shows under the content, in the content column. */
-  below?: React.ReactNode
-}) {
-  return (
-    <div
-      data-slot="step"
-      data-step={n}
-      className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3 @xl/tr:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem]"
-    >
-      <span className="pt-px text-right font-mono text-[0.6875rem] leading-5 text-muted-foreground num select-none">
-        {n}
-      </span>
-      <div className="min-w-0">
-        {children}
-        {below}
-        <InlineMeta meta={meta} />
-      </div>
-      <div className="hidden @xl/tr:block">
-        <StepMeta meta={meta} />
-      </div>
-    </div>
-  )
-}
-
-/** What a model call read and wrote. Opens from the token line of the step. */
-function TokenCounts({ step }: { step: StreamStep }) {
-  const { tokens } = step
-  if (tokens === null) return null
-  const input =
-    tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens
-  return (
-    <dl className="mt-2.5 grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border bg-subtle px-3 py-2.5 text-xs leading-5 text-muted-foreground">
-      <dt>Input</dt>
-      <dd>
-        <span className="text-foreground num">
-          {formatCount(input)} tokens.
-        </span>{" "}
-        The system prompt, the task and every earlier step.
-        {tokens.cacheReadTokens > 0 && (
-          <>
-            {" "}
-            <span className="num">
-              {formatCount(tokens.cacheReadTokens)}
-            </span>{" "}
-            came from the cache.
-          </>
-        )}
-      </dd>
-      <dt>Output</dt>
-      <dd>
-        <span className="text-foreground num">
-          {formatCount(tokens.outputTokens)} tokens.
-        </span>{" "}
-        {step.kind === "tool"
-          ? "The call of this step."
-          : step.kind === "thinking"
-            ? "The thinking of this step."
-            : "The text of this step."}
-      </dd>
-    </dl>
-  )
-}
-
-function CopyAction({
+export function CopyAction({
   text,
   label = "Copy text",
 }: {
@@ -317,7 +147,7 @@ function CopyAction({
    Step kinds
 ------------------------------------------------------------------ */
 
-function IoBlock({
+export function IoBlock({
   label,
   value,
   destructive,
@@ -345,7 +175,7 @@ function IoBlock({
   )
 }
 
-function inputText(step: StreamStep): string | null {
+export function inputText(step: StreamStep): string | null {
   return step.input === null ? null : JSON.stringify(step.input, null, 2)
 }
 
@@ -577,7 +407,7 @@ function ApprovalCard({
 }
 
 /** Why the last answer of this approval did not count. It stays at the step. */
-function AnswerError({ approvalId }: { approvalId: string }) {
+export function AnswerError({ approvalId }: { approvalId: string }) {
   const { answerError } = useRunControls()
   if (answerError?.approvalId !== approvalId) return null
   return (
@@ -781,7 +611,7 @@ const STOPPED_VERB: Partial<Record<StreamStep["status"], string>> = {
   stopped: "Stopped",
 }
 
-function showsError(step: StreamStep): boolean {
+export function showsError(step: StreamStep): boolean {
   // A failed command of `claude` is a result with an exit code: its terminal
   // block shows it.
   if (
@@ -794,55 +624,8 @@ function showsError(step: StreamStep): boolean {
   return step.kind === "tool" && (step.status === "error" || step.isError)
 }
 
-/** The clock of one step of a subagent: its time only (M4 8, E6). */
-function SubagentTime({ step }: { step: StreamStep }) {
-  const live = step.status === "running"
-  // A text step of a subagent ends when it starts: "0.0s" says nothing.
-  const shown = step.durationMs !== null && step.durationMs >= 50
-  return (
-    <span
-      className={cn(
-        "text-xs leading-5 whitespace-nowrap num",
-        live ? "text-live" : "text-muted-foreground"
-      )}
-    >
-      {live ? (
-        <LiveDuration startedAt={step.startedAt} />
-      ) : shown ? (
-        formatStepDuration(step.durationMs ?? 0)
-      ) : null}
-    </span>
-  )
-}
-
-/**
- * The steps of a subagent, on the rail of its Agent call (M4 8, E6). Each
- * step opens as a step of the main loop does. The Agent step holds the
- * total time and cost, so a step here shows its time only.
- */
-function SubagentRows({ steps }: { steps: SubagentStep[] }) {
-  return steps.map(({ step, subagent }) => (
-    <div
-      key={step.step}
-      data-slot="subagent-step"
-      data-step={step.step}
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3"
-    >
-      <div className="min-w-0">
-        <StepBody
-          step={step}
-          subagent={subagent}
-          card={false}
-          failureMessage={null}
-        />
-      </div>
-      <SubagentTime step={step} />
-    </div>
-  ))
-}
-
 /** What the model got when a call failed, and why the run failed there. */
-function CallError({
+export function CallError({
   failureMessage,
   output,
 }: {
@@ -868,69 +651,13 @@ function CallError({
   )
 }
 
-/**
- * An Agent call with the steps of its subagent (M4 8, E6). Open while the
- * subagent works, so its steps show as they come.
- */
-function AgentStep({
+export function ToolStep({
   step,
-  subagent,
-  failureMessage,
-}: {
-  step: StreamStep
-  subagent: SubagentStep[]
-  failureMessage: string | null
-}) {
-  const running = step.status === "running"
-  const failed = showsError(step)
-  const [open, setOpen] = React.useState<boolean>()
-  const count = subagent.length
-  return (
-    <Trace>
-      <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
-        <TraceCollapsibleTrigger>
-          <TraceLine
-            status={running ? "running" : failed ? "error" : undefined}
-          >
-            <TraceIcon>{failed ? <CircleXIcon /> : <BotIcon />}</TraceIcon>
-            <ToolTitle
-              step={step}
-              verb={
-                running
-                  ? "Running"
-                  : failed
-                    ? "Failed"
-                    : STOPPED_VERB[step.status]
-              }
-            />
-            <TraceDescription>
-              {running
-                ? `step ${count}`
-                : `${count} ${plural(count, "step", "steps")}`}
-            </TraceDescription>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent className="flex flex-col gap-3">
-          {failed && (
-            <CallError failureMessage={failureMessage} output={step.output} />
-          )}
-          <SubagentRows steps={subagent} />
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-    </Trace>
-  )
-}
-
-function ToolStep({
-  step,
-  subagent,
   card,
   failureMessage,
   anchorRef,
 }: {
   step: StreamStep
-  /** The steps of the subagent of an Agent call. */
-  subagent: SubagentStep[]
   /** The call shows its approval card. */
   card: boolean
   /** Why the run failed, when it failed at this call. */
@@ -986,15 +713,6 @@ function ToolStep({
           </TraceCollapsibleContent>
         </TraceCollapsible>
       </Trace>
-    )
-  }
-  if (step.toolName === "Agent" && subagent.length > 0) {
-    return (
-      <AgentStep
-        step={step}
-        subagent={subagent}
-        failureMessage={failureMessage}
-      />
     )
   }
   // A command shows in its terminal block from its start: live, then with
@@ -1144,279 +862,6 @@ function TerminalStep({ step }: { step: StreamStep }) {
   )
 }
 
-/** AI Elements: Reasoning. Open while the model thinks, then one line. */
-function ThinkingStep({ step }: { step: StreamStep }) {
-  const running = step.status === "running"
-  const [open, setOpen] = React.useState<boolean>()
-  return (
-    <Trace>
-      <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
-        <TraceCollapsibleTrigger>
-          <TraceLine status={running ? "running" : undefined}>
-            <TraceIcon>
-              {running ? (
-                <LoaderCircleIcon className="animate-spin" />
-              ) : (
-                <BrainIcon />
-              )}
-            </TraceIcon>
-            <TraceTitle>
-              <span className="font-medium text-foreground">
-                {running ? "Thinking" : "Thought"}
-              </span>
-              {!running && step.text !== "" && (
-                <span className="ml-2">{step.text}</span>
-              )}
-            </TraceTitle>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent className="whitespace-pre-wrap">
-          {step.text}
-          {running && <span className="caret" />}
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-    </Trace>
-  )
-}
-
-/** AI Elements: Message with plain text. The text grows while it streams. */
-function TextStep({ step }: { step: StreamStep }) {
-  const streaming = step.status === "running"
-  return (
-    <Message>
-      <MessageContent className="gap-1.5">
-        <p className="text-sm leading-6 wrap-break-word whitespace-pre-wrap text-foreground">
-          <CodeSpans text={step.text} />
-          {streaming && <span className="caret" />}
-        </p>
-        {!streaming && step.text !== "" && (
-          <MessageFooter className="absolute -bottom-6 -left-1.5 z-10 h-6 rounded-md bg-background px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100">
-            <CopyAction text={step.text} />
-          </MessageFooter>
-        )}
-      </MessageContent>
-    </Message>
-  )
-}
-
-const LIVE_WORD: Record<StreamStep["kind"], string> = {
-  text: "streaming",
-  thinking: "streaming",
-  tool: "running",
-}
-
-const noSteps: SubagentStep[] = []
-
-/** The content of a step: a model text, a thinking block or a tool call. */
-function StepBody({
-  step,
-  subagent,
-  card,
-  failureMessage,
-  anchorRef,
-}: {
-  step: StreamStep
-  subagent: SubagentStep[]
-  card: boolean
-  failureMessage: string | null
-  anchorRef?: AnchorRef
-}) {
-  if (step.kind === "text") return <TextStep step={step} />
-  if (step.kind === "thinking") return <ThinkingStep step={step} />
-  return (
-    <ToolStep
-      step={step}
-      subagent={subagent}
-      card={card}
-      failureMessage={failureMessage}
-      anchorRef={anchorRef}
-    />
-  )
-}
-
-/** One step of the run: a model text, a thinking block or a tool call. */
-export const StepRow = React.memo(function StepRow({
-  step,
-  subagent = noSteps,
-  card,
-  failure,
-  anchorRef,
-}: {
-  step: StreamStep
-  /** The steps of the subagent of an Agent call (M4 8, E6). */
-  subagent?: SubagentStep[]
-  /** Set when the step shows the approval card of its call. */
-  card: ApprovalCardState | null
-  /** Set when the run failed at this step. */
-  failure: FailureContext | null
-  anchorRef?: AnchorRef
-}) {
-  const [open, setOpen] = React.useState(false)
-  const tokens = stepTokenLabel(step.tokens)
-  // A call that the owner denied, or that the end of the run cancelled, does
-  // not run, also before the stream says so.
-  const answer = step.approval?.state
-  const live =
-    step.status === "running" &&
-    card === null &&
-    answer !== "denied" &&
-    answer !== "cancelled"
-  const meta: Meta = {
-    live: live
-      ? { startedAt: step.startedAt, word: LIVE_WORD[step.kind] }
-      : undefined,
-    waiting: card === "open",
-    duration:
-      step.durationMs === null ? "" : formatStepDuration(step.durationMs),
-    cost: formatStepCost(step.costUsd),
-    tokens: tokens?.text ?? "",
-    // Only the first block of a model call holds what the call read.
-    onToggle:
-      tokens !== null && tokens.input > 0
-        ? () => setOpen((v) => !v)
-        : undefined,
-    open,
-  }
-  return (
-    <StepShell
-      n={step.step}
-      meta={meta}
-      below={
-        <>
-          {open && !live && <TokenCounts step={step} />}
-          {step.approval?.id != null && (
-            <AnswerError approvalId={step.approval.id} />
-          )}
-          {failure && (
-            <div className="mt-2.5">
-              <RetryCard
-                failure={{ ...failure.failure, step: step.step }}
-                // A failed tool call shows its own error above the card.
-                showMessage={!showsError(step)}
-                saidAt={failure.saidAt}
-                agentId={failure.agentId}
-                anchorRef={anchorRef}
-              />
-            </div>
-          )}
-        </>
-      }
-    >
-      <StepBody
-        step={step}
-        subagent={subagent}
-        card={card !== null}
-        failureMessage={
-          failure === null ? null : failureView(failure.failure).stepError
-        }
-        anchorRef={anchorRef}
-      />
-    </StepShell>
-  )
-})
-
-const plural = (count: number, one: string, many: string) =>
-  count === 1 ? one : many
-
-function GroupLineRow({ line }: { line: GroupLine }) {
-  if (line.kind === "tool") {
-    return (
-      <TraceLine>
-        <TraceIcon>{toolIcon(line.toolName)}</TraceIcon>
-        <TraceTitle>
-          Called{" "}
-          <span className="font-mono text-[0.8125rem]">{line.toolName}</span>{" "}
-          {line.count} {plural(line.count, "time", "times")}
-        </TraceTitle>
-        <TraceDescription>
-          {formatStepDuration(line.durationMs)}
-        </TraceDescription>
-      </TraceLine>
-    )
-  }
-  if (line.kind === "steer") {
-    return (
-      <TraceLine>
-        <TraceIcon>
-          <CornerDownLeftIcon />
-        </TraceIcon>
-        <TraceTitle>
-          You sent {line.count} {plural(line.count, "message", "messages")}
-        </TraceTitle>
-      </TraceLine>
-    )
-  }
-  return (
-    <TraceLine>
-      <TraceIcon>
-        {line.kind === "thinking" ? <BrainIcon /> : <PenLineIcon />}
-      </TraceIcon>
-      <TraceTitle>
-        {line.kind === "thinking"
-          ? `Thought ${line.count} ${plural(line.count, "time", "times")}`
-          : `Wrote ${line.count} ${plural(line.count, "model turn", "model turns")}`}
-      </TraceTitle>
-      <TraceDescription>{formatStepDuration(line.durationMs)}</TraceDescription>
-    </TraceLine>
-  )
-}
-
-/**
- * AI Elements: Chain of Thought. The earlier steps of a long run as one
- * line. It opens into a summary, and from there into the steps themselves.
- */
-export function GroupRow({
-  group,
-  onUnfold,
-}: {
-  group: StepGroup
-  onUnfold: () => void
-}) {
-  const meta: Meta = {
-    duration: formatStepDuration(group.durationMs),
-    cost: formatStepCost(group.costUsd),
-    tokens: group.tokens > 0 ? `${formatCount(group.tokens)} tokens` : "",
-  }
-  return (
-    <StepShell meta={meta}>
-      <Trace>
-        <TraceCollapsible>
-          <TraceCollapsibleTrigger>
-            <TraceLine>
-              <TraceIcon>
-                <CircleCheckIcon />
-              </TraceIcon>
-              <TraceTitle>
-                <span className="font-medium text-foreground">
-                  Steps {group.first} to {group.last}
-                </span>
-              </TraceTitle>
-            </TraceLine>
-          </TraceCollapsibleTrigger>
-          <TraceCollapsibleContent keepMounted>
-            <Trace>
-              {group.lines.map((line) => (
-                <GroupLineRow
-                  key={line.kind === "tool" ? line.toolName : line.kind}
-                  line={line}
-                />
-              ))}
-              <button type="button" onClick={onUnfold}>
-                <TraceLine>
-                  <TraceIcon>
-                    <UnfoldVerticalIcon />
-                  </TraceIcon>
-                  <TraceTitle>Show each step</TraceTitle>
-                </TraceLine>
-              </button>
-            </Trace>
-          </TraceCollapsibleContent>
-        </TraceCollapsible>
-      </Trace>
-    </StepShell>
-  )
-}
-
 /** AI Elements: Marker. A line that says where the run started or ended. */
 export function MarkerRow({ text }: { text: string }) {
   return (
@@ -1427,47 +872,33 @@ export function MarkerRow({ text }: { text: string }) {
 }
 
 /**
- * Custom: the end card of a run whose result has a link (M4 8, E4). The
- * link opens in a new tab, so the run stays open.
+ * The link of the result of a run (M4 8, E4), such as its pull request. It
+ * opens in a new tab, so the run stays open.
  */
-export function ResultCard({
-  sentence,
-  meta,
+export function ResultLinkButton({
   link,
+  className,
 }: {
-  sentence: string
-  meta: string
   link: ResultLink
+  className?: string
 }) {
+  // Not a Button: Base UI would give the link the role of a button.
   return (
-    <div
-      data-slot="result-card"
-      className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-xl border bg-card px-3.5 py-3"
+    <a
+      href={link.url}
+      target="_blank"
+      rel="noreferrer"
+      data-result-link
+      className={cn(
+        buttonVariants({ variant: "outline", size: "sm" }),
+        "gap-2 px-3",
+        className
+      )}
     >
-      <span className="min-w-48 flex-1">
-        <span className="block text-[0.8125rem] leading-5 font-medium wrap-break-word text-foreground">
-          <CodeSpans text={sentence} />
-        </span>
-        <span className="block text-xs leading-5 text-muted-foreground num">
-          {meta}
-        </span>
-      </span>
-      {/* Not a Button: Base UI would give the link the role of a button. */}
-      <a
-        href={link.url}
-        target="_blank"
-        rel="noreferrer"
-        data-result-link
-        className={cn(
-          buttonVariants({ variant: "outline", size: "sm" }),
-          "gap-2 px-3"
-        )}
-      >
-        {link.open}
-        <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
-        <span className="sr-only">, opens in a new tab</span>
-      </a>
-    </div>
+      {link.open}
+      <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
+      <span className="sr-only">, opens in a new tab</span>
+    </a>
   )
 }
 
