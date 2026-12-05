@@ -39,7 +39,13 @@ export type MapperState = {
   /** The totalCostUsd of the last result, to find the cost of a query. */
   costBaselineUsd: number
   /** Tool steps that wait for the owner, to end at the resume. */
-  waitingTools: { step: number; toolName: string; toolUseId: string }[]
+  waitingTools: {
+    step: number
+    toolName: string
+    toolUseId: string
+    /** The Agent call of a call of a subagent. */
+    parentToolUseId?: string
+  }[]
 }
 
 export type EventMapper = {
@@ -80,6 +86,8 @@ type Step = {
   size: number
   toolName?: string
   toolUseId?: string
+  /** The Agent call of a step of a subagent. */
+  parentToolUseId?: string
 }
 
 type StreamEvent = SDKPartialAssistantMessage["event"]
@@ -135,6 +143,9 @@ export function createEventMapper(options: {
   const seen = new Set(tools.keys())
   // The messages of subagents that this mapper mapped, by uuid.
   const subagentMessages = new Set<string>()
+  // The calls with run_in_background. A background Agent call gives its
+  // result at the start, while its subagent still runs.
+  const background = new Set<string>()
 
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
@@ -166,6 +177,7 @@ export function createEventMapper(options: {
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId
+      if (parentToolUseId !== undefined) step.parentToolUseId = parentToolUseId
       tools.set(toolUseId, step)
       seen.add(toolUseId)
       emit({
@@ -274,6 +286,7 @@ export function createEventMapper(options: {
         const step = known ?? openStep("tool", content.name, content.id)
         const input = toJsonObject(content.input)
         step.size = Math.max(1, JSON.stringify(input).length)
+        if (input.run_in_background === true) background.add(content.id)
         emit({
           type: "tool.input",
           step: step.step,
@@ -308,12 +321,14 @@ export function createEventMapper(options: {
         // A frame that comes again opens no second step for its call.
         if (seen.has(content.id)) continue
         const step = openStep("tool", content.name, content.id, parentToolUseId)
+        const input = toJsonObject(content.input)
+        if (input.run_in_background === true) background.add(content.id)
         emit({
           type: "tool.input",
           step: step.step,
           toolName: content.name,
           toolUseId: content.id,
-          input: toJsonObject(content.input),
+          input,
         })
       }
     }
@@ -334,6 +349,20 @@ export function createEventMapper(options: {
         output: resultText(part.content),
       })
       if (step) endStep(step, isError ? "error" : "done")
+      if (!background.has(part.tool_use_id)) endSubagentCalls(part.tool_use_id)
+    }
+  }
+
+  // A subagent that its Agent call cut gives no result for its open calls.
+  // They stop with the Agent call, as recovery stops them, so no call runs
+  // on under an Agent call that ended or waits at the next pause.
+  function endSubagentCalls(toolUseId: string): void {
+    for (const child of [...tools.values()]) {
+      if (child.parentToolUseId !== toolUseId || child.toolUseId === undefined)
+        continue
+      if (!tools.has(child.toolUseId)) continue
+      endStep(child, "stopped")
+      endSubagentCalls(child.toolUseId)
     }
   }
 
@@ -601,6 +630,9 @@ export function createEventMapper(options: {
         step: tool.step,
         toolName: tool.toolName ?? "",
         toolUseId: tool.toolUseId ?? "",
+        ...(tool.parentToolUseId === undefined
+          ? {}
+          : { parentToolUseId: tool.parentToolUseId }),
       })),
     }
   }

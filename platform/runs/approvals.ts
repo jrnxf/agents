@@ -389,6 +389,7 @@ const mapperStateSchema = z.object({
       step: z.number().int(),
       toolName: z.string(),
       toolUseId: z.string(),
+      parentToolUseId: z.string().optional(),
     })
   ),
 })
