@@ -680,13 +680,14 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
   // Output of a call that ended is late. The result of the call holds it.
   if (step.status !== "running" || step.output !== null) return view
   // A snapshot is the output so far, for a client that connects during the
-  // call. It replaces what the step has.
-  const text = frame.snapshot
-    ? frame.text
-    : (step.liveOutput ?? "") + frame.text
-  const cut = frame.snapshot
-    ? frame.cut === true || text.length > LIVE_OUTPUT_CHARS
-    : step.liveCut || text.length > LIVE_OUTPUT_CHARS
+  // call. It replaces what the step has. So does a delta after a skip of the
+  // service: the output between the two is gone.
+  const replaces = frame.snapshot === true || frame.cut === true
+  const text = replaces ? frame.text : (step.liveOutput ?? "") + frame.text
+  const cut =
+    frame.cut === true ||
+    (!replaces && step.liveCut) ||
+    text.length > LIVE_OUTPUT_CHARS
   return patchStep(view, index, {
     liveOutput: text.slice(-LIVE_OUTPUT_CHARS),
     liveCut: cut,

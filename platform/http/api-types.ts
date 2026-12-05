@@ -564,9 +564,10 @@ export type ApiToolOutput = {
   // during the call. Its text is the output so far (at most the last 30 000
   // characters), so the client replaces what it has for this step.
   snapshot?: true
-  // True on a snapshot whose output went over the cap: its start is gone.
-  // Without it, an output of exactly 30 000 characters cannot be told from
-  // one that lost its start.
+  // True when the start of the output is gone. On a snapshot: the output
+  // went over the cap. Without it, an output of exactly 30 000 characters
+  // cannot be told from one that lost its start. On a delta: the service
+  // skipped output to catch up, so the text replaces what the client has.
   cut?: true
 }
 

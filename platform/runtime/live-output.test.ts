@@ -144,6 +144,49 @@ test("a file waits a poll for the call of its own command before a shorter comma
   expect(shown[0]).toBe("ls: src\n")
 })
 
+// Bug: a follower that fell far behind skipped ahead, and the page showed
+// the output with a hole in it and no cut line.
+test("a skip ahead marks the next text as cut, from a line start", async () => {
+  const clock = 1_000_000
+  const b64 = (text: string) => Buffer.from(text).toString("base64")
+  const id = `${clock + 100}000000-41`
+  const shell = `source /work/.claude-config/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true && eval 'yes' < /dev/null && pwd -P >| /tmp/claude-1-cwd`
+  // Each poll reads one listing: first from the start, then a skip ahead.
+  const listings = [
+    [`C ${id} ${b64(shell)}`],
+    [`O ${id} 0 ${b64("y\n")}`],
+    [`O ${id} 900000 ${b64("ail\ny\n")}`],
+    [`O ${id} 900006 ${b64("z\n")}`],
+  ]
+  let polls = 0
+  const attach = () => {
+    const listing = listings[Math.min(polls++, listings.length - 1)] ?? []
+    const out = Readable.from([Buffer.from(listing.join("\n") + "\n")])
+    return Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: out,
+      killed: false,
+      exitCode: null,
+      kill: () => true,
+    }) as unknown as AttachedProcess
+  }
+  const shown: [string, boolean][] = []
+  const follower = createLiveOutputFollower({
+    attach,
+    onOutput: (_toolUseId, text, cut) => shown.push([text, cut]),
+    now: () => clock,
+    intervalMs: 1,
+  })
+  follower.start("yes", "yes")
+  await waitFor(() => shown.length >= 3)
+  follower.close()
+  expect(shown.slice(0, 3)).toEqual([
+    ["y\n", false],
+    ["y\n", true],
+    ["z\n", false],
+  ])
+})
+
 async function waitFor(done: () => boolean): Promise<void> {
   for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(5)
   expect(done()).toBe(true)

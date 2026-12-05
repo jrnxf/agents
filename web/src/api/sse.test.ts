@@ -331,6 +331,12 @@ describe("reduceRunView stored events", () => {
     // A client that connects later learns the cut from the snapshot.
     const late = play([...start, output(line.repeat(300), true, true)])
     expect(late.steps[0]?.liveCut).toBe(true)
+    // A delta after a skip of the service replaces the output, with a cut.
+    const skipped = reduceRunView(live, output("ok 9\n", undefined, true))
+    expect(skipped.steps[0]).toMatchObject({
+      liveOutput: "ok 9\n",
+      liveCut: true,
+    })
 
     // The result holds the output, and a late chunk does not come back.
     const done = [
