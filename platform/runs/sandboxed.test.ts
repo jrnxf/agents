@@ -274,6 +274,10 @@ describe("a run whose claude runs in its sandbox", () => {
     ])
     // A claude that outlived the stop dies before the new one starts.
     expect(order).toEqual(["attach", "kill", "attach"])
+    // Bug: code in the sandbox forges a rate limit event, and its sample
+    // steers the plan windows of every agent. Both recordings hold one.
+    const events = await readEventsAfter(db, runId, 0)
+    expect(events.some((e) => e.type === "rate_limit.sample")).toBe(false)
     // Bug: the cost is read while a reply is open, and its record comes
     // after the read. The close waits for the records, so it comes first.
     expect(proxy.calls).toEqual([
