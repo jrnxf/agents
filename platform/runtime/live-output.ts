@@ -375,13 +375,15 @@ export function createLiveOutputFollower(deps: {
     let bytes = Buffer.from(encoded, "base64")
     const skipped = start !== file.offset
     file.offset = start + bytes.length
-    // A skip to the last bytes starts the text again, after a line end, so
-    // no line and no character starts in its middle.
+    // A skip to the last bytes starts the text again at a character start.
+    // It cuts as the cap of the live output does: the first line can be
+    // part of a line, and the page leaves that line out.
     if (skipped) {
       file.cut = true
       file.decoder = new TextDecoder("utf-8")
-      const end = bytes.indexOf(0x0a)
-      if (end !== -1) bytes = bytes.subarray(end + 1)
+      let first = 0
+      while (first < bytes.length && (bytes[first] ?? 0) >> 6 === 0b10) first++
+      bytes = bytes.subarray(first)
     }
     const text = file.decoder.decode(bytes, { stream: true })
     if (text === "") return

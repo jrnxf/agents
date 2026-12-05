@@ -146,17 +146,19 @@ test("a file waits a poll for the call of its own command before a shorter comma
 
 // Bug: a follower that fell far behind skipped ahead, and the page showed
 // the output with a hole in it and no cut line.
-test("a skip ahead marks the next text as cut, from a line start", async () => {
+test("a skip ahead marks the next text as cut, from a character start", async () => {
   const clock = 1_000_000
   const b64 = (text: string) => Buffer.from(text).toString("base64")
   const id = `${clock + 100}000000-41`
   const shell = `source /work/.claude-config/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true && eval 'yes' < /dev/null && pwd -P >| /tmp/claude-1-cwd`
-  // Each poll reads one listing: first from the start, then a skip ahead.
+  // Each poll reads one listing: first from the start, then a skip ahead
+  // that lands in the middle of an "é" (0xc3 0xa9).
+  const tail = Buffer.concat([Buffer.from([0xa9]), Buffer.from("t\ny\n")])
   const listings = [
     [`C ${id} ${b64(shell)}`],
     [`O ${id} 0 ${b64("y\n")}`],
-    [`O ${id} 900000 ${b64("ail\ny\n")}`],
-    [`O ${id} 900006 ${b64("z\n")}`],
+    [`O ${id} 900000 ${tail.toString("base64")}`],
+    [`O ${id} 900005 ${b64("z\n")}`],
   ]
   let polls = 0
   const attach = () => {
@@ -182,7 +184,7 @@ test("a skip ahead marks the next text as cut, from a line start", async () => {
   follower.close()
   expect(shown.slice(0, 3)).toEqual([
     ["y\n", false],
-    ["y\n", true],
+    ["t\ny\n", true],
     ["z\n", false],
   ])
 })
