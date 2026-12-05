@@ -596,6 +596,57 @@ test("a stream from the sandbox gives no tokens, no cost and no plan sample", ()
   expect(results(events).map((e) => e.usage.outputTokens)).toEqual([0])
 })
 
+// Bug: the mapper dropped each frame of a subagent, so the run page showed
+// an Agent call with nothing of what its subagent did (M4 8, E6).
+describe("a subagent in the sandbox", () => {
+  const mapper = createEventMapper({ now: () => 0, trusted: false })
+  const events = load("sandbox-builtins").flatMap((message) =>
+    mapper.map(message)
+  )
+  const agentCall = "toolu_fixture_07"
+
+  test("its calls are steps under the Agent call, each with its input and result", () => {
+    const children = starts(events).filter(
+      (e) => e.parentToolUseId === agentCall
+    )
+    expect(children.map((e) => [e.kind, e.toolName])).toEqual([
+      ["tool", "Glob"],
+      ["tool", "Bash"],
+    ])
+    const ids = children.flatMap((e) =>
+      e.kind === "tool" ? [e.toolUseId] : []
+    )
+    const inputs = ofType(events, "tool.input").map((e) => e.toolUseId)
+    expect(ids.every((id) => inputs.includes(id))).toBe(true)
+    const results = toolResults(events)
+    for (const id of ids) {
+      expect(results.find((e) => e.toolUseId === id)?.step).not.toBeNull()
+    }
+  })
+
+  test("the steps of the main loop have no parent, and each step ends", () => {
+    const top = starts(events).filter((e) => e.parentToolUseId === undefined)
+    expect(top.map((e) => e.toolName).filter(Boolean)).toEqual([
+      "Glob",
+      "Grep",
+      "Read",
+      "Edit",
+      "Write",
+      "Skill",
+      "Agent",
+      "Bash",
+      "Bash",
+    ])
+    const started = starts(events).map((e) => e.step)
+    expect(started).toEqual(started.map((_, i) => i + 1))
+    expect(
+      ends(events)
+        .map((e) => e.step)
+        .sort((a, b) => a - b)
+    ).toEqual(started)
+  })
+})
+
 describe("rate-limit sample", () => {
   const base = {
     type: "rate_limit_event",

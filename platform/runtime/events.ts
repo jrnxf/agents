@@ -55,7 +55,9 @@ export type RunStartEvent = {
 
 /**
  * `reused` marks a step that a retry from the failed step copied from the
- * failed run (spec 5.8). The mapper never sets it.
+ * failed run (spec 5.8). The mapper never sets it. `parentToolUseId` marks a
+ * step of a subagent: it is the id of the Agent call that started the
+ * subagent (M4 8, E6).
  */
 export type StepStartEvent =
   | {
@@ -65,6 +67,7 @@ export type StepStartEvent =
       toolName?: undefined
       toolUseId?: undefined
       reused?: true
+      parentToolUseId?: string
     }
   | {
       type: "step.start"
@@ -73,6 +76,7 @@ export type StepStartEvent =
       toolName: string
       toolUseId: string
       reused?: true
+      parentToolUseId?: string
     }
 
 export type StepEndEvent = {

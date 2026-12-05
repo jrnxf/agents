@@ -45,6 +45,11 @@ export type StreamStep = {
   /** Set on a tool step. */
   toolName: string | null
   toolUseId: string | null
+  /**
+   * The tool use id of the Agent call whose subagent made this step (M4 8,
+   * E6). Null for a step of the main loop.
+   */
+  parentToolUseId: string | null
   /** The text of a text or thinking step. It grows with the deltas. */
   text: string
   /** The input of a tool call. Null until `tool.input` arrives. */
@@ -277,6 +282,7 @@ function newStep(
     status: "running",
     toolName,
     toolUseId,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
@@ -372,11 +378,13 @@ function applyStored(
           event.reused === true
         ),
         format: ("output" in event ? event.output : undefined) ?? null,
+        parentToolUseId: event.parentToolUseId ?? null,
       }
       return {
         ...view,
         steps: [...view.steps, step],
-        openStep: event.step,
+        // The deltas are of the main loop: a step of a subagent gets none.
+        openStep: step.parentToolUseId === null ? event.step : view.openStep,
       }
     }
     case "step.end": {
