@@ -58,13 +58,6 @@ export function foldedCount(
 }
 
 /**
- * Where each step shows. A step of a subagent shows under the step of the
- * main loop that started it (M4 8, E6), also when a subagent of a subagent
- * started it. A step of a subagent that has an approval shows in the main
- * list, where its card can show. So does a step whose parent is no step of
- * the run.
- */
-/**
  * The time the steps of a run worked. An Agent call that ended holds the
  * time of the steps of its subagent, so they count only while it is open.
  */
@@ -83,48 +76,74 @@ export function activeMs(steps: readonly StreamStep[]): number {
   )
 }
 
-/** The one empty list of children, so a row with none keeps its props. */
-const NO_CHILDREN: StreamStep[] = []
+/**
+ * A step of a subagent, with the steps of the subagent that it starts when
+ * it is an Agent call too.
+ */
+export type SubagentStep = { step: StreamStep; subagent: SubagentStep[] }
 
+/** The one empty list, so a row with no subagent keeps its props. */
+const NO_STEPS: SubagentStep[] = []
+
+/**
+ * Where each step shows. A step of a subagent shows on the rail of the Agent
+ * call that started it (M4 8, E6), and a subagent of a subagent is one more
+ * rail. A step of a subagent that has an approval shows in the main list,
+ * where its card can show. So does a step whose parent is no step of the run.
+ */
 export function placeSteps(steps: StreamStep[]): {
   main: StreamStep[]
-  childrenOf: Map<string, StreamStep[]>
+  subagentOf: (step: StreamStep) => SubagentStep[]
 } {
-  const childrenOf = new Map<string, StreamStep[]>()
   if (steps.every((s) => s.parentToolUseId === null)) {
-    return { main: steps, childrenOf }
+    return { main: steps, subagentOf: () => NO_STEPS }
   }
   const byCall = new Map<string, StreamStep>()
   for (const step of steps) {
     if (step.toolUseId !== null) byCall.set(step.toolUseId, step)
   }
-  // The step of the main loop above a step, or null when there is none.
-  const rootOf = (step: StreamStep): StreamStep | null => {
+  // False when a parent above the step is no step of the run, or when the
+  // parents make a loop.
+  const reachesMain = (step: StreamStep): boolean => {
     const visited = new Set<StreamStep>()
     let at = step
     while (at.parentToolUseId !== null) {
       const parent = byCall.get(at.parentToolUseId)
-      if (parent === undefined || visited.has(parent)) return null
+      if (parent === undefined || visited.has(parent)) return false
       visited.add(parent)
       at = parent
     }
-    return at
+    return true
   }
   const main: StreamStep[] = []
+  const byParent = new Map<string, StreamStep[]>()
   for (const step of steps) {
-    const root =
-      step.parentToolUseId === null || step.approval !== null
-        ? null
-        : rootOf(step)
-    if (root === null || root.toolUseId === null) {
+    const parent = step.parentToolUseId
+    if (parent === null || step.approval !== null || !reachesMain(step)) {
       main.push(step)
       continue
     }
-    const list = childrenOf.get(root.toolUseId) ?? []
+    const list = byParent.get(parent) ?? []
     list.push(step)
-    childrenOf.set(root.toolUseId, list)
+    byParent.set(parent, list)
   }
-  return { main, childrenOf }
+  // One list for each call, so a row keeps its props from one build to the
+  // next call of subagentOf.
+  const tree = new Map<string, SubagentStep[]>()
+  const subagentOf = (step: StreamStep): SubagentStep[] => {
+    const id = step.toolUseId
+    const children = id === null ? undefined : byParent.get(id)
+    if (id === null || children === undefined) return NO_STEPS
+    const known = tree.get(id)
+    if (known !== undefined) return known
+    const list = children.map((child) => ({
+      step: child,
+      subagent: subagentOf(child),
+    }))
+    tree.set(id, list)
+    return list
+  }
+  return { main, subagentOf }
 }
 
 /** The steps that show in the main list (placeSteps). */
@@ -263,13 +282,13 @@ export type TranscriptItem =
    */
   | { type: "user"; id: string; text: string; note?: string }
   | { type: "group"; id: string; group: StepGroup }
-  /** `children`: the steps of the subagent of an Agent call (M4 8, E6). */
+  /** `subagent`: the steps of the subagent of an Agent call (M4 8, E6). */
   | {
       type: "step"
       id: string
       step: StreamStep
       failed: boolean
-      children: StreamStep[]
+      subagent: SubagentStep[]
     }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
@@ -493,7 +512,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     items.push({ type: "user", id: "task", text: run.input })
   }
 
-  const { main: steps, childrenOf } = placeSteps(view.steps)
+  const { main: steps, subagentOf } = placeSteps(view.steps)
   const folded = Math.min(Math.max(0, input.folded), steps.length)
   const lastFolded = folded > 0 ? (steps[folded - 1]?.step ?? null) : null
   const inFold = (afterStep: number | null) =>
@@ -543,15 +562,12 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
   for (const step of steps.slice(folded)) {
     const failed = step.step === failedStep
     sawFailed ||= failed
-    const children =
-      (step.toolUseId === null ? undefined : childrenOf.get(step.toolUseId)) ??
-      NO_CHILDREN
     items.push({
       type: "step",
       id: `step-${step.step}`,
       step,
       failed,
-      children,
+      subagent: subagentOf(step),
     })
     items.push(...steersAfter(step.step))
     items.push(...refusalsWhere((after) => after === step.step))
