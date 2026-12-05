@@ -15,6 +15,11 @@ export type RunFailure = {
   detail: string | null
   /** The failed step, or null when the run failed before step 1. */
   step: number | null
+  /**
+   * If a retry from the step can copy the workspace of the run (M4 6.5).
+   * Absent for a run with no workspace.
+   */
+  copy?: "ok" | "gone" | "over_limit"
 }
 
 export type FailureView = {
@@ -80,6 +85,7 @@ export function failureOf(run: ApiRun): RunFailure {
     message: run.failureMessage,
     detail: run.failureDetail,
     step: run.failedStep,
+    ...(run.workspace ? { copy: run.workspace.copy } : {}),
   }
 }
 
@@ -147,6 +153,32 @@ export function failureView(failure: RunFailure): FailureView {
       fromStep: false,
       note: "A retry runs the same setup and will likely fail the same way. Fix the cause, then start the run again.",
       short: "Fix the cause, then start the run again.",
+    }
+  }
+  // A retry from the step works on a copy of the workspace. With no volume
+  // to copy, or one over its disk limit, only a new start can run.
+  if (
+    step !== null &&
+    (failure.copy === "gone" || failure.copy === "over_limit")
+  ) {
+    const gone = failure.copy === "gone"
+    return {
+      label: kind === "tool" ? "Tool failed" : "Failed",
+      heading:
+        kind === "tool"
+          ? `A tool call failed at step ${step}`
+          : `The run stopped at step ${step}`,
+      said: null,
+      command: null,
+      storeTarget: null,
+      stepError: message,
+      fromStep: false,
+      note: gone
+        ? "The workspace of the run is gone, so a retry cannot go on from this step. A retry from the start makes a new workspace."
+        : "The workspace of the run is over its disk limit, so a copy of it would fail at once. Retry from the start, or raise the disk limit of the agent.",
+      short: gone
+        ? "Its workspace is gone. A retry starts it again."
+        : "Its workspace is over the disk limit. A retry starts it again.",
     }
   }
   const fromStep = step !== null

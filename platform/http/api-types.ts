@@ -1,7 +1,11 @@
 // Plain types only. The web app imports this file with `import type`, so
 // nothing here may pull in server code.
 
-import type { ApprovalState } from "../runtime/events"
+import type {
+  ApprovalState,
+  StepStartEvent,
+  ToolInputEvent,
+} from "../runtime/events"
 
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
@@ -44,11 +48,16 @@ export type ApiTrigger =
       repositories: string[]
     }
 
+// How the UI shows the result and the live output of a tool (M4 8, D18).
+// The UI picks the block from this field, never from the name of the tool.
+export type ApiOutputFormat = "text" | "terminal" | "diff"
+
 export type ApiTool = {
   // The `server.tool` form, never the SDK form.
   name: string
   description: string
   effect: "read" | "write"
+  output: ApiOutputFormat
 }
 
 export type ApiAtBudget = "ask" | "queue"
@@ -64,10 +73,39 @@ type ApiAgentBase = {
   tools: ApiTool[]
   // The rule of each tool by name, after the defaults of spec 5.7.
   policy: Record<string, "auto" | "ask">
-  limits: { maxTurns: number }
+  // `maxMinutes` is the time in the state `running` (M4 6.9).
+  limits: { maxTurns: number; maxMinutes: number }
+  // The sandbox of each run (M4 7, 8 E3). Null for an agent with none.
+  workspace: ApiWorkspace | null
   // Set when a tool of the agent requires an env variable that is not set.
   // The agent is then broken, and no run of it starts.
   missingEnv?: string[]
+}
+
+export type ApiWorkspace = {
+  // "owner/name".
+  repository: string
+  // The branch of a run, with `<run>` in place of the run number. An agent
+  // with a tickets trigger also names the branch of a ticket run.
+  branch: string
+  // The rule of the call that opens the pull request of a run. Null for an
+  // agent that opens none.
+  pullRequest: "auto" | "ask" | null
+  // The hosts that the sandbox can reach. Empty: no outbound connection.
+  egress: string[]
+  // The tools in the image, from the label that the image build writes.
+  // Null when the image is not on the machine, has no label, or Podman does
+  // not answer.
+  tools: string[] | null
+  limits: {
+    memoryMb: number
+    cpus: number
+    diskGb: number
+    // The longest time of one command.
+    commandSec: number
+  }
+  // The days that a failed or cancelled run keeps its workspace.
+  keepDays: number
 }
 
 export type ApiAgent = ApiAgentBase &
@@ -130,6 +168,13 @@ export type ApiRun = {
   pool: "plan" | "api"
   resultSentence: string | null
   foldLabel: string | null
+  // The link of the result, such as a pull request (M4 8, E4). An https URL,
+  // or null. A list and a detail of runs give it. The answer of a control
+  // has null.
+  resultUrl: string | null
+  // What is left of the workspace of the run. Null for a run with none, and
+  // in the answer of a control.
+  workspace: ApiRunWorkspace | null
   // The failed step of a failed run, or null when it failed before step 1.
   failedStep: number | null
   failureMessage: string | null
@@ -148,12 +193,29 @@ export type ApiRun = {
   endedAt: string | null
 }
 
+export type ApiRunWorkspace = {
+  // `live` while the run can still use it, `kept` after a failure or a
+  // cancel, `removed` when the volume is gone.
+  state: "live" | "kept" | "removed"
+  // The time that a kept volume may go. ISO 8601.
+  keepUntil: string | null
+  // If a retry from the failed step can copy the volume (M4 6.5). `gone`: no
+  // volume is left. `over_limit`: the volume is over the disk limit of the
+  // agent, so its copy would fail at once. With both, only a retry from the
+  // start can run.
+  copy: "ok" | "gone" | "over_limit"
+}
+
 export type ApiStep = {
   step: number
   kind: "text" | "thinking" | "tool"
   status: "running" | "done" | "error" | "dropped" | "stopped"
   toolName: string | null
   toolUseId: string | null
+  // The format of a tool step, from the current definition of its tool.
+  // "text" for a tool that the agent no longer has. Null for a text or
+  // thinking step.
+  output: ApiOutputFormat | null
   durationMs: number | null
   tokens: ApiTokens | null
   costUsd: number | null
@@ -438,7 +500,13 @@ export type {
 // data shapes:
 // - a stored event (`run.start`, `step.start`, `step.end`, `tool.input`, ...):
 //   the event with its `seq`, and `id:` is the seq.
+//   A `step.start` of a tool step also has `output` (see ApiStepStart), and
+//   a `tool.input` can have `limitSec` (see ApiToolInput). The event log
+//   stores neither.
+//   A stored event of the replay also has `ageMs` (see ApiReplayed).
 // - `text.delta` and `thinking.delta`: a delta, with no `id:`.
+// - `tool.output`: the output of a running tool call, with no `id:` (see
+//   ApiToolOutput).
 // - `end`: the last frame. The run reached `succeeded`, `failed` or
 //   `cancelled`, and the server closes the stream after it. A client that
 //   sees `end` must not connect again.
@@ -449,6 +517,42 @@ export type ApiRunDelta = {
   // True on the one frame that follows the replay when the client connects
   // in the middle of a block. Its text is the whole text of the block so far,
   // so the client replaces what it has for this step and does not append.
+  snapshot?: true
+}
+
+// How long ago the log took a stored event, on the clock of the service. Only
+// a frame of the replay has it. The UI counts the clock of an open step from
+// this age, so a reload does not start the clock again, and the clock of the
+// browser does not have to match the clock of the service.
+export type ApiReplayed = { ageMs?: number }
+
+// The step.start frame. A tool step has the format of its tool, from the
+// current definition, so the UI can open the right block before the result.
+export type ApiStepStart = StepStartEvent & {
+  seq: number
+  output?: ApiOutputFormat
+}
+
+// The tool.input frame. A call with a time limit has it in seconds, from the
+// current definition of its tool, for the time bar of the live view (M4 8,
+// E2). The event log does not store it.
+export type ApiToolInput = ToolInputEvent & {
+  seq: number
+  limitSec?: number
+}
+
+// Output that a tool sends while its call runs (M4 6.4). The frames of one
+// step are in order, and the client appends each text to the output of the
+// step. The result of the call holds the final output, so a client may drop
+// these frames once the step ends.
+export type ApiToolOutput = {
+  type: "tool.output"
+  step: number
+  toolUseId: string
+  text: string
+  // True on the one frame that follows the replay when the client connects
+  // during the call. Its text is the output so far (at most the last 30 000
+  // characters), so the client replaces what it has for this step.
   snapshot?: true
 }
 
@@ -499,6 +603,21 @@ export type ApiMachineSample = {
   dbBytes: number | null
   liveRuns: number
   queuedRuns: number
+}
+
+export type ApiSandboxes = {
+  // The sandboxes that run now, each with the memory that it holds.
+  live: { runId: string; memoryMb: number }[]
+  // `SANDBOX_MEMORY_TOTAL_MB`.
+  memoryTotalMb: number
+  // How many sandboxes fit under the memory total: the live ones, and as
+  // many more of the largest agent memory as fit beside them.
+  fits: number
+  // The memory of one sandbox: the smallest and the largest of the agents.
+  memoryMb: { min: number; max: number }
+  // The disk of the container storage: what the storage holds, and the disk
+  // that it sits on. Null when Podman does not answer.
+  disk: { usedBytes: number; totalBytes: number; freeBytes: number } | null
 }
 
 // The outcome of one message of the relay: the outcomes of the receive steps
@@ -552,6 +671,8 @@ export type MachineResponse = {
       }
   // Runs in `running` against `LIVE_RUN_LIMIT`.
   runs: { live: number; limit: number }
+  // The sandboxes of the runs (M4 8, E5). Null when no agent has a workspace.
+  sandboxes: ApiSandboxes | null
   queue: { queued: number; oldestWaitSeconds: number | null }
   uptime: { startedAt: string; seconds: number }
   // Null when the service does not know its version.

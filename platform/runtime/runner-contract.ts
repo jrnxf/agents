@@ -112,11 +112,13 @@ function steerEvents(events: PlatformEvent[]): PlatformEvent[] {
   return events.filter((event) => steerTypes.has(event.type))
 }
 
-// The events without the steer events, with the seq numbers that they have
-// when no steer is in the stream.
-function withoutSteers(events: PlatformEvent[]): PlatformEvent[] {
+// The events that the recording gives: no steer events, with the seq numbers
+// that the events have when no steer is in the stream, and no live tool
+// output, which the tool handler sends and the recording does not hold.
+function asRecorded(events: PlatformEvent[]): PlatformEvent[] {
   let removed = 0
   return events.flatMap((event): PlatformEvent[] => {
+    if (event.type === "tool.output") return []
     if (steerTypes.has(event.type)) {
       removed++
       return []
@@ -216,7 +218,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       expect(types.lastIndexOf("step.start")).toBeGreaterThan(read)
       // The steer events take two seq numbers, and the rest of the stream is
       // the recording as it was.
-      expect(withoutSteers(events)).toEqual(mapped("tool-call"))
+      expect(asRecorded(events)).toEqual(mapped("tool-call"))
       const seqs = events.filter(isStored).map((event) => event.seq)
       expect(seqs).toEqual(seqs.map((_, i) => i + 1))
       expect(outcome.mapperState.nextSeq).toBe(seqs.length + 1)
@@ -240,7 +242,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       expect(outcome.undeliveredSteers).toEqual([
         { id, text: "Make it short." },
       ])
-      expect(withoutSteers(events)).toEqual(mapped("text"))
+      expect(asRecorded(events)).toEqual(mapped("text"))
       expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
       expect(await handle.removeSteer(id)).toBe("dropped")
     }, 10_000)
@@ -262,7 +264,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
         { type: "steer", id, text: "Never mind.", seq: expect.any(Number) },
         { type: "steer.remove", id, seq: expect.any(Number) },
       ])
-      expect(withoutSteers(events)).toEqual(mapped("tool-call"))
+      expect(asRecorded(events)).toEqual(mapped("tool-call"))
       expect(outcome.undeliveredSteers).toEqual([])
       // A second remove gets the same answer.
       expect(await handle.removeSteer(id)).toBe("removed")

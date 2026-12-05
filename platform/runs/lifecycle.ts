@@ -5,6 +5,7 @@
 import { z } from "zod"
 
 import type { AgentResult } from "../define"
+import { safeResultUrl } from "./result-url"
 
 export const runStates = [
   "queued",
@@ -147,10 +148,12 @@ export type DerivedResult = {
   /** The result asks for a notification (M2 spec 5.5). Not stored. */
   notify: boolean
   /**
-   * The link of the result, such as a pull request (M4 7). Not stored. The
-   * ticket loop reads it at the end of a ticket run (ticket loop spec 5.3).
+   * The link of the result, such as a pull request (M4 7). Only a valid
+   * structured result has one, and only a safe https URL. The run stores it,
+   * and the ticket loop reads it at the end of a ticket run (ticket loop spec
+   * 5.3).
    */
-  url?: string
+  url: string | null
   /** Where the sentence came from. The UI can mark a run with no structured output. */
   source: "structured" | "text" | "failure" | "none"
 }
@@ -199,13 +202,13 @@ export function deriveResult(input: {
         sentence: clipSentence(parsed.data.sentence.trim()),
         foldLabel: parsed.data.foldLabel?.trim() || null,
         notify: parsed.data.notify === true,
+        url: safeResultUrl(parsed.data.url),
         source: "structured",
-        ...(parsed.data.url === undefined ? {} : { url: parsed.data.url }),
       }
     }
   }
   const failure = input.failureMessage?.trim()
-  const fallback = { foldLabel: null, notify: false }
+  const fallback = { foldLabel: null, notify: false, url: null }
   if (failure) return { ...fallback, sentence: failure, source: "failure" }
   const line = firstLine(input.text)
   if (line !== null) return { ...fallback, sentence: line, source: "text" }

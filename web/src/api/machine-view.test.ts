@@ -20,6 +20,7 @@ describe("formatBytes", () => {
     expect(formatBytes(GIB - 1)).not.toContain("GiB")
     expect(formatBytes(GIB)).toBe("1.0 GiB")
     expect(formatBytes(46.4 * GIB)).toBe("46 GiB")
+    expect(formatBytes(3726 * GIB)).toBe("3.6 TiB")
   })
 })
 

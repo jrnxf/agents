@@ -58,6 +58,7 @@ import {
   fromSdkName,
   type Agent,
   type ApprovalView,
+  type ToolContext,
   type ToolSandbox,
 } from "../define"
 import {
@@ -328,6 +329,11 @@ export type Executor = {
    * memory only, as the hold is.
    */
   holdReason(runId: string): string | undefined
+  /**
+   * The sandboxes that run now, each with the memory that it takes from the
+   * memory total (M4 6.9). A run that waits for an answer has none.
+   */
+  liveSandboxes(): { runId: string; memoryMb: number }[]
   /**
    * Ends a run as cancelled with the end marker, and tells the listeners.
    * Throws InvalidRunMoveError when the run has ended already.
@@ -956,7 +962,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           "succeeded",
           {},
           undefined,
-          result.url ?? null
+          result.url
         )
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
@@ -1573,7 +1579,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       const views = new Map<string, ApprovalView>()
-      const decide = approvalDecider(db, entry, run.id, scope, views)
+      const approvedCalls = new Map<
+        string,
+        NonNullable<ToolContext["approvedCall"]>
+      >()
+      const decide = approvalDecider(
+        db,
+        entry,
+        run.id,
+        scope,
+        views,
+        approvedCalls
+      )
       budget = enforcer?.openStream(run, entry, decide) ?? null
       const stream: StreamState = {
         stepOfTool: new Map(),
@@ -1589,6 +1606,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run: { id: run.id, number: run.number },
           context: { now: clock(), input: run.input, runNumber: run.number },
           decide: budget?.decide ?? decide,
+          approvedCalls,
           ledger,
           store: createAgentStore(db, entry.id),
           ...(sandbox === undefined ? {} : { sandbox }),
@@ -1874,6 +1892,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     dequeue: drop,
 
     holdReason: (runId) => admission.reason(runId),
+
+    liveSandboxes: () => admission.reserved(),
 
     settleCancelled,
 

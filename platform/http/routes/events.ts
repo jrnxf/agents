@@ -2,12 +2,17 @@ import type { Db } from "../../db/pool"
 import {
   getRun,
   listLiveRuns,
-  readEventsAfter,
+  readEventLog,
   type RunRecord,
 } from "../../db/runs"
 import type { Executor, ExecutorNotice } from "../../runs/executor"
-import type { LiveBuffer, OpenBlock } from "../../runs/live-buffer"
-import type { PlatformEvent } from "../../runtime/events"
+import type { Registry } from "../../registry"
+import type {
+  LiveBuffer,
+  OpenBlock,
+  OpenToolOutput,
+} from "../../runs/live-buffer"
+import type { PlatformEvent, StoredEvent } from "../../runtime/events"
 import {
   subscribeTicketChanges,
   type TicketChangeKind,
@@ -15,17 +20,23 @@ import {
 import type {
   ApiLiveFrame,
   ApiLiveRun,
+  ApiReplayed,
   ApiRunDelta,
   ApiRunEnd,
+  ApiStepStart,
+  ApiToolInput,
+  ApiToolOutput,
 } from "../api-types"
 import { HttpError, type Route, type RouteContext } from "../router"
 import { sseResponse, type SseStream } from "../sse"
+import { toolLimitSec, toolOutputFormat } from "../tool-output"
 import { uuidPattern } from "./runs"
 
 export type EventRouteDeps = {
   db: Db
   executor: Executor
   liveBuffer: LiveBuffer
+  registry: Registry
   keepaliveMs: number
 }
 
@@ -86,21 +97,55 @@ function streamRun(
   after: number,
   stream: SseStream
 ): Promise<void> {
-  const { db, executor, liveBuffer } = deps
+  const { db, executor, liveBuffer, registry } = deps
   const buffered: ExecutorNotice[] = []
   let following = false
   let lastSent = after
+  // Set from the run row, before the replay sends the first step.start.
+  let agentId = ""
   // The blocks that the client knows as ended. A delta of such a block is
   // late, and its text is already in the step.end event.
   const ended = new Set<number>()
 
-  function sendEvent(event: PlatformEvent): void {
+  // What the current definition of the tool adds to a frame: the format of
+  // a tool step, and the time limit of a call.
+  function withFormat(
+    event: StoredEvent
+  ): StoredEvent | ApiStepStart | ApiToolInput {
+    const agent = registry.getAgent(agentId)
+    if (event.type === "step.start" && event.kind === "tool") {
+      return { ...event, output: toolOutputFormat(agent, event.toolName) }
+    }
+    if (event.type === "tool.input") {
+      const limitSec = toolLimitSec(agent, event.toolName, event.input)
+      return limitSec === undefined ? event : { ...event, limitSec }
+    }
+    return event
+  }
+
+  // `loggedAt` is set for an event of the replay.
+  function sendEvent(event: PlatformEvent, loggedAt?: Date): void {
     if ("seq" in event) {
       if (event.seq <= lastSent) return
       lastSent = event.seq
       if (event.type === "step.end") ended.add(event.step)
-      stream.send({ event: event.type, data: event, id: event.seq })
-    } else if (!ended.has(event.step)) {
+      const age: ApiReplayed =
+        loggedAt === undefined
+          ? {}
+          : { ageMs: Math.max(0, Date.now() - loggedAt.getTime()) }
+      const data = { ...withFormat(event), ...age }
+      stream.send({ event: event.type, data, id: event.seq })
+    } else if (ended.has(event.step)) {
+      return
+    } else if (event.type === "tool.output") {
+      const data: ApiToolOutput = {
+        type: event.type,
+        step: event.step,
+        toolUseId: event.toolUseId,
+        text: event.text,
+      }
+      stream.send({ event: event.type, data })
+    } else {
       const data: ApiRunDelta = {
         type: event.type,
         step: event.step,
@@ -137,18 +182,21 @@ function streamRun(
   // finalAtStart sees it. A row passed in from the route would miss that.
   // Read now, in the same turn as the subscribe: no notice can come between.
   const open: OpenBlock | null = liveBuffer.block(runId)
+  const outputs: OpenToolOutput[] = liveBuffer.toolOutputs(runId)
 
   return (async () => {
     const run = await getRun(db, runId)
     if (run === null) return stream.close()
+    agentId = run.agentId
     // A final state here means the log is complete when it is read below.
     const finalAtStart = endState(run.state)
 
     for (;;) {
-      const page = await readEventsAfter(db, runId, lastSent, {
+      const page = await readEventLog(db, runId, {
+        afterSeq: lastSent,
         limit: replayPage,
       })
-      for (const event of page) sendEvent(event)
+      for (const { event, at } of page) sendEvent(event, at)
       if (page.length < replayPage) break
     }
 
@@ -159,6 +207,18 @@ function streamRun(
         type: open.kind === "text" ? "text.delta" : "thinking.delta",
         step: open.step,
         text: open.text,
+        snapshot: true,
+      }
+      stream.send({ event: data.type, data })
+    }
+    // The output so far of each tool call that runs now, for the same reason.
+    for (const output of outputs) {
+      if (ended.has(output.step)) continue
+      const data: ApiToolOutput = {
+        type: "tool.output",
+        step: output.step,
+        toolUseId: output.toolUseId,
+        text: output.text,
         snapshot: true,
       }
       stream.send({ event: data.type, data })

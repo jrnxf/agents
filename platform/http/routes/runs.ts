@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import type { Agent } from "../../define"
 import type { Registry } from "../../registry"
 
 import {
@@ -22,6 +23,7 @@ import {
 import type { Db } from "../../db/pool"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
 import { RunRejectedError, type Executor } from "../../runs/executor"
+import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
 import type {
   AllRunsResponse,
@@ -33,6 +35,8 @@ import type {
   RunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
+import { toolOutputFormat } from "../tool-output"
+import type { RunExtras } from "./run-extras"
 
 // The run number is an integer column.
 const maxRunNumber = 2_147_483_647
@@ -60,6 +64,11 @@ export function toApiRun(run: RunRecord): ApiRun {
     pool: run.pool,
     resultSentence: run.resultSentence,
     foldLabel: run.foldLabel,
+    // Only a run that passed links its result. The model wrote the link, so
+    // it is checked on each read too: old rows came from the events as-is.
+    resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
+    // `createRunExtras` fills this for a list and for a detail.
+    workspace: null,
     failedStep: run.failedStep,
     failureMessage: run.failureMessage,
     failureKind: run.failureKind,
@@ -85,13 +94,17 @@ function toApiMissed(entry: MissedSlots): ApiMissedSlots {
   }
 }
 
-function toApiStep(step: StepRecord): ApiStep {
+function toApiStep(step: StepRecord, agent: Agent | undefined): ApiStep {
   return {
     step: step.step,
     kind: step.kind,
     status: step.status,
     toolName: step.toolName,
     toolUseId: step.toolUseId,
+    output:
+      step.kind === "tool"
+        ? toolOutputFormat(agent, step.toolName ?? "")
+        : null,
     durationMs: step.durationMs,
     tokens: step.tokens && { ...step.tokens },
     costUsd: step.costUsd,
@@ -213,6 +226,8 @@ export function runRoutes(deps: {
   registry: Registry
   db: Db
   executor: Executor
+  /** Adds the result link and the workspace of each run. */
+  runExtras: RunExtras
 }): Route[] {
   async function start(
     agentId: string,
@@ -318,7 +333,7 @@ export function runRoutes(deps: {
             ? (await listAllMissedSlots(deps.db, agentId)).map(toApiMissed)
             : []
         const missed = before === undefined ? allMissed : []
-        const runs = page.runs.map(toApiRun)
+        const runs = await deps.runExtras(page.runs)
         const states = await countAllRunsByState(deps.db, { agentId, trigger })
         const counts = {
           ...emptyCounts(),
@@ -356,9 +371,12 @@ export function runRoutes(deps: {
         if (found === null) {
           throw new HttpError(404, "not_found", `No run with id "${id}".`)
         }
+        const [run] = await deps.runExtras([found.run])
         const body: RunDetailResponse = {
-          run: toApiRun(found.run),
-          steps: found.steps.map(toApiStep),
+          run: run ?? toApiRun(found.run),
+          steps: found.steps.map((step) =>
+            toApiStep(step, deps.registry.getAgent(found.run.agentId))
+          ),
           retries: await listRetries(deps.db, id),
         }
         return json(body)
@@ -387,7 +405,7 @@ export function runRoutes(deps: {
         const allMissed = (await listMissedSlots(deps.db, id)).map(toApiMissed)
         // The missed entries show on the first page only.
         const missed = before === undefined ? allMissed : []
-        const runs = page.runs.map(toApiRun)
+        const runs = await deps.runExtras(page.runs)
         // The counts cover all runs of the agent, not this page.
         const states = await countRunsByState(deps.db, id)
         const counts = {

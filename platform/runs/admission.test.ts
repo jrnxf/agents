@@ -17,6 +17,7 @@ import {
   type Agent,
   type ToolContext,
 } from "@/platform/define"
+import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -35,7 +36,11 @@ import type { AllRunsResponse } from "../http/api-types"
 import { startServer } from "../http/server"
 import type { Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
-import { createFakeSandbox, type Sandbox } from "../sandbox"
+import {
+  createFakeSandbox,
+  createPodmanSandbox,
+  type Sandbox,
+} from "../sandbox"
 import { createExecutor, type Executor, type ExecutorDeps } from "./executor"
 import type { RunState } from "./lifecycle"
 
@@ -402,6 +407,35 @@ describe("the free disk", () => {
       await s.release(run)
     } finally {
       await s.executor.suspend()
+    }
+  })
+
+  // With a hung Podman the read of the free disk did not end. The executor
+  // claims one run at a time, so no run started, with a workspace or not.
+  test("while Podman does not answer the disk read, a new run with a workspace waits with that reason, and other runs start", async () => {
+    const hung = await writeHungPodman()
+    const podman = createPodmanSandbox({
+      instance: "test",
+      binary: hung.binary,
+      readLimits: { imageToolsMs: 500, storageMs: 500, freeDiskMs: 500 },
+    })
+    const s = setup({ minFreeDiskGb: 5, diskRecheckMs: 20 })
+    const answers = s.sandbox.freeDiskBytes
+    s.sandbox.freeDiskBytes = podman.freeDiskBytes
+    try {
+      const run = await s.submit(small)
+      const other = await s.submit(plain)
+      await waitForState(other, "succeeded")
+
+      expect(await stateOf(run)).toBe("queued")
+      expect(s.executor.holdReason(run)).toContain("did not answer")
+      expect(s.created).toEqual([])
+
+      s.sandbox.freeDiskBytes = answers
+      await s.release(run)
+    } finally {
+      await s.executor.suspend()
+      await hung.remove()
     }
   })
 })

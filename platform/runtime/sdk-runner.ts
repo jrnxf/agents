@@ -336,6 +336,7 @@ function launch(
         ledger: input.ledger ?? memoryLedger(),
         store: input.store,
         sandbox: input.sandbox,
+        approvedCalls: input.approvedCalls,
         onToolFailure: (toolFailure) => {
           // The input stays open until stop() sends the interrupt.
           failure ??= { kind: "tool", ...toolFailure }
@@ -347,6 +348,13 @@ function launch(
           mapper.seal()
           // No interrupted mark: the tool failure stays the reason.
           if (!interrupting) interrupting = stop(false)
+        },
+        // The mapper knows the step of the call. The channel takes no event
+        // after the end of the stream.
+        onToolOutput: (toolUseId, chunk) => {
+          if (ended) return
+          const event = mapper.toolOutput(toolUseId, chunk)
+          if (event !== null) channel.push(event)
         },
         hooks: policyHooks(agent, { gate, decide }),
       }),
