@@ -413,6 +413,18 @@ export function defineAgent(definition: AgentDefinition): Agent {
       )
     }
   }
+  // A delivery goes to the first webhook trigger of an agent only (registry
+  // webhookOf), so a second one, such as an issueLabel next to a webhook,
+  // would never start a run.
+  if (
+    definition.triggers.filter((item) => item.kind === "webhook").length > 1
+  ) {
+    fail(
+      id,
+      "triggers",
+      "an agent takes one webhook trigger (webhook or issueLabel), because a delivery goes only to the first one"
+    )
+  }
   // The same holds for a run of an issue label (M4 6.13).
   for (const { repository } of issueLabelTriggers(definition.triggers)) {
     if (!workspace) {

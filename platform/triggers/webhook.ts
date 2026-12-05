@@ -383,7 +383,9 @@ async function agentSteps(
       if (isGroupedInput(selected)) {
         input = selected.input
         groupKey = selected.groupKey
-        issue = selected.issue
+        // Only the issue label trigger may name the issue that the pull
+        // request closes. A custom select cannot close an issue.
+        if (trigger.issueLabel !== undefined) issue = selected.issue
       } else {
         input = selected
       }

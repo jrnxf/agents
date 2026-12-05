@@ -188,6 +188,20 @@ describe("defineAgent", () => {
         })
       )
     ).toContain("triggers")
+    // Bug: a second webhook trigger loads, shows in the console, and never
+    // gets a delivery.
+    expect(
+      failure(() =>
+        defineAgent({
+          ...base,
+          triggers: [
+            ...triggers,
+            issueLabel({ label: "agent", repository: "example/project" }),
+          ],
+          workspace: { repository: "example/project" },
+        })
+      )
+    ).toContain("one webhook trigger")
   })
 
   test("the budget field must fit the pool", () => {

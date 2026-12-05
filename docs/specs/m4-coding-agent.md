@@ -736,7 +736,7 @@ The event. A run starts only when all of these hold. Any other delivery gets the
 | The login of the sender is `GITHUB_OWNER_LOGIN` | See "Who can start a run" below |
 | The issue is open | A closed issue is done work |
 
-Which repositories. A run clones the one repository of `workspace.repository`, so the trigger names that one repository, and `defineAgent` refuses another name, as for the tickets trigger. As built, the repository of a run comes from the agent file, not from a field at the start (D19 picked a field, which is not built). The App is installed on all repositories of the owner (D4), so the issue events of every repository reach the service, and the trigger drops the ones of other repositories. When D19 is built, the trigger can take a list, and the run can take the repository of the event.
+Which repositories. A run clones the one repository of `workspace.repository`, so the trigger names that one repository, and `defineAgent` refuses another name, as for the tickets trigger. As built, the repository of a run comes from the agent file, not from a field at the start. The decision log picked a repository field at the start, but it is not built. The App is installed on all repositories of the owner, so the issue events of every repository reach the service, and the trigger drops the ones of other repositories. When the repository field is built, the trigger can take a list, and the run can take the repository of the event.
 
 Who can start a run. Only a label that the owner adds. GitHub lets anyone with triage access add a label, and an issue form can add a label when anyone opens an issue (`labels` in the form). Then the sender is the author of the issue. Without the login check, a stranger could start a run with text of their own on a public repository. The login comes from `GITHUB_OWNER_LOGIN`, as for the ticket loop. An agent with the trigger needs that variable: without it the agent is broken (M2 5.7), and no run of it starts, by hand or by label, until the owner sets it.
 
@@ -744,11 +744,15 @@ The task. The input of the run is the text `<title>\n\n<body>` of the issue, as 
 
 The pull request. The run keeps the issue number in a field of the run that only the trigger sets, never a tool. `pr.open` writes `Closes #<n>` as the first line of the body, as for a ticket run (6.7 step 5), and still refuses a closing keyword from the model. The branch is `agent/<agent id>/<run number>`, as for a manual run. A retry and a follow-up keep the issue number of their run.
 
+The size of the event. The relay and the `/hooks` route refuse a body over 64 KiB with a 413, and GitHub then shows a failed delivery. An `issues` event holds the issue body and also the issue, label, repository, sender and installation objects. GitHub lets an issue body hold 65,536 characters, so an issue with a very long body (a pasted log) starts no run. Put a long log in a comment or a file, not in the body. No data on how big the objects around the body are.
+
+One webhook trigger per agent. The route gives a delivery to the first webhook trigger of an agent only, so `defineAgent` refuses an agent with two, such as an `issueLabel` and a `webhook`, or two labels.
+
 A repeat label. A redelivery of one event keeps its delivery id, so it starts nothing (M2 5.6). A remove and a new add of the label is a new event, and it starts a new run: it is the way to ask again after a run that failed or a pull request that was closed. The group key `issue:<owner/name>#<n>` makes two runs of one issue run one after the other, never at one time. The second run does not know about the first. If the first opened a pull request, the second opens another one. No data on how often a label is added again.
 
 What the owner sets up, once:
 
-1. The App subscribes to the `Issues` event. It has Issues: read already (6.7).
+1. The App subscribes to the `Issues` event. It has Issues: read already (6.7). The trigger uses the shared webhook source `github`, so the App URL ends in `/agents/github`, with the key `WEBHOOK_SECRET_GITHUB`, as for the CI triage agent.
 2. The label exists on the repository.
 3. `GITHUB_OWNER_LOGIN` is in the env of the service.
 4. The agent file has the trigger, from a release of the platform that has it.
