@@ -513,9 +513,10 @@ function RunViewInner({
               <PinnedBar
                 target={pinned}
                 onJump={() => {
-                  // The owner can close the timeline that holds the buttons. The find of
-                  // the browser opens a closed panel with this event, with no animation,
-                  // so the jump lands on the buttons in the next frame.
+                  // The owner can close the timeline that holds the buttons.
+                  // The find of the browser opens a closed panel with this
+                  // event, with no animation, so the jump lands on the
+                  // buttons in the next frame.
                   anchors
                     .get(pinned.anchorId)
                     ?.closest("[hidden=until-found]")
