@@ -60,6 +60,7 @@ import {
   type BudgetNotice,
   type BudgetStream,
 } from "../budget/enforce"
+import { budgetHoldSentence } from "../budget/hold"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import {
   assertRunModel,
@@ -109,6 +110,7 @@ import {
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
+import { insertBudgetOverride } from "../db/budget-overrides"
 import { openedPullRequest } from "../db/ledger"
 import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
@@ -143,7 +145,7 @@ import type {
   HeldSteer,
   SteerRemoval,
 } from "../runtime/runner"
-import { createAdmission } from "./admission"
+import { createAdmission, type AdmissionAnswer } from "./admission"
 import {
   copySourceOf,
   isFollowUpKind,
@@ -166,6 +168,13 @@ import {
   runReruns,
   settleInterruptedCalls,
 } from "./interrupted"
+import {
+  readFailureCause,
+  runFailureFacts,
+  runLimitFacts,
+  type CauseFacts,
+  type FailureCause,
+} from "./failure-cause"
 import type { FailureKind } from "./lifecycle"
 import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
@@ -260,7 +269,14 @@ export type ExecutorNotice =
       ticket?: TicketClaim
     }
   /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
-  | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
+  | {
+      type: "budget"
+      runId: string
+      agentId: string
+      /** The number of the run. Absent when the sender did not know it. */
+      runNumber?: number
+      budget: BudgetNotice
+    }
 
 export type SubmitInput = {
   agentId: string
@@ -412,6 +428,25 @@ export type Executor = {
    * memory only, as the hold is.
    */
   holdReason(runId: string): string | undefined
+  /**
+   * The typed cause of the hold of a queued run: a budget limit, the
+   * sandbox memory or the free disk (docs/specs/run-failure.md). Null for a
+   * run that waits for none. In memory only, as the hold is.
+   */
+  hold(runId: string): FailureCause | null
+  /**
+   * "Start past the limit": lets a queued run that a budget limit holds
+   * pass that limit, once, and checks it again at once. The override row is
+   * the record of who passed which limit.
+   */
+  overrideBudget(
+    runId: string,
+    by: string
+  ): Promise<
+    | { kind: "overridden"; run: RunRecord }
+    | { kind: "not_found" }
+    | { kind: "not_held" }
+  >
   /**
    * The sandboxes that run now, each with the memory that it takes from the
    * memory total (M4 6.9). A run that waits for an answer has none.
@@ -748,6 +783,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The runs that passed their time limit or their disk limit, with the
   // message of their failure. Their interrupt is a failure.
   const breached = new Map<string, string>()
+  // The limit record of each breach, for the failure cause.
+  const breachedFacts = new Map<string, CauseFacts>()
+  // The start of the stream of each live run, in the time of the database
+  // records: the failure cause reads only the model requests of the stream.
+  const streamStarts = new Map<string, Date>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -831,7 +871,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   function notifyBudget(
-    run: { id: string; agentId: string },
+    run: { id: string; agentId: string; number?: number },
     budget: BudgetNotice
   ): void {
     for (const listener of allListeners) {
@@ -840,6 +880,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           type: "budget",
           runId: run.id,
           agentId: run.agentId,
+          ...(run.number === undefined ? {} : { runNumber: run.number }),
           budget,
         })
       )
@@ -863,6 +904,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     // A run that waited for memory can have blocked the ones behind it.
     admission.release(runId)
+    enforcer?.forget(runId)
     settleIdle()
     return true
   }
@@ -1108,12 +1150,30 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     run: RunRecord,
     message: string,
     step: number | null,
-    source: { kind: FailureKind; detail?: string | null } = {
+    source: {
+      kind: FailureKind
+      detail?: string | null
+      facts?: CauseFacts
+    } = {
       kind: "platform",
     }
   ): Promise<void> {
+    const { facts, ...kept } = source
+    // A limit of the run that it breached is the cause, unless the site
+    // knows better.
+    const cause = await readFailureCause(
+      db,
+      run.id,
+      {
+        kind: source.kind,
+        facts: facts ?? breachedFacts.get(run.id) ?? {},
+        sandboxed: sandboxed.has(run.id),
+        since: streamStarts.get(run.id) ?? null,
+      },
+      log
+    )
     const ended = await endRun(db, run.id, "failed", {
-      failure: { message, step, ...source },
+      failure: { message, step, ...kept, cause },
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
     notifyState(ended.run, undefined, ended.ticket)
@@ -1274,7 +1334,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             ? "The run reached its model spend limit."
             : modelSpendLimitMessage(maxUsd),
         stream.lastStep,
-        { kind: "model_api", detail: outcome.failure.message }
+        {
+          kind: "model_api",
+          detail: outcome.failure.message,
+          facts: runLimitFacts("run_spend", maxUsd ?? null, null),
+        }
       )
       return
     }
@@ -1366,7 +1430,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           said === null ? failure.message : clip(said, maxSaidLength),
           failedStep(failure, stream),
-          { kind: failure.kind, detail }
+          { kind: failure.kind, detail, facts: runFailureFacts(failure) }
         )
         return
       }
@@ -1645,7 +1709,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function roomFor(
     runId: string,
     expected: "queued" | "running" | "waiting"
-  ): Promise<"go" | "held" | { fail: string }> {
+  ): Promise<"go" | "held" | Extract<AdmissionAnswer, object>> {
     const run = await getRun(db, runId)
     const agent =
       run?.state === expected ? registry.getAgent(run.agentId) : undefined
@@ -1684,7 +1748,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         if (room !== "go") {
           const run = await getRun(db, runId)
           if (run?.state === "running") {
-            await fail(run, room.fail, null, { kind: "start" })
+            await fail(run, room.fail, null, {
+              kind: "start",
+              facts: room.facts,
+            })
           }
           return null
         }
@@ -1759,7 +1826,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // A run can only end from running, so a run that can never fit fails
       // after its claim.
       if (room !== "go") {
-        await fail(run, room.fail, null, { kind: "start" })
+        await fail(run, room.fail, null, { kind: "start", facts: room.facts })
         return null
       }
       if (await failBroken(run)) return null
@@ -1813,9 +1880,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // cannot reach the next stream of the run.
     let breachWork: Promise<void> | null = null
     let streamState: StreamState | null = null
-    const breach = (message: string) => {
+    const breach = (message: string, facts: CauseFacts) => {
       if (breached.has(runId)) return
       breached.set(runId, message)
+      breachedFacts.set(runId, facts)
       limitStop.abort()
       breachWork = (async () => {
         await workspaces.kill(runId)
@@ -1837,7 +1905,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const limitMs = entry.limits.maxMinutes * 60_000
       const usedMs = await getRunningMs(db, runId)
       if (usedMs >= limitMs) {
-        await fail(run, timeLimitMessage(entry.limits.maxMinutes), null)
+        await fail(run, timeLimitMessage(entry.limits.maxMinutes), null, {
+          kind: "platform",
+          facts: runLimitFacts(
+            "run_time",
+            entry.limits.maxMinutes,
+            usedMs / 60_000
+          ),
+        })
         return
       }
       // A run that picked a model keeps it while it is queued or waits, and
@@ -1897,7 +1972,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           `The workspace could not start: ${describeError(error)}`,
           null,
-          { kind: "start" }
+          { kind: "start", facts: { layer: "sandbox" } }
         )
         return
       } finally {
@@ -1914,7 +1989,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // The timer starts before the settle and the reruns of a resume, so a
       // command that the recovery waits for cannot pass the limit.
       timeLimit = setTimeout(
-        () => breach(timeLimitMessage(entry.limits.maxMinutes)),
+        () =>
+          breach(
+            timeLimitMessage(entry.limits.maxMinutes),
+            runLimitFacts(
+              "run_time",
+              entry.limits.maxMinutes,
+              entry.limits.maxMinutes
+            )
+          ),
         Math.max(0, limitMs - usedMs - (performance.now() - began))
       )
       timeLimit.unref?.()
@@ -1926,7 +2009,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           limitBytes: diskGb * GIB,
           intervalMs: limits.diskCheckMs ?? DISK_CHECK_MS,
           log,
-          onOver: () => breach(diskLimitMessage(diskGb)),
+          onOver: () =>
+            breach(
+              diskLimitMessage(diskGb),
+              runLimitFacts("sandbox_disk", diskGb, null)
+            ),
         })
       }
       // What the code of a tool gets for a reconcile, a rerun or an approval
@@ -2043,6 +2130,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const proxy = container === undefined ? undefined : deps.modelProxy
       const proxied = proxy !== undefined
       proxiedStream = proxied
+      streamStarts.set(runId, new Date())
       budget =
         enforcer?.openStream(run, entry, decide, { costFromProxy: proxied }) ??
         null
@@ -2152,6 +2240,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       await breachWork
       handles.delete(runId)
       breached.delete(runId)
+      breachedFacts.delete(runId)
+      streamStarts.delete(runId)
       sandboxed.delete(runId)
       skillLists.close(runId)
       if (began !== null) {
@@ -2415,7 +2505,25 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
     dequeue: drop,
 
-    holdReason: (runId) => admission.reason(runId),
+    holdReason: (runId) =>
+      admission.reason(runId) ?? budgetHoldSentence(enforcer?.hold(runId)),
+
+    hold: (runId) => admission.hold(runId) ?? enforcer?.hold(runId) ?? null,
+
+    async overrideBudget(runId, by) {
+      const run = await getRun(db, runId)
+      if (run === null) return { kind: "not_found" }
+      const reason =
+        run.state === "queued" ? enforcer?.heldReason(runId) : undefined
+      if (reason === undefined) return { kind: "not_held" }
+      await insertBudgetOverride(db, { runId, reason, by })
+      // The run list and the page read the hold again. A queued run has no
+      // event log yet (its first stream takes seq 1), so this is a state
+      // notice, and the override row is the record.
+      notifyState(run)
+      wake()
+      return { kind: "overridden", run }
+    },
 
     liveSandboxes: () => admission.reserved(),
 

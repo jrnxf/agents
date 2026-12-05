@@ -1,0 +1,380 @@
+// The typed cause of a failed or held run (docs/specs/run-failure.md): a
+// layer, the raw fields, the limit records and a status class. The class
+// picks the next action of the owner. No rule here reads the text of an
+// error: the facts come from typed fields where the failure is made. All
+// but readFailureCause is pure.
+
+import {
+  readFailedModelRequest,
+  type ModelRequestRow,
+} from "../db/model-requests"
+import type { Db } from "../db/pool"
+import type { Pool } from "../define"
+import type { RunFailure } from "../runtime/runner"
+import type { FailureKind } from "./lifecycle"
+
+export const failureLayers = [
+  "model_api",
+  "model_proxy",
+  "sandbox",
+  "tool",
+  "github",
+  "budget",
+  "schema",
+  "platform",
+] as const
+export type FailureLayer = (typeof failureLayers)[number]
+
+export type FailureClass = "credential" | "limit" | "unreachable" | "input"
+
+/**
+ * The HTTP status of the layer, "refused" for a start that the service
+ * refused, or null when no status is known.
+ */
+export type FailureStatus = number | "refused" | null
+
+export type LimitName =
+  | "agent_budget"
+  | "agent_share"
+  | "api_cap"
+  | "plan_ceiling"
+  | "plan_window"
+  | "run_spend"
+  | "run_time"
+  | "sandbox_disk"
+  | "sandbox_memory"
+  | "free_disk"
+
+export type LimitScope = "run" | "agent" | "pool" | "account" | "host"
+
+export type LimitUnit = "usd" | "fraction" | "mb" | "gb" | "minutes"
+
+/** A setting that changes a limit, in the agent file or the host env. */
+export type LimitSetting = {
+  key: string
+  where: "agent" | "host"
+  change: "raise" | "lower"
+}
+
+export type LimitRecord = {
+  limit: LimitName
+  scope: LimitScope
+  /** True for the limit that holds or failed the run. Else context. */
+  held: boolean
+  used: number | null
+  max: number | null
+  unit: LimitUnit
+  /** The room that this run needs, for sandbox_memory. */
+  need: number | null
+  /** The plan window, or the budget period ("week", "month"). */
+  window: string | null
+  /** An ISO time when the limit frees up by itself. */
+  resetsAt: string | null
+  settings: LimitSetting[]
+  /** True when "Start past the limit" can pass it for this run. */
+  overridable: boolean
+  override: { by: string; at: string } | null
+  /** For a queued hold: the other agents whose runs it holds now. */
+  holds: string[]
+}
+
+/** What runs.failure_facts holds. */
+export type FailureFacts = {
+  status: FailureStatus
+  /** The error.type of the JSON error body, or the result subtype. */
+  errorType: string | null
+  /** The request-id reply header of the model API. */
+  upstreamRequestId: string | null
+  limits: LimitRecord[]
+}
+
+export type FailureCause = FailureFacts & {
+  layer: FailureLayer
+  /** The request_id of the failed model_requests record. */
+  requestId: string | null
+}
+
+const settingsOf: Record<LimitName, LimitSetting[]> = {
+  agent_budget: [],
+  agent_share: [
+    { key: "AGENT_PLAN_USD_PER_WEEK", where: "host", change: "raise" },
+  ],
+  api_cap: [{ key: "API_CREDIT_MONTHLY_USD", where: "host", change: "raise" }],
+  plan_ceiling: [{ key: "PLAN_CEILING", where: "host", change: "raise" }],
+  plan_window: [],
+  run_spend: [{ key: "limits.maxUsd", where: "agent", change: "raise" }],
+  run_time: [{ key: "limits.maxMinutes", where: "agent", change: "raise" }],
+  sandbox_disk: [
+    { key: "workspace.limits.diskGb", where: "agent", change: "raise" },
+  ],
+  sandbox_memory: [
+    { key: "workspace.limits.memoryMb", where: "agent", change: "lower" },
+    { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
+  ],
+  free_disk: [
+    { key: "SANDBOX_MIN_FREE_DISK_GB", where: "host", change: "lower" },
+  ],
+}
+
+const scopeOf: Record<LimitName, LimitScope> = {
+  agent_budget: "agent",
+  agent_share: "pool",
+  api_cap: "pool",
+  plan_ceiling: "account",
+  plan_window: "account",
+  run_spend: "run",
+  run_time: "run",
+  sandbox_disk: "run",
+  sandbox_memory: "host",
+  free_disk: "host",
+}
+
+const overridableLimits = new Set<LimitName>([
+  "agent_budget",
+  "agent_share",
+  "api_cap",
+  "plan_ceiling",
+])
+
+/**
+ * One limit record, with its scope and its settings from the table of the
+ * spec. `pool` picks the budget key of agent_budget.
+ */
+export function limitRecord(
+  limit: LimitName,
+  fields: {
+    held: boolean
+    used: number | null
+    max: number | null
+    unit: LimitUnit
+    need?: number | null
+    window?: string | null
+    resetsAt?: Date | string | null
+    pool?: Pool
+    queued?: boolean
+    override?: { by: string; at: string } | null
+    holds?: string[]
+  }
+): LimitRecord {
+  const resetsAt =
+    fields.resetsAt instanceof Date
+      ? fields.resetsAt.toISOString()
+      : (fields.resetsAt ?? null)
+  return {
+    limit,
+    scope: scopeOf[limit],
+    held: fields.held,
+    used: fields.used,
+    max: fields.max,
+    unit: fields.unit,
+    need: fields.need ?? null,
+    window: fields.window ?? null,
+    resetsAt,
+    settings:
+      limit === "agent_budget"
+        ? [
+            {
+              key:
+                fields.pool === "api"
+                  ? "budget.usdPerMonth"
+                  : "budget.usdPerWeek",
+              where: "agent",
+              change: "raise",
+            },
+          ]
+        : settingsOf[limit],
+    overridable: fields.queued === true && overridableLimits.has(limit),
+    override: fields.override ?? null,
+    holds: fields.holds ?? [],
+  }
+}
+
+/**
+ * The status class, from the limit records, the status and the layer alone
+ * (spec 2.4). The class picks the next action, and where the retry goes.
+ */
+export function failureClass(
+  cause: Pick<FailureCause, "layer" | "status" | "errorType" | "limits">
+): FailureClass {
+  if (cause.limits.some((limit) => limit.held)) return "limit"
+  const status = statusOf(cause)
+  if (typeof status !== "number") return "input"
+  if (status === 401 || status === 403) return "credential"
+  // The model API sends 402 billing_error for the billing of the account
+  // behind the credential. The proxy sends 402 for its own refusals.
+  if (status === 402 && cause.layer === "model_api") return "credential"
+  if (status === 429 || status >= 500) return "unreachable"
+  return "input"
+}
+
+// The status that the model API gives each error type (its errors page).
+// An error event inside a stream comes after the status 200 of the reply,
+// so the class takes the status of its type.
+const statusOfErrorType: Record<string, number> = {
+  authentication_error: 401,
+  billing_error: 402,
+  permission_error: 403,
+  rate_limit_error: 429,
+  api_error: 500,
+  timeout_error: 504,
+  overloaded_error: 529,
+}
+
+function statusOf(
+  cause: Pick<FailureCause, "layer" | "status" | "errorType">
+): FailureStatus {
+  const { status, errorType } = cause
+  if (cause.layer !== "model_api" || typeof status !== "number") return status
+  if (status >= 400 || errorType === null) return status
+  return statusOfErrorType[errorType] ?? status
+}
+
+/** The facts that a failure site knows. Each is optional. */
+export type CauseFacts = {
+  layer?: FailureLayer
+  status?: FailureStatus
+  errorType?: string | null
+  limits?: LimitRecord[]
+}
+
+/** The typed facts of a runtime failure, for causeOf. */
+export function runFailureFacts(failure: RunFailure): CauseFacts {
+  switch (failure.kind) {
+    case "result": {
+      // An error result of subtype "success" names its cause in its
+      // terminal reason, such as prompt_too_long. With a status, the model
+      // API refused the call: a 400 for a prompt that is too long.
+      const errorType = failure.terminalReason ?? failure.subtype
+      return typeof failure.status === "number"
+        ? { layer: "model_api", status: failure.status, errorType }
+        : { errorType }
+    }
+    case "model_api":
+      return { status: failure.status ?? null }
+    case "tool":
+      return failure.facts ?? {}
+    case "start":
+    case "init_tools":
+    case "process":
+      return {}
+  }
+}
+
+// A record that the model API or the proxy answered with an error.
+function failed(record: ModelRequestRow | null): record is ModelRequestRow {
+  return (
+    record !== null &&
+    (record.status >= 400 ||
+      record.refusal !== null ||
+      record.errorType !== null)
+  )
+}
+
+/**
+ * The cause of a failed run (spec 3). The explicit layer of the failure site
+ * comes first. Then the failed model request of the stream, when the run
+ * failed on the model. Then the kind of the failure.
+ */
+export function causeOf(input: {
+  kind: FailureKind
+  facts: CauseFacts
+  /** True when the run had a sandbox. */
+  sandboxed: boolean
+  /** The failed model request of the stream (readFailedModelRequest). */
+  failedRequest: ModelRequestRow | null
+}): FailureCause {
+  const { kind, facts, failedRequest } = input
+  const limits = facts.limits ?? []
+  const own = (layer: FailureLayer, status: FailureStatus): FailureCause => ({
+    layer,
+    status: facts.status ?? status,
+    errorType: facts.errorType ?? null,
+    upstreamRequestId: null,
+    requestId: null,
+    limits,
+  })
+  if (facts.layer !== undefined) return own(facts.layer, null)
+  if (
+    (kind === "model_api" || kind === "result" || kind === "process") &&
+    failed(failedRequest)
+  ) {
+    return {
+      layer: failedRequest.refusal === null ? "model_api" : "model_proxy",
+      status: failedRequest.status,
+      errorType: failedRequest.errorType,
+      upstreamRequestId: failedRequest.upstreamRequestId,
+      requestId: failedRequest.requestId,
+      limits,
+    }
+  }
+  switch (kind) {
+    case "model_api":
+      return own("model_api", null)
+    case "result":
+      return own("schema", null)
+    case "tool":
+      return own("tool", null)
+    case "start":
+    case "process":
+      return own(input.sandboxed ? "sandbox" : "platform", null)
+    case "init_tools":
+    case "platform":
+      return own("platform", null)
+  }
+}
+
+/** The facts of a cause, as runs.failure_facts holds them. */
+export function factsOf(cause: FailureCause): FailureFacts {
+  return {
+    status: cause.status,
+    errorType: cause.errorType,
+    upstreamRequestId: cause.upstreamRequestId,
+    limits: cause.limits,
+  }
+}
+
+/**
+ * The facts of a limit of the run that failed it: the time limit (a limit
+ * of the service), the disk limit of the sandbox, or the spend cap (the
+ * proxy record gives the layer of that one).
+ */
+export function runLimitFacts(
+  limit: "run_time" | "sandbox_disk" | "run_spend",
+  max: number | null,
+  used: number | null
+): CauseFacts {
+  const unit =
+    limit === "run_time" ? "minutes" : limit === "sandbox_disk" ? "gb" : "usd"
+  const record = limitRecord(limit, { held: true, used, max, unit })
+  if (limit === "run_spend") return { limits: [record] }
+  return {
+    layer: limit === "run_time" ? "platform" : "sandbox",
+    limits: [record],
+  }
+}
+
+/**
+ * The cause of a failure, with the failed model request of the stream that
+ * started at `since`. A failed read of the request gives none: the end of
+ * the run must not fail on it.
+ */
+export async function readFailureCause(
+  db: Db,
+  runId: string,
+  input: Omit<Parameters<typeof causeOf>[0], "failedRequest"> & {
+    since: Date | null
+  },
+  log: (message: string) => void
+): Promise<FailureCause> {
+  const { since, ...rest } = input
+  let failedRequest: ModelRequestRow | null = null
+  try {
+    failedRequest = await readFailedModelRequest(db, runId, since)
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error)
+    log(
+      `The failed model request of the run ${runId} could not be read: ${text.split("\n")[0]}`
+    )
+  }
+  return causeOf({ ...rest, failedRequest })
+}

@@ -14,6 +14,7 @@ import {
   startOf,
   type GitHubReader,
 } from "./shared"
+import { GitHubError } from "../../github/error"
 
 // The limits of one call. They live here and nowhere else.
 export const checkLimits = {
@@ -151,7 +152,7 @@ async function read<S extends z.ZodType>(
   const what = `${path.split("?")[0]} of ${repo}`
   if (!response.ok) {
     await response.body?.cancel()
-    throw new Error(refusal(response.status, what))
+    throw new GitHubError(response.status, refusal(response.status, what))
   }
   const body: unknown = await response.json().catch(() => null)
   const answer = shape.safeParse(body)

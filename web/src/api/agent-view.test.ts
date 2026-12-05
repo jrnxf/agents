@@ -119,6 +119,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     failureMessage: null,
     failureKind: null,
     failureDetail: null,
+    failureCause: null,
+    hold: null,
     costUsd: 0.1,
     tokens: {
       inputTokens: 0,

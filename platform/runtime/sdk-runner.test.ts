@@ -1024,6 +1024,7 @@ describe("SdkRunner", () => {
       toolName: "demo.read_note",
       toolUseId: "toolu_fixture_01",
       message: "the note store is down",
+      facts: { layer: "tool", status: null },
     })
     const steps = events.flatMap((event) =>
       "step" in event && typeof event.step === "number" ? [event.step] : []

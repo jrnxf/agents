@@ -99,6 +99,8 @@ function createHub() {
     interrupt: unused,
     dequeue: unused,
     holdReason: unused,
+    hold: unused,
+    overrideBudget: unused,
     serviceLine: unused,
     liveSandboxes: unused,
     settleCancelled: unused,

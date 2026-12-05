@@ -49,6 +49,12 @@ import type {
   StoredEvent,
   TokenCounts,
 } from "../runtime/events"
+import {
+  factsOf,
+  type FailureCause,
+  type FailureFacts,
+  type FailureLayer,
+} from "../runs/failure-cause"
 import { run, type Db, type Orm } from "./pool"
 import * as schema from "./schema"
 import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
@@ -137,6 +143,8 @@ export type RunRecord = {
   failureKind: FailureKind | null
   /** The error of the SDK when the message is the last text of the model. */
   failureDetail: string | null
+  /** Null for a run that is not failed, or that failed before it was kept. */
+  failureCause: FailureCause | null
   sessionId: string | null
   /** The saved MapperState of the runner. This module does not read it. */
   mapperState: Json | null
@@ -226,6 +234,14 @@ function toRun(row: RunRow): RunRecord {
     failureMessage: row.failureMessage,
     failureKind: row.failureKind as FailureKind | null,
     failureDetail: row.failureDetail,
+    failureCause:
+      row.failureLayer === null
+        ? null
+        : {
+            ...(row.failureFacts as FailureFacts),
+            layer: row.failureLayer as FailureLayer,
+            requestId: row.failureRequest,
+          },
     sessionId: row.sessionId,
     mapperState: row.mapperState as Json | null,
     costUsd: row.costUsd,
@@ -502,6 +518,12 @@ export async function moveRunIn(
         failureKind:
           next.failure === null ? null : (next.failure.kind ?? "platform"),
         failureDetail: next.failure?.detail ?? null,
+        failureLayer: next.failure?.cause?.layer ?? null,
+        failureRequest: next.failure?.cause?.requestId ?? null,
+        failureFacts:
+          next.failure?.cause === undefined
+            ? null
+            : factsOf(next.failure.cause),
         // A failed run shows its failure when no result sentence came first.
         resultSentence: sql`COALESCE(${runs.resultSentence}, ${message}::text)`,
       })

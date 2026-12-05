@@ -10,6 +10,7 @@ import { openApprovalsIn, type NewApproval } from "./approvals"
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf, type RunRecord } from "./runs"
 import { approvals as approvalRows, toolCalls } from "./schema"
+import type { ToolFailureFacts } from "../runtime/tool-failure"
 
 export type ToolCallState =
   | "started"
@@ -58,6 +59,11 @@ export type ToolCallEnd = {
   output: string
   isError: boolean
   error: string | null
+  /**
+   * The typed facts of a handler that threw, for the failure cause of the
+   * run. Not stored.
+   */
+  facts?: ToolFailureFacts
 }
 
 type ToolCallRow = typeof toolCalls.$inferSelect

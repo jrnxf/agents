@@ -52,9 +52,10 @@ import {
   type PinnedTarget,
 } from "./pinned-bar"
 import { ResultIcon } from "./status"
-import { ResultLinkButton, type FailureContext } from "./steps"
+import type { FailureContext } from "./retry-card"
+import { ResultLinkButton } from "./steps"
 import { Transcript } from "./transcript"
-import { CallSheetProvider } from "./turn-row"
+import { CallSheetProvider } from "./call-sheet"
 
 export type RunViewProps = {
   run: ApiRun
@@ -457,10 +458,7 @@ function RunViewInner({
   const docked =
     !live && state !== "queued" && (start !== null || link !== null)
   // The line that says the agent works, between two steps of a live run.
-  const thinking =
-    state === "running" && view.openStep === null && !view.ended
-      ? turns.length + 1
-      : null
+  const thinking = state === "running" && view.openStep === null && !view.ended
 
   return (
     <div
@@ -514,13 +512,23 @@ function RunViewInner({
             {showBar && pinned && (
               <PinnedBar
                 target={pinned}
-                onJump={() =>
-                  scrollToMessage(pinned.itemId, {
-                    align: "end",
-                    behavior: "smooth",
-                    scrollMargin: -belowAnchor(anchors, pinned),
-                  })
-                }
+                onJump={() => {
+                  // The owner can close the timeline that holds the buttons.
+                  // The find of the browser opens a closed panel with this
+                  // event, with no animation, so the jump lands on the
+                  // buttons in the next frame.
+                  anchors
+                    .get(pinned.anchorId)
+                    ?.closest("[hidden=until-found]")
+                    ?.dispatchEvent(new Event("beforematch"))
+                  requestAnimationFrame(() =>
+                    scrollToMessage(pinned.itemId, {
+                      align: "end",
+                      behavior: "smooth",
+                      scrollMargin: -belowAnchor(anchors, pinned),
+                    })
+                  )
+                }}
               />
             )}
             {live && <Composer runId={run.id} state={state} view={view} />}

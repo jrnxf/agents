@@ -45,6 +45,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     failureMessage: null,
     failureKind: null,
     failureDetail: null,
+    failureCause: null,
+    hold: null,
     costUsd: 0.0231,
     tokens: { ...zeroTokens, inputTokens: 300, outputTokens: 50 },
     createdAt: "2026-11-27T14:20:00.000Z",

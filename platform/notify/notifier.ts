@@ -11,11 +11,14 @@
 // A channel failure goes to the log. It never reaches the run: the executor
 // guards its listeners, and the send here is never awaited by the run.
 
-import type { BudgetNotice } from "../budget/enforce"
 import type { ExecutorNotice } from "../runs/executor"
 import { isTerminalState } from "../runs/lifecycle"
 import { needsHumanNotice } from "../tickets/notices"
+import { createBudgetPusher } from "./budget-push"
 import type { NotificationChannel } from "./channel"
+import { approvalUrl, runUrl } from "./urls"
+
+export { approvalUrl, runUrl }
 
 export type Notifier = { stop(): void }
 
@@ -23,34 +26,12 @@ type Source = {
   subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
 }
 
-/** The page of an approval, and of a run. The routes of web/src/router.tsx. */
-export const approvalUrl = (runId: string) => `/approve/${runId}`
-export const runUrl = (runId: string) => `/runs/${runId}`
-
-function usd(value: number): string {
-  return `$${value.toFixed(2)}`
-}
-
-/** One sentence for a budget notice. It has numbers and names only. */
-function budgetSentence(budget: BudgetNotice): string {
-  const spend =
-    budget.spentUsd !== null && budget.limitUsd !== null
-      ? ` It spent ${usd(budget.spentUsd)} of ${usd(budget.limitUsd)}.`
-      : ""
-  switch (budget.action) {
-    case "queued":
-      return `A run waits for the budget (${budget.reason}).${spend}`
-    case "ask":
-      return `A run asks to go on past the budget (${budget.reason}).${spend}`
-    case "paused":
-      return `The plan rejected a run, so it is paused (${budget.reason}).${spend}`
-  }
-}
-
 export function startNotifier(options: {
   source: Source
   channel: NotificationChannel
   log?: (line: string) => void
+  /** How long a queued budget hold waits for the others of its group. */
+  budgetGroupMs?: number
 }): Notifier {
   const { source, channel } = options
   const log = options.log ?? ((line: string) => console.warn(line))
@@ -106,7 +87,14 @@ export function startNotifier(options: {
       })
   }
 
-  const stop = source.subscribeAll((notice) => {
+  const budgetPusher = createBudgetPusher({
+    deliver: (push) => deliver(push.title, push.body, push.url),
+    ...(options.budgetGroupMs === undefined
+      ? {}
+      : { groupMs: options.budgetGroupMs }),
+  })
+
+  const unsubscribe = source.subscribeAll((notice) => {
     switch (notice.type) {
       case "event": {
         const { event } = notice
@@ -127,26 +115,25 @@ export function startNotifier(options: {
       }
       case "budget": {
         const { budget } = notice
-        // A queued hold has no approval: it is one fact for each reason.
+        // Only an ask has an approval. A queued hold and a pause have none.
         const approval =
-          budget.action === "queued"
-            ? undefined
-            : budgetApproval.get(notice.runId)
-        send(
-          notice.runId,
-          approval === undefined
-            ? `budget:${budget.reason}:${budget.action}`
-            : `budget:${approval}`,
-          `Budget reached: ${notice.agentId}`,
-          budgetSentence(budget),
-          budget.action === "queued"
-            ? runUrl(notice.runId)
-            : approvalUrl(notice.runId)
-        )
+          budget.action === "ask" ? budgetApproval.get(notice.runId) : undefined
+        budgetPusher.push({
+          runId: notice.runId,
+          agentId: notice.agentId,
+          ...(notice.runNumber === undefined
+            ? {}
+            : { runNumber: notice.runNumber }),
+          budget,
+          ...(approval === undefined ? {} : { approvalId: approval }),
+        })
         return
       }
       case "state": {
         const { run, ticket } = notice
+        if (run.state === "running" || isTerminalState(run.state)) {
+          budgetPusher.release(run.id)
+        }
         if (ticket?.state === "needs_human") {
           if (claimEnd(run.id)) {
             const ask = needsHumanNotice(ticket, runUrl(run.id))
@@ -177,5 +164,10 @@ export function startNotifier(options: {
       }
     }
   })
-  return { stop }
+  return {
+    stop() {
+      unsubscribe()
+      budgetPusher.stop()
+    },
+  }
 }
