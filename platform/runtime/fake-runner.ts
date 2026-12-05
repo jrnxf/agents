@@ -293,7 +293,10 @@ function play(
         reason === "tool_deferred_unavailable" &&
         replayed !== undefined
       ) {
-        await decideOne(replayed.name, replayed.id, replayed.input)
+        // The CLI runs the replayed call when the hook allows it, as it
+        // does a new one.
+        const call = await decideOne(replayed.name, replayed.id, replayed.input)
+        return call === null ? [] : [call]
       }
       return []
     }

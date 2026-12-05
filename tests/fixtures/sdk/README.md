@@ -17,7 +17,7 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `echo-read`         | `demo.read_note` one time. The script has no scenario.              |
 | `notes-plan`        | `demo.read_note` 7 times. The script has no scenario.               |
 
-No recording calls `pr.open` yet.
+No recording file calls `pr.open`. `tests/coding-run.test.ts` builds one at test time from `sandbox-builtins` and `defer-allow`.
 
 ## Record again
 
