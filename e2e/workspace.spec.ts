@@ -94,17 +94,16 @@ test("a workspace run shows its command live, its edit and its pull request", as
 
   endTestRun()
 
-  const card = page.locator("[data-slot=result-card]")
-  await expect(card.getByRole("link", { name: "Open PR #7" })).toHaveAttribute(
-    "href",
-    workspaceResult.url
-  )
+  const header = page.locator("[data-slot=run-header]")
+  await expect(
+    header.getByRole("link", { name: /^Open PR #7/ })
+  ).toHaveAttribute("href", workspaceResult.url)
   await expect(page.locator("[data-slot=run-view]")).toHaveAttribute(
     "data-run-state",
     "succeeded"
   )
 
-  const edit = page.locator("[data-slot=step]").filter({ hasText: "fs.edit" })
+  const edit = page.locator("[data-call-line='fs.edit']")
   await edit.getByRole("button", { name: /fs\.edit/ }).click()
   const diff = edit.locator("[data-slot=diff-block]")
   await expect(diff).toContainText("src/greet.ts")

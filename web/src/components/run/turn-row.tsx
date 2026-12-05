@@ -43,7 +43,7 @@ import {
 } from "@/components/ui/sheet"
 import { CodeSpans } from "./code-spans"
 import { DiffBlock, DiffCounts } from "./diff-block"
-import type { AnchorRef } from "./pinned-bar"
+import { useAnchorRef } from "./pinned-bar"
 import {
   AnswerError,
   CopyAction,
@@ -154,7 +154,7 @@ function CallLine({ group }: { group: CallGroup }) {
   const diff =
     group.steps.length === 1 && only?.format === "diff" ? diffView(only) : null
   return (
-    <Collapsible>
+    <Collapsible data-call-line={group.toolName}>
       <CollapsibleTrigger
         data-call={group.toolName}
         className="group/call grid w-full grid-cols-[0.875rem_minmax(0,1fr)_auto] items-center gap-x-2 rounded-sm py-0.5 text-left text-[0.8125rem] leading-5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -243,19 +243,55 @@ function ThinkingQuote({ text }: { text: string }) {
   )
 }
 
+/** Receives the buttons of one card, by a key of its own, for the pinned bar. */
+type RegisterAnchor = (key: string, el: HTMLElement | null) => void
+
+/**
+ * A call that stays a step of its own. Its buttons report under the key of
+ * the step, as one turn can hold two approval cards.
+ */
+function ApartStep({
+  step,
+  card,
+  failureMessage,
+  anchorKey,
+  registerAnchor,
+}: {
+  step: Turn["steps"][number]
+  card: boolean
+  failureMessage: string | null
+  anchorKey: string
+  registerAnchor?: RegisterAnchor
+}) {
+  const anchorRef = useAnchorRef(registerAnchor, anchorKey)
+  return (
+    <div data-slot="step" data-step={step.step}>
+      <ToolStep
+        step={step}
+        card={card}
+        failureMessage={failureMessage}
+        anchorRef={anchorRef}
+      />
+      {step.approval?.id != null && (
+        <AnswerError approvalId={step.approval.id} />
+      )}
+    </div>
+  )
+}
+
 /** The calls of a turn: a line for each tool, or chips on a phone. */
 function TurnCalls({
   turn,
   cards,
   failedStep,
   failure,
-  anchorRef,
+  registerAnchor,
 }: {
   turn: Turn
   cards: ReadonlyMap<number, ApprovalCardState>
   failedStep: number | null
   failure: FailureContext | null
-  anchorRef?: AnchorRef
+  registerAnchor?: RegisterAnchor
 }) {
   // A call that stays apart breaks the run of chips.
   const parts: Array<CallGroup | CallGroup[]> = []
@@ -290,19 +326,16 @@ function TurnCalls({
         if (step === undefined) return null
         const failed = step.step === failedStep ? failure : null
         return (
-          <div key={part.id} data-apart={step.step}>
-            <ToolStep
-              step={step}
-              card={cards.has(step.step)}
-              failureMessage={
-                failed === null ? null : failureView(failed.failure).stepError
-              }
-              anchorRef={anchorRef}
-            />
-            {step.approval?.id != null && (
-              <AnswerError approvalId={step.approval.id} />
-            )}
-          </div>
+          <ApartStep
+            key={part.id}
+            step={step}
+            card={cards.has(step.step)}
+            failureMessage={
+              failed === null ? null : failureView(failed.failure).stepError
+            }
+            anchorKey={`${turn.id}#${step.step}`}
+            registerAnchor={registerAnchor}
+          />
         )
       })}
     </div>
@@ -322,7 +355,7 @@ export const TurnRow = React.memo(function TurnRow({
   cards,
   failedStep,
   failure,
-  anchorRef,
+  registerAnchor,
 }: {
   turn: Turn
   /** The calls of a waiting run that show an approval card, by step. */
@@ -330,8 +363,10 @@ export const TurnRow = React.memo(function TurnRow({
   /** The step of the turn where the run failed. */
   failedStep: number | null
   failure: FailureContext | null
-  anchorRef?: AnchorRef
+  /** Receives the buttons of each card and of the retry, for the pinned bar. */
+  registerAnchor?: RegisterAnchor
 }) {
+  const retryRef = useAnchorRef(registerAnchor, `${turn.id}#retry`)
   const streaming = turn.steps.some(
     (s) => s.kind === "text" && s.status === "running"
   )
@@ -343,6 +378,8 @@ export const TurnRow = React.memo(function TurnRow({
   return (
     <section
       data-turn={turn.index}
+      data-first-step={turn.steps[0]?.step}
+      data-last-step={turn.steps.at(-1)?.step}
       aria-label={`Turn ${turn.index}`}
       className="border-t py-2.5"
     >
@@ -366,7 +403,10 @@ export const TurnRow = React.memo(function TurnRow({
         </span>
       </div>
       {(turn.body !== "" || streaming) && (
-        <p className="mt-1 ml-[1.625rem] text-sm leading-6 wrap-break-word whitespace-pre-wrap text-foreground/90 md:ml-8">
+        <p
+          data-slot="turn-text"
+          className="mt-1 ml-[1.625rem] text-sm leading-6 wrap-break-word whitespace-pre-wrap text-foreground/90 md:ml-8"
+        >
           <CodeSpans text={turn.body} />
           {streaming && <span className="caret" />}
         </p>
@@ -377,7 +417,7 @@ export const TurnRow = React.memo(function TurnRow({
         cards={cards}
         failedStep={failedStep}
         failure={failure}
-        anchorRef={anchorRef}
+        registerAnchor={registerAnchor}
       />
       {failure && failedAt && (
         <div className="mt-2.5 ml-[1.625rem] md:ml-8">
@@ -387,7 +427,7 @@ export const TurnRow = React.memo(function TurnRow({
             showMessage={!showsError(failedAt)}
             saidAt={failure.saidAt}
             agentId={failure.agentId}
-            anchorRef={anchorRef}
+            anchorRef={retryRef}
           />
         </div>
       )}

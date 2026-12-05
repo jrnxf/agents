@@ -79,24 +79,18 @@ test("a steer of a live run shows after the step that the model read it at", asy
   expect(before).toBeDefined()
   expect(after).toBe((before ?? 0) + 1)
 
-  // The early steps of the ended run are in the fold. Open each step. The
-  // transcript scrolls while the fold opens, so a mouse click on the button
-  // under it can miss. A key press does not.
-  await transcript.getByText(/^Steps 1 to \d+$/).click()
-  await transcript
-    .getByRole("button", { name: "Show each step" })
-    .press("Enter")
-  await expect(transcript.getByText(/^Steps 1 to \d+$/)).toHaveCount(0)
+  // The message sits between the turn that ends with step `before` and the
+  // turn that starts with step `after`.
   const neighbours = await transcript.evaluate((root, text) => {
     const items = [
       ...root.querySelectorAll("[data-slot=message-scroller-item]"),
     ]
     const at = items.findIndex((item) => item.textContent?.includes(text))
-    const stepOf = (index: number) =>
-      items[index]
-        ?.querySelector("[data-slot=step]")
-        ?.getAttribute("data-step") ?? null
-    return { before: stepOf(at - 1), after: stepOf(at + 1) }
+    const turn = (index: number) => items[index]?.querySelector("[data-turn]")
+    return {
+      before: turn(at - 1)?.getAttribute("data-last-step") ?? null,
+      after: turn(at + 1)?.getAttribute("data-first-step") ?? null,
+    }
   }, "Skip the blogs.")
   expect(neighbours).toEqual({
     before: String(before),

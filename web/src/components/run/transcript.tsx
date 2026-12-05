@@ -77,7 +77,7 @@ function ItemView({
           cards={cards}
           failedStep={item.failedStep}
           failure={item.failedStep === null ? null : failure}
-          anchorRef={anchorRef}
+          registerAnchor={registerAnchor}
         />
       )
   }

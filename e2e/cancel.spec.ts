@@ -21,7 +21,11 @@ test("the stop button cancels a live run and keeps its text", async ({
 
   await page.goto(`/runs/${run.id}`)
   const view = page.locator("[data-slot=run-view]")
-  const text = page.getByText(planStart)
+  // The turn that writes the plan.
+  const text = page
+    .getByLabel("Run transcript")
+    .locator("[data-turn]")
+    .filter({ hasText: planStart })
   await expect(view).toHaveAttribute("data-run-state", "running")
   // The text is on its way, so the cancel cuts a block in the middle.
   await expect(text).toBeVisible()
@@ -31,9 +35,8 @@ test("the stop button cancels a live run and keeps its text", async ({
   await expect(view).toHaveAttribute("data-run-state", "cancelled", {
     timeout: 5_000,
   })
-  await expect(
-    page.getByLabel("Run transcript").getByText(/You cancelled the run/)
-  ).toBeVisible()
+  const header = page.locator("[data-slot=run-header]")
+  await expect(header.getByText(/You cancelled the run/)).toBeVisible()
   // The partial text stays, and it is not the whole plan.
   await expect(text).toBeVisible()
   await expect(text).not.toHaveText(/five notes\.$/)
@@ -41,9 +44,6 @@ test("the stop button cancels a live run and keeps its text", async ({
   await expect(
     page.getByRole("button", { name: "Cancel the run" })
   ).toHaveCount(0)
-  await expect(
-    page.locator("[data-slot=run-header]").getByText("Cancelled")
-  ).toBeVisible()
 
   // The stored run says the same after a reload.
   await page.reload()
