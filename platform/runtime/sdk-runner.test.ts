@@ -31,7 +31,6 @@ import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 import { until } from "@/tests/support/service-process"
 import { recordedSteps } from "@/tests/support/fake-claude-steps"
 
-import { bundledCliVersion } from "./child-detail"
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
@@ -429,6 +428,23 @@ describe("SdkRunner and the CLI", () => {
     const argv = log[0]?.argv as string[]
     expect(argv).toContain(`--resume=${fixtureSession}`)
     expect(userTexts(log)).toEqual([""])
+  }, 10_000)
+
+  // A retry resumes the session of the failed run. With no fork, the new run
+  // writes into the session of the old one.
+  test("a resume that asks for a fork tells the CLI to fork the session", async () => {
+    const { runner, input, resumed } = contractRun("defer")
+    const first = await drain(runner.start(input))
+    await drain(
+      runner.resume({
+        ...input,
+        decide: () => ({ decision: "allow" }),
+        sessionId: first.outcome.sessionId ?? "",
+        mapperState: first.outcome.mapperState,
+        forkSession: true,
+      })
+    )
+    expect(resumed?.log()[0]?.argv).toContain("--fork-session")
   }, 10_000)
 
   test("a steer goes to the CLI as a user message with the priority next", async () => {
@@ -938,8 +954,28 @@ describe("SdkRunner", () => {
     expect(outcome.failure.message).not.toContain("see line 2")
     expect(outcome.failure.detail).toContain("see line 2")
     expect(outcome.failure.detail).toContain(`Model: ${plainAgent.model}`)
-    // A startup exit sends no system:init, so the version comes from the SDK.
-    expect(bundledCliVersion()).toMatch(/^\d+\.\d+\.\d+$/)
+  })
+
+  // A startup exit sends no system:init, so the version comes from the SDK.
+  test("the detail of a failed child of the bundled CLI names the version that ships with the SDK", async () => {
+    const exits = (() => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.reject(new Error("The process exited with code 1")),
+      }),
+    })) as unknown as NonNullable<SdkRunnerDeps["query"]>
+    const { outcome } = await drain(
+      runner(fake([]), { executable: undefined, query: exits }).start({
+        agent: plainAgent,
+        run: { id: "run-0048" },
+        context,
+      })
+    )
+    if (outcome.status !== "failed" || outcome.failure.kind !== "process") {
+      throw new Error(`expected a process failure, got ${outcome.status}`)
+    }
+    expect(outcome.failure.detail).toMatch(
+      /^Claude Code: \d+\.\d+\.\d+, bundled with the Agent SDK$/m
+    )
   })
 
   test("a tool handler that fails stops the run with a tool failure, interrupts the turn and maps no later step", async () => {
