@@ -429,10 +429,10 @@ describe("the free disk", () => {
   test("a run that waits for disk makes the sweeper remove a kept volume before its keep time, and then starts", async () => {
     const sweeping: { sandbox?: Sandbox } = {}
     const s = setup({ minFreeDiskGb: 5, diskRecheckMs: 20 }, db, {
-      onDiskHold: () => {
+      onDiskHold: async () => {
         const { sandbox } = sweeping
-        if (sandbox === undefined) return
-        void freeDisk({
+        if (sandbox === undefined) return 0
+        return freeDisk({
           db,
           sandbox,
           keepDays: 7,

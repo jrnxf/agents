@@ -10,7 +10,13 @@
 
 import type { PoolClient } from "pg"
 
-import { chainTipIn, holdWorkspaceIn, lockWorkspaceIn } from "../db/chains"
+import {
+  chainTip,
+  chainTipIn,
+  holdWorkspaceIn,
+  lockWorkspaceIn,
+} from "../db/chains"
+import type { Db } from "../db/pool"
 import { getRun, lockRunIn, type RunRecord } from "../db/runs"
 import type { RunWorkspace } from "../db/workspaces"
 import type { Registry } from "../registry"
@@ -99,28 +105,41 @@ function copyable(row: RunWorkspace | null): boolean {
   return row === null || row.state !== "removed"
 }
 
+function notNewest(): ChatRefusedError {
+  return new ChatRefusedError(
+    "not_newest",
+    "A later run of this chat goes on from it. Send the message to the newest run of the chat."
+  )
+}
+
 /** Throws `not_newest` when the run is not the tip of its chat. */
 export async function checkTipIn(
   client: PoolClient,
   run: RunRecord
 ): Promise<void> {
-  if ((await chainTipIn(client, run.chain)) !== run.id) {
-    throw new ChatRefusedError(
-      "not_newest",
-      "A later run of this chat goes on from it. Send the message to the newest run of the chat."
-    )
-  }
+  if ((await chainTipIn(client, run.chain)) !== run.id) throw notNewest()
+}
+
+/**
+ * The tip check with no lock, before the copy check. The checkpoint of a
+ * follow-up removes the volume of the run before it, so an older run of a
+ * chat must get `not_newest`, which sends the owner to the newest run, not
+ * `workspace_gone`. The transaction checks again.
+ */
+export async function checkTip(db: Db, run: RunRecord): Promise<void> {
+  if ((await chainTip(db, run.chain)) !== run.id) throw notNewest()
 }
 
 /**
  * Throws `repository_changed` when the agent names another repository than
  * the workspace row. A row from before the record names none, so no record
- * proves its repository.
+ * proves its repository. `next` tells the owner what works instead.
  */
 export function checkRepository(
   registry: Agents,
   run: RunRecord,
-  row: RunWorkspace | null
+  row: RunWorkspace | null,
+  next = "Start a new run."
 ): void {
   if (row === null) return
   if (
@@ -129,7 +148,7 @@ export function checkRepository(
   ) {
     throw new ChatRefusedError(
       "repository_changed",
-      "The agent works on another repository now than this chat, or the chat is from before the service recorded its repository. Start a new run."
+      `The agent works on another repository now than this chat, or the chat is from before the service recorded its repository. ${next}`
     )
   }
 }
@@ -178,10 +197,10 @@ function workspaceGone(): ChatRefusedError {
 }
 
 /**
- * The checks of a follow-up of `source` (5.2), in the order of the spec, in
- * the open transaction after the lock of the chain. `source` is the run read
- * under that lock. Returns its workspace row, locked, or null for a run with
- * no workspace.
+ * The checks of a follow-up of `source` (5.2), in the open transaction after
+ * the lock of the chain. `source` is the run read under that lock. The tip
+ * comes before the workspace, as in `checkTip`. Returns the workspace row,
+ * locked, or null for a run with no workspace.
  */
 export async function checkFollowUpIn(
   client: PoolClient,
@@ -189,12 +208,12 @@ export async function checkFollowUpIn(
   source: RunRecord
 ): Promise<RunWorkspace | null> {
   precheckFollowUp(source)
+  await checkTipIn(client, source)
   const row = await lockWorkspaceIn(client, source.id)
   // A run with no row and an agent with a workspace failed before its
   // workspace opened, or ran before the agent had one.
   const needsRow = repositoryOf(registry, source) !== undefined
   if (!copyable(row) || (row === null && needsRow)) throw workspaceGone()
-  await checkTipIn(client, source)
   checkRepository(registry, source, row)
   if (source.sessionId === null) {
     throw new ChatRefusedError(
@@ -277,6 +296,7 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
         throw new FollowUpError("not_found", `No run with id "${runId}".`)
       }
       precheckFollowUp(source)
+      await checkTip(db, source)
       // Outside the transaction: Podman can take seconds.
       try {
         await copyCheck(source)

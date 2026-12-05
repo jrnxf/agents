@@ -7,7 +7,7 @@ import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
 import type { PoolClient } from "pg"
 
 import type { RunState } from "../runs/lifecycle"
-import { run, type Db } from "./pool"
+import { run, type Db, type Orm } from "./pool"
 import { ormOf, type TriggerKind } from "./runs"
 import { runEvents, runs, workspaces } from "./schema"
 import { toWorkspace, type RunWorkspace } from "./workspaces"
@@ -26,17 +26,13 @@ const ownStep = sql`EXISTS (
 )`
 
 /**
- * The id of the tip of a chat, in the open transaction of the caller: the
- * newest run of the chain, other than a later run that ended with no step of
- * its own. Such a run never passed a first step, so it changed nothing. The
- * caller locks the first run of the chain first.
+ * The id of the tip of a chat: the newest run of the chain, other than a
+ * later run that ended with no step of its own. Such a run never passed a
+ * first step, so it changed nothing.
  */
-export async function chainTipIn(
-  client: PoolClient,
-  chain: string
-): Promise<string | null> {
+async function tipOf(orm: Orm, chain: string): Promise<string | null> {
   const [row] = await run(
-    ormOf(client)
+    orm
       .select({ id: runs.id })
       .from(runs)
       .where(
@@ -50,6 +46,25 @@ export async function chainTipIn(
       .limit(1)
   )
   return row?.id ?? null
+}
+
+/**
+ * The tip of a chat in the open transaction of the caller, which locks the
+ * first run of the chain first.
+ */
+export function chainTipIn(
+  client: PoolClient,
+  chain: string
+): Promise<string | null> {
+  return tipOf(ormOf(client), chain)
+}
+
+/**
+ * The tip of a chat with no lock: a first answer before the transaction,
+ * which checks again under the lock.
+ */
+export function chainTip(db: Db, chain: string): Promise<string | null> {
+  return tipOf(db.orm, chain)
 }
 
 export type ChainRun = {

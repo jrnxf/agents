@@ -28,6 +28,7 @@ import {
 } from "@/platform/testing/postgres"
 
 import { listChain } from "../db/chains"
+import { beginToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, readEventsAfter, type RunRecord } from "../db/runs"
@@ -392,6 +393,13 @@ describe("a follow-up", () => {
       heldBy: null,
     })
     expect(chat.removed).toEqual([source.id])
+    // A message to the older run goes to the newest run, as the chat goes
+    // on there. Bug: it said that the chat cannot go on.
+    const older = await chat.followUps
+      .followUp(source.id, "Go on.")
+      .catch((error: unknown) => error)
+    expect(older).toBeInstanceOf(ChatRefusedError)
+    expect((older as ChatRefusedError).code).toBe("not_newest")
     await chat.executor.close()
   })
 
@@ -549,6 +557,46 @@ describe("the source of a follow-up", () => {
     // The old copy goes before the new copy, and the source goes at the
     // checkpoint.
     expect(next.removed).toEqual([queued.id, source.id])
+    await next.executor.close()
+  })
+
+  // Bug: a restart in the first turn of a follow-up runs a platform tool of
+  // that turn a second time.
+  test("stays, and the follow-up fails, after a restart before the checkpoint when its first turn called a tool", async () => {
+    const first = chatSetup({ stallAfter: "run.start" })
+    const source = await endedRun(first.executor)
+    const queued = await first.followUps.followUp(source.id, "Do this.")
+    await waitFor(
+      async () =>
+        (await readEventsAfter(db, queued.id, 0)).some(
+          (event) => event.type === "run.start"
+        ),
+      "the start of the fork"
+    )
+    // The handler wrote its call, and the stop came before the stream stored
+    // its step.
+    await beginToolCall(db, {
+      runId: queued.id,
+      toolUseId: "toolu_first_turn",
+      toolName: "read_note",
+      effect: "write",
+      input: {},
+    })
+    expect(await first.executor.suspend()).toEqual([queued.id])
+
+    const next = chatSetup({ world: first.world })
+    await next.executor.recover()
+    await next.executor.idle()
+
+    const failed = await mustGet(queued.id)
+    expect(failed.state).toBe("failed")
+    expect(failed.failureMessage).toContain("Retry it from the start.")
+    expect(next.resumes).toHaveLength(0)
+    expect(next.copies).toHaveLength(1)
+    expect(await getWorkspace(db, source.id)).toMatchObject({
+      state: "kept",
+      heldBy: null,
+    })
     await next.executor.close()
   })
 
