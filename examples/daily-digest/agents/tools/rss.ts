@@ -8,13 +8,7 @@ import { parseFeed } from "feedsmith"
 import { z } from "zod"
 
 import { defineTool } from "@jrnxf/agents/define"
-import {
-  createGuardedFetch,
-  type FetchFunction,
-  fetchLimits,
-  readBody,
-  type Resolver,
-} from "@jrnxf/agents/tools"
+import { createGuardedFetch, fetchLimits, readBody } from "@jrnxf/agents/tools"
 
 export const rssLimits = {
   defaultItems: 20,
@@ -22,9 +16,6 @@ export const rssLimits = {
 } as const
 
 export type RssFetchToolOptions = {
-  fetch?: FetchFunction
-  /** Tests inject one. The default asks the system resolver. */
-  resolve?: Resolver
   /**
    * Host names and IP addresses that the tool may read although they are
    * private or loopback. The default allows none.
@@ -181,8 +172,6 @@ export function createRssFetchTool(options: RssFetchToolOptions = {}) {
   const timeoutMs = options.timeoutMs ?? fetchLimits.timeoutMs
   const doFetch = createGuardedFetch({
     tool: "rss.fetch",
-    fetch: options.fetch,
-    resolve: options.resolve,
     allowHosts: options.allowHosts,
   })
   return defineTool({
