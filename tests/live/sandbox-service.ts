@@ -46,6 +46,8 @@ if (need("LIVE_MODE") === "recover") {
     agentId: sleeperAgent.id,
     trigger: { kind: "manual" },
   })
+  // spawnService of tests/support/service-process.ts reads only this line,
+  // so the new run goes in its `recovered` field. Nothing was recovered.
   console.log(`ready - recovered=${run.id}`)
 }
 // The test kills or stops this process. Nothing else ends it.
