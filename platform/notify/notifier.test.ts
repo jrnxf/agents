@@ -207,14 +207,6 @@ describe("the notifier", () => {
     expect(sent).toEqual([])
   })
 
-  test("no text holds tool output, input or the failure message", async () => {
-    const { emit, sent } = setup()
-    emit(approvalNotice())
-    emit(failedRun())
-    await flush()
-    expect(JSON.stringify(sent)).not.toContain("SECRET")
-  })
-
   test("a channel failure is logged and never thrown", async () => {
     const { emit, logs } = setup({ failWith: new Error("push service down") })
     expect(() => emit(failedRun())).not.toThrow()

@@ -198,7 +198,7 @@ describe("utcCandidateLine", () => {
       expect(found.length).toBeGreaterThan(0)
       for (const entry of found) {
         const minute = at(entry.at).getUTCMinutes()
-        expect(minutes.has(minute) || minutes.size === 0).toBe(true)
+        expect(minutes.has(minute)).toBe(true)
       }
     }
   })

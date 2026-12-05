@@ -184,9 +184,13 @@ describe("wrapTools", () => {
     expect(rss.tools[0]?.description).toBe("Fetch one feed.")
   })
 
-  test("the handler gets its context with the tool_use_id from _meta", async () => {
+  test("the handler gets the parsed input and its context with the tool_use_id from _meta", async () => {
     const { call } = setup()
-    await call("rss.fetch", { url: "https://example.com/feed" }, "toolu_abc")
+    await call(
+      "rss.fetch",
+      { url: "  https://example.com/feed  " },
+      "toolu_abc"
+    )
     expect(calls).toEqual([
       {
         input: { url: "https://example.com/feed", limit: 5 },
@@ -208,15 +212,6 @@ describe("wrapTools", () => {
     })
     expect(result).toEqual({ isError: false, text: "sent" })
     expect(calls[0]?.input).toEqual({ subject: "Digest" })
-  })
-
-  test("the wrapper parses the input with the schema of the tool", async () => {
-    const { call } = setup()
-    await call("rss.fetch", { url: "  https://example.com/feed  ", limit: 2 })
-    expect(calls[0]?.input).toEqual({
-      url: "https://example.com/feed",
-      limit: 2,
-    })
   })
 
   test("an ask call without a reason does not reach the handler", async () => {

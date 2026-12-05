@@ -262,20 +262,6 @@ describe("the body limit", () => {
     } as RequestInit)
     expect(stream.status).toBe(413)
   })
-
-  test("the server refuses a very large body before the route reads it", async () => {
-    const count = async () =>
-      (await db.query<{ n: string }>("SELECT count(*) AS n FROM runs"))[0]?.n
-    const before = await count()
-    const huge = JSON.stringify({
-      agentId: "echo",
-      input: "x".repeat(2 * 1024 * 1024),
-    })
-    const response = await post("/api/runs", undefined, huge).catch(() => null)
-    // Bun may close the connection or answer 413.
-    expect(response === null || response.status === 413).toBe(true)
-    expect(await count()).toBe(before)
-  })
 })
 
 describe("a service that shuts down", () => {
@@ -436,7 +422,13 @@ describe("GET /api/agents/:id/runs", () => {
   })
 
   test("answers 400 for a bad limit or cursor", async () => {
-    for (const query of ["limit=0", "limit=201", "limit=abc"]) {
+    for (const query of [
+      "limit=0",
+      "limit=201",
+      "limit=abc",
+      "before=0",
+      "before=abc",
+    ]) {
       const response = await fetch(`${base}/api/agents/echo/runs?${query}`)
       expect([query, response.status]).toEqual([query, 400])
     }

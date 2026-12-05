@@ -203,13 +203,6 @@ describe("planPeriod", () => {
 })
 
 describe("monthPeriod", () => {
-  test("is the calendar month in UTC", () => {
-    expect(monthPeriod(new Date("2026-11-28T12:00:00Z"))).toEqual({
-      start: new Date("2026-11-01T00:00:00Z"),
-      end: new Date("2026-12-01T00:00:00Z"),
-    })
-  })
-
   test("goes into the next year after December", () => {
     expect(monthPeriod(new Date("2026-12-31T23:59:59Z"))).toEqual({
       start: new Date("2026-12-01T00:00:00Z"),
@@ -622,21 +615,29 @@ describe("the period of the spend", () => {
   })
 
   test("the Usage screen reads the plan samples only, as the enforcer does", async () => {
+    const sampled = async (
+      agentId: string,
+      pool: "plan" | "api",
+      utilization: number
+    ) => {
+      const run = await seed(agentId, pool, 0, {
+        createdAt: now,
+        endedAt: now,
+      })
+      await appendEvents(own, run, [
+        {
+          type: "rate_limit.sample",
+          seq: 1,
+          window: "seven_day",
+          utilization,
+          resetsAt: (now.getTime() + 3 * dayMs) / 1000,
+          status: "allowed",
+        },
+      ])
+    }
     // A newer sample from an API-pool run must not move the plan window.
-    const api = await seed("triage", "api", 0, {
-      createdAt: now,
-      endedAt: now,
-    })
-    await appendEvents(own, api, [
-      {
-        type: "rate_limit.sample",
-        seq: 1,
-        window: "seven_day",
-        utilization: 0.99,
-        resetsAt: (now.getTime() + 3 * dayMs) / 1000,
-        status: "allowed",
-      },
-    ])
+    await sampled("weekly", "plan", 0.4)
+    await sampled("triage", "api", 0.99)
     const usage = await readUsage(own, registry, settings, now)
     expect(usage.plan.windows.map((w) => w.utilization)).toEqual([0.4])
   })

@@ -257,17 +257,21 @@ describe("steer of a live run", () => {
       trigger: manual,
       input: "plan",
     })
+    const heard: PlatformEvent[] = []
+    executor.subscribe(run.id, (event) => heard.push(event))
     // The deltas of the last text come after the tool steps.
     await waitFor(() => has(events, "text.delta"), "a text delta")
     const { id } = await steerer.steer(run.id, "Make it short.")
     await executor.idle()
 
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
     const stored = await storedEvents(run.id)
     expect(stored.filter((event) => event.type.startsWith("steer"))).toEqual([
       { type: "steer", id, text: "Make it short.", seq: expect.any(Number) },
-      { type: "steer.drop", id, seq: expect.any(Number) },
+      { type: "steer.drop", id, seq: (stored.at(-2)?.seq ?? 0) + 1 },
     ])
     expect(stored.at(-1)).toMatchObject({ type: "steer.drop", id })
+    expect(heard.at(-1)).toMatchObject({ type: "steer.drop", id })
     // The run has ended, so the steer cannot be taken back.
     expect(await reason(steerer.remove(run.id, id))).toBe("not_live")
     await executor.close()
