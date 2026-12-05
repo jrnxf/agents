@@ -474,12 +474,6 @@ export function formatAmount(usd: number): string {
   return usd > 0 && usd < 0.0005 ? "<$0.001" : formatCost(usd)
 }
 
-/** The cost of one step. Empty while no cost event named the step. */
-export function formatStepCost(usd: number | null): string {
-  if (usd === null) return ""
-  return usd === 0 ? "no cost" : formatAmount(usd)
-}
-
 export function formatCount(n: number): string {
   return n.toLocaleString("en-US")
 }
