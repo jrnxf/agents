@@ -164,7 +164,12 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
         throw error
       }
     } finally {
-      reserved -= length
+      // The release waits for a check in flight. That check may have read
+      // the unsent total before this row, so it must still see the bytes
+      // in `reserved`.
+      await serial(async () => {
+        reserved -= length
+      })
       inFlight.delete(id)
       await rm(temp, { force: true })
     }
