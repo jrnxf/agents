@@ -381,6 +381,29 @@ describe("defer, then resume with allow", () => {
   })
 })
 
+// Bug: after a restart cut a Bash call, the resumed run ran more commands
+// while the cut call still showed as running. `claude` gives no result for
+// it, and only the call that the owner answered runs at a resume.
+test("a call that a restart cut off stops at the first model call of the resume", () => {
+  const mapper = createEventMapper({
+    state: {
+      ...initialMapperState,
+      nextSeq: 40,
+      nextStep: 9,
+      waitingTools: [{ step: 8, toolName: "Bash", toolUseId: "toolu_cut" }],
+    },
+    now: () => 0,
+  })
+  const events = load("text").flatMap((message) => mapper.map(message))
+  const firstStart = events.findIndex((e) => e.type === "step.start")
+  const stop = events.findIndex((e) => e.type === "step.end" && e.step === 8)
+  expect(ends(events).filter((e) => e.step === 8)).toEqual([
+    expect.objectContaining({ status: "stopped" }),
+  ])
+  expect(stop).toBeGreaterThan(-1)
+  expect(stop).toBeLessThan(firstStart)
+})
+
 describe("defer, then resume with deny and a note", () => {
   const { streams } = play("defer-deny.start", "defer-deny.resume")
   const resume = streams[1] ?? []
