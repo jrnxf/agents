@@ -430,7 +430,46 @@ function blockedFeature(
   const beta = betas.find((name) =>
     BLOCKED_BETAS.some((blocked) => name.startsWith(blocked))
   )
-  return beta === undefined ? null : `the beta ${beta}`
+  if (beta !== undefined) return `the beta ${beta}`
+  const source = remoteSource([body.system, body.messages])
+  return source === null ? null : `a content source of type ${source}`
+}
+
+// The source types of an image or a document that the request itself
+// holds. A `url` source makes the model API fetch the URL, and a `file`
+// source reads a file of the host account.
+const INLINE_SOURCES = new Set(["base64", "text", "content"])
+
+/**
+ * The type of the first content source that the request does not hold
+ * itself, or null. It looks at every depth, as a tool result can hold an
+ * image too, but not in the input of a tool call.
+ */
+function remoteSource(roots: unknown[]): string | null {
+  const stack = [...roots]
+  while (stack.length > 0) {
+    const value = stack.pop()
+    if (typeof value !== "object" || value === null) continue
+    if (Array.isArray(value)) {
+      stack.push(...(value as unknown[]))
+      continue
+    }
+    const node = value as Record<string, unknown>
+    const source = node.source as { type?: unknown } | null | undefined
+    if (
+      typeof source === "object" &&
+      source !== null &&
+      !INLINE_SOURCES.has(source.type as string)
+    ) {
+      return JSON.stringify(source.type ?? null)
+    }
+    for (const [key, child] of Object.entries(node)) {
+      // The input of a tool call is what the model wrote, not content.
+      if (key === "input") continue
+      if (typeof child === "object" && child !== null) stack.push(child)
+    }
+  }
+  return null
 }
 
 function apiError(status: number, type: string, message: string): Response {
@@ -714,7 +753,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         "The open model requests of the run may reach its spend limit. Try again when one ends."
       )
     }
-    hold(worstUsd)
+    if (messages) hold(worstUsd)
 
     if (run.credential.header === "authorization") {
       if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
@@ -728,6 +767,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     // of the run closes. The sandbox cannot cut it: the model API bills a
     // reply that it goes on to write, so the proxy reads each reply to its
     // final usage.
+    // A close of the proxy before the send costs nothing.
+    const closedBefore = run.abort.signal.aborted
     let reply: Response
     try {
       reply = await fetch(`${upstream}${path}${url.search}`, {
@@ -745,7 +786,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       }
       // A request that the close of the proxy cut may have cost its input.
       const inputTokens =
-        messages && run.abort.signal.aborted
+        messages && run.abort.signal.aborted && !closedBefore
           ? estimateTokens(body.byteLength)
           : 0
       const costUsd =
