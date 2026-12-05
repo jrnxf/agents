@@ -2,7 +2,7 @@ import * as React from "react"
 
 type StartDialogState = { open: boolean; agent: string | null }
 
-type StartDialogApi = {
+export type StartDialogApi = {
   state: StartDialogState
   /** Open the dialog, with an agent picked when the caller knows one. */
   openFor: (agent?: string) => void
@@ -33,6 +33,11 @@ export function StartDialogProvider({
       {children}
     </StartDialogContext.Provider>
   )
+}
+
+/** The start dialog, or null on a screen outside the shell. */
+export function useOptionalStartDialog(): StartDialogApi | null {
+  return React.useContext(StartDialogContext)
 }
 
 export function useStartDialog(): StartDialogApi {

@@ -25,8 +25,11 @@ import {
 import { runSplit, type Turn } from "@/api/turns"
 import { useCancelRun } from "@/api/queries"
 import { failureOf, failureView } from "@/api/failure"
-import { resultLink, runStatusOf } from "@/api/view"
-import { useStartDialog } from "@/app/start-dialog-state"
+import { type ResultLink, resultLink, runStatusOf } from "@/api/view"
+import {
+  type StartDialogApi,
+  useOptionalStartDialog,
+} from "@/app/start-dialog-state"
 import { SidebarButton } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import {
@@ -303,23 +306,31 @@ function PhoneHero({
 }
 
 /** The actions at the bottom of a phone screen, for a run that ended. */
-function PhoneDock({ run, state }: { run: ApiRun; state: ApiRunState }) {
-  const { openFor } = useStartDialog()
-  const link = state === "succeeded" ? resultLink(run.resultUrl) : null
+function PhoneDock({
+  run,
+  start,
+  link,
+}: {
+  run: ApiRun
+  start: StartDialogApi | null
+  link: ResultLink | null
+}) {
   return (
     <div
       data-slot="run-dock"
       className="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-background from-60% to-transparent px-4 pt-8 pb-[max(1rem,env(safe-area-inset-bottom))] md:hidden"
     >
       <div className="pointer-events-auto flex gap-2">
-        <Button
-          variant="outline"
-          className="h-11 flex-1"
-          onClick={() => openFor(run.agentId)}
-        >
-          <RotateCcwIcon />
-          Run again
-        </Button>
+        {start !== null && (
+          <Button
+            variant="outline"
+            className="h-11 flex-1"
+            onClick={() => start.openFor(run.agentId)}
+          >
+            <RotateCcwIcon />
+            Run again
+          </Button>
+        )}
         {link !== null && (
           <ResultLinkButton link={link} className="h-11 flex-1" />
         )}
@@ -422,6 +433,12 @@ function RunViewInner({
 
   const live = state === "running" || state === "waiting"
   const showBar = pinned !== null && leftView
+  // A phone shows the actions of an ended run at the bottom. The approval
+  // screen of a phone has no start dialog.
+  const start = useOptionalStartDialog()
+  const link = state === "succeeded" ? resultLink(run.resultUrl) : null
+  const docked =
+    !live && state !== "queued" && (start !== null || link !== null)
   // The line that says the agent works, between two steps of a live run.
   const thinking =
     state === "running" && view.openStep === null && !view.ended
@@ -466,9 +483,9 @@ function RunViewInner({
                 />
               </div>
             }
-            className={cn("min-h-0 flex-1", !live && "max-md:pb-24")}
+            className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
           />
-          {!live && state !== "queued" && <PhoneDock run={run} state={state} />}
+          {docked && <PhoneDock run={run} start={start} link={link} />}
         </div>
       </CallSheetProvider>
       {(showBar || live) && (
