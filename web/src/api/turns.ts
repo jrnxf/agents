@@ -361,6 +361,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
         .join("\n")
         .trim()
     }
+    // A title that is not the first line of the text keeps all the text below.
     if (reused) {
       const first = steps[0]?.step
       const final = steps.at(-1)?.step
@@ -368,8 +369,10 @@ export function buildTurns(input: TurnsInput): Turn[] {
         first === final
           ? `Step ${first}, reused`
           : `Steps ${first} to ${final}, reused`
+      body = text
     } else if (last && input.finished !== null) {
       title = `Finished: "${input.finished}"`
+      body = text
     } else if (title === "") {
       title = turnLive ? "Thinking" : "Thought"
     }
