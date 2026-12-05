@@ -220,6 +220,29 @@ function WorkspaceToolsLoaded({ agentId }: { agentId: string }) {
   return <InstalledTools tools={tools} />
 }
 
+/**
+ * The tool list is extra: when its read fails after the retries, the row
+ * says "Not known", and the rest of the agent page stays.
+ */
+class WorkspaceToolsBoundary extends React.Component<
+  { children: React.ReactNode },
+  { failed: boolean }
+> {
+  override state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  override render() {
+    return this.state.failed ? (
+      <InstalledTools tools={null} />
+    ) : (
+      this.props.children
+    )
+  }
+}
+
 function SettingsTab({ entry }: { entry: ApiAgent }) {
   // What the cards show before their data is here: all that the agent gives.
   const pendingTrigger = triggerCard(entry, {
@@ -244,9 +267,11 @@ function SettingsTab({ entry }: { entry: ApiAgent }) {
         <WorkspacePanel
           card={workspace}
           tools={
-            <React.Suspense fallback={<InstalledToolsSkeleton />}>
-              <WorkspaceToolsLoaded agentId={entry.id} />
-            </React.Suspense>
+            <WorkspaceToolsBoundary>
+              <React.Suspense fallback={<InstalledToolsSkeleton />}>
+                <WorkspaceToolsLoaded agentId={entry.id} />
+              </React.Suspense>
+            </WorkspaceToolsBoundary>
           }
         />
       )}
