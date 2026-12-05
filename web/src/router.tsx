@@ -41,6 +41,7 @@ import {
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { MachineScreen } from "@/routes/machine"
+import { SettingsScreen } from "@/routes/settings"
 import { RunPage } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
@@ -271,6 +272,13 @@ const machineRoute = createRoute({
   component: MachineScreen,
 })
 
+// The settings live in this browser, so the page has nothing to load.
+const settingsRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/settings",
+  component: SettingsScreen,
+})
+
 const approveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/approve/$runId",
@@ -289,6 +297,7 @@ const routeTree = rootRoute.addChildren([
     scheduleRoute,
     machineRoute,
     usageRoute,
+    settingsRoute,
   ]),
   approveRoute,
 ])
