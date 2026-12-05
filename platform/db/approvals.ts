@@ -52,6 +52,11 @@ export type ApprovalRecord = {
   effect: string
   fields: ApprovalField[]
   body: string | null
+  /**
+   * The commit that the service imported for the card, which the approval
+   * binds to (M4 6.7). Null for a tool whose card names no commit.
+   */
+  commit: string | null
   /** The calls of the wait that this one answer covers. */
   calls: number
   /** The repeat calls that took the answer. */
@@ -77,6 +82,8 @@ export type NewApproval = {
   effect: string
   fields: ApprovalField[]
   body: string | null
+  /** The imported commit that the card binds to. The default is none. */
+  commit?: string | null
   calls: number
   /** The service approves it by itself at this time. */
   resumeAt?: Date
@@ -96,6 +103,7 @@ type ApprovalRow = {
   effect: string
   fields: ApprovalField[]
   body: string | null
+  commit_sha: string | null
   calls: number
   uses: number
   state: ApprovalState
@@ -120,6 +128,7 @@ function toApproval(row: ApprovalRow): ApprovalRecord {
     effect: row.effect,
     fields: row.fields,
     body: row.body,
+    commit: row.commit_sha,
     calls: row.calls,
     uses: row.uses,
     state: row.state,
@@ -174,11 +183,12 @@ export async function openApprovalsIn(
       `INSERT INTO approvals
            (run_id, wait, position, step, tool_name, tool_use_id, input,
             match_key, reason, question, effect, fields, body, calls, kind,
-            resume_at)
+            resume_at, commit_sha)
          VALUES ($1, $2, $3,
            (SELECT step FROM run_steps WHERE run_id = $1 AND tool_use_id = $4
             ORDER BY step DESC LIMIT 1),
-           $5, $4, $6::json, $7, $8, $9, $10, $11::json, $12, $13, $14, $15)
+           $5, $4, $6::json, $7, $8, $9, $10, $11::json, $12, $13, $14, $15,
+           $16)
          RETURNING *`,
       [
         runId,
@@ -196,6 +206,7 @@ export async function openApprovalsIn(
         approval.calls,
         approval.kind ?? "call",
         approval.resumeAt ?? null,
+        approval.commit ?? null,
       ]
     )
     const row = rows[0]
@@ -237,7 +248,8 @@ export async function takeAnswer(
   call: { toolName: string; matchKey: string; toolUseId: string }
 ): Promise<ApprovalRecord | null> {
   const rows = await db.query<ApprovalRow>(
-    `UPDATE approvals SET uses = uses + 1
+    `UPDATE approvals SET uses = uses + 1,
+       taken_by = array_append(taken_by, $4)
      WHERE id = (
        SELECT id FROM approvals
        WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
@@ -251,6 +263,29 @@ export async function takeAnswer(
      -- given two times.
      AND uses < calls
      RETURNING *`,
+    [runId, call.toolName, call.matchKey, call.toolUseId]
+  )
+  const row = rows[0]
+  return row ? toApproval(row) : null
+}
+
+/**
+ * The answer that a call took already, for a read that runs again after a
+ * stop. It gives no new use. Only a call that took a use counts, so a forged
+ * call with another id gets nothing.
+ */
+export async function takenAnswer(
+  db: Db,
+  runId: string,
+  call: { toolName: string; matchKey: string; toolUseId: string }
+): Promise<ApprovalRecord | null> {
+  const rows = await db.query<ApprovalRow>(
+    `SELECT * FROM approvals
+     WHERE run_id = $1 AND tool_name = $2 AND match_key = $3
+       AND $4 = ANY(taken_by) AND kind = 'call'
+       AND state IN ('approved', 'denied')
+     ORDER BY wait DESC, position DESC
+     LIMIT 1`,
     [runId, call.toolName, call.matchKey, call.toolUseId]
   )
   const row = rows[0]

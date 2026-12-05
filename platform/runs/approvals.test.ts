@@ -12,8 +12,11 @@ import {
   defineAgent,
   defineTool,
   manual,
+  ToolError,
   type Agent,
+  type Received,
   type ToolContext,
+  type ToolSandbox,
 } from "@/platform/define"
 import { fakeMirrors } from "@/tests/support/mirrors"
 import {
@@ -23,17 +26,24 @@ import {
 } from "@/platform/testing/postgres"
 
 import { createApprovals } from "../controls/approvals"
-import { listApprovals } from "../db/approvals"
+import {
+  answerApproval,
+  listApprovals,
+  openApprovals,
+  takeAnswer,
+} from "../db/approvals"
 import { beginToolCall, getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, moveRun } from "../db/runs"
 import type { Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
+import { unapprovedText } from "../runtime/ledger"
 import { createFakeSandbox, type Egress } from "../sandbox"
-import { approvalDecider } from "./approvals"
+import { createPrOpenTool } from "../tools/pr"
+import { approvalDecider, callApprovals, matchKey } from "./approvals"
 import { createExecutor } from "./executor"
-import { settleInterruptedCalls } from "./interrupted"
+import { runReruns, settleInterruptedCalls } from "./interrupted"
 
 let postgres: TestPostgres
 let db: Db
@@ -323,5 +333,285 @@ describe("an approval view", () => {
     expect(call?.error).toContain(noCommit)
     expect(await listApprovals(db, run.id)).toEqual([])
     expect(handled).toEqual([])
+  })
+})
+
+describe("the check of the service before an ask call", () => {
+  // Bug (design B): claude runs in the sandbox, so a process there can send
+  // an ask call with no hook before it, and the handler runs with no answer
+  // of the owner.
+  test("refuses a call that skipped the hook, and runs no handler", async () => {
+    const runner = createFakeRunner({
+      recordings: () => ({ start: "defer-allow.start" }),
+      runTools: true,
+    })
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      egress,
+      mirrors: fakeMirrors().mirrors,
+      sandbox: createFakeSandbox({
+        script: () => ({ exitCode: 0, output: "" }),
+      }),
+      // A hook that allows every call, as a forged one would.
+      runner: {
+        start: (input) =>
+          runner.start({ ...input, decide: () => ({ decision: "allow" }) }),
+        resume: (input) => runner.resume(input),
+      },
+    })
+    const run = await executor.submit({ agentId: card.id, trigger })
+    await executor.idle()
+
+    const call = await getToolCall(db, run.id, "toolu_fixture_01")
+    expect(call).toMatchObject({
+      toolName: "demo.save_note",
+      state: "done",
+      isError: true,
+      output: unapprovedText("demo.save_note", null),
+    })
+    expect(await listApprovals(db, run.id)).toEqual([])
+  })
+  // Bug (design B): the hook took the answer for one input, and a process in
+  // the sandbox sent a call with the same id and other input, which ran on
+  // that answer.
+  test("refuses a call with the id of an approved call and other input", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    const approved = {
+      toolUseId: "toolu_hook",
+      input: { name: "groceries" },
+      commit: null,
+    }
+    const approvals = callApprovals(
+      db,
+      card,
+      run.id,
+      new Map([["toolu_hook", approved]])
+    )
+    const call = { toolName: "demo.save_note", toolUseId: "toolu_hook" }
+
+    expect(
+      await approvals({ ...call, input: { name: "secrets" }, restart: false })
+    ).toBeNull()
+    expect(
+      await approvals({ ...call, input: { name: "groceries" }, restart: false })
+    ).toEqual({ state: "approved", approved })
+  })
+  // Bug: an approved read that the service runs again after a stop is
+  // refused, as its first attempt used the answer of the owner.
+  test("gives a read that runs again the answer that its first attempt took", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const input = { name: "groceries" }
+    await openApprovals(db, run.id, [
+      {
+        toolName: "demo.save_note",
+        toolUseId: "toolu_read",
+        input,
+        matchKey: matchKey(input),
+        reason: null,
+        question: "Save the note?",
+        effect: "Saves a note.",
+        fields: [],
+        body: null,
+        calls: 1,
+      },
+    ])
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No approval.")
+    await answerApproval(db, approval.id, { state: "approved", note: null })
+    const approvals = callApprovals(db, card, run.id, new Map())
+    const call = { toolName: "demo.save_note", input, restart: false }
+
+    const first = await approvals({ ...call, toolUseId: "toolu_read" })
+    expect(first?.state).toBe("approved")
+    // The answer is used, so only the same call that runs again gets it.
+    expect(await approvals({ ...call, toolUseId: "toolu_read" })).toBeNull()
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_forged", restart: true })
+    ).toBeNull()
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_read", restart: true })
+    ).toEqual(first)
+  })
+  // Bug: a repeat call with a new id took the card of another call, so
+  // its restart after a stop found no answer of its own id.
+  test("gives a repeat call with a new id its answer when it runs again", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const input = { name: "groceries" }
+    await openApprovals(db, run.id, [
+      {
+        toolName: "demo.save_note",
+        toolUseId: "toolu_card",
+        input,
+        matchKey: matchKey(input),
+        reason: null,
+        question: "Save the note?",
+        effect: "Saves a note.",
+        fields: [],
+        body: null,
+        calls: 1,
+      },
+    ])
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No approval.")
+    await answerApproval(db, approval.id, { state: "approved", note: null })
+    const approvals = callApprovals(db, card, run.id, new Map())
+    const call = { toolName: "demo.save_note", input }
+
+    const first = await approvals({
+      ...call,
+      toolUseId: "toolu_repeat",
+      restart: false,
+    })
+    expect(first?.state).toBe("approved")
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_repeat", restart: true })
+    ).toEqual(first)
+    // The call of the card took no use, so it gets nothing.
+    expect(
+      await approvals({ ...call, toolUseId: "toolu_card", restart: true })
+    ).toBeNull()
+  })
+})
+
+describe("a rerun of pr.open after a crash", () => {
+  // Bug: the service crashed after it made the branch and before the pull
+  // request. The sandbox committed again, the rerun card read the workspace,
+  // and the rerun met its own branch with another tree, so the approved work
+  // never got its pull request.
+  test("publishes the approved commit on its branch, not a later commit of the workspace", async () => {
+    const prOpen = createPrOpenTool()
+    const agent = defineAgent({ ...base, id: "pr-rerun", tools: [prOpen] })
+    const approvedHead = "2".repeat(40)
+    const work = (head: string): Received => ({
+      base: "1".repeat(40),
+      head,
+      baseTree: "3".repeat(40),
+      headTree: `4${head.slice(1)}`,
+      files: [
+        {
+          path: "a.txt",
+          status: "added",
+          mode: "100644",
+          blob: "5".repeat(40),
+          added: 1,
+          removed: 0,
+        },
+      ],
+    })
+    const mirror = new Map([[approvedHead, work(approvedHead)]])
+    const state = { received: 0, published: [] as string[] }
+    const sandbox: ToolSandbox = {
+      commandSec: 60,
+      exec: async () => {},
+      status: async () => ({
+        state: "ended",
+        timedOut: false,
+        exitCode: 0,
+        output: "",
+        durationMs: 1,
+      }),
+      readFile: async () => new Uint8Array(),
+      writeFile: async () => {},
+      repository: {
+        name: "example/repo",
+        branch: "agent/pr-rerun/1",
+        baseCommit: "1".repeat(40),
+        ticket: null,
+        // The sandbox committed again after the crash.
+        receive: async () => {
+          state.received += 1
+          const head = "6".repeat(40)
+          mirror.set(head, work(head))
+          return work(head)
+        },
+        imported: async (commit) => {
+          const found = mirror.get(commit)
+          if (found === undefined) throw new ToolError("not imported")
+          return found
+        },
+        openPullRequest: async (published) => {
+          state.published.push(published.head)
+          return { url: "https://github.com/example/repo/pull/1" }
+        },
+        findPullRequest: async () => null,
+        // The crash came after the branch and before the pull request.
+        hasBranch: async () => true,
+      },
+    }
+    const run = await createRun(db, {
+      agentId: agent.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const input = { title: "Add a file", body: "Adds it." }
+    const key = { toolName: prOpen.name, matchKey: matchKey(input) }
+    await openApprovals(db, run.id, [
+      {
+        ...key,
+        toolUseId: "toolu_pr",
+        input,
+        reason: null,
+        question: "Open this pull request?",
+        effect: "",
+        fields: [],
+        body: null,
+        commit: approvedHead,
+        calls: 1,
+      },
+    ])
+    const [card] = await listApprovals(db, run.id)
+    await answerApproval(db, card!.id, { state: "approved", note: null })
+    await takeAnswer(db, run.id, { ...key, toolUseId: "toolu_pr" })
+    await moveRun(db, run.id, "running")
+    await beginToolCall(db, {
+      runId: run.id,
+      toolUseId: "toolu_pr",
+      toolName: prOpen.name,
+      effect: "write",
+      input,
+    })
+
+    const settled = await settleInterruptedCalls(db, agent, run.id, {
+      sandbox,
+    })
+    expect(settled.next).toBe("waiting")
+    const rerun = (await listApprovals(db, run.id)).find(
+      (approval) => approval.kind === "rerun"
+    )
+    expect(rerun?.commit).toBe(approvedHead)
+    await answerApproval(db, rerun!.id, { state: "approved", note: null })
+    await moveRun(db, run.id, "running")
+    expect(await runReruns(db, agent, run, () => false, { sandbox })).toEqual({
+      failure: null,
+    })
+
+    expect(state.received).toBe(0)
+    expect(state.published).toEqual([approvedHead])
+    expect(await getToolCall(db, run.id, "toolu_pr")).toMatchObject({
+      state: "done",
+      isError: false,
+    })
   })
 })
