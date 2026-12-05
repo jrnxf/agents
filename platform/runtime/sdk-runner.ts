@@ -348,7 +348,7 @@ function launch(
       ledger: input.ledger ?? memoryLedger(),
       store: input.store,
       sandbox: input.sandbox,
-      approvedCalls: input.approvedCalls,
+      approvals: input.approvals,
       onToolFailure: (toolFailure: ToolFailure) => {
         // The input stays open until stop() sends the interrupt.
         failure ??= { kind: "tool", ...toolFailure }

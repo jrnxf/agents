@@ -359,7 +359,8 @@ describe("buildSandboxQueryOptions", () => {
     })
     const approval = {
       toolUseId: "toolu_approved",
-      fields: [{ label: "Commit", value: "0123456789abcdef" }],
+      input: { title: "Fix" },
+      commit: "0123456789abcdef",
     }
     const options = buildSandboxQueryOptions({
       agent: coder,
@@ -371,7 +372,10 @@ describe("buildSandboxQueryOptions", () => {
       },
       abortController: new AbortController(),
       ledger: memoryLedger(),
-      approvedCalls: new Map([[approval.toolUseId, approval]]),
+      approvals: async (call) =>
+        call.toolUseId === approval.toolUseId
+          ? { state: "approved", approved: approval }
+          : null,
       onToolFailure: () => {},
       container: {
         attach: () => {

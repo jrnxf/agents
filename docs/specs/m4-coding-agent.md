@@ -460,7 +460,7 @@ The recovery of a run that was `running`:
 | A built-in call (Bash, Edit, a subagent) | The call has no result. The files that it wrote are in the workspace. The session resumes with the message of step 4, and the model decides what to run again |
 | The wait for an approval, or for the budget | Nothing ran. Nothing to recover: the container was stopped already |
 | The making of the card of `pr.open` | The service makes the card again. The import into the mirror is safe to repeat |
-| The handler of `pr.open`, after the approval | As in design A: the ledger has a start record and no result (K6), and the `reconcile` of `pr.open` asks GitHub for a pull request with the head branch of the run. Found: done, with its URL. Not found: the handler runs again, and it takes a branch that it made itself |
+| The handler of `pr.open`, after the approval | As in design A: the ledger has a start record and no result (K6), and the `reconcile` of `pr.open` asks GitHub for a pull request with the head branch of the run. Found: done, with its URL. A branch with no pull request: the owner approves a rerun, which publishes the commit of the first approval and takes that branch. Neither: the call did not take effect |
 | A reboot of the host | The container is stopped. Step 1 starts it, then as the first row |
 
 What changes against design A:
@@ -551,7 +551,7 @@ A bundle over a limit fails the call with a message for the model, and the model
 A stop during the GitHub writes. Step 4 and step 5 make several writes: the blobs, the tree, the commit, the reference, then the pull request. The rules:
 
 - A stop for a deploy and a cancel act before the first write and after the last. Between them the handler finishes: the writes take no stop signal, and each request has its own time limit. Reason: a cut between the reference and the pull request leaves a branch with no pull request, and the service has no code that deletes a branch (G4).
-- A hard kill or a GitHub error can still cut the writes. Then the call has a start record and no result. The recovery of 6.5 runs the `reconcile`: a pull request of the branch means done. With none, the handler runs again, takes the branch that it made (the same tree and the same one parent), and opens the pull request. So a cut between the two writes ends with one branch and one pull request.
+- A hard kill or a GitHub error can still cut the writes. Then the call has a start record and no result. The recovery of 6.5 runs the `reconcile`: a pull request of the branch means done. With none and a branch, the owner gets a rerun card. The rerun reads the commit of the first approval in the mirror, never the workspace, takes the branch that it made (the same tree and the same one parent), and opens the pull request. A branch on another tree stays as it is, and the rerun fails with that reason. So a cut between the two writes ends with one branch and one pull request.
 - If the owner cancels the run after such a cut, the branch stays with no pull request. The service does not delete it, and the end card of the run names the branch. The owner approved that exact commit for this repository, so the branch holds nothing that was not approved. A workflow that runs on a push of any branch has already run for it.
 - A retry of a failed run is a new run with a new number, so it gets a new branch. The branch of the failed run stays.
 

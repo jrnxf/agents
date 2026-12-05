@@ -3,7 +3,7 @@
 
 import type { PoolClient } from "pg"
 
-import type { ApprovalField, ToolEffect } from "../define"
+import type { ToolEffect } from "../define"
 import type { JsonObject, StoredEvent } from "../runtime/events"
 import { openApprovalsIn, type NewApproval } from "./approvals"
 import type { Db } from "./pool"
@@ -192,6 +192,44 @@ export async function getToolCall(
   return first(rows)
 }
 
+/** The run that a retry from the failed step forked, or null. */
+const FORKED_FROM = `CASE WHEN trigger_kind = 'retry'
+  AND trigger_detail->>'from' = 'step' THEN retry_of END`
+
+/**
+ * The URL of the last pull request that `pr.open` of the run opened, from the
+ * result that the service itself recorded, or null (M4 6.7). A retry from
+ * the failed step works on a copy of the workspace of the failed run, and does
+ * not call `pr.open` again for a pull request that the failed run opened, so
+ * the run that it retries counts too. A retry from the start makes a new
+ * workspace and a new branch, so the chain stops there.
+ */
+export async function openedPullRequest(
+  db: Db,
+  runId: string
+): Promise<string | null> {
+  const rows = await db.query<{ output: string }>(
+    `WITH RECURSIVE chain (id, forked_from) AS (
+       SELECT id, ${FORKED_FROM} FROM runs WHERE id = $1
+       UNION
+       SELECT r.id, ${FORKED_FROM} FROM runs r JOIN chain c ON r.id = c.forked_from
+     )
+     SELECT output FROM tool_calls
+     WHERE run_id IN (SELECT id FROM chain) AND tool_name = 'pr.open'
+       AND state = 'done' AND NOT is_error AND output IS NOT NULL
+     ORDER BY ended_at DESC LIMIT 1`,
+    [runId]
+  )
+  const output = rows[0]?.output
+  if (output === undefined) return null
+  try {
+    const { url } = JSON.parse(output) as { url?: unknown }
+    return typeof url === "string" ? url : null
+  } catch {
+    return null
+  }
+}
+
 /** The calls of a run, in the order of their first start. */
 export async function listToolCalls(
   db: Db,
@@ -294,13 +332,19 @@ export async function claimRerun(
   db: Db,
   runId: string,
   toolUseId: string
-): Promise<{ call: ToolCallRecord; fields: ApprovalField[] } | null> {
+): Promise<{
+  call: ToolCallRecord
+  approved: { input: JsonObject; commit: string | null }
+} | null> {
   return inTransaction(db, async (client) => {
-    const taken = await client.query<{ fields: ApprovalField[] }>(
+    const taken = await client.query<{
+      input: JsonObject
+      commit_sha: string | null
+    }>(
       `UPDATE approvals SET uses = 1
        WHERE run_id = $1 AND tool_use_id = $2 AND kind = 'rerun'
          AND state = 'approved' AND uses = 0
-       RETURNING fields`,
+       RETURNING input, commit_sha`,
       [runId, toolUseId]
     )
     const answer = taken.rows[0]
@@ -316,7 +360,10 @@ export async function claimRerun(
     if (call === null) {
       throw new Error(`The call ${toolUseId} is not waiting for a rerun.`)
     }
-    return { call, fields: answer.fields }
+    return {
+      call,
+      approved: { input: answer.input, commit: answer.commit_sha },
+    }
   })
 }
 

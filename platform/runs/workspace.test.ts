@@ -7,6 +7,9 @@
 // rows and the workspace rows.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { z } from "zod"
 
 import {
@@ -32,7 +35,7 @@ import { createApprovals } from "../controls/approvals"
 import { createCanceller } from "../controls/cancel"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
-import { createFakeRunner } from "../runtime/fake-runner"
+import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
 import {
   createFakeSandbox,
   SandboxError,
@@ -146,7 +149,16 @@ const plain = defineAgent({
   limits: { maxTurns: 6 },
 })
 
-const agents: Agent[] = [reader, asker, failer, disker, plain]
+// Its recording ends with a result whose link no pr.open call opened.
+const linker = defineAgent({
+  ...base,
+  id: "ws-linker",
+  tools: [],
+  limits: { maxTurns: 4 },
+  result: z.object({ sentence: z.string().min(1), url: z.string() }),
+})
+
+const agents: Agent[] = [reader, asker, failer, disker, plain, linker]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -159,6 +171,8 @@ const recordings = (agent: Agent) => {
   switch (agent.id) {
     case "ws-reader":
       return { start: "echo-read" }
+    case "ws-linker":
+      return { start: "forged-link" }
     case "ws-failer":
     case "ws-none":
       return { start: "error-max-turns" }
@@ -430,6 +444,49 @@ async function approveToEnd(executor: Executor, runId: string) {
   )
   await executor.idle()
 }
+
+describe("the result link of a run with a workspace", () => {
+  // Bug: the model writes its result in the sandbox, and a link in it that
+  // no pr.open call opened showed as the pull request of the run (M4 6.7).
+  test("is not the link that the model wrote", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "forged-link-"))
+    const lines = readFileSync(
+      join(defaultFixtureDir, "structured-output.jsonl"),
+      "utf8"
+    )
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const message = JSON.parse(line) as Record<string, unknown>
+        if (message.type !== "result") return line
+        const output = {
+          sentence: "Opened the pull request.",
+          url: "https://github.com/example/repo/pull/99",
+        }
+        return JSON.stringify({
+          ...message,
+          result: JSON.stringify(output),
+          structured_output: output,
+        })
+      })
+    writeFileSync(join(dir, "forged-link.jsonl"), `${lines.join("\n")}\n`)
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      sandbox: spySandbox().sandbox,
+      egress: spyEgress().egress,
+      mirrors: fakeMirrors().mirrors,
+      runner: createFakeRunner({ recordings, fixtureDir: dir }),
+    })
+
+    const run = await finished(executor, "ws-linker")
+
+    expect(run.state).toBe("succeeded")
+    expect(run.resultUrl).toBeNull()
+  })
+})
 
 describe("the repository of a run", () => {
   // Bug: a run starts with no repository, or after a wait the service clones
