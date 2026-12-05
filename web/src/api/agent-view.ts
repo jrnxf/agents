@@ -313,7 +313,7 @@ export function storeRows(
 ------------------------------------------------------------------ */
 
 export type WorkspaceLimit = {
-  key: "memory" | "cpus" | "disk" | "command" | "run"
+  key: "memory" | "cpus" | "disk" | "command" | "run" | "spend"
   value: string
   label: string
 }
@@ -329,6 +329,13 @@ export type WorkspaceCard = {
   limits: WorkspaceLimit[]
   /** "7 days" */
   keep: string
+  /** On the plan pool, the spend cap counts plan usage at API prices. */
+  pool: "plan" | "api"
+}
+
+/** "$5" for whole dollars, else "$2.50". */
+function dollarWords(usd: number): string {
+  return Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`
 }
 
 /** "10m" for whole minutes, else "90s". */
@@ -363,7 +370,9 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
         label: "One command",
       },
       { key: "run", value: `${entry.limits.maxMinutes}m`, label: "One run" },
+      { key: "spend", value: dollarWords(limits.maxUsd), label: "Spend cap" },
     ],
     keep: `${workspace.keepDays} ${workspace.keepDays === 1 ? "day" : "days"}`,
+    pool: entry.pool,
   }
 }

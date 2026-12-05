@@ -174,7 +174,7 @@ test("GET /api/agents/:id returns the workspace with the tools of the image", as
     pullRequest: null,
     egress: ["registry.npmjs.org"],
     tools: ["git", "ripgrep", "bun"],
-    limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120 },
+    limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120, maxUsd: 5 },
     keepDays: 3,
   })
   expect((await get<ApiAgent>("/api/agents/echo")).workspace).toBeNull()
