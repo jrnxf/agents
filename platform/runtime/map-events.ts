@@ -47,11 +47,20 @@ export type MapperState = {
     parentToolUseId?: string
   }[]
   /**
-   * The background Agent calls whose subagent may still run. A resumed
-   * `claude` can resume such a subagent, and its frames then name the call.
-   * Absent in a state saved before the field.
+   * The background Agent calls of the main model whose subagent still ran
+   * when the stream ended. The end of the stream stopped each one, and a
+   * resume does not bring it back, so the first message of the next stream
+   * names them (spec M4 4.4). A background Agent call of a subagent is not
+   * in the list, as the main model never saw it. Absent in a state saved
+   * before the field.
    */
   backgroundAgents?: string[]
+  /**
+   * True when a recovery rebuilt `backgroundAgents` from the log. The log
+   * does not show the end of a subagent, so the list can hold one that
+   * ended. A mapper never sets it.
+   */
+  backgroundAgentsUnsure?: boolean
 }
 
 export type EventMapper = {
@@ -730,6 +739,9 @@ export function createEventMapper(options: {
   }
 
   function state(): MapperState {
+    const mainBackgroundAgents = [...backgroundAgents].filter(
+      (id) => !parentOf.has(id)
+    )
     return {
       nextSeq,
       nextStep,
@@ -742,9 +754,9 @@ export function createEventMapper(options: {
           ? {}
           : { parentToolUseId: tool.parentToolUseId }),
       })),
-      ...(backgroundAgents.size === 0
+      ...(mainBackgroundAgents.length === 0
         ? {}
-        : { backgroundAgents: [...backgroundAgents] }),
+        : { backgroundAgents: mainBackgroundAgents }),
     }
   }
 
