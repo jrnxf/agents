@@ -35,6 +35,7 @@ import {
 } from "../db/runs"
 import type { Db } from "../db/pool"
 import { getWorkspace } from "../db/workspaces"
+import { pickRunModel, RunModelError, type Effort } from "../define"
 import type { Registry } from "../registry"
 import { savedMapperState } from "../runs/approvals"
 import { RunRejectedError, type Executor } from "../runs/executor"
@@ -63,14 +64,16 @@ export type RetryDetail = {
   reusedSteps: number[]
 }
 
-export class RetryError extends Error {
-  /** `unavailable`: Podman failed, and a later try can work. */
-  readonly reason: "not_found" | "conflict" | "unavailable"
+type RetryErrorReason = "not_found" | "bad_request" | "conflict" | "unavailable"
 
-  constructor(
-    reason: "not_found" | "conflict" | "unavailable",
-    message: string
-  ) {
+export class RetryError extends Error {
+  /**
+   * `bad_request`: the body named a model that the agent does not allow.
+   * `unavailable`: Podman failed, and a later try can work.
+   */
+  readonly reason: RetryErrorReason
+
+  constructor(reason: RetryErrorReason, message: string) {
     super(message)
     this.name = "RetryError"
     this.reason = reason
@@ -85,8 +88,18 @@ export type Retrier = {
    * not fail, and for a retry from the step with no step or session to go
    * on from.
    */
-  retry(runId: string, from: RetryFrom): Promise<RunRecord>
+  retry(
+    runId: string,
+    from: RetryFrom,
+    choice?: RetryChoice
+  ): Promise<RunRecord>
 }
+
+/**
+ * The model and the effort that the body of a retry names (interactive
+ * session spec 5.6). Each one defaults to that of the failed run.
+ */
+export type RetryChoice = { model?: string; effort?: Effort }
 
 /**
  * The events of the reused steps, with seq 1 to n. Only what draws a step
@@ -204,11 +217,33 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     }
   }
 
+  // The model of the retry: the one of the body, else the one of the failed
+  // run. A run from before migration 0041 has none and takes the model of
+  // its agent. An agent that is gone fails at the submit.
+  function modelOf(failed: RunRecord, choice: RetryChoice): string | undefined {
+    const agent = registry.getAgent(failed.agentId)
+    if (agent === undefined) return undefined
+    try {
+      return pickRunModel(agent, choice.model, failed.model)
+    } catch (error) {
+      if (error instanceof RunModelError) {
+        throw new RetryError(
+          error.reason === "not_allowed" ? "bad_request" : "conflict",
+          error.message
+        )
+      }
+      throw error
+    }
+  }
+
   async function submit(
     failed: RunRecord,
+    choice: RetryChoice,
     detail: RetryDetail,
     fork?: RunFork
   ): Promise<RunRecord> {
+    const model = modelOf(failed, choice)
+    const effort = choice.effort ?? failed.effort ?? undefined
     try {
       return await executor.submit({
         agentId: failed.agentId,
@@ -217,6 +252,8 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         groupKey: failed.groupKey ?? undefined,
         retryOf: failed.id,
         fork,
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
       })
     } catch (error) {
       // The run is there, but its agent is gone or is a placeholder now. A
@@ -233,7 +270,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
   }
 
   return {
-    async retry(runId, from) {
+    async retry(runId, from, choice = {}) {
       const found = await getRunWithSteps(db, runId)
       if (found === null) {
         throw new RetryError("not_found", `No run with id "${runId}".`)
@@ -257,7 +294,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         )
       }
       if (from === "start") {
-        return submit(failed, {
+        return submit(failed, choice, {
           from,
           retryOfNumber: failed.number,
           step: null,
@@ -285,6 +322,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       const rows = reusedStepRows(steps, failedStep)
       return submit(
         failed,
+        choice,
         {
           from,
           retryOfNumber: failed.number,

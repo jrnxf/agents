@@ -31,7 +31,7 @@
 // with another `claude` than the SDK) goes, and a new one starts on the same
 // volume.
 
-import type { Agent, ToolSandbox } from "../define"
+import { assertRunModel, type Agent, type ToolSandbox } from "../define"
 import { defaultImage } from "../define/agent"
 import type { Db } from "../db/pool"
 import {
@@ -148,7 +148,13 @@ export type Workspaces = {
    * the signal ends the fetch and the clone, and open then throws.
    */
   open(
-    run: { id: string; number: number; ticket?: RunTicket | null },
+    // `model`: the stored model of the run (interactive session spec 5.6).
+    run: {
+      id: string
+      number: number
+      ticket?: RunTicket | null
+      model?: string | null
+    },
     agent: Agent,
     options?: {
       /**
@@ -315,7 +321,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       const way = await egress?.start(run.id, workspace.egress)
       // Before the container too: it mounts the folder of the socket, and
       // `claude` in it must not reach a closed socket.
-      const proxyRun = inSandbox(agent) ? modelProxyRun(agent) : undefined
+      const proxyRun = inSandbox(agent)
+        ? modelProxyRun(agent, assertRunModel(agent, run.model ?? null))
+        : undefined
       const model =
         proxyRun === undefined
           ? undefined
