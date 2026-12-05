@@ -200,6 +200,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       skills,
       ...(github === undefined ? {} : { github }),
       sandboxLimits: config.sandbox,
+      // The sweeper starts after the recovery, so the call finds it late.
+      // Before it starts, its first pass does the same removal.
+      onDiskHold: async () => (await sweeper?.freeDisk()) ?? 0,
       budget: {
         planCeiling: config.planCeiling,
         agentPlanUsdPerWeek: config.agentPlanUsdPerWeek,
@@ -279,6 +282,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       egress,
       mirrors,
       keepDays: config.sandbox.keepDays,
+      minFreeDiskGb: config.sandbox.minFreeDiskGb,
       hasWorkspaceAgent: () =>
         registry.agents().some((agent) => agent.workspace !== undefined),
       log,

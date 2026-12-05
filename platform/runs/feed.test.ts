@@ -38,6 +38,8 @@ function run(
     state,
     trigger: { kind: "schedule", detail: null },
     retryOf: null,
+    continues: null,
+    chain: `id-${number}`,
     input: null,
     title: `Run ${number}`,
     pool: "plan",
