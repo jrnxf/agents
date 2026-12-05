@@ -9,13 +9,14 @@
 // the old image in place, which the running version may still need.
 //
 // Two runs at one time are safe: each builds to its own tag, and Podman
-// locks its storage. The tag holds the process id of its run, so a run that
+// locks its storage. The tag names the process of its run, so a run that
 // was killed before it removed its tag leaves a tag that the next run
 // removes, and a run never removes the tag of a run that still goes on. A build while the service runs is safe: the tag moves
 // to the new image, and each running container keeps the image that it was
 // made from.
 
 import { randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 
 import { defaultImage } from "../define/agent"
@@ -46,8 +47,13 @@ export type EnsureDeps = {
   removeTag(image: string): Promise<void>
   /** The tags of the images of a repository, without the repository. */
   listTags(repository: string): Promise<string[]>
-  /** Whether a process with this id runs on this machine. */
-  alive(pid: number): boolean
+  /**
+   * This process, as the owner part of a tag: digits and dots, unique
+   * among the processes of the machine that run now.
+   */
+  self(): string
+  /** Whether the process of an owner part from `self` still runs. */
+  alive(owner: string): boolean
   imageExists(image: string): Promise<boolean>
   /** Pulls an image. Returns the exit code of the pull. */
   pull(image: string): Promise<number>
@@ -77,7 +83,6 @@ export async function ensureSandbox(
 ): Promise<number> {
   const image = options.image ?? defaultImage
   let worked = false
-  await removeLeftovers(deps)
 
   // A failure names the step, and the command to run by hand.
   const failed = (step: string, why: string, command: string) => {
@@ -134,6 +139,10 @@ export async function ensureSandbox(
     deps.print(`Pulled the egress proxy image ${ENVOY_IMAGE}.`)
     worked = true
   }
+
+  // After the first call to Podman: a Podman that fails names its step
+  // first.
+  await removeLeftovers(deps)
 
   let labels: ImageLabels | undefined
   try {
@@ -208,7 +217,7 @@ async function buildAndTag(
     )
     return 1
   }
-  const candidate = `${CANDIDATE_REPOSITORY}:${process.pid}-${randomBytes(6).toString("hex")}`
+  const candidate = `${CANDIDATE_REPOSITORY}:${deps.self()}-${randomBytes(6).toString("hex")}`
   // The new image goes with its tag when it does not fit. A removal that
   // fails leaves only a tag of no use, so it is a warning.
   const removeCandidate = async () => {
@@ -258,33 +267,46 @@ export const CANDIDATE_REPOSITORY = "localhost/agents-sandbox-ensure"
 /**
  * Removes each tag of an earlier run that no longer runs: a kill, or a
  * build that went on after its run was killed, leaves one. A tag of the
- * format before the process id has no owner to check, so it goes too. A
- * removal that fails leaves only a tag of no use, so it is a warning.
+ * format before the owner part has no owner to check, so it goes too: only
+ * a run of an older version makes one, and a host deploys one version at a
+ * time. A failure leaves only tags of no use, so it is a warning.
  */
 async function removeLeftovers(deps: EnsureDeps): Promise<void> {
-  const warn = (what: string, error: unknown, command: string) => {
-    deps.printError(
-      `Warning: ${what} failed: ${message(error)}. Remove it by hand: ${command}`
-    )
-  }
   let tags: string[]
   try {
     tags = await deps.listTags(CANDIDATE_REPOSITORY)
   } catch (error) {
-    warn(
-      "the list of the tags of earlier runs",
-      error,
-      `podman images ${CANDIDATE_REPOSITORY}, then podman rmi each one`
+    deps.printError(
+      `Warning: the list of the tags of earlier runs failed: ${message(error)}. The next run removes them.`
     )
     return
   }
   for (const tag of tags) {
-    const owner = /^(\d+)-[0-9a-f]+$/.exec(tag)?.[1]
-    if (owner !== undefined && deps.alive(Number(owner))) continue
+    const owner = /^(\d+(?:\.\d+)?)-[0-9a-f]+$/.exec(tag)?.[1]
+    if (owner !== undefined && deps.alive(owner)) continue
     const image = `${CANDIDATE_REPOSITORY}:${tag}`
     await deps.removeTag(image).catch((error: unknown) => {
-      warn(`the removal of the tag ${image}`, error, `podman rmi ${image}`)
+      deps.printError(
+        `Warning: the removal of the tag ${image} failed: ${message(error)}. Remove it by hand: podman rmi ${image}`
+      )
     })
+  }
+}
+
+/**
+ * The start time of a process, in clock ticks after the boot, or undefined
+ * when the machine does not show it. With the id, it names one process: a
+ * new process can get the id of an old one, but not its start time.
+ */
+function processStart(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    // The name of the command, in brackets, can hold spaces. The fields
+    // after it start at field 3, and the start time is field 22.
+    const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+    return start !== undefined && /^\d+$/.test(start) ? start : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -349,14 +371,23 @@ export function podmanEnsureDeps(): EnsureDeps {
         .filter(([name, tag]) => name === repository && tag !== undefined)
         .map(([, tag]) => tag as string)
     },
-    alive(pid) {
+    self() {
+      const start = processStart(process.pid)
+      return start === undefined ? `${process.pid}` : `${process.pid}.${start}`
+    },
+    alive(owner) {
+      const [pid, start] = owner.split(".").map(Number)
+      if (pid === undefined) return false
       try {
         process.kill(pid, 0)
-        return true
       } catch (error) {
         // EPERM: it runs, as another account.
-        return (error as { code?: unknown }).code === "EPERM"
+        if ((error as { code?: unknown }).code !== "EPERM") return false
       }
+      // A start time that cannot be read keeps the tag: a tag of no use is
+      // better than the tag of a run that goes on.
+      const now = processStart(pid)
+      return start === undefined || now === undefined || Number(now) === start
     },
     async imageExists(image) {
       const result = await podman(["image", "exists", image])

@@ -17,7 +17,7 @@ const fitting: ImageLabels = {
 }
 
 // A Podman with images by tag. A build gives its tag the labels `built` and
-// exits with `buildCode`. The processes in `live` run, with this one.
+// exits with `buildCode`. The owners in `live` run, with this process.
 function fakePodman(
   start: ImageLabels | undefined,
   options: {
@@ -25,7 +25,7 @@ function fakePodman(
     built?: ImageLabels
     envoy?: boolean
     custom?: Record<string, ImageLabels>
-    live?: number[]
+    live?: string[]
   } = {}
 ) {
   const tags = new Map<string, ImageLabels>(
@@ -57,7 +57,8 @@ function fakePodman(
       [...tags.keys()]
         .filter((tag) => tag.startsWith(`${repository}:`))
         .map((tag) => tag.slice(repository.length + 1)),
-    alive: (pid) => pid === process.pid || (options.live ?? []).includes(pid),
+    self: () => "1.100",
+    alive: (owner) => owner === "1.100" || (options.live ?? []).includes(owner),
     imageExists: async (image) => images.has(image),
     pull: async (image) => {
       pulls.push(image)
@@ -105,15 +106,16 @@ describe("agents sandbox ensure", () => {
   test("removes the tags of killed runs and keeps the tag of a live run", async () => {
     const tag = (name: string) => `${CANDIDATE_REPOSITORY}:${name}`
     const podman = fakePodman(fitting, {
-      live: [4242],
+      live: ["4242.7"],
       custom: {
-        [tag("4242-aa")]: fitting,
-        [tag("999999-bb")]: fitting,
+        [tag("4242.7-aa")]: fitting,
+        [tag("4242.3-cc")]: fitting,
+        [tag("999999.5-bb")]: fitting,
         [tag("3833fbf582a4")]: fitting,
       },
     })
     expect(await run(podman.deps)).toBe(0)
-    expect([...podman.tags.keys()].sort()).toEqual([SANDBOX, tag("4242-aa")])
+    expect([...podman.tags.keys()].sort()).toEqual([SANDBOX, tag("4242.7-aa")])
   })
 
   // Bug: "each deploy rebuilds the image", which takes minutes and a
