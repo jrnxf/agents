@@ -59,6 +59,21 @@ export function builtinArgument(
   return null
 }
 
+/**
+ * The subagent and the task of an Agent call: `subagent_type` and
+ * `description` of its input. Either can be absent.
+ */
+export function agentCall(input: ApiJsonObject | null): {
+  name: string | null
+  task: string | null
+} {
+  const value = (key: string) => {
+    const field = input === null ? null : text(input[key])
+    return field === null || field === "" ? null : field
+  }
+  return { name: value("subagent_type"), task: value("description") }
+}
+
 /* ------------------------------------------------------------------
    Bash
 ------------------------------------------------------------------ */
