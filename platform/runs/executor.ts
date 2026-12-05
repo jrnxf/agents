@@ -926,14 +926,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // end of the run, and a record that waits still counts in the budget.
   async function closeModelProxy(runId: string): Promise<ModelProxyEnd> {
     const proxy = deps.modelProxy
-    if (proxy === undefined) return { capRefused: false }
+    if (proxy === undefined) return { capRefused: false, spendUsd: null }
     try {
       return await proxy.close(runId)
     } catch (error) {
       log(
         `The close of the model proxy of the run ${runId} failed: ${describeError(error)}`
       )
-      return { capRefused: false }
+      return { capRefused: false, spendUsd: null }
     }
   }
 
@@ -958,7 +958,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // row holds the replies that were still open.
     const proxyEnd = stream.proxied ? await closeModelProxy(run.id) : null
     if (proxyEnd !== null) {
-      // The cost is in the run row already.
+      // The cost is in the run row already. The close ended the requests
+      // that were still open, after the stream took its last line, so the
+      // spend without their worst cost goes into the log of the run here. A
+      // run that waits or pauses shows it until it resumes.
+      if (proxyEnd.spendUsd !== null) {
+        const spend = await appendServiceEvents(db, run.id, [
+          { type: "model.spend", usd: proxyEnd.spendUsd },
+        ])
+        for (const event of spend) notifyEvent(run, event)
+      }
     } else if (outcome.result !== null) {
       await setRunUsage(
         db,

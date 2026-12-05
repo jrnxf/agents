@@ -20,6 +20,7 @@ import type {
   ApprovalEvent,
   ApprovalUpdateEvent,
   Json,
+  ModelSpendEvent,
   NoteEvent,
   RunCancelEvent,
   StepKind,
@@ -846,7 +847,11 @@ export async function appendCancelMarker(
 
 /** An event that the service writes into the log of a run, not the runner. */
 export type ServiceEventBody =
-  NoteEvent | SteerDropEvent | ApprovalEvent | ApprovalUpdateEvent
+  | NoteEvent
+  | SteerDropEvent
+  | ApprovalEvent
+  | ApprovalUpdateEvent
+  | ModelSpendEvent
 
 /**
  * Appends events of the service after the last event of the run. The seq

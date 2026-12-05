@@ -64,8 +64,8 @@ export function createFakeModelProxy(): FakeModelProxy {
       calls.push(`close ${runId}`)
       const wasOpen = open.delete(runId)
       return wasOpen
-        ? (ends.get(runId) ?? { capRefused: false })
-        : { capRefused: false }
+        ? (ends.get(runId) ?? { capRefused: false, spendUsd: null })
+        : { capRefused: false, spendUsd: null }
     },
     async flush() {},
     openRuns: () => [...open],

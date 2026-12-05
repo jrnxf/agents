@@ -586,9 +586,10 @@ describe("structured output", () => {
 // Bug: the stream of a sandbox run comes from the sandbox, and its claimed
 // cost and plan windows went into the cost, the budget and the pause of
 // the run (M4 6.11). The model proxy gives them.
-test("a stream from the sandbox gives no cost and no plan sample", () => {
+test("a stream from the sandbox gives no tokens, no cost and no plan sample", () => {
   const mapper = createEventMapper({ now: () => 0, trusted: false })
   const events = load("tool-call").flatMap((message) => mapper.map(message))
+  expect(ofType(events, "step.usage")).toEqual([])
   expect(ofType(events, "cost")).toEqual([])
   expect(ofType(events, "rate_limit.sample")).toEqual([])
   expect(results(events).map((e) => e.totalCostUsd)).toEqual([null])
