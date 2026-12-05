@@ -124,6 +124,21 @@ export type UndeliveredSteer = { id: string; text: string }
  */
 export type SteerRemoval = "removed" | "read" | "dropped" | "not_found"
 
+/**
+ * The answer of sendNow (interactive session spec 5.3). "sending": the
+ * runner interrupts the turn in flight, or pushes a held steer again.
+ * "in_flight": another Send now waits for its interrupt result. "not_live":
+ * the stream takes no more input. The rest as for SteerRemoval.
+ */
+export type SendNowAnswer =
+  | "sending"
+  | "read"
+  | "removed"
+  | "dropped"
+  | "in_flight"
+  | "not_live"
+  | "not_found"
+
 type OutcomeBase = {
   /** The session of the stream, null when the child never reported one. */
   sessionId: string | null
@@ -176,6 +191,16 @@ export type RunHandle = {
    * steer.remove event.
    */
   removeSteer(id: string): Promise<SteerRemoval>
+  /**
+   * Stops the turn in flight and runs the queued steers next, in the same
+   * session, as a turn of their own (interactive session spec 5.3). It is
+   * not a stop: the run goes on. A held steer is pushed again with no
+   * interrupt. `held` is a held steer of an earlier stream of the run, from
+   * the log: the stream does not know it, and pushes its text again. A
+   * runner with no turns of its own, as a test double, may leave it out,
+   * and the executor then answers not_live.
+   */
+  sendNow?(id: string, held?: { text: string }): Promise<SendNowAnswer>
   /**
    * Stops the run. The outcome is interrupted. With `now`, the stop for a
    * deploy: the child dies at once, with no SDK interrupt, so the CLI writes

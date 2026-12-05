@@ -15,6 +15,7 @@ import type {
   CancelRunResponse,
   RemoveSteerResponse,
   RetryRunResponse,
+  SendNowResponse,
   SteerRunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
@@ -75,9 +76,35 @@ function steerHttpError(error: SteerError): HttpError {
       return new HttpError(404, "not_found", error.message)
     case "not_live":
     case "read":
+    case "removed":
     case "dropped":
+    case "in_flight":
       return new HttpError(409, "conflict", error.message)
   }
+}
+
+// Send now names the conflict, so the composer can tell the owner why
+// (interactive session spec 6.1).
+function sendNowHttpError(error: SteerError): HttpError {
+  switch (error.reason) {
+    case "not_live":
+    case "read":
+    case "removed":
+    case "dropped":
+    case "in_flight":
+      return new HttpError(409, error.reason, error.message)
+    case "bad_request":
+    case "not_found":
+      return steerHttpError(error)
+  }
+}
+
+function steerIdOf(params: Record<string, string>): string {
+  const steerId = params.steerId ?? ""
+  if (!uuidPattern.test(steerId)) {
+    throw new HttpError(404, "not_found", `No steer with id "${steerId}".`)
+  }
+  return steerId
 }
 
 // The controls of a run (spec 5.7, 5.8, 5.14): approve, cancel, steer and
@@ -194,20 +221,30 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/steer/:steerId",
       handler: async ({ params }) => {
         const id = runId(params)
-        const steerId = params.steerId ?? ""
-        if (!uuidPattern.test(steerId)) {
-          throw new HttpError(
-            404,
-            "not_found",
-            `No steer with id "${steerId}".`
-          )
-        }
+        const steerId = steerIdOf(params)
         try {
           await steerer.remove(id, steerId)
           const body: RemoveSteerResponse = { id: steerId, state: "removed" }
           return json(body)
         } catch (error) {
           if (error instanceof SteerError) throw steerHttpError(error)
+          throw error
+        }
+      },
+    },
+    {
+      // Send now (interactive session spec 5.3). No body.
+      method: "POST",
+      path: "/api/runs/:id/steer/:steerId/now",
+      handler: async ({ params }) => {
+        const id = runId(params)
+        const steerId = steerIdOf(params)
+        try {
+          await steerer.sendNow(id, steerId)
+          const body: SendNowResponse = { id: steerId, state: "sending" }
+          return json(body)
+        } catch (error) {
+          if (error instanceof SteerError) throw sendNowHttpError(error)
           throw error
         }
       },
