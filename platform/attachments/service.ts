@@ -69,6 +69,8 @@ export type StreamStart =
   /**
    * A follow-up, or a retry from the start of one: it forks the session,
    * and its first message is the text of the owner with its attachments.
+   * After a refork, it also carries the attachments of every kept steer and
+   * note of the log, because the new fork holds no message of the cut stream.
    */
   | "follow-up"
   /** A resume: the notes that no stream has read. */
