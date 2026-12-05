@@ -1075,16 +1075,20 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       await settled(runId)
       // The records that failed before get one more try. A cost that still
       // has no record counts in the spend, so the run keeps it.
+      // The entries leave the map first, so two calls cannot write one twice.
+      const retry = failed.get(runId) ?? []
+      failed.delete(runId)
       const left: RecordInput[] = []
-      for (const input of failed.get(runId) ?? []) {
+      for (const input of retry) {
         try {
           await insertModelRequest(db, input)
         } catch {
           left.push(input)
         }
       }
-      if (left.length === 0) failed.delete(runId)
-      else failed.set(runId, left)
+      if (left.length > 0) {
+        failed.set(runId, [...left, ...(failed.get(runId) ?? [])])
+      }
       const spend = await readModelSpend(db, runId)
       return { ...spend, usd: spend.usd + failedUsd(runId) }
     },
@@ -1155,7 +1159,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           : { header: "x-api-key", value },
       models,
       maxUsd: input.maxUsd,
-      spentUsd: usd,
+      // A cost whose record could not be written counts against the cap.
+      spentUsd: usd + failedUsd(runId),
       heldUsd: 0,
       inFlight: 0,
       holders: 0,
