@@ -27,7 +27,13 @@ import {
 } from "../db/runs"
 import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
 import { isAgentTool, type MapperState } from "../runtime/map-events"
-import { answeredPrompt, resumePrompt, savedMapperState } from "./approvals"
+import {
+  answeredPrompt,
+  resumedMapperState,
+  resumePrompt,
+  savedMapperState,
+  stoppedSubagentsPrompt,
+} from "./approvals"
 
 /**
  * The first message of a recovered stream, after the notes of the
@@ -114,13 +120,16 @@ export function rebuildStream(
   let cost: { totalUsd: number; seq: number } | null = null
   const open = new Map<number, OpenStep>()
   const stepOfTool = new Map<string, number>()
-  // The background Agent calls whose subagent may still run. The saved
+  // The background Agent calls whose subagent ran at the stop. The saved
   // state knows which of its calls ended. The log does not show the end of
-  // a subagent, and a resumed `claude` can resume it, so each background
-  // Agent call after the saved state stays a parent that the frames of the
-  // next stream may name.
+  // a subagent, so each background Agent call after the saved state counts
+  // as one that ran. The stop killed it with `claude`, and a resume does not
+  // bring it back (spec M4 4.4), so the first message of the resume names it.
   const savedNextSeq = saved?.nextSeq ?? 1
   const backgroundAgents = new Set(saved?.backgroundAgents ?? [])
+  let unsure = saved?.backgroundAgentsUnsure === true
+  // The calls of subagents. The main model never saw their ids.
+  const subagentCalls = new Set<string>()
   const steers: { id: string; text: string }[] = []
   const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
@@ -129,6 +138,13 @@ export function rebuildStream(
     maxSeq = Math.max(maxSeq, event.seq)
     switch (event.type) {
       case "run.start":
+        // A stream after the saved state is a resume or a fork, and its
+        // first message named the subagents that the stop before it ended.
+        // Its own background calls come after it in the log.
+        if (event.seq >= savedNextSeq) {
+          backgroundAgents.clear()
+          unsure = false
+        }
         sessionId = event.sessionId
         lastRunStart = at
         lastRunStartSeq = event.seq
@@ -144,7 +160,12 @@ export function rebuildStream(
           sub: event.parentToolUseId !== undefined,
           at,
         })
-        if (event.kind === "tool") stepOfTool.set(event.toolUseId, event.step)
+        if (event.kind === "tool") {
+          stepOfTool.set(event.toolUseId, event.step)
+          if (event.parentToolUseId !== undefined) {
+            subagentCalls.add(event.toolUseId)
+          }
+        }
         break
       case "step.end":
         open.delete(event.step)
@@ -153,9 +174,11 @@ export function rebuildStream(
         if (
           isAgentTool(event.toolName) &&
           event.input.run_in_background === true &&
-          event.seq >= savedNextSeq
+          event.seq >= savedNextSeq &&
+          !subagentCalls.has(event.toolUseId)
         ) {
           backgroundAgents.add(event.toolUseId)
+          unsure = true
         }
         break
       case "tool.result": {
@@ -243,7 +266,10 @@ export function rebuildStream(
       waitingTools,
       ...(backgroundAgents.size === 0
         ? {}
-        : { backgroundAgents: [...backgroundAgents] }),
+        : {
+            backgroundAgents: [...backgroundAgents],
+            ...(unsure ? { backgroundAgentsUnsure: true } : {}),
+          }),
     },
     stepEnds,
     openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
@@ -345,8 +371,8 @@ export async function recoverRun(
     kind: "resume",
     run: current,
     sessionId: rebuilt.sessionId,
-    mapperState,
-    prompt: await promptOf(db, run.id, rebuilt),
+    mapperState: resumedMapperState(mapperState),
+    prompt: await promptOf(db, run.id, rebuilt, mapperState),
     events,
   }
 }
@@ -354,19 +380,24 @@ export async function recoverRun(
 // A stream that began has the notes of the owner in its transcript, so the
 // model gets the line about the restart, and the steers that no stream read.
 // A resume whose stream never began gets the first message that it would
-// have had: the answered approvals and every note after the answer.
+// have had: the answered approvals and every note after the answer. Both
+// name the background subagents that the stop ended.
 async function promptOf(
   db: Db,
   runId: string,
-  rebuilt: RebuiltStream
+  rebuilt: RebuiltStream,
+  mapperState: MapperState
 ): Promise<string> {
-  if (!rebuilt.streamedAfterAnswer) {
-    const answered = await answeredPrompt(db, runId)
-    return [answered, recoveryPrompt].filter((part) => part !== "").join("\n\n")
-  }
-  const carried = resumePrompt(
-    [],
-    [...rebuilt.carriedNotes, ...rebuilt.openSteers.map((steer) => steer.text)]
-  )
-  return [carried, recoveryPrompt].filter((part) => part !== "").join("\n\n")
+  const notes = rebuilt.streamedAfterAnswer
+    ? resumePrompt(
+        [],
+        [
+          ...rebuilt.carriedNotes,
+          ...rebuilt.openSteers.map((steer) => steer.text),
+        ]
+      )
+    : await answeredPrompt(db, runId)
+  return [notes, stoppedSubagentsPrompt(mapperState), recoveryPrompt]
+    .filter((part) => part !== "")
+    .join("\n\n")
 }
