@@ -326,6 +326,53 @@ describe("the rules", () => {
     expect((await proxy.spend(runId)).usd).toBeCloseTo(usageCost, 6)
   })
 
+  // Bug: a stream gives the cache-write total in one event and its split in
+  // the other, and the proxy charges the same writes at both rates.
+  test("cache writes are charged once, in either order of total and split", async () => {
+    const total = { cache_creation_input_tokens: 50_000 }
+    const split = {
+      cache_creation_input_tokens: 50_000,
+      cache_creation: {
+        ephemeral_5m_input_tokens: 50_000,
+        ephemeral_1h_input_tokens: 0,
+      },
+    }
+    const expected = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 50_000,
+      cacheWrite1hTokens: 0,
+    })
+    for (const [first, last] of [
+      [total, split],
+      [split, total],
+    ]) {
+      const { send, proxy, runId } = await openProxy()
+      answer = () => {
+        const events = [
+          {
+            type: "message_start",
+            message: {
+              usage: { input_tokens: 10, output_tokens: 1, ...first },
+            },
+          },
+          { type: "message_delta", usage: { output_tokens: 5, ...last } },
+          { type: "message_stop" },
+        ]
+        return new Response(
+          events
+            .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+            .join(""),
+          { headers: { "content-type": "text/event-stream" } }
+        )
+      }
+      await (await send(message())).text()
+      await proxy.close(runId)
+      expect((await proxy.spend(runId)).usd).toBeCloseTo(expected, 6)
+    }
+  })
+
   // Bug: a sandbox reads each reply up to its text and closes it before
   // message_delta, so the proxy counts only the input and the model API
   // bills every token.

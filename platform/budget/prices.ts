@@ -55,13 +55,15 @@ export const highestInputPrice = Math.max(
 const dated = /^-\d{8}$/
 
 /**
- * The price of a model id or of a dated id of it. Null when it has none:
+ * The price of a model id, of a dated id of it, or of an alias of it. Null
+ * when it has none:
  * another suffix, such as claude-sonnet-5-1, is not taken as a model of
  * the table, so it gets no price that may be too low.
  */
 export function priceOf(model: string): Price | null {
+  const name = resolveModel(model)
   for (const [id, price] of Object.entries(inputPrices)) {
-    if (isModelOf(model, id)) return price
+    if (isModelOf(name, id)) return price
   }
   return null
 }
