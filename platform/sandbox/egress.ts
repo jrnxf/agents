@@ -24,6 +24,7 @@ import { join } from "node:path"
 
 import { blockedV4Ranges, blockedV6Ranges } from "../tools/address-guard"
 import { isEgressHost } from "./hosts"
+import { runPodman } from "./podman-run"
 import {
   checkInstance,
   EGRESS_SOCKET,
@@ -270,9 +271,9 @@ export interface Egress {
   log(runId: string): Promise<EgressLogLine[]>
   /**
    * Each run that has a proxy container of this service instance or a folder
-   * in `dir`, for the sweeper.
+   * in `dir`, for the sweeper. With `timeLimitMs`, as for `Sandbox.list`.
    */
-  list(): Promise<string[]>
+  list(options?: { timeLimitMs?: number }): Promise<string[]>
 }
 
 type Result = { exitCode: number; stdout: string; stderr: string }
@@ -282,18 +283,12 @@ export function createEgress(options: EgressOptions): Egress {
   const image = options.image ?? ENVOY_IMAGE
   const instanceLabel = `${INSTANCE_LABEL}=${checkInstance(options.instance)}`
 
-  async function podman(args: string[]): Promise<Result> {
-    const child = Bun.spawn([binary, ...args], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ])
-    return { exitCode, stdout, stderr }
+  async function podman(
+    args: string[],
+    options?: { timeLimitMs?: number }
+  ): Promise<Result> {
+    const result = await runPodman(binary, args, options)
+    return { ...result, stdout: new TextDecoder().decode(result.stdout) }
   }
 
   async function ok(runId: string, args: string[]): Promise<Result> {
@@ -450,13 +445,11 @@ export function createEgress(options: EgressOptions): Egress {
         })
     },
 
-    async list() {
-      const result = await podman([
-        "ps",
-        "--all",
-        `--filter=label=${instanceLabel}`,
-        "--format=json",
-      ])
+    async list(limit) {
+      const result = await podman(
+        ["ps", "--all", `--filter=label=${instanceLabel}`, "--format=json"],
+        limit
+      )
       if (result.exitCode !== 0) {
         throw new Error(
           `The list of the egress proxies failed (${result.exitCode}): ${result.stderr.trim()}`

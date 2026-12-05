@@ -10,7 +10,12 @@ import type {
   ToolSandbox,
   ToolStore,
 } from "../define"
-import type { JsonObject, PlatformEvent, ResultEvent } from "./events"
+import type {
+  JsonObject,
+  ServiceLineEvent,
+  PlatformEvent,
+  ResultEvent,
+} from "./events"
 import type { CallApprovals, ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
 import type { RunContainer } from "./sandboxed"
@@ -166,6 +171,14 @@ export type RunHandle = {
    * plain interrupt.
    */
   interrupt(options?: { now?: boolean }): Promise<void>
+  /**
+   * Puts a line of the service into the stream, with the next seq, so it
+   * sits in the transcript where it happened: a line of the model proxy
+   * (M4 6.11), as a refused request, the spend of the run or a sample of a
+   * plan window. A stream that has ended drops it. A runner with no mapper
+   * of its own, as a test double, may leave it out.
+   */
+  serviceLine?(body: ServiceLineEvent): void
 }
 
 /** What a runner saw of one stream, for its outcome. */

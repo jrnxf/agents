@@ -18,7 +18,7 @@ import type { query } from "@anthropic-ai/claude-agent-sdk"
 
 import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
-import { createDb, type Db } from "./db/pool"
+import { createDb, ping, type Db } from "./db/pool"
 import {
   listenTicketChanges,
   type TicketChangeListener,
@@ -39,6 +39,7 @@ import {
 import { createSdkRunner } from "./runtime/sdk-runner"
 import { createGitHubClient } from "./github/app"
 import { createMirrors } from "./repo/mirror"
+import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
@@ -119,13 +120,27 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
   let ticketChanges: TicketChangeListener | undefined
+  let modelProxy: ModelProxy | undefined
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // folders must outlive a reboot, so they sit in the data dir.
     const sandbox = createPodmanSandbox({ instance: config.sandbox.instance })
+    const egressDir = join(resolve(config.dataDir), "egress")
     const egress = createEgress({
-      dir: join(resolve(config.dataDir), "egress"),
+      dir: egressDir,
       instance: config.sandbox.instance,
+    })
+    // The model proxy holds the plan token and the API key, so `claude` in
+    // the sandbox never sees them (M4 6.11). Its socket sits in the socket
+    // folder of the egress of the run, which the container mounts.
+    modelProxy = createModelProxy({
+      dir: egressDir,
+      db,
+      credentials: { planToken: config.planToken, apiKey: config.apiKey },
+      log,
+      // A refused request, the cost from the records and the plan windows
+      // write lines into the transcript of the run.
+      onLine: (runId, line) => executor?.serviceLine(runId, line),
     })
     // One GitHub App for all agents (M4 6.7). The mirror fetches with a read
     // token for the repository of the run.
@@ -156,6 +171,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       log,
       sandbox,
       egress,
+      modelProxy,
       mirrors,
       ...(github === undefined ? {} : { github }),
       sandboxLimits: config.sandbox,
@@ -255,7 +271,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay = startRelayPuller({
         relay: config.relay,
         receive: (delivery) => receiveDelivery(deps, delivery),
-        ready: () => db.query("SELECT 1"),
+        ready: () => ping(db),
         channel,
         log,
         apiBase: options.relayApiBase,
@@ -301,6 +317,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay,
       sweeper,
       ticketChanges,
+      modelProxy,
       recovered: report.recovered,
     })
   } catch (error) {
@@ -312,6 +329,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
     await server?.stop().catch(() => undefined)
+    // The cost records that wait go to the database before it closes.
+    await modelProxy?.flush().catch(() => undefined)
     await db.close().catch(() => undefined)
     throw error
   }
@@ -346,6 +365,7 @@ export function serviceOf(parts: {
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
+  modelProxy?: Pick<ModelProxy, "flush">
   recovered: string[]
 }): Service {
   const {
@@ -358,6 +378,7 @@ export function serviceOf(parts: {
     relay,
     sweeper,
     ticketChanges,
+    modelProxy,
   } = parts
   let stopped: Promise<string[]> | undefined
   return {
@@ -393,6 +414,8 @@ export function serviceOf(parts: {
         // A sweep that is in flight reads the pool, so the pool closes after
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
+        // The cost records that wait in memory get one last write.
+        await attempt(async () => modelProxy?.flush())
         await attempt(() => db.close())
         if (errors.length > 0) throw errors[0]
         return held ?? []

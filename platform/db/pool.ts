@@ -1,8 +1,26 @@
+import { sql } from "drizzle-orm"
+import { DrizzleQueryError } from "drizzle-orm/errors"
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres"
 import { Pool, type PoolConfig, type QueryResultRow } from "pg"
+
+import * as schema from "./schema"
+
+export type Orm = NodePgDatabase<typeof schema>
 
 export type Db = {
   pool: Pool
-  /** Runs one statement with positional parameters and returns the rows. */
+  /**
+   * The Drizzle query builder on the same pool. Await a query with `run`. A
+   * test double that wraps `query` or `pool` does not reach it: use hookedDb
+   * in tests/support/faulty-db.ts.
+   */
+  orm: Orm
+  /**
+   * Runs one statement with positional parameters and returns the rows. The
+   * service code uses it for two queries that Drizzle cannot write as well:
+   * the batch insert of session entries and the loose index scan of
+   * latestWindowSamples. Tests use it to read and set rows.
+   */
   query: <Row extends QueryResultRow>(
     text: string,
     values?: unknown[]
@@ -38,9 +56,11 @@ export function createDb(
   })
   return {
     pool,
+    orm: drizzle({ client: pool, schema }),
     query: async <Row extends QueryResultRow>(
       text: string,
       values?: unknown[]
+      // eslint-disable-next-line agents/no-raw-sql -- the db.query helper
     ) => (await pool.query<Row>(text, values)).rows,
     close: async () => {
       await pool.end()
@@ -51,4 +71,26 @@ export function createDb(
       }
     },
   }
+}
+
+/**
+ * Awaits a Drizzle query and throws the error of the driver when it fails.
+ * Drizzle wraps that error in one whose message holds every parameter of the
+ * query, and a route logs the message of an error it does not know. The plain
+ * query helper above throws the driver error, so a failed query logs the same
+ * text on both paths.
+ */
+export async function run<T>(query: PromiseLike<T>): Promise<T> {
+  try {
+    return await query
+  } catch (error) {
+    throw error instanceof DrizzleQueryError && error.cause
+      ? error.cause
+      : error
+  }
+}
+
+/** Asks the database for one row, and throws when it cannot answer. */
+export async function ping(db: Db): Promise<void> {
+  await run(db.orm.execute(sql`SELECT 1`))
 }

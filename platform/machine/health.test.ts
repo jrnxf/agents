@@ -47,6 +47,13 @@ afterAll(async () => {
   await postgres?.stop()
 })
 
+// A db whose pool is closed, so each query fails at once.
+async function closedDb(): Promise<Db> {
+  const db = createDb(await postgres.createDatabase())
+  await db.close()
+  return db
+}
+
 async function fresh(): Promise<Db> {
   const url = await postgres.createDatabase()
   await migrate(url)
@@ -108,10 +115,7 @@ describe("readMachine", () => {
 
   test("a database that does not answer gives postgres.up false", async () => {
     const db = await fresh()
-    const broken: Db = {
-      ...db,
-      query: () => Promise.reject(new Error("down")),
-    }
+    const broken = await closedDb()
     const body = await readMachine(
       deps(db, "2026-06-10T12:00:00.000Z", { db: broken })
     )
@@ -147,10 +151,7 @@ describe("readMachine", () => {
       },
       refusedSince: null,
     }
-    const broken: Db = {
-      ...db,
-      query: () => Promise.reject(new Error("down")),
-    }
+    const broken = await closedDb()
     const body = await readMachine(
       deps(db, "2026-06-10T12:00:00.000Z", { db: broken, relay: () => state })
     )
