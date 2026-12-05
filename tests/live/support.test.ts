@@ -37,7 +37,9 @@ test("it removes only the folder of the live work dir", () => {
   )
   const other = join(
     projects,
-    "-private-var-folders-T-live-smoke-zzzzzz-work-live-smoke"
+    claudeProjectName(
+      join(realpathSync(tmpdir()), "live-smoke-zzzzzz", "work", "live-smoke")
+    )
   )
   mkdirSync(own)
   mkdirSync(other)
@@ -84,6 +86,13 @@ test("it refuses a work dir that is not a live temp dir", () => {
     removeClaudeProject(
       join(realpathSync(tmpdir()), "nested", "live-smoke-5G7sqF"),
       "live-smoke",
+      projects
+    )
+  ).toThrow()
+  expect(() =>
+    removeClaudeProject(
+      join(realpathSync(tmpdir()), "live-smoke-5G7sqF"),
+      "../../../Users/someone/code/agents",
       projects
     )
   ).toThrow()
