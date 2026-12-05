@@ -110,6 +110,22 @@ test("the steps that a retry reused are one turn with no time", () => {
   expect(turns[0]?.calls.map((c) => c.durationMs)).toEqual([null, null])
 })
 
+test("the last turn keeps all its text under the result title", () => {
+  const turns = buildTurns({
+    view: {
+      steps: [step(1, { turn: 1, text: "I saved the note." })],
+      startedAt: 0,
+      endedAt: 1000,
+      waits: [],
+    },
+    live: false,
+    now: 1000,
+    finished: "Saved the note.",
+  })
+  expect(turns[0]?.title).toBe('Finished: "Saved the note."')
+  expect(turns[0]?.body).toBe("I saved the note.")
+})
+
 describe("activeMs", () => {
   test("a wait for the owner does not count", () => {
     const waits = [
