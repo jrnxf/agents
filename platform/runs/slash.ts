@@ -11,10 +11,9 @@ import type { Agent, PromptContext } from "../define"
  * The built-in commands and the bundled skills of the pinned `claude`
  * (2.1.332): the `slash_commands` and the `skills` of its init frame in a
  * folder with no skill. A skill of a repository with one of these names is
- * left out of the list, as no spike showed which one `claude` runs. Spec 5.4
- * asks for a live test that compares this list with the init frame, so that
- * an update of `claude` that adds a name fails before a release. That test
- * needs the fake model API of the Send now task, and it is not written yet.
+ * left out of the list, as no spike showed which one `claude` runs. The live
+ * test tests/live/skills.live.ts compares this list with the init frame, so
+ * an update of `claude` that adds a name fails before a release.
  */
 export const builtinCommands: ReadonlySet<string> = new Set([
   "__remote-workflow",
