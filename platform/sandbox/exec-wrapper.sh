@@ -230,14 +230,20 @@ case $action in
     fi
     [ -f "$dir/output" ] || exit 0
     size=$(wc -c < "$dir/output")
+    # The second line is "<from> <count>": the last <count> bytes of what
+    # follows are the log from byte <from>. The live view goes on from there.
     if [ "$size" -le $((head_bytes + tail_bytes)) ]; then
+      echo "0 $((head_bytes + tail_bytes))"
       # Not `cat`: a command that still writes must not pass the bound.
       head -c $((head_bytes + tail_bytes)) "$dir/output"
     else
+      from=$((size - tail_bytes))
+      echo "$from $tail_bytes"
       head -c "$head_bytes" "$dir/output"
       printf '\n[%s bytes are cut here. The full output is in %s/output]\n' \
-        $((size - head_bytes - tail_bytes)) "$dir"
-      tail -c "$tail_bytes" "$dir/output"
+        $((from - head_bytes)) "$dir"
+      # From that byte, also when the log grew after the read of its size.
+      tail -c +$((from + 1)) "$dir/output" | head -c "$tail_bytes"
     fi
     ;;
   kill)

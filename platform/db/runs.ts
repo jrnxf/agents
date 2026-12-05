@@ -89,6 +89,8 @@ export type RunRecord = {
   ticket: RunTicket | null
   resultSentence: string | null
   foldLabel: string | null
+  /** As stored. The API checks it again before it sends it. */
+  resultUrl: string | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
@@ -160,6 +162,7 @@ type RunRow = {
   ticket_attempt: number | null
   result_sentence: string | null
   fold_label: string | null
+  result_url: string | null
   failed_step: number | null
   failure_message: string | null
   failure_kind: FailureKind | null
@@ -198,6 +201,7 @@ function toRun(row: RunRow): RunRecord {
         : { issue: row.ticket_issue, attempt: row.ticket_attempt },
     resultSentence: row.result_sentence,
     foldLabel: row.fold_label,
+    resultUrl: row.result_url,
     failedStep: row.failed_step,
     failureMessage: row.failure_message,
     failureKind: row.failure_kind,
@@ -483,7 +487,7 @@ export async function moveRunIn(
 }
 
 /**
- * Stores the result sentence and the fold label when the result arrives
+ * Stores the result sentence, the fold label and the link when the result arrives
  * (spec 5.3). A later call replaces an earlier one, as a resumed run ends with
  * a new result.
  */
@@ -498,9 +502,9 @@ export async function storeRunResult(
 ): Promise<DerivedResult> {
   const derived = deriveResult(result)
   const rows = await db.query(
-    `UPDATE runs SET result_sentence = $2, fold_label = $3
+    `UPDATE runs SET result_sentence = $2, fold_label = $3, result_url = $4
      WHERE id = $1 RETURNING id`,
-    [runId, derived.sentence, derived.foldLabel]
+    [runId, derived.sentence, derived.foldLabel, derived.url]
   )
   if (rows.length === 0) throw new RunNotFoundError(runId)
   return derived
@@ -947,36 +951,35 @@ export async function readPendingNotesIn(
   return rows.map((row) => row.event)
 }
 
-/** The events with a seq above `afterSeq`, in order. The replay of SSE (T15). */
+/** The events with a seq above `afterSeq`, in order. */
 export async function readEventsAfter(
   db: Db,
   runId: string,
   afterSeq: number,
   options: { limit?: number } = {}
 ): Promise<StoredEvent[]> {
-  const rows = await db.query<{ event: StoredEvent }>(
-    `SELECT event FROM run_events
-     WHERE run_id = $1 AND seq > $2
-     ORDER BY seq
-     LIMIT $3`,
-    [runId, afterSeq, options.limit ?? null]
-  )
-  return rows.map((row) => row.event)
+  const log = await readEventLog(db, runId, { ...options, afterSeq })
+  return log.map((entry) => entry.event)
 }
 
 /** One event of the log with the time that the log took it. */
 export type LoggedEvent = { event: StoredEvent; at: Date }
 
-/** The whole log of a run with the time of each event, for recovery (T31). */
+/**
+ * The log of a run with the time of each event, in order: for recovery (T31)
+ * and the replay of SSE (T15). With no options it is the whole log.
+ */
 export async function readEventLog(
   db: Db,
-  runId: string
+  runId: string,
+  options: { afterSeq?: number; limit?: number } = {}
 ): Promise<LoggedEvent[]> {
   const rows = await db.query<{ event: StoredEvent; created_at: Date }>(
     `SELECT event, created_at FROM run_events
-     WHERE run_id = $1
-     ORDER BY seq`,
-    [runId]
+     WHERE run_id = $1 AND seq > $2
+     ORDER BY seq
+     LIMIT $3`,
+    [runId, options.afterSeq ?? 0, options.limit ?? null]
   )
   return rows.map((row) => ({ event: row.event, at: row.created_at }))
 }

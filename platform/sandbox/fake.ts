@@ -169,6 +169,8 @@ export function createFakeSandbox(
     attach?: (call: Omit<FakeAttach, "process">) => FakeProcess
     /** The label of the image. Default: null, an image with no `claude`. */
     claudeVersion?: string | null
+    /** The tools of each image that has the tools label. */
+    imageTools?: Record<string, string[]>
   } = {}
 ): FakeSandbox {
   const script = options.script ?? endAtOnce
@@ -395,6 +397,23 @@ export function createFakeSandbox(
 
     async freeDiskBytes() {
       return freeDisk
+    },
+
+    async storage() {
+      let usedBytes = 0
+      for (const run of runs.values()) {
+        usedBytes += run.grown
+        for (const file of run.files.values()) usedBytes += file.length
+      }
+      return {
+        usedBytes,
+        totalBytes: usedBytes + freeDisk,
+        freeBytes: freeDisk,
+      }
+    },
+
+    async imageTools(image) {
+      return options.imageTools?.[image]
     },
 
     grow(runId, bytes) {

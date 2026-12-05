@@ -27,7 +27,9 @@ import type {
   StoredEvent,
   StoredEventBody,
   TokenCounts,
+  ToolOutputEvent,
 } from "./events"
+import { costWeight } from "../budget/prices"
 import { toJsonObject } from "./policy"
 
 export type MapperState = {
@@ -54,32 +56,15 @@ export type EventMapper = {
    * nothing, so a run that stops on a failure holds no step after it.
    */
   seal(): void
+  /**
+   * The live output of a tool call as a delta of its step. Null when no
+   * step of the call is open: the call has its result, or the stream never
+   * started its step. Its result then holds the output.
+   */
+  toolOutput(toolUseId: string, text: string): ToolOutputEvent | null
 }
 
-export type WeightedTokens = {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheWrite5mTokens: number
-  cacheWrite1hTokens: number
-}
-
-/**
- * The relative price of a set of tokens, in units of one input token. The
- * ratios are those of the Anthropic list prices: output 5, cache read 0.1,
- * 5-minute cache write 1.25, 1-hour cache write 2. The tests check them
- * against the costUSD of every recording. The 5-minute rate is not in the
- * recordings, because the SDK wrote only 1-hour caches.
- */
-export function costWeight(tokens: WeightedTokens): number {
-  return (
-    tokens.inputTokens +
-    5 * tokens.outputTokens +
-    0.1 * tokens.cacheReadTokens +
-    1.25 * tokens.cacheWrite5mTokens +
-    2 * tokens.cacheWrite1hTokens
-  )
-}
+export { costWeight, type WeightedTokens } from "../budget/prices"
 
 type Step = {
   step: number
@@ -533,7 +518,19 @@ export function createEventMapper(options: {
     }
   }
 
-  return { map, record, state, seal }
+  function toolOutput(toolUseId: string, text: string): ToolOutputEvent | null {
+    const step = tools.get(toolUseId)
+    if (step === undefined || text === "") return null
+    return {
+      type: "tool.output",
+      step: step.step,
+      toolUseId,
+      text,
+      stored: false,
+    }
+  }
+
+  return { map, record, state, seal, toolOutput }
 }
 
 function runUsage(result: SDKResultMessage): TokenCounts {

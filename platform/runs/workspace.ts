@@ -97,6 +97,18 @@ export function workspaceBranch(
     : `agent/${agentId}/issue-${ticket.issue}-${ticket.attempt}`
 }
 
+/**
+ * The branch of any run of an agent, for a reader: `<run>` is the number. An
+ * agent with a tickets trigger also names the branch of a ticket run.
+ */
+export function workspaceBranchPattern(
+  agentId: string,
+  tickets: boolean
+): string {
+  const run = `agent/${agentId}/<run>`
+  return tickets ? `${run} or agent/${agentId}/issue-<issue>-<attempt>` : run
+}
+
 /** The workspace of a run that runs. */
 export type OpenWorkspace = {
   /** The sandbox for the tools. */

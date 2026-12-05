@@ -104,16 +104,29 @@ export type ExecLimits = {
  * it is longer than a status gives.
  */
 export type CommandStatus =
-  | { state: "running"; output: string }
-  | {
+  | ({ state: "running" } & CommandOutput)
+  | ({
       state: "ended"
       exitCode: number
       timedOut: boolean
       durationMs: number
-      output: string
-    }
-  | { state: "lost"; output: string }
+    } & CommandOutput)
+  | ({ state: "lost" } & CommandOutput)
   | { state: "none" }
+
+/** The log of a command, as one status gives it. */
+export type CommandOutput = {
+  output: string
+  /**
+   * Set when `output` does not tell where its bytes are in the log: its
+   * middle is cut, or the log is not UTF-8. The live view reads these bytes:
+   * the whole log, or above the cap of a status its end.
+   */
+  log?: LogBytes
+}
+
+/** The bytes of a log from its byte `from`. */
+export type LogBytes = { from: number; bytes: Uint8Array }
 
 /** One container or volume with the prefix of the platform, for the sweeper. */
 export type SandboxEntry = {
@@ -197,15 +210,66 @@ export interface Sandbox {
   removeContainer(runId: string): Promise<void>
   /** Deletes the container and the volume. Nothing to delete is not an error. */
   remove(runId: string): Promise<void>
-  /** Each container and volume of this service instance, for the sweeper. */
-  list(): Promise<SandboxEntry[]>
+  /**
+   * Each container and volume of this service instance, for the sweeper and
+   * the retry check. With `timeLimitMs`, as for `volumeBytes`.
+   */
+  list(options?: { timeLimitMs?: number }): Promise<SandboxEntry[]>
   /**
    * The bytes that the volume of a run holds on the disk, for its disk limit
-   * (M4 6.9). The volume needs no container.
+   * (M4 6.9). The volume needs no container. With `timeLimitMs`, for a caller
+   * that must not wait, a read that takes longer is killed and fails.
    */
-  volumeBytes(runId: string): Promise<number>
-  /** The free bytes of the disk that holds the volumes. */
+  volumeBytes(
+    runId: string,
+    options?: { timeLimitMs?: number }
+  ): Promise<number>
+  /**
+   * The free bytes of the disk that holds the volumes. A new run waits for
+   * this read, so it has a time limit: with no answer, it throws
+   * `no_answer`.
+   */
   freeDiskBytes(): Promise<number>
+  /**
+   * The disk of the container storage, for the Machine screen (M4 8, E5).
+   * `usedBytes` is what the storage holds: its images, its containers and
+   * its volumes. The other two are those of the disk that it sits on.
+   * Only a screen reads it, so it fails and does not wait for a hung Podman.
+   */
+  storage(): Promise<SandboxStorage>
+  /**
+   * The names of the tools in an image, from the label that the image build
+   * writes (M4 8, E3). Undefined when the image is not on the machine, or
+   * when it has no such label. Only a screen reads it, so it fails and does
+   * not wait for a hung Podman.
+   */
+  imageTools(image: string): Promise<string[] | undefined>
+}
+
+export type SandboxStorage = {
+  usedBytes: number
+  totalBytes: number
+  freeBytes: number
+}
+
+/**
+ * The image label with the installed tools: a JSON object of each tool and
+ * its version. `sandbox/Containerfile` writes it.
+ */
+export const TOOLS_LABEL = "agents.tools"
+
+/** The tool names of a tools label, or undefined when it is not one. */
+export function toolsOfLabel(label: string): string[] | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(label)
+  } catch {
+    return undefined
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined
+  }
+  return Object.keys(value)
 }
 
 /** The prefix that the sweeper finds orphans by (M4 6.6). */
@@ -253,7 +317,9 @@ export class SandboxError extends Error {
       | "stopped"
       | "no_image"
       | "bad_path"
-      | "too_large",
+      | "too_large"
+      /** A command passed its time limit and was killed. */
+      | "no_answer",
     message: string
   ) {
     super(message)
