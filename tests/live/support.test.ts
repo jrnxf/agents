@@ -21,9 +21,11 @@ test("the folder name is the cwd with every non-alphanumeric character as a dash
   expect(claudeProjectName("/a b/c.d_e")).toBe("-a-b-c-d-e")
 })
 
+// The live tests make their data dir with mkdtemp in the real temp dir: /tmp
+// on Linux, a folder named T on macOS. The fixture uses that same parent.
 function fixture() {
   const projects = realpathSync(mkdtempSync(join(tmpdir(), "support-test-")))
-  const dataDir = join(projects, "T", "live-smoke-5G7sqF")
+  const dataDir = join(realpathSync(tmpdir()), "live-smoke-5G7sqF")
   return { projects, dataDir }
 }
 
@@ -72,7 +74,18 @@ test("it refuses a work dir that is not a live temp dir", () => {
     )
   ).toThrow()
   expect(() =>
-    removeClaudeProject("/tmp/live-smoke", "live-smoke", projects)
+    removeClaudeProject(
+      join(realpathSync(tmpdir()), "live-smoke"),
+      "live-smoke",
+      projects
+    )
+  ).toThrow()
+  expect(() =>
+    removeClaudeProject(
+      join(realpathSync(tmpdir()), "nested", "live-smoke-5G7sqF"),
+      "live-smoke",
+      projects
+    )
   ).toThrow()
   expect(existsSync(real)).toBe(true)
   rmSync(projects, { recursive: true, force: true })
