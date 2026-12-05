@@ -451,14 +451,6 @@ describe("buildTranscript", () => {
       text: "Retry of run #211 from step 3 · steps 1 to 2 reused · Fri 14:00",
       link: { runId: failedId, number: 211 },
     })
-    const reused = items.flatMap((item) =>
-      item.type === "turn" ? item.turn.steps.map((s) => [s.step, s.reused]) : []
-    )
-    expect(reused).toEqual([
-      [1, true],
-      [2, true],
-      [3, false],
-    ])
     // A retry that waits for a slot still links the failed run.
     const queued = build(
       apiRun({

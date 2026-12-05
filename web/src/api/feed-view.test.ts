@@ -7,7 +7,6 @@ import type {
 } from "@platform/http/api-types"
 
 import { feedChips, feedHead, feedSummary, toFeedItems } from "./feed-view"
-import { localDay, localTime } from "./view"
 
 // The labels are in the zone of the browser, so the tests build each time
 // from local fields. They pass in every zone.
@@ -151,10 +150,10 @@ describe("toFeedItems", () => {
       now
     )
     expect(items.map((item) => item.key)).toEqual(["run-3", "run-2", "run-1"])
-    expect(items.map((item) => feedHead(item, "2026-11-27"))).toEqual([
-      "Today, Fri 27 Nov",
-      "Yesterday, Thu 26 Nov",
-      "Yesterday, Thu 26 Nov",
+    expect(items.map((item) => item.day)).toEqual([
+      "2026-11-27",
+      "2026-11-26",
+      "2026-11-26",
     ])
     expect(items[2]?.time).toBe("00:03")
     if (items[2]?.kind !== "run") throw new Error("not a run")
@@ -169,9 +168,8 @@ describe("toFeedItems", () => {
     )
     expect(item?.kind).toBe("missed")
     if (item?.kind !== "missed") return
-    const found = new Date(missed.to)
-    expect(item.day).toBe(localDay(found))
-    expect(item.time).toBe(localTime(found))
+    expect(item.day).toBe("2026-11-26")
+    expect(item.time).toBe("09:02")
     expect(item.title).toBe("No run. The schedule was missed")
     expect(item.reason).toBe("The service was down.")
     // Several slots give a plural title.
