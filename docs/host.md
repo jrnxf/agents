@@ -342,6 +342,8 @@ The `event-watcher` agent starts a run when a check suite fails. GitHub cannot r
 
 `hooks.example.com` is an example. Use your own host name. The [event watcher spec](specs/m2-event-watcher.md) gives the design.
 
+A GitHub App has one webhook URL. When a second agent needs the events of the same App, give each such agent `source: "github"` in its webhook trigger. Then set the App URL to `https://hooks.example.com/agents/github` and use the key `WEBHOOK_SECRET_GITHUB` in place of `WEBHOOK_SECRET_EVENT_WATCHER`. The relay accepts each name under `/agents/`, so the Worker needs no change, only the new secret.
+
 ### The keys
 
 | Key | Value |
