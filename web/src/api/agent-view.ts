@@ -76,9 +76,14 @@ export function triggerRows(
         key,
         kind: "event",
         label: "Webhook",
-        detail: trigger.checksInput
-          ? "A signed delivery starts a run. The agent checks the body."
-          : "A signed delivery starts a run.",
+        detail: [
+          trigger.source === null
+            ? "A signed delivery starts a run."
+            : `A signed delivery to the shared webhook ${trigger.source} starts a run.`,
+          trigger.checksInput ? "The agent checks the body." : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       }
     }
     if (trigger.kind === "tickets") {

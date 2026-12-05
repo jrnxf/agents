@@ -32,6 +32,9 @@ export type ApiTrigger =
     }
   | {
       kind: "webhook"
+      // The webhook that more than one agent reads, or null for the webhook
+      // of this agent alone.
+      source: string | null
       signatureHeader: string
       deliveryIdHeader: string
       // The body schema stays on the server. The UI only needs to know that
