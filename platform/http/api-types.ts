@@ -534,8 +534,7 @@ export type ApiRunDelta = {
 
 // When the log took a stored event, in milliseconds on the clock of the
 // service. A replay and a live frame of one event give the same time, so a
-// duration between two events is the same on every load. A service event
-// that came live has the time that the service sent it.
+// duration between two events is the same on every load.
 export type ApiLogged = { loggedAt: number }
 
 // The first frame of each connection: the time of the service when it sent
