@@ -675,13 +675,17 @@ test("a service started with an older SDK than the image says to restart", async
     log: () => undefined,
     keepDays: 7,
   })
-  await expect(workspaces.open(run, coder)).rejects.toThrow(
-    "Restart the service"
-  )
-  // A later recovery in this file must not pick up this run.
-  await moveRun(db, run.id, "failed", {
-    failure: { step: null, message: "The image did not fit.", kind: "start" },
-  })
+  try {
+    await expect(workspaces.open(run, coder)).rejects.toThrow(
+      "Restart the service"
+    )
+  } finally {
+    // A later recovery in this file must not pick up this run, even when
+    // the check above fails.
+    await moveRun(db, run.id, "failed", {
+      failure: { step: null, message: "The image did not fit.", kind: "start" },
+    })
+  }
 })
 
 // An executor that recovers a crashed run, and what its resume sees in the
