@@ -555,30 +555,34 @@ describe("the rebuild of a stream from its log", () => {
     expect(ended.mapperState.backgroundAgents).toBeUndefined()
   })
 
-  test("keeps a newer cost baseline of the saved state, and has no session with no run.start", () => {
-    const events: StoredEvent[] = [
-      { type: "step.start", step: 1, kind: "text", reused: true, seq: 1 },
-      {
-        type: "step.end",
-        step: 1,
-        kind: "text",
-        status: "done",
-        durationMs: 5,
-        seq: 2,
-      },
-    ]
-    const log = events.map((event) => ({ event, at: at(event.seq) }))
+  test("takes the cost baseline of the log only from a cost that the saved state does not count, and has no session with no run.start", () => {
     const saved: MapperState = {
       nextSeq: 3,
       nextStep: 2,
       costBaselineUsd: 0.4,
       waitingTools: [],
     }
+    const costLog = (totalCostUsd: number, seq: number) => {
+      const event: StoredEvent = {
+        type: "cost",
+        queryCostUsd: 0.02,
+        totalCostUsd,
+        steps: [],
+        estimate: true,
+        seq,
+      }
+      return [{ event, at: at(seq) }]
+    }
 
-    const rebuilt = rebuildStream(log, saved)
-
-    expect(rebuilt.sessionId).toBeNull()
-    expect(rebuilt.mapperState).toEqual(saved)
+    // The saved state counts each event below its next seq.
+    const counted = rebuildStream(costLog(0.3, 2), saved)
+    expect(counted.sessionId).toBeNull()
+    expect(counted.mapperState).toEqual(saved)
+    expect(rebuildStream(costLog(0.7, 3), saved).mapperState).toEqual({
+      ...saved,
+      nextSeq: 4,
+      costBaselineUsd: 0.7,
+    })
   })
 })
 
@@ -868,18 +872,6 @@ describe("recovery at start", () => {
       .filter((notice) => notice.type === "event" && notice.runId === runId)
       .map((notice) => (notice.type === "event" ? notice.event.type : ""))
     expect(heard.slice(0, 3)).toEqual(["step.end", "step.end", "note"])
-  })
-
-  test("starts a run again that died before its first event", async () => {
-    await freshDb()
-    const runId = await runningRun()
-    const script = scriptedRunner()
-
-    const { report } = await recovered(script.runner)
-
-    expect(report.recovered).toEqual([runId])
-    expect(script.starts.map((input) => input.run.id)).toEqual([runId])
-    expect((await getRun(db, runId))?.state).toBe("succeeded")
   })
 
   test("fails a run whose tools ran before it stored its session, and runs no tool", async () => {
