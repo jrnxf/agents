@@ -346,7 +346,8 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
     repository: workspace.repository,
     branch: workspace.branch,
     pullRequest: workspace.pullRequest,
-    hosts: workspace.egress,
+    // A host that the agent file names twice shows once.
+    hosts: [...new Set(workspace.egress)],
     tools: workspace.tools,
     limits: [
       { key: "memory", value: memoryWords(limits.memoryMb), label: "Memory" },
