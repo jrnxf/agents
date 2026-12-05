@@ -21,6 +21,29 @@ const drizzleRules = [
   },
 ]
 
+// Service code writes its queries with Drizzle (AGENTS.md). A `.query()` call
+// on a pg pool, client or Db sends a SQL string, so the rule reports it. A
+// query that Drizzle cannot write well keeps it, with an eslint-disable
+// comment that says why. The GitHub GraphQL client also has a `query` method.
+const noRawSql = {
+  meta: {
+    type: "problem",
+    messages: {
+      raw: "Write this query with Drizzle (db.orm) in platform/db/. If Drizzle cannot write it, disable this rule on the line and say why.",
+    },
+  },
+  create(context) {
+    return {
+      "CallExpression[callee.type='MemberExpression'][callee.property.name='query']"(
+        node
+      ) {
+        if (node.callee.object.name === "graphql") return
+        context.report({ node, messageId: "raw" })
+      },
+    }
+  },
+}
+
 export default tseslint.config(
   {
     ignores: [
@@ -74,6 +97,13 @@ export default tseslint.config(
         ...drizzleRules,
       ],
     },
+  },
+  {
+    // The service code. A test reads and sets rows with plain SQL.
+    files: ["platform/**/*.ts", "scripts/**/*.ts"],
+    ignores: ["**/*.test.ts", "**/*.sandbox.ts", "platform/testing/**"],
+    plugins: { agents: { rules: { "no-raw-sql": noRawSql } } },
+    rules: { "agents/no-raw-sql": "error" },
   },
   {
     files: ["web/**/*.{ts,tsx}"],
