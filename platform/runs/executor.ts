@@ -944,6 +944,20 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return proxy.spend(runId)
   }
 
+  // The cost of a sandbox run that fails before finish(): from the records
+  // of its proxy, as finish() does it. A failure here does not stop the fail.
+  async function storeProxyCost(runId: string, proxied: boolean) {
+    const proxy = deps.modelProxy
+    if (!proxied || proxy === undefined) return
+    try {
+      await setRunCost(db, runId, (await spendAfterClose(proxy, runId)).usd)
+    } catch (error) {
+      log(
+        `The cost of the run ${runId} was not stored: ${describeError(error)}`
+      )
+    }
+  }
+
   async function finish(
     run: RunRecord,
     agent: Agent,
@@ -1529,6 +1543,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }: Claimed): Promise<void> {
     const runId = run.id
     let budget: BudgetStream | null = null
+    // True after a stream of the sandbox opened. A failure that skips finish()
+    // still stores the cost from the records of the proxy.
+    let proxiedStream = false
     // The start of the `running` time of this stream, and the timer of the
     // time limit (M4 6.9). A clock that a test sets must not move them.
     let began: number | null = null
@@ -1733,6 +1750,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       )
       const proxy = container === undefined ? undefined : deps.modelProxy
       const proxied = proxy !== undefined
+      proxiedStream = proxied
       budget =
         enforcer?.openStream(
           run,
@@ -1766,6 +1784,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             ? runner.start(input)
             : runner.resume({ ...input, ...resume })
       } catch (error) {
+        await storeProxyCost(run.id, proxiedStream)
         await fail(
           run,
           `The run could not ${resume === null ? "start" : "resume"}: ${describeError(error)}`,
@@ -1786,6 +1805,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         outcome = await handle.outcome
       } catch (error) {
+        await storeProxyCost(run.id, proxiedStream)
         await fail(
           run,
           `The runner failed: ${describeError(error)}`,
@@ -1797,6 +1817,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     } catch (error) {
       log(`The run ${runId} hit an error: ${describeError(error)}`)
       try {
+        await storeProxyCost(runId, proxiedStream)
         await fail(run, `The run failed: ${describeError(error)}`, null)
       } catch (secondError) {
         // The database is out. The run stays as it is, and recovery (T31) finds it.
