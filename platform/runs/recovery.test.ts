@@ -901,57 +901,7 @@ describe("recovery at start", () => {
 
   test("a resume that the kill cut off before its stream began keeps the notes of the owner", async () => {
     await freshDb()
-    const runId = await runningRun(askAgent.id)
-    const call = {
-      toolName: "demo.send_mail",
-      toolUseId: "toolu_mail",
-      input: { to: "crew@example.com", subject: "trip" },
-    }
-    await logged(runId, [
-      runStart(),
-      toolStart(1, call.toolName, call.toolUseId),
-      {
-        type: "approval.request",
-        step: 1,
-        ...call,
-        toolName: toSdkName(call.toolName),
-      },
-      { ...result(0.01), status: "deferred" },
-    ])
-    await setRunSession(db, runId, {
-      sessionId,
-      mapperState: {
-        nextSeq: 5,
-        nextStep: 2,
-        costBaselineUsd: 0.01,
-        waitingTools: [
-          {
-            step: 1,
-            toolName: toSdkName(call.toolName),
-            toolUseId: call.toolUseId,
-          },
-        ],
-      },
-    })
-    await openApprovals(db, runId, [
-      {
-        kind: "call",
-        ...call,
-        matchKey: matchKey(call.input),
-        reason: null,
-        question: "Send a mail?",
-        effect: "Sends a mail.",
-        fields: [],
-        body: null,
-        calls: 1,
-      },
-    ])
-    const [approval] = await listApprovals(db, runId)
-    if (approval === undefined) throw new Error("No approval.")
-    await answerApproval(db, approval.id, {
-      state: "approved",
-      note: "Keep it short.",
-    })
+    const runId = await answeredRun({}, "Keep it short.")
     // The claim of the resume moved the run to running, and the service
     // died before the stream began.
     expect(await claimResume(db, runId)).not.toBeNull()
@@ -963,7 +913,98 @@ describe("recovery at start", () => {
     expect(script.resumes[0]?.prompt).toContain("Keep it short.")
     expect(script.resumes[0]?.mapperState.waitingTools).toHaveLength(1)
   })
+
+  // Bug: a defer stops `claude` with its background subagent, and the
+  // session still shows the Agent call with no report. At the resume, the
+  // model waited for a report that never came.
+  test.each(["the answer", "a recovery"])(
+    "a resume after %s names the background subagent that the stop ended",
+    async (path) => {
+      await freshDb()
+      const runId = await answeredRun({ backgroundAgents: ["toolu_agent"] })
+      const script = scriptedRunner()
+
+      if (path === "the answer") {
+        const executor = executorWith(script.runner)
+        executor.resume(runId)
+        await executor.idle()
+        await executor.close()
+      } else {
+        expect(await claimResume(db, runId)).not.toBeNull()
+        await recovered(script.runner)
+      }
+
+      expect(script.resumes).toHaveLength(1)
+      const resume = script.resumes[0]
+      expect(resume?.prompt).toContain(
+        "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+      )
+      expect(resume?.prompt).toContain("start it again")
+      // The new stream starts with no live subagent, so the end of its
+      // main turn ends the run.
+      expect(resume?.mapperState.backgroundAgents).toBeUndefined()
+      expect((await getRun(db, runId))?.state).toBe("succeeded")
+    }
+  )
 })
+
+// A run that deferred a mail call, with the answer of the owner. The run
+// waits for its resume. `saved` adds to the mapper state that it saved.
+async function answeredRun(
+  saved: Partial<MapperState>,
+  note: string | null = null
+): Promise<string> {
+  const runId = await runningRun(askAgent.id)
+  const call = {
+    toolName: "demo.send_mail",
+    toolUseId: "toolu_mail",
+    input: { to: "crew@example.com", subject: "trip" },
+  }
+  await logged(runId, [
+    runStart(),
+    toolStart(1, call.toolName, call.toolUseId),
+    {
+      type: "approval.request",
+      step: 1,
+      ...call,
+      toolName: toSdkName(call.toolName),
+    },
+    { ...result(0.01), status: "deferred" },
+  ])
+  await setRunSession(db, runId, {
+    sessionId,
+    mapperState: {
+      nextSeq: 5,
+      nextStep: 2,
+      costBaselineUsd: 0.01,
+      waitingTools: [
+        {
+          step: 1,
+          toolName: toSdkName(call.toolName),
+          toolUseId: call.toolUseId,
+        },
+      ],
+      ...saved,
+    },
+  })
+  await openApprovals(db, runId, [
+    {
+      kind: "call",
+      ...call,
+      matchKey: matchKey(call.input),
+      reason: null,
+      question: "Send a mail?",
+      effect: "Sends a mail.",
+      fields: [],
+      body: null,
+      calls: 1,
+    },
+  ])
+  const [approval] = await listApprovals(db, runId)
+  if (approval === undefined) throw new Error("No approval.")
+  await answerApproval(db, approval.id, { state: "approved", note })
+  return runId
+}
 
 describe("the stop for a deploy", () => {
   test("interrupts a live run at once, keeps it running, and the next start resumes it", async () => {
