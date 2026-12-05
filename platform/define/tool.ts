@@ -133,6 +133,8 @@ export type ToolContext = {
   run: { id: string; number?: number }
   agent: { id: string }
   toolCall: { id: string }
+  /** The saved card behind this call, including when a repeat has a new id. */
+  approvedCall?: { toolUseId: string; fields: readonly ApprovalField[] }
   store: ToolStore
   /** Absent for an agent with no `workspace`. */
   sandbox?: ToolSandbox

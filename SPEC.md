@@ -29,7 +29,7 @@ V1 is a success when both of these are true:
 | V1 (this spec) | The platform and the `daily-digest` agent | None |
 | M2 | Event watcher: reads an event from a webhook and acts on it | A public path for webhooks from outside the private network |
 | M3 | Long research: a run of 30 to 60 minutes with sources | A web search tool. The Plan and Sources parts of the transcript |
-| M4 | Coding agent that opens a pull request | A sandbox and shell tools. Possibly a second runner |
+| M4 | Coding agent that opens a pull request | A sandbox. The `claude` child of an agent with a workspace runs in it, with its built-in tools (decision D1 of the M4 spec, changed on 2026-12-04) |
 
 The order was fixed as listed. On 2026-11-30 the owner moved M4 before M2 and M3 (decision D8 of the M4 spec). Each later milestone gets its own delta spec. The delta spec of M4 is `docs/specs/m4-coding-agent.md`. The delta spec of M2 is `docs/specs/m2-event-watcher.md`.
 
@@ -679,7 +679,7 @@ Engineering:
 - The embedding model. Anthropic's docs say that Anthropic offers no embedding model. So embeddings need a model from another provider or a self-hosted model, and the "Claude only" rule needs a decision at that time.
 - Fork from any step. V1 has only retry from the failed step.
 - An observability product. The run history is enough.
-- Shell tools and a sandbox. They arrive with M4.
+- Shell tools and a sandbox. They arrive with M4. The first M4 build gave agents a shell tool and file tools of the platform. On 2026-12-04 the owner chose to run `claude` inside the sandbox with its built-in tools in their place (`docs/decisions/0003-claude-in-the-sandbox.md`).
 - A second runner. The boundary exists and V1 has one runner.
 - A web search tool. It arrives with M3. Its cost under the subscription is not checked.
 - The Plan and Sources parts of the transcript. No V1 agent makes them. They arrive with M3.
