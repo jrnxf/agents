@@ -48,7 +48,7 @@ afterAll(async () => {
 
 // Bug: after a short mirror failure at the start of a run, the menu offers
 // a skill, and the steer that calls it reaches the model as text.
-test("a live run whose list failed at the start uses the list of the menu from the first read of the menu", async () => {
+test("a live run whose list failed at the start reads it again for a steer", async () => {
   let failing = true
   const base = fakeMirrors({ skills: ["marker"] }).mirrors
   const mirrors: Mirrors = {
@@ -77,12 +77,11 @@ test("a live run whose list failed at the start uses the list of the menu from t
   })
 
   expect(await lists.open(run.id, agent)).toBeNull()
-  expect([...lists.names(run.id)]).toEqual([])
+  expect([...(await lists.names(run.id))]).toEqual([])
 
   // The service keeps a failed read for 30s.
   failing = false
   setSystemTime(new Date(Date.now() + 31_000))
-  const menu = await lists.ofRun(run.id).finally(() => setSystemTime())
-  expect(menu.skills.map((skill) => skill.name)).toEqual(["marker"])
-  expect([...lists.names(run.id)]).toEqual(["marker"])
+  const names = await lists.names(run.id).finally(() => setSystemTime())
+  expect([...names]).toEqual(["marker"])
 })

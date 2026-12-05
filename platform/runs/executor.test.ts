@@ -911,7 +911,7 @@ describe("the slash rule of a run", () => {
       ofAgent: () => Promise.reject(new Error("Not in this test.")),
       ofRun: () => Promise.reject(new Error("Not in this test.")),
       open: async () => open,
-      names: () => open ?? new Set(),
+      names: async () => open ?? new Set(),
       close: () => undefined,
     }
     const prompts: string[] = []
