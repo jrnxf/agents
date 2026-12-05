@@ -10,6 +10,8 @@ export function fakeMirrors(
     fetching?: (signal: AbortSignal | undefined) => Promise<void>
     /** What happens during a clone, such as a wait or a failure. */
     cloning?: (signal: AbortSignal | undefined) => Promise<void>
+    /** The skill names of the repository at every commit. Default: none. */
+    skills?: string[]
   } = {}
 ) {
   const prepared: CloneRun[] = []
@@ -35,6 +37,9 @@ export function fakeMirrors(
       Promise.reject(new Error("The fake mirror has imported nothing.")),
     blob: () => Promise.reject(new Error("The fake mirror has no blob.")),
     forget: async () => 0,
+    head: async () => "f".repeat(40),
+    skills: async () =>
+      (options.skills ?? []).map((name) => ({ name, description: "" })),
   }
   return { mirrors, prepared }
 }

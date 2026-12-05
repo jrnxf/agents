@@ -1,0 +1,188 @@
+// The skill lists of the interactive session (spec 5.4, 6.1). The list of a
+// run is the list at the base commit of its chat. The list of an agent, for
+// the start dialog, is the list at the head of the default branch. The
+// service keeps the list of a live run in memory, for the slash rule of each
+// steer.
+
+import type { Agent } from "../define"
+import type { Registry } from "../registry"
+import type { Db } from "../db/pool"
+import { getRun } from "../db/runs"
+import { getWorkspace } from "../db/workspaces"
+import { remember } from "../remember"
+import type { Mirrors } from "../repo/mirror"
+import type { Skill } from "../repo/skills"
+
+export type SkillList = { commit: string; skills: Skill[] }
+
+export type SkillListFailure =
+  "not_found" | "no_repository" | "no_commit" | "unavailable"
+
+export class SkillListError extends Error {
+  readonly reason: SkillListFailure
+
+  constructor(reason: SkillListFailure, message: string) {
+    super(message)
+    this.name = "SkillListError"
+    this.reason = reason
+  }
+}
+
+export type SkillLists = {
+  /** The list at the head of the default branch of the agent's repository. */
+  ofAgent(agentId: string): Promise<SkillList>
+  /** The list at the base commit of a run. */
+  ofRun(runId: string): Promise<SkillList>
+  /**
+   * Reads the list of a run that starts a stream, after the open of its
+   * workspace, and keeps it until `close`. Returns the names. Never throws: a
+   * list that cannot be read is empty, so the slash rule escapes every `/`.
+   */
+  open(runId: string, agent: Agent): Promise<ReadonlySet<string>>
+  /** The names of the list of a live run. Empty for any other run. */
+  names(runId: string): ReadonlySet<string>
+  /** Forgets the list of a run whose stream ended. */
+  close(runId: string): void
+}
+
+// A list at one commit does not change, so it is read once in this time.
+const COMMIT_MS = 10 * 60_000
+// The head of a default branch, so a screen that asks again and again makes
+// one fetch in this time.
+const HEAD_MS = 60_000
+// The longest wait of a route for the mirror. The server cuts a quiet
+// request at 60 s. A fetch that takes longer goes on, and a later request
+// gets its answer.
+const ROUTE_WAIT_MS = 45_000
+
+const none: ReadonlySet<string> = new Set()
+
+export function createSkillLists(deps: {
+  db: Db
+  registry: Pick<Registry, "getAgent">
+  mirrors?: Mirrors
+  log?: (message: string) => void
+  /** Default: 45 s. */
+  routeWaitMs?: number
+}): SkillLists {
+  const { db, registry, mirrors, log = () => undefined } = deps
+  const live = new Map<string, SkillList>()
+
+  const atCommit = remember(async (key: string) => {
+    const at = key.lastIndexOf("@")
+    const [repository, commit] = [key.slice(0, at), key.slice(at + 1)]
+    if (mirrors === undefined) throw new Error("The service has no mirror.")
+    return mirrors.skills(repository, commit)
+  }, COMMIT_MS)
+  const headOf = remember(async (repository: string) => {
+    if (mirrors === undefined) throw new Error("The service has no mirror.")
+    return mirrors.head(repository)
+  }, HEAD_MS)
+
+  const repositoryOf = (agent: Agent | undefined, id: string): string => {
+    const repository = agent?.workspace?.repository
+    if (repository === undefined) {
+      throw new SkillListError(
+        "no_repository",
+        `The agent "${id}" has no repository.`
+      )
+    }
+    return repository
+  }
+
+  // A route waits for the mirror for a limited time only.
+  async function forRoute<T>(read: () => Promise<T>): Promise<T> {
+    if (mirrors === undefined) {
+      throw new SkillListError("unavailable", "The service has no mirror.")
+    }
+    const timer = Promise.withResolvers<never>()
+    const handle = setTimeout(
+      () =>
+        timer.reject(
+          new SkillListError(
+            "unavailable",
+            "The repository mirror did not answer in time. Try again soon."
+          )
+        ),
+      deps.routeWaitMs ?? ROUTE_WAIT_MS
+    )
+    try {
+      return await Promise.race([
+        read().catch((error: unknown) => {
+          log(`A skill list failed: ${describe(error)}`)
+          throw new SkillListError(
+            "unavailable",
+            "The skills of the repository could not be read."
+          )
+        }),
+        timer.promise,
+      ])
+    } finally {
+      clearTimeout(handle)
+    }
+  }
+
+  return {
+    async ofAgent(agentId) {
+      const repository = repositoryOf(registry.getAgent(agentId), agentId)
+      return forRoute(async () => {
+        const commit = await headOf(repository)
+        return { commit, skills: await atCommit(`${repository}@${commit}`) }
+      })
+    },
+
+    async ofRun(runId) {
+      const kept = live.get(runId)
+      if (kept !== undefined) return kept
+      const run = await getRun(db, runId)
+      if (run === null) {
+        throw new SkillListError("not_found", `No run with id "${runId}".`)
+      }
+      const repository = repositoryOf(
+        registry.getAgent(run.agentId),
+        run.agentId
+      )
+      const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
+      if (commit === null) {
+        throw new SkillListError("no_commit", "The run has no base commit yet.")
+      }
+      return forRoute(async () => ({
+        commit,
+        skills: await atCommit(`${repository}@${commit}`),
+      }))
+    },
+
+    async open(runId, agent) {
+      live.delete(runId)
+      const repository = agent.workspace?.repository
+      if (repository === undefined || mirrors === undefined) return none
+      try {
+        const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
+        if (commit === null) return none
+        const skills = await atCommit(`${repository}@${commit}`)
+        live.set(runId, { commit, skills })
+        return new Set(skills.map((skill) => skill.name))
+      } catch (error) {
+        log(
+          `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`
+        )
+        return none
+      }
+    },
+
+    names(runId) {
+      const kept = live.get(runId)
+      return kept === undefined
+        ? none
+        : new Set(kept.skills.map((skill) => skill.name))
+    },
+
+    close(runId) {
+      live.delete(runId)
+    },
+  }
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}

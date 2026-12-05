@@ -104,6 +104,9 @@ import type { GitHubClient } from "../github/app"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
+import { setRunInput } from "../db/run-input"
+import { createSkillLists, type SkillLists } from "./skills"
+import { slashRule } from "./slash"
 import { createLedger } from "../runtime/ledger"
 import type { Egress, Sandbox } from "../sandbox"
 import { sandboxDefaults } from "../sandbox/defaults"
@@ -448,6 +451,11 @@ export type ExecutorDeps = {
    */
   mirrors?: Mirrors
   /**
+   * The skill lists of the runs, for the slash rule (interactive session spec
+   * 5.4). The routes share them. Default: lists from `mirrors`.
+   */
+  skills?: SkillLists
+  /**
    * The GitHub App (M4 6.7). A run of an agent with a workspace starts only
    * when the App is installed on its repository, and `pr.open` creates its
    * branch and pull request with it. With none, no run checks it.
@@ -593,6 +601,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // wait, and the command goes on (M4 6.5).
   const suspended = new AbortController()
   const limits = { ...sandboxDefaults, ...deps.sandboxLimits }
+  const skillLists =
+    deps.skills ??
+    createSkillLists({ db, registry, mirrors: deps.mirrors, log })
   const workspaces = createWorkspaces({
     db,
     sandbox: deps.sandbox,
@@ -1811,6 +1822,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, early, null)
         return
       }
+      // The slash rule (interactive session spec 5.4). The list of the run
+      // is known after the open. A first message that `claude` must not run
+      // as a command is stored as text before the first query.
+      const skillNames = await skillLists.open(runId, entry)
+      let firstInput = run.input
+      if (resume === null && typeof firstInput === "string") {
+        const escaped = slashRule(firstInput, skillNames)
+        if (escaped !== firstInput) {
+          await setRunInput(db, runId, escaped)
+          firstInput = escaped
+        }
+      }
+      if (suspending) return
       const views = new Map<string, ApprovalView>()
       const approvedCalls = new Map<string, ApprovedCall>()
       const decide = approvalDecider(
@@ -1846,7 +1870,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             model,
             effort: run.effort,
           },
-          context: { now: clock(), input: run.input, runNumber: run.number },
+          context: { now: clock(), input: firstInput, runNumber: run.number },
           decide: budget?.decide ?? decide,
           approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
@@ -1916,6 +1940,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       handles.delete(runId)
       breached.delete(runId)
       sandboxed.delete(runId)
+      skillLists.close(runId)
       if (began !== null) {
         const ms = performance.now() - began
         await addRunningMs(db, runId, ms).catch((error: unknown) => {
@@ -2020,7 +2045,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // A run that the pump took, whose runner has no handle yet.
       if (!handles.has(runId)) await startGate.get(runId)
       const handle = handles.get(runId)
-      return handle === undefined ? null : handle.steer(text)
+      return handle === undefined
+        ? null
+        : handle.steer(slashRule(text, skillLists.names(runId)))
     },
     serviceLine(runId, line) {
       handles.get(runId)?.serviceLine?.(line)
