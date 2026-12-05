@@ -28,6 +28,13 @@ function RunPageBody({ runId }: { runId: string }) {
     // here would load each of them two times.
     if (ended) void refresh(client, keys.run(runId))
   }, [ended, client, runId])
+  // A sandbox run gets its tokens from the records of its model proxy, which
+  // add them to the run row (M4 6.11). A new spend figure of the proxy says
+  // that a request started or ended, so the row loads again.
+  const spendUsd = view.totalCostUsd
+  React.useEffect(() => {
+    if (spendUsd > 0) void refresh(client, keys.run(runId))
+  }, [spendUsd, client, runId])
 
   if (connection === "not_found") {
     return (

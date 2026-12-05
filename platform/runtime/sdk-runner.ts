@@ -39,7 +39,14 @@ import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
-import { buildQueryOptions, policyHooks, prepareRunDirs } from "./options"
+import {
+  buildQueryOptions,
+  buildSandboxQueryOptions,
+  policyHooks,
+  prepareRunDirs,
+} from "./options"
+import { CLAUDE_PATH, isSessionId } from "./sandboxed"
+import type { ToolFailure } from "./wrap-tools"
 import { policyDecision } from "./policy"
 import {
   createEventChannel,
@@ -193,6 +200,7 @@ function launch(
   const mapper = createEventMapper({
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
+    trusted: input.container === undefined,
   })
 
   let inputOpen = true
@@ -200,6 +208,10 @@ function launch(
   let failure: RunFailure | null = null
   let interrupted = false
   let lastResult: ResultEvent | null = null
+  // True after the last result of the stream (isLastResult). A child that
+  // dies before it, after the result of a turn with queued turns, did not
+  // end its work.
+  let lastSeen = false
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -320,51 +332,67 @@ function launch(
     undeliveredSteers: undelivered(),
   })
 
+  const { container } = input
   let run: Query
   let options: Options | null = null
   try {
-    options = {
-      ...buildQueryOptions({
-        agent,
-        run: input.run,
-        context: input.context,
-        dirs: prepareRunDirs(deps.dataDir, agent.id),
-        credentials: deps.credentials,
-        sourceEnv: deps.sourceEnv,
-        sessionStore: deps.sessionStore,
-        abortController,
-        ledger: input.ledger ?? memoryLedger(),
-        store: input.store,
-        sandbox: input.sandbox,
-        approvedCalls: input.approvedCalls,
-        onToolFailure: (toolFailure) => {
-          // The input stays open until stop() sends the interrupt.
-          failure ??= { kind: "tool", ...toolFailure }
-          settleInit(false)
-          // The step of the failed call still ends at its result. Nothing
-          // after it is mapped: the CLI model goes on until the interrupt
-          // lands, and a retry fork must not see those steps. Usage and
-          // cost pass, because the outcome carries the result of the run.
-          mapper.seal()
-          // No interrupted mark: the tool failure stays the reason.
-          if (!interrupting) interrupting = stop(false)
-        },
-        // The mapper knows the step of the call. The channel takes no event
-        // after the end of the stream.
-        onToolOutput: (toolUseId, chunk) => {
-          if (ended) return
-          const event = mapper.toolOutput(toolUseId, chunk)
-          if (event !== null) channel.push(event)
-        },
-        hooks: policyHooks(agent, { gate, decide }),
+    // The id of a resume becomes an argument of a command in the sandbox
+    // (M4 6.5).
+    if (container !== undefined && resume && !isSessionId(resume.sessionId)) {
+      throw new Error(`The session id "${resume.sessionId}" is not a UUID.`)
+    }
+    const common = {
+      agent,
+      run: input.run,
+      context: input.context,
+      abortController,
+      ledger: input.ledger ?? memoryLedger(),
+      store: input.store,
+      sandbox: input.sandbox,
+      approvals: input.approvals,
+      onToolFailure: (toolFailure: ToolFailure) => {
+        // The input stays open until stop() sends the interrupt.
+        failure ??= { kind: "tool", ...toolFailure }
+        settleInit(false)
+        // The step of the failed call still ends at its result. Nothing
+        // after it is mapped: the CLI model goes on until the interrupt
+        // lands, and a retry fork must not see those steps. Usage and
+        // cost pass, because the outcome carries the result of the run.
+        mapper.seal()
+        // No interrupted mark: the tool failure stays the reason.
+        if (!interrupting) interrupting = stop(false)
+      },
+      // The mapper knows the step of the call. The channel takes no event
+      // after the end of the stream.
+      onToolOutput: (toolUseId: string, chunk: string) => {
+        if (ended) return
+        const event = mapper.toolOutput(toolUseId, chunk)
+        if (event !== null) channel.push(event)
+      },
+      hooks: policyHooks(agent, {
+        gate,
+        decide,
+        builtins: container !== undefined,
       }),
+    }
+    options = {
+      ...(container === undefined
+        ? buildQueryOptions({
+            ...common,
+            dirs: prepareRunDirs(deps.dataDir, agent.id),
+            credentials: deps.credentials,
+            sourceEnv: deps.sourceEnv,
+            sessionStore: deps.sessionStore,
+          })
+        : buildSandboxQueryOptions({ ...common, container })),
       ...(resume
         ? {
             resume: resume.sessionId,
             ...(resume.forkSession ? { forkSession: true } : {}),
           }
         : {}),
-      ...(deps.executable
+      // The child of a container is the binary of its image.
+      ...(deps.executable && container === undefined
         ? { pathToClaudeCodeExecutable: deps.executable }
         : {}),
     }
@@ -391,6 +419,7 @@ function launch(
       },
       removeSteer: async () => "not_found",
       interrupt: async () => {},
+      serviceLine: () => {},
     }
   }
 
@@ -399,8 +428,36 @@ function launch(
       for await (const message of run) {
         if (message.type === "system" && message.subtype === "init") {
           sessionId = message.session_id
-          const check = checkInitTools(agent, message.tools)
-          if (check.ok) {
+          const check = checkInitTools(
+            agent,
+            message.tools,
+            container !== undefined
+          )
+          if (container !== undefined && !isSessionId(message.session_id)) {
+            // The id comes from the sandbox, and a resume passes it to a
+            // command (M4 6.5).
+            sessionId = null
+            fail({
+              kind: "start",
+              message: "The session id of the child is not a UUID.",
+            })
+            abortController.abort()
+            // No event carries the id that the check refused.
+            continue
+          } else if (check.ok) {
+            // Before any call: the hook waits for the verdict, so a session
+            // with a call has its id in the workspace row.
+            try {
+              await container?.onSession?.(message.session_id)
+            } catch (error) {
+              // The fault is the service's, not the child's.
+              fail({
+                kind: "start",
+                message: `The service could not save the session id of the child: ${firstLine(error)}`,
+              })
+              abortController.abort()
+              continue
+            }
             settleInit(true)
           } else {
             fail({
@@ -422,6 +479,7 @@ function launch(
           channel.push(event)
         }
         if (message.type === "result" && isLastResult(message)) {
+          lastSeen = true
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
           inputOpen = false
@@ -442,27 +500,50 @@ function launch(
     }
   }
 
-  const outcome = pump().then((thrown) =>
-    streamOutcome({
+  const outcome = pump().then((thrown) => {
+    const thrownDetail =
+      thrown === null
+        ? null
+        : childFailureDetail(thrown, options, {
+            cliVersion: bundledCliVersion(),
+            executable:
+              container === undefined
+                ? deps.executable
+                : `${CLAUDE_PATH} in the sandbox`,
+          })
+    // The result of an earlier turn is not the end of a child that died in
+    // the next one, as the kill of a cancel or a limit ends `claude` in the
+    // sandbox. The run must not succeed with that result.
+    const cut =
+      thrown !== null &&
+      failure === null &&
+      !interrupted &&
+      lastResult !== null &&
+      !lastSeen
+    return streamOutcome({
       ...outcomeBase(),
-      failure,
+      failure: cut
+        ? {
+            kind: "process",
+            message: `The child failed: ${firstLine(thrown)}`,
+            detail: thrownDetail,
+          }
+        : failure,
       interrupted,
       lastResult,
       deferred,
       thrown: thrown === null ? null : firstLine(thrown),
-      thrownDetail:
-        thrown === null
-          ? null
-          : childFailureDetail(thrown, options, {
-              cliVersion: bundledCliVersion(),
-              executable: deps.executable,
-            }),
+      thrownDetail,
     })
-  )
+  })
 
   return {
     events: channel.iterable,
     outcome,
+    serviceLine(body) {
+      if (ended) return
+      channel.push(mapper.record(body))
+    },
     steer(text) {
       if (!inputOpen) throw new RunNotLiveError(input.run.id)
       const id = randomUUID()

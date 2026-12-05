@@ -7,6 +7,11 @@
 // loads no part of the Agent SDK and starts no process. A recording must fit
 // the agent: the tools of its system:init pass the same check as a real run.
 //
+// For an agent of design B (M4 6.3) it attaches one process to the
+// container of the run, as the SDK runner does, and ends it at the end of
+// the stream. A kill of that process ends the stream with no result, as a
+// kill of the run does to a real `claude`.
+//
 // What it does not do: it runs no tool handler unless `runTools` asks for
 // that, and a decision of the decider does not change the recording. The
 // caller picks recordings that match, for example defer-allow or defer-deny
@@ -16,7 +21,9 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
+import { resolveModel } from "../budget/prices"
 import type { Agent } from "../define"
+import type { AttachedProcess } from "../sandbox/types"
 import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
 import {
@@ -39,6 +46,13 @@ import {
   type ToolCall,
   type ToolDecider,
 } from "./runner"
+import {
+  CLAUDE_PATH,
+  containerEnv,
+  fixedContainerEnv,
+  isSessionId,
+  REPO_DIR,
+} from "./sandboxed"
 
 // The message type of the mapper, so that this file needs no SDK import.
 type SdkMessage = Parameters<EventMapper["map"]>[0]
@@ -199,11 +213,14 @@ function play(
   const mapper = createEventMapper({
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
+    trusted: input.container === undefined,
   })
   const decide: ToolDecider =
     input.decide ?? ((call) => policyDecision(agent, call.toolName))
 
   let live = true
+  // False after the pump: the channel takes no more event.
+  let streaming = true
   let interrupted = false
   let sessionId: string | null = resume?.sessionId ?? null
   // The SDK gives a fork a new session id. The recordings all have the one
@@ -219,6 +236,9 @@ function play(
   const settled = new Map<string, "read" | "removed">()
   let wake: () => void = () => {}
   let interrupting: Promise<void> | null = null
+  const { container } = input
+  let child: AttachedProcess | null = null
+  let childGone = false
 
   const push = (events: PlatformEvent[]) => {
     for (const event of events) {
@@ -293,11 +313,11 @@ function play(
     agent: { id: agent.id },
     store: input.store,
     sandbox: input.sandbox,
+    approvals: input.approvals,
     onOutput: (toolUseId, chunk) => {
       const event = mapper.toolOutput(toolUseId, chunk)
       if (event !== null) push([event])
     },
-    approvedCalls: input.approvedCalls,
   })
 
   // Runs one allowed call through the ledger, as wrap-tools does. Returns
@@ -338,6 +358,34 @@ function play(
         }
         return null
       }
+      if (container !== undefined) {
+        if (resume !== null && !isSessionId(resume.sessionId)) {
+          failure = {
+            kind: "start",
+            message: `The session id "${resume.sessionId}" is not a UUID.`,
+          }
+          return null
+        }
+        const commandSec = agent.workspace?.limits.commandSec ?? 600
+        child = container.attach(
+          [
+            CLAUDE_PATH,
+            ...(resume === null ? [] : ["--resume", resume.sessionId]),
+          ],
+          {
+            env: containerEnv(
+              {},
+              fixedContainerEnv(commandSec, resolveModel(agent.model)),
+              container.proxyEnv
+            ),
+            cwd: REPO_DIR,
+          }
+        )
+        child.once("exit", () => {
+          childGone = true
+          wake()
+        })
+      }
       const results = messages.filter((m) => m.type === "result")
       const template = results.at(-1) ?? null
       const lastResultAt = template === null ? -1 : messages.indexOf(template)
@@ -348,6 +396,22 @@ function play(
           : (deps.delayMs ?? 0)
         await pause(index === 0 ? 0 : delay)
         if (interrupted) break
+        if (childGone) {
+          // As in the SDK runner: the result of an earlier turn is not the
+          // end of a child that died before the last one.
+          if (
+            lastResult !== null &&
+            index <= lastResultAt &&
+            failure === null
+          ) {
+            failure = {
+              kind: "process",
+              message: "The child failed: it exited before its last result.",
+              detail: null,
+            }
+          }
+          break
+        }
         // The model reads a steer at the next model call, as the CLI does
         // with priority "next" in the SDK runner.
         if (isModelCallStart(message)) flushSteers()
@@ -357,7 +421,30 @@ function play(
         if (message.type === "system" && message.subtype === "init") {
           initSeen = true
           sessionId = forkId ?? message.session_id
-          const check = checkInitTools(agent, message.tools)
+          const check = checkInitTools(
+            agent,
+            message.tools,
+            container !== undefined
+          )
+          if (container !== undefined && !isSessionId(sessionId)) {
+            sessionId = null
+            failure = {
+              kind: "start",
+              message: "The session id of the child is not a UUID.",
+            }
+            return null
+          }
+          if (check.ok) {
+            try {
+              await container?.onSession?.(sessionId)
+            } catch (error) {
+              failure = {
+                kind: "start",
+                message: `The service could not save the session id of the child: ${error instanceof Error ? error.message : String(error)}`,
+              }
+              return null
+            }
+          }
           if (!check.ok) {
             failure = {
               kind: "init_tools",
@@ -392,6 +479,9 @@ function play(
       return text.split("\n")[0] ?? text
     } finally {
       live = false
+      streaming = false
+      // The input closes, and `claude` exits.
+      if (child !== null && !childGone) child.kill("SIGTERM")
       channel.close()
     }
   }
@@ -413,6 +503,9 @@ function play(
   return {
     events: channel.iterable,
     outcome,
+    serviceLine(body) {
+      if (streaming) push([mapper.record(body)])
+    },
     steer(text) {
       if (!live) throw new RunNotLiveError(input.run.id)
       const id = randomUUID()

@@ -22,8 +22,17 @@
 // A copy holds the clone of the failed run, so it gets no new clone.
 //
 // The sweeper (platform/sandbox/sweeper.ts) removes what is left.
+//
+// An agent whose `claude` runs in its sandbox (M4 6.3, design B) also has a
+// model proxy, which opens before the container and closes when it stops
+// (M4 6.6). Each open of such a run ends every process that a stop left in
+// its container before `claude` starts again (M4 6.5 step 2). A container
+// that does not fit the run now (no mount of the model proxy, or an image
+// with another `claude` than the SDK) goes, and a new one starts on the same
+// volume.
 
 import type { Agent, ToolSandbox } from "../define"
+import { defaultImage } from "../define/agent"
 import type { Db } from "../db/pool"
 import {
   getWorkspace,
@@ -32,6 +41,7 @@ import {
   markWorkspaceCopied,
   markWorkspaceRemoved,
   setBaseCommit,
+  setWorkspaceSession,
 } from "../db/workspaces"
 import type { RunTicket } from "../db/runs"
 import type { GitHubClient } from "../github/app"
@@ -43,7 +53,17 @@ import {
   sandboxName,
   type Egress,
   type Sandbox,
+  type SandboxSpec,
 } from "../sandbox"
+import { modelProxyRun, type ModelProxy } from "../model-proxy"
+import { bundledCliVersion } from "../runtime/child-detail"
+import {
+  CLAUDE_CONFIG_DIR,
+  CLAUDE_HOME,
+  isSessionId,
+  runsInSandbox,
+  type RunContainer,
+} from "../runtime/sandboxed"
 
 const dayMs = 24 * 60 * 60 * 1000
 
@@ -100,6 +120,17 @@ export type OpenWorkspace = {
    * off.
    */
   fresh: boolean
+  /**
+   * The container in which `claude` runs, for an agent of design B (M4 6.3).
+   * Undefined for an agent whose `claude` runs on the host.
+   */
+  container?: RunContainer
+  /**
+   * The session of `claude` in the volume, from the workspace row (M4 6.5).
+   * Null before the first system:init, when the row holds no UUID, or when
+   * the volume is new and so holds no session.
+   */
+  sessionId?: string | null
 }
 
 export type Workspaces = {
@@ -148,6 +179,16 @@ export type WorkspaceDeps = {
   log: (message: string) => void
   /** `config.sandbox.keepDays`: the days that a kept volume stays. */
   keepDays: number
+  /**
+   * The model proxy of the runs (M4 6.11). With none, an agent with a
+   * workspace keeps its `claude` on the host, as before design B.
+   */
+  modelProxy?: ModelProxy
+  /**
+   * The `claude` version that the image must hold (M4 6.12). The default is
+   * the version that ships with the pinned SDK.
+   */
+  claudeVersion?: string | null
 }
 
 function describeError(error: unknown): string {
@@ -157,6 +198,11 @@ function describeError(error: unknown): string {
 
 export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   const { db, sandbox, egress, mirrors, github, now, log, keepDays } = deps
+  const { modelProxy } = deps
+
+  // True when `claude` of the agent runs in its sandbox.
+  const inSandbox = (agent: Agent) =>
+    modelProxy !== undefined && runsInSandbox(agent)
 
   // A failure of a cleanup must not change how the run ended. The sweeper
   // finds what is left.
@@ -165,6 +211,47 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       await work()
     } catch (error) {
       log(`${what} failed: ${describeError(error)}`)
+    }
+  }
+
+  async function closeModel(runId: string) {
+    if (modelProxy === undefined) return
+    await quietly(
+      `The close of the model proxy of the run ${runId}`,
+      async () => {
+        await modelProxy.close(runId)
+      }
+    )
+  }
+
+  // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
+  // and the binary speak one protocol.
+  function expectedClaude(): string {
+    const expected =
+      deps.claudeVersion === undefined
+        ? bundledCliVersion()
+        : deps.claudeVersion
+    // A build of the image cannot fix a service that does not know the
+    // version of its own SDK.
+    if (expected === null) {
+      throw new Error(
+        "The service cannot read the claude version of its SDK. Install the dependencies of the service again."
+      )
+    }
+    return expected
+  }
+
+  async function checkClaude(box: Sandbox, runId: string, image: string) {
+    const expected = expectedClaude()
+    const found = await box.claudeVersion(runId)
+    if (found !== expected) {
+      // The label of a custom image comes from the default image it is
+      // built from.
+      throw new Error(
+        image === defaultImage
+          ? `The sandbox image holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build it with: agents sandbox build`
+          : `The sandbox image ${image} holds claude ${found ?? "of no known version"}, and the service needs ${expected}. Build ${defaultImage} with: agents sandbox build, then build ${image} again from it.`
+      )
     }
   }
 
@@ -191,6 +278,13 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // empty list removes a proxy of an earlier start, so the sandbox has
       // no network.
       const way = await egress?.start(run.id, workspace.egress)
+      // Before the container too: it mounts the folder of the socket, and
+      // `claude` in it must not reach a closed socket.
+      const proxyRun = inSandbox(agent) ? modelProxyRun(agent) : undefined
+      const model =
+        proxyRun === undefined
+          ? undefined
+          : await modelProxy?.open(run.id, proxyRun)
       const known = await getWorkspace(db, run.id)
       const { copyFrom, signal } = options
       let row = known
@@ -206,6 +300,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
             ? {}
             : { baseCommit: source.baseCommit }),
           copyPending: copyFrom !== undefined,
+          // The copy holds the session files of the failed run (M4 6.5).
+          ...(isSessionId(source?.sessionId)
+            ? { sessionId: source.sessionId }
+            : {}),
         })
       }
       const copying =
@@ -222,16 +320,49 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // row and the container, or a container that is gone. Its volume can
       // be gone too. A copy is not fresh: it holds the work of the failed run.
       let fresh = known === null && copyFrom === undefined
+      // A new volume holds no session of `claude` (M4 6.5). A new clone in
+      // a volume that was there keeps it.
+      let newVolume = fresh
+      const { memoryMb, cpus, pids, diskGb } = workspace.limits
+      const spec: SandboxSpec = {
+        image: workspace.image,
+        limits: { memoryMb, cpus, pids, diskMb: diskGb * 1024 },
+        ...(way === undefined ? {} : { egress: way }),
+        ...(model === undefined
+          ? {}
+          : { model: { socketDir: model.socketDir } }),
+      }
+      // A container from before the model proxy, or from an image with
+      // another `claude` than the SDK (M4 6.12), cannot run this run, and a
+      // start does not change it. The workspace and the session live in the
+      // volume (M4 6.5, 6.6), so a new container on it loses nothing. The
+      // remove kills every process of the old container, and keeps the
+      // volume. The check is the label, not the image id: an image built for
+      // the next SDK before its deploy must not take the runs of this one.
+      if (
+        !copying &&
+        known !== null &&
+        model !== undefined &&
+        !(
+          (await sandbox.fits(run.id, spec)) &&
+          (await sandbox.claudeVersion(run.id)) === expectedClaude()
+        )
+      ) {
+        await sandbox.removeContainer(run.id)
+      }
       const started =
         !copying && known !== null && (await startAgain(sandbox, run.id))
       if (!started) {
-        fresh ||= !(await hasVolume(sandbox, run.id))
-        const { memoryMb, cpus, pids, diskGb } = workspace.limits
-        await sandbox.create(run.id, {
-          image: workspace.image,
-          limits: { memoryMb, cpus, pids, diskMb: diskGb * 1024 },
-          ...(way === undefined ? {} : { egress: way }),
-        })
+        if (!(await hasVolume(sandbox, run.id))) newVolume = fresh = true
+        await sandbox.create(run.id, spec)
+      }
+      if (model !== undefined) {
+        // An old `claude` and its commands can live on after a stop of the
+        // service (M4 6.5 step 2), and must not run beside the new one. The
+        // kill comes before the check: the proxy is open again, and a check
+        // that fails must not leave the old one with it.
+        if (started) await sandbox.kill(run.id)
+        await checkClaude(sandbox, run.id, workspace.image)
       }
       const bound = bindSandbox(sandbox, run.id, workspace.limits.commandSec)
       let baseCommit = row.baseCommit
@@ -240,7 +371,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       if (!(await hasClone(bound))) {
         // A container that was there can still run the clone of a service
         // that stopped.
-        if (started) await sandbox.kill(run.id)
+        if (started && model === undefined) await sandbox.kill(run.id)
         const checkout = await mirrors.prepare(
           {
             agentId: agent.id,
@@ -272,19 +403,40 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ticket: run.ticket ?? null,
         })
       }
-      return { sandbox: bound, fresh }
+      if (model === undefined) return { sandbox: bound, fresh }
+      const container: RunContainer = {
+        attach: (command, attachOptions) =>
+          sandbox.attach(run.id, [...prepareHome, ...command], attachOptions),
+        proxyEnv: model.env,
+        branch: row.branch,
+        onSession: (sessionId) => setWorkspaceSession(db, run.id, sessionId),
+      }
+      const current = await getWorkspace(db, run.id)
+      return {
+        sandbox: bound,
+        fresh,
+        container,
+        sessionId:
+          !newVolume && isSessionId(current?.sessionId)
+            ? current.sessionId
+            : null,
+      }
     },
 
     async pause(runId, agent) {
-      if (sandbox === undefined || agent.workspace === undefined) return
-      await quietly(`The stop of the sandbox of the run ${runId}`, () =>
-        sandbox.stop(runId)
-      )
-      if (egress !== undefined) {
-        await quietly(`The stop of the proxy of the run ${runId}`, () =>
-          egress.stop(runId)
+      if (sandbox !== undefined && agent.workspace !== undefined) {
+        await quietly(`The stop of the sandbox of the run ${runId}`, () =>
+          sandbox.stop(runId)
         )
+        if (egress !== undefined) {
+          await quietly(`The stop of the proxy of the run ${runId}`, () =>
+            egress.stop(runId)
+          )
+        }
       }
+      // The agent can change while the run waits, so the close does not ask
+      // it. A run with no proxy has nothing to close.
+      await closeModel(runId)
     },
 
     async end(runId, state) {
@@ -312,6 +464,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           }
         }
       )
+      // After the sandbox: its container mounts the folder of the socket.
+      // Also for a run whose open failed before its row, as the proxy opens
+      // first. A run with no open socket is no error.
+      await closeModel(runId)
     },
 
     async kill(runId) {
@@ -333,6 +489,14 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     },
   }
 }
+
+// `claude` keeps its home and its config in the volume (M4 6.12). A new
+// volume has neither folder.
+const prepareHome = [
+  "sh",
+  "-c",
+  `mkdir -p ${CLAUDE_HOME} ${CLAUDE_CONFIG_DIR} && exec "$0" "$@"`,
+]
 
 async function copyVolume(
   sandbox: Sandbox,

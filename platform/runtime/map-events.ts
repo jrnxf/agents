@@ -22,6 +22,7 @@ import type {
   SteerEvent,
   SteerReadEvent,
   SteerRemoveEvent,
+  ServiceLineEvent,
   StepKind,
   StepStatus,
   StoredEvent,
@@ -29,6 +30,7 @@ import type {
   TokenCounts,
   ToolOutputEvent,
 } from "./events"
+import { costWeight } from "../budget/prices"
 import { toJsonObject } from "./policy"
 
 export type MapperState = {
@@ -46,8 +48,12 @@ export type EventMapper = {
    * Gives a steer event of the runner its seq number. The SDK stream does
    * not echo a steer, so the runner tells the mapper. JS runs one callback
    * at a time, so a call from steer() outside the pump cannot split a map.
+   * A line of the service, as a refusal of the model proxy, takes a seq in
+   * the same way.
    */
-  record(body: SteerEvent | SteerReadEvent | SteerRemoveEvent): StoredEvent
+  record(
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
+  ): StoredEvent
   state(): MapperState
   /**
    * Stops new steps. An open step still ends, and a tool result, the usage
@@ -63,30 +69,7 @@ export type EventMapper = {
   toolOutput(toolUseId: string, text: string): ToolOutputEvent | null
 }
 
-export type WeightedTokens = {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheWrite5mTokens: number
-  cacheWrite1hTokens: number
-}
-
-/**
- * The relative price of a set of tokens, in units of one input token. The
- * ratios are those of the Anthropic list prices: output 5, cache read 0.1,
- * 5-minute cache write 1.25, 1-hour cache write 2. The tests check them
- * against the costUSD of every recording. The 5-minute rate is not in the
- * recordings, because the SDK wrote only 1-hour caches.
- */
-export function costWeight(tokens: WeightedTokens): number {
-  return (
-    tokens.inputTokens +
-    5 * tokens.outputTokens +
-    0.1 * tokens.cacheReadTokens +
-    1.25 * tokens.cacheWrite5mTokens +
-    2 * tokens.cacheWrite1hTokens
-  )
-}
+export { costWeight, type WeightedTokens } from "../budget/prices"
 
 type Step = {
   step: number
@@ -117,8 +100,17 @@ export function createEventMapper(options: {
   state?: MapperState
   /** Milliseconds. The service passes Date.now, the tests a fake clock. */
   now: () => number
+  /**
+   * False for a stream from the sandbox (M4 6.11). Code in the sandbox can
+   * forge it, so the mapper takes no tokens, no cost and no rate limit
+   * sample from it: no `step.usage`, no `cost` event, a result with no total
+   * and zero tokens, and no `rate_limit.sample`. The model proxy of the run gives the cost,
+   * the tokens and the plan windows of the run from the host.
+   */
+  trusted?: boolean
 }): EventMapper {
   const { now } = options
+  const trusted = options.trusted ?? true
   const resumed = options.state !== undefined
   const saved = options.state ?? initialMapperState
   let nextSeq = saved.nextSeq
@@ -289,7 +281,7 @@ export function createEventMapper(options: {
   // output tokens split over the other steps by the length of their content.
   function onCallUsage(current: Call, final: MessageDelta["usage"]): void {
     const { start, steps } = current
-    if (steps.length === 0) return
+    if (steps.length === 0 || !trusted) return
     const input = final.input_tokens ?? start.input_tokens
     const cacheRead =
       final.cache_read_input_tokens ?? start.cache_read_input_tokens ?? 0
@@ -371,6 +363,7 @@ export function createEventMapper(options: {
       last.costUsd = queryCost - others
     }
     pending = []
+    if (!trusted) return
     emit({
       type: "cost",
       queryCostUsd: queryCost,
@@ -424,9 +417,9 @@ export function createEventMapper(options: {
       subtype: result.subtype,
       stopReason: result.stop_reason,
       terminalReason: result.terminal_reason ?? null,
-      totalCostUsd: result.total_cost_usd,
+      totalCostUsd: trusted ? result.total_cost_usd : null,
       costIsEstimate: true,
-      usage: runUsage(result),
+      usage: trusted ? runUsage(result) : noTokens(),
       text: success && result.result !== "" ? result.result : null,
       structuredOutput: success ? toJson(result.structured_output) : null,
       errors: success ? [] : result.errors,
@@ -436,6 +429,7 @@ export function createEventMapper(options: {
   // The typed utilization comes first, then the untyped unifiedWindows that
   // check C2 found (spec 5.10). Each window gives one sample.
   function onRateLimit(message: SDKRateLimitEvent): void {
+    if (!trusted) return
     const info = message.rate_limit_info
     const samples = new Map<string, Omit<RateLimitSampleEvent, "type">>()
     if (info.rateLimitType) {
@@ -518,7 +512,7 @@ export function createEventMapper(options: {
   }
 
   function record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent
+    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
   ): StoredEvent {
     return { ...body, seq: nextSeq++ }
   }
@@ -555,14 +549,18 @@ export function createEventMapper(options: {
   return { map, record, state, seal, toolOutput }
 }
 
-function runUsage(result: SDKResultMessage): TokenCounts {
-  const counts: TokenCounts = {
+function noTokens(): TokenCounts {
+  return {
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
     thinkingTokens: 0,
   }
+}
+
+function runUsage(result: SDKResultMessage): TokenCounts {
+  const counts = noTokens()
   for (const usage of Object.values(result.modelUsage)) {
     counts.inputTokens += usage.inputTokens
     counts.outputTokens += usage.outputTokens

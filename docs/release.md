@@ -7,6 +7,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 1. Run `bun run check`. It must pass with no warning (criteria 28 and 68). It runs typecheck, lint, format check, `bun test` (with the tests of `relay/`), the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `agents check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
 2. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
    - `CLAUDE_CODE_OAUTH_TOKEN` for the plan-pool tests. With none, those tests use the stored login of the machine.
+   - `AGENTS_LIVE_PLAN_TOKEN_FILE` for the sandbox tests (`bun run test:live sandbox`): the path of a file that holds the plan token. The test reads the file itself, so the token is not on the command line. With no such file, these tests use `CLAUDE_CODE_OAUTH_TOKEN`, and with neither they skip.
    - `ANTHROPIC_API_KEY` for the API-pool tests.
 
    Run one file with `bun run test:live <part of the name>`, for example `bun run test:live steer`. Run all files before a release. Also run it before a change of the Agent SDK version.
@@ -25,7 +26,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 ## After the merge
 
 5. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
-6. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+6. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. If the release changes the version of the Agent SDK or `sandbox/Containerfile`, build the sandbox image again on the host first (step 5 of "Install" in `docs/host.md`). Once the service has a model proxy, a run of an agent with a workspace fails at its start when the label `agents.claude` of the image differs from the `claude` version that the SDK ships. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## The 7-day digest check
 

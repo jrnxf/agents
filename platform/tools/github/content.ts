@@ -6,7 +6,6 @@
 import { z } from "zod"
 
 import { defineTool } from "../../define"
-import type { GitHubClient } from "../../github/app"
 import {
   configClient,
   requiredBy,
@@ -15,6 +14,7 @@ import {
   resultChars,
   startOf,
   withoutControlCodes,
+  type GitHubReader,
 } from "./shared"
 
 // The limits of one call. They live here and nowhere else.
@@ -36,10 +36,10 @@ export type GitHubContentToolOptions = {
    * Gives the client, or undefined when the GitHub App is not set. Without it,
    * the tools use the shared client of the settings.
    */
-  client?: () => GitHubClient | undefined
+  client?: () => GitHubReader | undefined
 }
 
-function clientOf(options: GitHubContentToolOptions): () => GitHubClient {
+function clientOf(options: GitHubContentToolOptions): () => GitHubReader {
   const given = options.client ?? configClient
   return () => {
     const client = given()

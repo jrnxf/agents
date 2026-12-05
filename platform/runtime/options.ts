@@ -6,6 +6,7 @@ import type {
   HookCallback,
   Options,
   SessionStore,
+  SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
@@ -14,14 +15,24 @@ import {
   type Agent,
   type PromptContext,
   type ToolSandbox,
-  type ToolContext,
   type ToolStore,
 } from "../define"
+import { resolveModel } from "../budget/prices"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
 import type { ToolCall, ToolDecider } from "./runner"
-import type { ToolLedger } from "./ledger"
+import type { CallApprovals, ToolLedger } from "./ledger"
+import {
+  BUILTIN_TOOLS,
+  CLAUDE_PATH,
+  containerEnv,
+  fixedContainerEnv,
+  isBuiltinCall,
+  REPO_DIR,
+  sandboxPromptLines,
+  type RunContainer,
+} from "./sandboxed"
 import { wrapTools, type ToolFailure } from "./wrap-tools"
 
 export type RunDirs = {
@@ -63,7 +74,8 @@ export type QueryOptionsInput = {
   store?: ToolStore
   /** The sandbox of the run, for the tools of a workspace (M4 6.4). */
   sandbox?: ToolSandbox
-  approvedCalls?: ReadonlyMap<string, NonNullable<ToolContext["approvedCall"]>>
+  /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
+  approvals?: CallApprovals
   onToolFailure: (failure: ToolFailure) => void
   onToolOutput?: (toolUseId: string, chunk: string) => void
   /** Replaces the default policy hook, for example on resume (T26). */
@@ -93,6 +105,11 @@ export type PolicyControl = {
   gate?: (toolUseId: string) => Promise<boolean>
   /** Decides the calls of agent tools. The default is policyDecision. */
   decide?: ToolDecider
+  /**
+   * True when `claude` runs in the sandbox with its built-in tools (M4 6.4):
+   * the hook allows them with no question.
+   */
+  builtins?: boolean
 }
 
 // The tool input comes from the child, so it passes a schema before a
@@ -112,6 +129,11 @@ export function policyHooks(
       return decision("deny", "The run stopped before this call.")
     }
     if (input.tool_name === structuredOutputTool && agent.result) {
+      return decision("allow")
+    }
+    // Their effects end at the border of the sandbox (M4 6.3). The hook
+    // keeps an honest `claude` to the list. It is not the border.
+    if (control.builtins === true && isBuiltinCall(input.tool_name)) {
       return decision("allow")
     }
     const toolName = agentToolName(agent, input.tool_name)
@@ -179,7 +201,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       ledger: input.ledger,
       store: input.store,
       sandbox: input.sandbox,
-      approvedCalls: input.approvedCalls,
+      approvals: input.approvals,
       onToolFailure: input.onToolFailure,
       onToolOutput: input.onToolOutput,
     }),
@@ -201,4 +223,100 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
         }
       : {}),
   }
+}
+
+export type SandboxQueryOptionsInput = Omit<
+  QueryOptionsInput,
+  "dirs" | "credentials" | "sourceEnv" | "sessionStore"
+> & {
+  /** The container of the run, from its open workspace. */
+  container: RunContainer
+}
+
+/**
+ * The options of a `claude` that runs in the sandbox of its run, with its
+ * built-in tools (M4 6.3). The service gives it no credential and no file:
+ * the model proxy adds the credential, and the session is in the volume, so
+ * it has no session store (D21).
+ */
+export function buildSandboxQueryOptions(
+  input: SandboxQueryOptionsInput
+): Options {
+  const { agent, container } = input
+  const workspace = agent.workspace
+  if (workspace === undefined) {
+    throw new Error(`The agent ${agent.id} has no workspace.`)
+  }
+  // The model id, not an alias: `claude` and the model proxy each have an
+  // alias map, and the proxy allows the ids of its own (M4 6.11).
+  const model = resolveModel(agent.model)
+  const fixed = fixedContainerEnv(workspace.limits.commandSec, model)
+  return {
+    model,
+    maxTurns: agent.limits.maxTurns,
+    cwd: REPO_DIR,
+    env: { ...fixed, ...container.proxyEnv },
+    // The CLAUDE.md and the .claude folder of the repository, and no
+    // setting of a user or of the host.
+    settingSources: ["project"],
+    strictMcpConfig: true,
+    tools: [...BUILTIN_TOOLS],
+    // The Skill tool loads them. `skills` alone does not (M4 3.1).
+    skills: "all",
+    permissionMode: "default",
+    mcpServers: wrapTools({
+      agent,
+      run: input.run,
+      ledger: input.ledger,
+      store: input.store,
+      sandbox: input.sandbox,
+      approvals: input.approvals,
+      onToolFailure: input.onToolFailure,
+      onToolOutput: input.onToolOutput,
+    }),
+    hooks: input.hooks ?? policyHooks(agent, { builtins: true }),
+    abortController: input.abortController,
+    systemPrompt: {
+      type: "preset",
+      preset: "claude_code",
+      append: sandboxPromptLines(agent, container.branch),
+    },
+    title: agent.title(input.context),
+    persistSession: true,
+    includePartialMessages: true,
+    // The binary of the image (M4 6.12). The SDK runs a path with no script
+    // suffix as it is, so the command is this path and its flags.
+    pathToClaudeCodeExecutable: CLAUDE_PATH,
+    // Over stdin, not on the command line of `podman exec` on the host. The
+    // binary of the image is the one of the SDK, so it takes this way.
+    mcpServersDelivery: "initialize",
+    spawnClaudeCodeProcess: ({ command, args, env, signal }) =>
+      attachClaude(container, [command, ...args], {
+        env: containerEnv(env, fixed, container.proxyEnv),
+        signal,
+      }),
+    ...(agent.result
+      ? {
+          outputFormat: {
+            type: "json_schema" as const,
+            schema: resultJsonSchema(agent.result),
+          },
+        }
+      : {}),
+  }
+}
+
+// An abort ends the host side of the channel. `claude` in the container can
+// live on after that (M4 3.1), so a cancel also kills the processes of the
+// run, and a recovery kills them before the resume.
+function attachClaude(
+  container: RunContainer,
+  command: string[],
+  options: { env: Record<string, string>; signal: AbortSignal }
+): SpawnedProcess {
+  const child = container.attach(command, { env: options.env, cwd: REPO_DIR })
+  const end = () => child.kill("SIGKILL")
+  if (options.signal.aborted) end()
+  else options.signal.addEventListener("abort", end, { once: true })
+  return child
 }
