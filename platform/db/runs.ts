@@ -249,6 +249,9 @@ export async function inTransaction<T>(
   work: (client: PoolClient) => Promise<T>
 ): Promise<T> {
   const client = await db.pool.connect()
+  // BEGIN, COMMIT and ROLLBACK wrap the Drizzle queries of `work`. Drizzle's
+  // own transaction() would hand `work` a builder, not this pool client.
+  /* eslint-disable agents/no-raw-sql -- transaction control */
   try {
     await client.query("BEGIN")
     const result = await work(client)
@@ -260,6 +263,7 @@ export async function inTransaction<T>(
   } finally {
     client.release()
   }
+  /* eslint-enable agents/no-raw-sql */
 }
 
 /**
