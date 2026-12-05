@@ -55,10 +55,14 @@ import {
 } from "../budget/enforce"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import {
+  assertRunModel,
   fromSdkName,
+  pickRunModel,
+  RunModelError,
   type Agent,
   type ApprovalView,
   type ApprovedCall,
+  type Effort,
   type ToolSandbox,
 } from "../define"
 import {
@@ -243,6 +247,14 @@ export type SubmitInput = {
    * so no route and no model can choose it.
    */
   ticket?: RunTicket
+  /**
+   * The model of the run, as the route picked it (`pickRunModel`). With
+   * none, the run stores no model, and each stream uses the model that its
+   * agent has then. The executor checks it again.
+   */
+  model?: string
+  /** The effort of the run. The default is none. */
+  effort?: Effort
 }
 
 /**
@@ -1634,6 +1646,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, timeLimitMessage(entry.limits.maxMinutes), null)
         return
       }
+      // A run that picked a model keeps it while it is queued or waits, and
+      // the agent can drop it in that time. Before the workspace opens, so
+      // the run fails with the model message and starts no proxy.
+      let model: string
+      try {
+        model = assertRunModel(entry, run.model)
+      } catch (error) {
+        if (!(error instanceof RunModelError)) throw error
+        await fail(run, error.message, null)
+        return
+      }
       // Before the calls settle: the reconcile and the rerun of a call of a
       // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
@@ -1646,7 +1669,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         // A retry from the failed step starts on a copy of the failed
         // workspace (M4 6.5).
-        const opened = await workspaces.open(run, entry, {
+        const opened = await workspaces.open({ ...run, model }, entry, {
           ...(run.retryOf !== null && isStepRetry(run)
             ? { copyFrom: run.retryOf }
             : {}),
@@ -1817,7 +1840,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       try {
         const input = {
           agent: entry,
-          run: { id: run.id, number: run.number },
+          run: {
+            id: run.id,
+            number: run.number,
+            model,
+            effort: run.effort,
+          },
           context: { now: clock(), input: run.input, runNumber: run.number },
           decide: budget?.decide ?? decide,
           approvals: callApprovals(db, entry, run.id, approvedCalls),
@@ -1925,7 +1953,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The checks and the queue of submit and submitWith. `create` stores the
   // run, or stores none and returns null. `queued` runs before the start.
   async function submitThrough(
-    input: Pick<SubmitInput, "agentId" | "input" | "groupKey">,
+    input: Pick<
+      SubmitInput,
+      "agentId" | "input" | "groupKey" | "model" | "effort"
+    >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
     queued?: (run: RunRecord) => void
   ): Promise<RunRecord | null> {
@@ -1959,6 +1990,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         throw new RunRejectedError("not_installed", entry.id, [repository])
       }
     }
+    // The route checked it already. The agent may have changed since: the
+    // RunModelError then goes to the route.
+    const model = pickRunModel(entry, input.model)
     const title = safeTitle(entry, input.input ?? null)
     return serial(async () => {
       // close() may have run while this call waited its turn.
@@ -1969,6 +2003,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         groupKey: input.groupKey,
         title,
         pool: entry.pool,
+        ...(model === null ? {} : { model }),
+        ...(input.effort === undefined ? {} : { effort: input.effort }),
       })
       if (run === null) return null
       queue.push(run.id)

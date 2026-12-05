@@ -1314,3 +1314,88 @@ describe("SdkRunner steer waits", () => {
     expect(closed).toBe(true)
   })
 })
+
+describe("SdkRunner model and effort", () => {
+  // The bug: "a follow-up runs at medium after the owner picked high"
+  // (interactive session spec 3.1, spike 3). `claude` keeps no effort in the
+  // session, so each query of a run must send it: the start, a resume after
+  // a wait or a recovery, and the fork of a follow-up or a retry.
+  test("the start, a resume and a fork of a sandbox run send the model and the effort of the run", async () => {
+    const seen: NonNullable<
+      Parameters<NonNullable<SdkRunnerDeps["query"]>>[0]["options"]
+    >[] = []
+    const query: NonNullable<SdkRunnerDeps["query"]> = (args) => {
+      seen.push(args.options ?? {})
+      const script = scriptedQuery()
+      script.end()
+      return script.query(args)
+    }
+    const agent = defineAgent({
+      ...base,
+      tools: [],
+      workspace: {
+        repository: "example/repo",
+        models: ["claude-sonnet-5-5"],
+      },
+    })
+    const container: RunContainer = {
+      attach: () => {
+        throw new Error("The fake query starts no claude.")
+      },
+      proxyEnv: {},
+      branch: "agents/run-0041",
+    }
+    const input = {
+      agent,
+      run: {
+        id: "run-0041",
+        model: "claude-sonnet-5-5",
+        effort: "high" as const,
+      },
+      context,
+      container,
+    }
+    const sdk = runner(fake([]), { query })
+    const mapperState = createEventMapper({ now }).state()
+    await drain(sdk.start(input))
+    await drain(
+      sdk.resume({ ...input, sessionId: fixtureSession, mapperState })
+    )
+    await drain(
+      sdk.resume({
+        ...input,
+        sessionId: fixtureSession,
+        mapperState,
+        forkSession: true,
+        prompt: "Now add a test.",
+      })
+    )
+    expect(
+      seen.map((options) => ({
+        model: options.model,
+        effort: options.effort,
+        small: options.env?.ANTHROPIC_SMALL_FAST_MODEL,
+        fork: options.forkSession === true,
+      }))
+    ).toEqual([
+      {
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        small: "claude-sonnet-5-5",
+        fork: false,
+      },
+      {
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        small: "claude-sonnet-5-5",
+        fork: false,
+      },
+      {
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        small: "claude-sonnet-5-5",
+        fork: true,
+      },
+    ])
+  })
+})
