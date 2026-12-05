@@ -375,7 +375,8 @@ function launch(
   // steer. So `claude` gets a steer only when no `/` steer before it waits
   // in its queue.
   function pushWaiting() {
-    if (ended || !inputOpen) return
+    if (ended || !inputOpen || afterLast || stopAsked || interrupted) return
+    if (failure !== null) return
     for (const steer of steers.values()) {
       if (steer.state === "waiting") {
         steer.state = "sent"
