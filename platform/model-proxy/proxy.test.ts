@@ -21,6 +21,11 @@ import { createDb, type Db } from "../db/pool"
 import * as schema from "../db/schema"
 import { addRunCost, createRun, getRun } from "../db/runs"
 import { sumCostByAgent } from "../db/usage"
+import {
+  failureClass,
+  readFailureCause,
+  runLimitFacts,
+} from "../runs/failure-cause"
 import type { ModelRefusalEvent, ServiceLineEvent } from "../runtime/events"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -922,3 +927,105 @@ function failingRecords(fail: () => Error | null): Db {
   })
   return { ...db, pool, orm: drizzle({ client: pool, schema }) }
 }
+
+// The typed cause of a failed run (docs/specs/run-failure.md), from a real
+// error reply of the model API through the proxy record.
+describe("the failure cause", () => {
+  // Bug: the run page cannot pick the next action without a guess at the
+  // error text, as the run keeps no status and no error type of its call.
+  test.each([
+    {
+      status: 401,
+      type: "authentication_error",
+      text: "invalid x-api-key",
+      class: "credential",
+    },
+    {
+      status: 402,
+      type: "billing_error",
+      text: "Your credit balance is too low",
+      class: "credential",
+    },
+    {
+      status: 429,
+      type: "rate_limit_error",
+      text: "Number of request tokens has exceeded your per-minute rate limit",
+      class: "unreachable",
+    },
+    {
+      status: 529,
+      type: "overloaded_error",
+      text: "Overloaded",
+      class: "unreachable",
+    },
+    {
+      status: 400,
+      type: "invalid_request_error",
+      text: "prompt is too long: 210000 tokens > 200000 maximum",
+      class: "input",
+    },
+  ] as const)(
+    "a $status $type of the model API gives the class $class",
+    async (frame) => {
+      const { send, proxy, runId } = await openProxy()
+      answer = () =>
+        Response.json(
+          {
+            type: "error",
+            error: { type: frame.type, message: frame.text },
+            request_id: "req_011CVfake",
+          },
+          { status: frame.status, headers: { "request-id": "req_011CVfake" } }
+        )
+      const reply = await send(message())
+      expect(reply.status).toBe(frame.status)
+      await reply.text()
+      await proxy.close(runId)
+      const cause = await readFailureCause(
+        db,
+        runId,
+        { kind: "model_api", facts: {}, sandboxed: true },
+        () => undefined
+      )
+      expect(cause).toMatchObject({
+        layer: "model_api",
+        status: frame.status,
+        errorType: frame.type,
+        upstreamRequestId: "req_011CVfake",
+        limits: [],
+      })
+      expect(cause.requestId).not.toBeNull()
+      expect(failureClass(cause)).toBe(frame.class)
+    }
+  )
+
+  test("a run that the proxy refused at its spend cap gives the class limit", async () => {
+    const maxUsd = usageCost / 2
+    const { send, proxy, runId } = await openProxy({ maxUsd })
+    answer = streamed
+    await (await send(message())).text()
+    const capped = await send(message())
+    expect(capped.status).toBe(402)
+    await capped.text()
+    await proxy.close(runId)
+    const cause = await readFailureCause(
+      db,
+      runId,
+      {
+        kind: "model_api",
+        facts: runLimitFacts("run_spend", maxUsd, null),
+        sandboxed: true,
+      },
+      () => undefined
+    )
+    expect(cause).toMatchObject({
+      layer: "model_proxy",
+      status: 402,
+      errorType: "invalid_request_error",
+    })
+    expect(cause.limits.map((limit) => [limit.limit, limit.held])).toEqual([
+      ["run_spend", true],
+    ])
+    expect(failureClass(cause)).toBe("limit")
+  })
+})

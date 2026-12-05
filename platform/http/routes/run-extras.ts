@@ -13,7 +13,8 @@ import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
 import type { ApiRun, ApiRunWorkspace } from "../api-types"
 import { remember } from "../../remember"
-import { toApiRun } from "./runs"
+import type { Executor } from "../../runs/executor"
+import { toApiCause, toApiRun } from "./runs"
 
 // The volume of an ended run does not change, so its size is read once in
 // this time, and not at each load of a list.
@@ -28,6 +29,8 @@ const LIST_WAIT_MS = 5_000
 export type RunExtrasDeps = {
   registry: Pick<Registry, "getAgent">
   db: Db
+  /** The hold of a queued run. With none, a run has no hold. */
+  executor?: Pick<Executor, "hold">
   /** With none, the size of a volume is not checked. */
   sandbox?: Sandbox
   /** Default: `LIST_WAIT_MS`. */
@@ -113,6 +116,10 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
+          hold:
+            run.state === "queued"
+              ? toApiCause(deps.executor?.hold(run.id))
+              : null,
           workspace:
             row === undefined
               ? null

@@ -242,6 +242,7 @@ describe("wrapTools", () => {
         toolName: "mail.fail",
         toolUseId: "toolu_fail",
         message: "SMTP refused the mail",
+        facts: { layer: "tool", status: null },
       },
     ])
     expect(result.isError).toBe(true)

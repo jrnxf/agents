@@ -54,6 +54,8 @@ function run(
     failureMessage: null,
     failureKind: null,
     failureDetail: null,
+    failureCause: null,
+    hold: null,
     costUsd: 0,
     tokens: {
       inputTokens: 0,

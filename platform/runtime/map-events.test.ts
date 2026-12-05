@@ -21,6 +21,7 @@ import {
   type MapperState,
 } from "./map-events"
 import { streamOutcome } from "./runner"
+import { causeOf, failureClass, runFailureFacts } from "../runs/failure-cause"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 
@@ -523,7 +524,11 @@ describe("error result", () => {
 
 // The outcome of a stream whose one frame is a success result that is an
 // error, as `claude` 2.1.332 ends a run that an error of the API stopped.
-function errorResultOutcome(text: string, terminalReason: TerminalReason) {
+function errorResultOutcome(
+  text: string,
+  terminalReason: TerminalReason,
+  status: number | null = null
+) {
   const frame = load("text").find((message) => message.type === "result")
   if (frame?.type !== "result" || frame.subtype !== "success") {
     throw new Error("no success result frame")
@@ -534,6 +539,7 @@ function errorResultOutcome(text: string, terminalReason: TerminalReason) {
     result: text,
     stop_reason: "stop_sequence",
     terminal_reason: terminalReason,
+    api_error_status: status,
   }
   return streamOutcome({
     sessionId: null,
@@ -570,6 +576,40 @@ test("a prompt that is too long stays a result failure, with the text of the res
     },
   })
 })
+
+// The frames of the model API failure fix: what `claude` 2.1.332 sends for
+// each status, in a run with no sandbox, where no proxy record exists.
+// Bug: the run page must guess the next action from the error text.
+test.each([
+  { status: 401, reason: "api_error", errorType: null, class: "credential" },
+  { status: 402, reason: "api_error", errorType: null, class: "credential" },
+  { status: 429, reason: "api_error", errorType: null, class: "unreachable" },
+  { status: 529, reason: "api_error", errorType: null, class: "unreachable" },
+  {
+    status: 400,
+    reason: "prompt_too_long",
+    errorType: "prompt_too_long",
+    class: "input",
+  },
+] as const)(
+  "a $status result with terminal reason $reason gives the class $class",
+  (frame) => {
+    const outcome = errorResultOutcome("API Error", frame.reason, frame.status)
+    if (outcome.status !== "failed") throw new Error("the run did not fail")
+    const cause = causeOf({
+      kind: outcome.failure.kind,
+      facts: runFailureFacts(outcome.failure),
+      sandboxed: false,
+      lastRequest: null,
+    })
+    expect(cause).toMatchObject({
+      layer: "model_api",
+      status: frame.status,
+      errorType: frame.errorType,
+    })
+    expect(failureClass(cause)).toBe(frame.class)
+  }
+)
 
 describe("mirror error", () => {
   const { events } = play("mirror-error")

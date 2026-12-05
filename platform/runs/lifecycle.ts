@@ -5,6 +5,7 @@
 import { z } from "zod"
 
 import type { AgentResult, ResultLevel } from "../define"
+import type { FailureCause } from "./failure-cause"
 import { safeResultUrl } from "./result-url"
 
 export const runStates = [
@@ -62,6 +63,8 @@ export type RunFailureRecord = {
    * for a run with no valid result. Null otherwise.
    */
   detail?: string | null
+  /** The typed cause (docs/specs/run-failure.md). */
+  cause?: FailureCause
 }
 
 /**

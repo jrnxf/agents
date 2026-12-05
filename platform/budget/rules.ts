@@ -217,14 +217,21 @@ function atPoolCap(view: BudgetView): boolean {
 }
 
 /** The check of a new run before it takes a slot. */
-export function startDecision(view: BudgetView): StartDecision {
+export function startDecision(
+  view: BudgetView,
+  /** The reasons that the owner let this run start past, once. */
+  overridden: ReadonlySet<BudgetReason> = new Set()
+): StartDecision {
   // Criterion 21: at the ceiling no plan-pool run starts, ask or queue.
-  if (atCeiling(view)) return { kind: "hold", reason: "ceiling" }
-  // Spec 5.10: at a pool cap no run of the pool starts, ask or queue.
-  if (atPoolCap(view)) {
-    return { kind: "hold", reason: poolCapReason(view.pool) }
+  if (atCeiling(view) && !overridden.has("ceiling")) {
+    return { kind: "hold", reason: "ceiling" }
   }
-  if (!atLimit(view)) return { kind: "start" }
+  // Spec 5.10: at a pool cap no run of the pool starts, ask or queue.
+  const capReason = poolCapReason(view.pool)
+  if (atPoolCap(view) && !overridden.has(capReason)) {
+    return { kind: "hold", reason: capReason }
+  }
+  if (!atLimit(view) || overridden.has("agent")) return { kind: "start" }
   return view.atBudget === "queue"
     ? { kind: "hold", reason: "agent" }
     : { kind: "ask", reason: "agent" }
