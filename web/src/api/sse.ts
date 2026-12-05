@@ -458,6 +458,9 @@ function applyStored(
         state: "running",
         model: event.model,
         startedAt: view.startedAt ?? at,
+        // A new `claude` has no subagent of the last one. A stream that the
+        // end of the service cut gave no count of 0.
+        backgroundAgents: 0,
       }
     }
     case "step.start": {

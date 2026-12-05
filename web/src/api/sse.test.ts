@@ -867,6 +867,17 @@ describe("reduceRunView step clock", () => {
       at(stored(result(2)), 3_000),
     ])
     expect(old.endedAt).toBe(3_000)
+
+    // Bug: a service restart cut the stream before its count-0 event, so
+    // the run resumed by recovery kept a live subagent and never stopped.
+    const resumed = play(
+      [
+        at(stored({ ...runStart, seq: 8, resumed: true }), 8_000),
+        at(stored(result(9)), 9_000),
+      ],
+      play([at(stored(agents(7, 1)), 7_500)], answer)
+    )
+    expect(resumed.endedAt).toBe(9_000)
   })
 
   // Bug: a step that runs counts from the time of the browser, which need
