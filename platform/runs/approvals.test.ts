@@ -365,6 +365,36 @@ describe("the check of the service before an ask call", () => {
     })
     expect(await listApprovals(db, run.id)).toEqual([])
   })
+  // Bug (design B): the hook took the answer for one input, and a process in
+  // the sandbox sent a call with the same id and other input, which ran on
+  // that answer.
+  test("refuses a call with the id of an approved call and other input", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Approval view run",
+      pool: "plan",
+    })
+    const approved = {
+      toolUseId: "toolu_hook",
+      input: { name: "groceries" },
+      commit: null,
+    }
+    const approvals = callApprovals(
+      db,
+      card,
+      run.id,
+      new Map([["toolu_hook", approved]])
+    )
+    const call = { toolName: "demo.save_note", toolUseId: "toolu_hook" }
+
+    expect(
+      await approvals({ ...call, input: { name: "secrets" }, restart: false })
+    ).toBeNull()
+    expect(
+      await approvals({ ...call, input: { name: "groceries" }, restart: false })
+    ).toEqual({ state: "approved", approved })
+  })
   // Bug: an approved read that the service runs again after a stop is
   // refused, as its first attempt used the answer of the owner.
   test("gives a read that runs again the answer that its first attempt took", async () => {
