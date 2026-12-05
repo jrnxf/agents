@@ -41,6 +41,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     state: "succeeded",
     trigger: { kind: "manual", detail: null },
     retryOf: null,
+    continues: null,
+    chain: "chain-1",
     input: null,
     title: "Echo",
     pool: "api",

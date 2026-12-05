@@ -15,6 +15,7 @@ export function fakeMirrors(
   } = {}
 ) {
   const prepared: CloneRun[] = []
+  const pinned: CloneRun[] = []
   const mirrors: Mirrors = {
     async prepare(run, signal) {
       prepared.push(run)
@@ -32,6 +33,9 @@ export function fakeMirrors(
         },
       }
     },
+    async pin(run) {
+      pinned.push(run)
+    },
     receive: () => Promise.reject(new Error("The fake mirror takes no work.")),
     imported: () =>
       Promise.reject(new Error("The fake mirror has imported nothing.")),
@@ -41,7 +45,7 @@ export function fakeMirrors(
     skills: async () =>
       (options.skills ?? []).map((name) => ({ name, description: "" })),
   }
-  return { mirrors, prepared }
+  return { mirrors, prepared, pinned }
 }
 
 /** A fetch or a clone that goes on until its signal stops it. */
