@@ -103,6 +103,9 @@ export type ApiWorkspace = {
     diskGb: number
     // The longest time of one command.
     commandSec: number
+    // The spend cap of a run, in USD at API prices (`limits.maxUsd` of the
+    // definition). A run that reaches it fails.
+    maxUsd: number
   }
   // The days that a failed or cancelled run keeps its workspace.
   keepDays: number
