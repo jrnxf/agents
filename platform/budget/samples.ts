@@ -128,6 +128,14 @@ export async function readUsage(
   const sevenDay = samples.find((s) => s.window === planBudgetWindow)
   const week = planPeriod(sevenDay?.resetsAt ?? null, now)
   const month = monthPeriod(now)
+  // The live spend is read before the stored sums, as in the enforcer. A
+  // record that is written between the two reads then counts twice for a
+  // moment, and is never missed.
+  const agentLive = new Map(
+    registry.agents().map((agent) => [agent.id, live.agent(agent.id)])
+  )
+  const apiLive = live.pool("api")
+  const planLive = live.pool("plan")
   const [planCost, apiCost] = await Promise.all([
     sumCostByAgent(db, { pool: "plan", since: week.start }),
     sumCostByAgent(db, { pool: "api", since: month.start }),
@@ -145,7 +153,8 @@ export async function readUsage(
         pool: "plan",
         period: "week",
         limitUsd: agent.budget.usdPerWeek,
-        spentUsd: (planCost.get(agent.id) ?? 0) + live.agent(agent.id),
+        spentUsd:
+          (planCost.get(agent.id) ?? 0) + (agentLive.get(agent.id) ?? 0),
         periodStart: week.start.toISOString(),
         periodEnd: week.end.toISOString(),
         periodFollowsPlan: week.aligned,
@@ -156,7 +165,7 @@ export async function readUsage(
       pool: "api",
       period: "month",
       limitUsd: agent.budget.usdPerMonth,
-      spentUsd: (apiCost.get(agent.id) ?? 0) + live.agent(agent.id),
+      spentUsd: (apiCost.get(agent.id) ?? 0) + (agentLive.get(agent.id) ?? 0),
       periodStart: month.start.toISOString(),
       periodEnd: month.end.toISOString(),
       periodFollowsPlan: false,
@@ -164,9 +173,9 @@ export async function readUsage(
   })
 
   // The same sums as the enforcer: the stored runs and the live streams.
-  let apiSpent = live.pool("api")
+  let apiSpent = apiLive
   for (const cost of apiCost.values()) apiSpent += cost
-  let agentPlanSpent = live.pool("plan")
+  let agentPlanSpent = planLive
   for (const cost of planCost.values()) agentPlanSpent += cost
 
   return {

@@ -17,6 +17,7 @@ import {
   type ToolSandbox,
   type ToolStore,
 } from "../define"
+import { resolveModel } from "../budget/prices"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
@@ -246,9 +247,12 @@ export function buildSandboxQueryOptions(
   if (workspace === undefined) {
     throw new Error(`The agent ${agent.id} has no workspace.`)
   }
-  const fixed = fixedContainerEnv(workspace.limits.commandSec, agent.model)
+  // The model id, not an alias: `claude` and the model proxy each have an
+  // alias map, and the proxy allows the ids of its own (M4 6.11).
+  const model = resolveModel(agent.model)
+  const fixed = fixedContainerEnv(workspace.limits.commandSec, model)
   return {
-    model: agent.model,
+    model,
     maxTurns: agent.limits.maxTurns,
     cwd: REPO_DIR,
     env: { ...fixed, ...container.proxyEnv },
