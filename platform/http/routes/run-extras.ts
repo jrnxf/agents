@@ -1,7 +1,8 @@
 // The two fields of a run that its row does not hold (M4 8): the link of its
 // result, and what is left of its workspace. The lists and the detail of the
-// runs fill them. The reads cost one query each for a page of runs, and none
-// for an agent that has no result link and no workspace.
+// runs fill them. The reads cost at most two queries for a page of runs: one for
+// the result links, and one for the workspaces. Only a failed run gets a Podman
+// measure of its volume.
 
 import pLimit from "p-limit"
 
