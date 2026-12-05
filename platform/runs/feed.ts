@@ -118,13 +118,19 @@ export function buildFeed(input: FeedInput): Feed {
 }
 
 // A fold holds the runs of one agent. A feed of several agents shows runs of
-// two agents in a row, and they never fold together.
+// two agents in a row, and they never fold together. A run that found
+// something (warn or alert) folds only with runs of its own level, so a stack
+// of quiet runs never hides it.
 function foldKey(entry: ApiFeedEntry): string | null {
-  return entry.kind === "run" &&
-    entry.run.state === "succeeded" &&
-    entry.run.foldLabel
-    ? `${entry.run.agentId}\u0000${entry.run.foldLabel}`
-    : null
+  if (
+    entry.kind !== "run" ||
+    entry.run.state !== "succeeded" ||
+    !entry.run.foldLabel
+  ) {
+    return null
+  }
+  const level = entry.run.resultLevel ?? "ok"
+  return `${entry.run.agentId}\u0000${entry.run.foldLabel}\u0000${level}`
 }
 
 function fold(entries: ApiFeedEntry[]): ApiFeedEntry[] {

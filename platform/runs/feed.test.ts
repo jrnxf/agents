@@ -100,6 +100,23 @@ describe("buildFeed folding", () => {
     })
   })
 
+  test("an alert run never folds into a stack of quiet runs", () => {
+    const alert = {
+      ...run("succeeded", "x", at(30)),
+      resultLevel: "alert" as const,
+    }
+    const runs = [
+      run("succeeded", "x", at(50)),
+      run("succeeded", "x", at(45)),
+      run("succeeded", "x", at(40)),
+      alert,
+      run("succeeded", "x", at(20)),
+    ]
+    const { entries } = buildFeed({ runs, missed: [], filter: "all" })
+    expect(kinds(entries)).toEqual(["fold", "run", "run"])
+    expect(entries[1]).toEqual({ kind: "run", run: alert })
+  })
+
   test("the newest run leads its fold", () => {
     const runs = [
       run("succeeded", "digest sent", at(40)),
