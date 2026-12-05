@@ -556,6 +556,36 @@ describe("the rebuild of a stream from its log", () => {
     expect(ended.mapperState.backgroundAgents).toBeUndefined()
   })
 
+  // Bug: the log gave a background Agent call of a subagent to the
+  // recovery, which named it to the main model as its own call.
+  test("names no background Agent call of a subagent", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 },
+      {
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "Agent",
+        toolUseId: "toolu_sub_agent",
+        parentToolUseId: "toolu_agent",
+        seq: 2,
+      },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_sub_agent",
+        input: { prompt: "go", run_in_background: true },
+        seq: 3,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    expect(
+      rebuildStream(log, null).mapperState.backgroundAgents
+    ).toBeUndefined()
+  })
+
   // Bug: the saved row keeps the list after a resume names it. A crash in
   // the resumed stream named the same subagent a second time, and the model
   // ran its work again.
