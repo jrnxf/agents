@@ -29,6 +29,7 @@ export {
   ToolError,
   type AnyTool,
   type ApprovalField,
+  type ApprovedCall,
   type ApprovalView,
   type ChangedFile,
   type PullRequestText,

@@ -149,7 +149,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
    sudo loginctl enable-linger agents
    ```
 
-4. Check that the `cpu`, `memory` and `pids` controllers are delegated to the account. The limits of a sandbox need them. If one is missing, add a `Delegate=` drop-in for `user@.service`.
+4. Check that the `cpu`, `memory` and `pids` controllers are delegated to the account. The limits of a sandbox need them. The intake of a bundle from `pr.open` needs the `cpu` and `memory` controllers: on Linux, each git command that reads a bundle runs with `systemd-run --user --scope`, with 1 GiB of memory and 1 processor, and fails when the scope cannot start. If one is missing, add a `Delegate=` drop-in for `user@.service`.
 
    ```
    uid=$(id -u agents)
@@ -163,11 +163,11 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
      sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox build'
    ```
 
-6. Check the image. The label `agents.tools` lists each installed tool and its version.
+6. Check the image. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-     sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:1'
+     sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:2'
    ```
 
 7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
@@ -177,7 +177,7 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
      sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
    ```
 
-The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential` and `socat`, each at a pinned version. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential`, `socat` and `claude`, each at a pinned version. The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. The sandbox tests of this repository need HTTPS to `registry.npmjs.org`.
 
