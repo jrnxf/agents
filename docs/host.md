@@ -466,7 +466,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
 3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/ci-triage`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
 4. Under Repository permissions, give "Read-only" to Actions, Checks, Issues and Metadata. Give "Read and write" to Contents and Pull requests. Give no other permission, and no Workflows permission: GitHub then refuses a commit of an agent that changes a workflow file.
-5. Under "Subscribe to events", select "Check suite". Also select "Issues" if an agent has an issue label trigger.
+5. Under "Subscribe to events", select "Check suite". Also select "Issues" if an agent has an issue label trigger. That trigger uses the source `github`, so the App URL must end in `/agents/github`, as "The keys" above says.
 6. Select "Only on this account". Then select "Create GitHub App".
 7. Copy the App ID. It is `GITHUB_APP_ID`.
 8. Make a private key. Select Edit > Credentials > Key pairs > New key. GitHub downloads a PEM file. It is the source of `GITHUB_APP_PRIVATE_KEY`.
