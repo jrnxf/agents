@@ -22,7 +22,7 @@ import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { appendEvents, createRun, getRun, moveRun } from "../db/runs"
-import { getWorkspace } from "../db/workspaces"
+import { getWorkspace, setWorkspaceSession } from "../db/workspaces"
 import { createApprovals } from "../controls/approvals"
 import { createCanceller } from "../controls/cancel"
 import type { Registry } from "../registry"
@@ -371,11 +371,78 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(failed?.state).toBe("failed")
     expect(failed?.failureMessage).toContain("agents sandbox build")
   })
+
+  // Bug: a run whose container was made before the model proxy, or from an
+  // image that a build replaced, fails with "Build it with: agents sandbox
+  // build" at each resume, and a build cannot fix it.
+  test.each([
+    ["was made with no model mount", "host"],
+    ["holds an older image", "rebuilt"],
+  ] as const)(
+    "a recovery whose container %s resumes on a new container on the same volume",
+    async (_, old) => {
+      const { fake, sandbox } = spySandbox()
+      const proxy = createFakeModelProxy()
+      const image = coder.workspace?.image ?? ""
+      // With no proxy, the open makes the container of the host path.
+      const { run, old: oldClaude } =
+        old === "host"
+          ? await crashedRun(sandbox, proxy, { modelProxy: false })
+          : await crashedRun(sandbox, proxy)
+      if (old === "rebuilt") fake.buildImage(image)
+      const sessionFile = `${CLAUDE_HOME}/session.jsonl`
+      await fake.writeFile(run.id, sessionFile, new TextEncoder().encode("s"))
+
+      // What the resume sees, before the end of the run removes the volume.
+      const resumes: ResumeRunInput[] = []
+      const runner = resumeOnly(resumes)
+      let seen: Promise<[Uint8Array | undefined, boolean]> | undefined
+      const executor = createExecutor({
+        db,
+        registry,
+        liveRunLimit: 4,
+        log: () => undefined,
+        sandbox,
+        mirrors: fakeMirrors().mirrors,
+        modelProxy: proxy,
+        runner: {
+          ...runner,
+          resume(input) {
+            seen = Promise.all([
+              fake.readFile(run.id, sessionFile),
+              fake.fits(run.id, {
+                image,
+                limits: { memoryMb: 1, cpus: 1, pids: 1, diskMb: 1 },
+                model: { socketDir: `/fake/model/${run.id}` },
+              }),
+            ])
+            return runner.resume(input)
+          },
+        },
+      })
+      await executor.recover()
+      await executor.idle()
+      await executor.close()
+
+      expect((await getRun(db, run.id))?.state).toBe("succeeded")
+      expect(ended(oldClaude)).toBe(true)
+      expect(resumes[0]?.sessionId).toBe(sessionId)
+      const [file, fits] = (await seen) ?? []
+      expect(file).toEqual(new TextEncoder().encode("s"))
+      expect(fits).toBe(true)
+    }
+  )
 })
 
 // A run whose stream a crash of the service cut off: its workspace, its
-// claude, which still runs, and its session.
-async function crashedRun(sandbox: Sandbox, proxy: ModelProxy) {
+// claude, which still runs, and its session. With `modelProxy: false`, the
+// workspace opens as before the model proxy, and the old claude is a process
+// in that container.
+async function crashedRun(
+  sandbox: Sandbox,
+  proxy: ModelProxy,
+  options: { modelProxy?: boolean } = {}
+) {
   const run = await createRun(db, {
     agentId: coder.id,
     trigger,
@@ -387,18 +454,20 @@ async function crashedRun(sandbox: Sandbox, proxy: ModelProxy) {
     db,
     sandbox,
     mirrors: fakeMirrors().mirrors,
-    modelProxy: proxy,
+    ...(options.modelProxy === false ? {} : { modelProxy: proxy }),
     now: () => new Date(),
     log: () => undefined,
     keepDays: 7,
   }).open(run, coder)
   const container = opened?.container
-  if (container === undefined) throw new Error("No container.")
-  const old = container.attach([CLAUDE_PATH], {
-    env: container.proxyEnv,
-    cwd: REPO_DIR,
-  })
-  await container.onSession?.(sessionId)
+  const old =
+    container === undefined
+      ? sandbox.attach(run.id, [CLAUDE_PATH], { env: {}, cwd: REPO_DIR })
+      : container.attach([CLAUDE_PATH], {
+          env: container.proxyEnv,
+          cwd: REPO_DIR,
+        })
+  await setWorkspaceSession(db, run.id, sessionId)
   await appendEvents(db, run.id, [
     {
       type: "run.start",

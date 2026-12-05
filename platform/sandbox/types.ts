@@ -127,6 +127,13 @@ export interface Sandbox {
   create(runId: string, spec: SandboxSpec): Promise<void>
   /** Starts the container again after a wait or a reboot. */
   start(runId: string): Promise<void>
+  /**
+   * True when the container of a run fits `spec`: it was made from the image
+   * that `spec.image` names now, by its id, and it has the mount and the relay
+   * of the model proxy of `spec`, or none when `spec` has no model. False when
+   * the run has no container, or when the image is not on the machine.
+   */
+  fits(runId: string, spec: SandboxSpec): Promise<boolean>
   /** Stops the container and keeps the volume. */
   stop(runId: string): Promise<void>
   /** Starts one command detached, with a record under /work/logs/<callId>. */

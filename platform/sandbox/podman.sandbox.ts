@@ -1106,6 +1106,7 @@ function firstLine(child: AttachedProcess): Promise<string> {
 describe("claude in the Podman sandbox (M4 6.3)", () => {
   let runId = ""
   let dir = ""
+  let socketDir = ""
   let server: ReturnType<typeof Bun.serve> | undefined
 
   beforeEach(async () => {
@@ -1113,7 +1114,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
     // A stand-in for the model proxy: one socket in a folder that the relay
     // of the container can pass, as the proxy of the service makes it.
     dir = await mkdtemp(join(tmpdir(), "m4-model-"))
-    const socketDir = join(dir, "sockets")
+    socketDir = join(dir, "sockets")
     await mkdir(socketDir, { mode: 0o755 })
     await chmod(dir, 0o755)
     const unix = join(socketDir, MODEL_SOCKET)
@@ -1142,6 +1143,34 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
     "the claude of the image has the version of the SDK, in its label",
     async () => {
       expect(await sandbox.claudeVersion(runId)).toBe(bundledCliVersion())
+    },
+    TIMEOUT_MS
+  )
+
+  // The bug: "a run whose container was made before the model proxy, or
+  // from an image that a build replaced, fails at each resume" (M4 6.12).
+  // The workspace makes a new container when the old one does not fit.
+  test(
+    "a container fits only its image and its model proxy",
+    async () => {
+      const withModel = { ...spec, model: { socketDir } }
+      expect(await sandbox.fits(runId, withModel)).toBe(true)
+      expect(await sandbox.fits(runId, spec)).toBe(false)
+      expect(
+        await sandbox.fits(runId, { ...withModel, model: { socketDir: dir } })
+      ).toBe(false)
+      expect(
+        await sandbox.fits(runId, { ...withModel, image: ENVOY_IMAGE })
+      ).toBe(false)
+      const before = testRunId()
+      try {
+        await sandbox.create(before, spec)
+        expect(await sandbox.fits(before, withModel)).toBe(false)
+        expect(await sandbox.fits(before, spec)).toBe(true)
+      } finally {
+        await sandbox.remove(before)
+      }
+      expect(await sandbox.fits(before, spec)).toBe(false)
     },
     TIMEOUT_MS
   )

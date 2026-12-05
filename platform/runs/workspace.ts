@@ -26,7 +26,9 @@
 // An agent whose `claude` runs in its sandbox (M4 6.3, design B) also has a
 // model proxy, which opens before the container and closes when it stops
 // (M4 6.6). Each open of such a run ends every process that a stop left in
-// its container before `claude` starts again (M4 6.5 step 2).
+// its container before `claude` starts again (M4 6.5 step 2). A container
+// that does not fit the run now (an image that a build replaced, or no mount
+// of the model proxy) goes, and a new one starts on the same volume.
 
 import type { Agent, ToolSandbox } from "../define"
 import type { Db } from "../db/pool"
@@ -48,6 +50,7 @@ import {
   sandboxName,
   type Egress,
   type Sandbox,
+  type SandboxSpec,
 } from "../sandbox"
 import { modelProxyRun, type ModelProxy } from "../sandbox/model-proxy-contract"
 import { bundledCliVersion } from "../runtime/child-detail"
@@ -293,19 +296,33 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // A new volume holds no session of `claude` (M4 6.5). A new clone in
       // a volume that was there keeps it.
       let newVolume = fresh
+      const { memoryMb, cpus, pids, diskGb } = workspace.limits
+      const spec: SandboxSpec = {
+        image: workspace.image,
+        limits: { memoryMb, cpus, pids, diskMb: diskGb * 1024 },
+        ...(way === undefined ? {} : { egress: way }),
+        ...(model === undefined
+          ? {}
+          : { model: { socketDir: model.socketDir } }),
+      }
+      // A container from an image that a build replaced, or from before the
+      // model proxy, cannot run this `claude` (M4 6.12), and a start does not
+      // change it. The workspace and the session live in the volume (M4 6.5,
+      // 6.6), so a new container on it loses nothing. The remove kills every
+      // process of the old container, and keeps the volume.
+      if (
+        !copying &&
+        known !== null &&
+        model !== undefined &&
+        !(await sandbox.fits(run.id, spec))
+      ) {
+        await sandbox.removeContainer(run.id)
+      }
       const started =
         !copying && known !== null && (await startAgain(sandbox, run.id))
       if (!started) {
         if (!(await hasVolume(sandbox, run.id))) newVolume = fresh = true
-        const { memoryMb, cpus, pids, diskGb } = workspace.limits
-        await sandbox.create(run.id, {
-          image: workspace.image,
-          limits: { memoryMb, cpus, pids, diskMb: diskGb * 1024 },
-          ...(way === undefined ? {} : { egress: way }),
-          ...(model === undefined
-            ? {}
-            : { model: { socketDir: model.socketDir } }),
-        })
+        await sandbox.create(run.id, spec)
       }
       if (model !== undefined) {
         // An old `claude` and its commands can live on after a stop of the
