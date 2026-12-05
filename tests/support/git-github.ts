@@ -25,9 +25,14 @@ const created = (sha: string) => Response.json({ sha }, { status: 201 })
 
 /**
  * Adds the git routes of pr.open to `github` for one repository, on the bare
- * repository `bare`. The default branch is `main`.
+ * repository `bare`. The default branch is `main`. A pull request URL names
+ * `repository`.
  */
-export function addGitRoutes(github: FakeGitHub, bare: string): GitGitHub {
+export function addGitRoutes(
+  github: FakeGitHub,
+  bare: string,
+  repository: string
+): GitGitHub {
   const pulls: GitPullRequest[] = []
 
   function git(
@@ -164,7 +169,7 @@ export function addGitRoutes(github: FakeGitHub, bare: string): GitGitHub {
       .map((pull, index) => ({ pull, index }))
       .filter(({ pull }) => head === undefined || pull.head === head)
       .map(({ index }) => ({
-        html_url: `https://github.com/example/live/pull/${index + 1}`,
+        html_url: `https://github.com/${repository}/pull/${index + 1}`,
       }))
     return Response.json(found)
   })
@@ -175,7 +180,7 @@ export function addGitRoutes(github: FakeGitHub, bare: string): GitGitHub {
       const pull = body as GitPullRequest
       pulls.push(pull)
       return Response.json(
-        { html_url: `https://github.com/example/live/pull/${pulls.length}` },
+        { html_url: `https://github.com/${repository}/pull/${pulls.length}` },
         { status: 201 }
       )
     },
