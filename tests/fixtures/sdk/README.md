@@ -36,3 +36,15 @@ bun run scripts/record-sdk.ts workspace-shell workspace-files
 ```
 
 The script scrubs each stream and refuses to write a file with a leak. Read the new files before you commit them. A new recording also holds a new 7-day reset time, which some tests compare with their own clock.
+
+## The sandbox recording
+
+`sandbox-builtins` is the stream of a run whose `claude` ran in its Podman sandbox with its built-in tools (M4 8). It calls Glob, Grep, Read, Edit, Write, Skill, Agent (a subagent with Glob and Bash), a slow Bash command and `bun test`. Its agent and its repository are `builtinsAgent` and `builtinsFiles` in `tests/live/sandbox-agents.ts`.
+
+It needs the plan token, the sandbox image and Podman. Its spend cap is 0.80 USD, and the run of 2026-12-05 cost about 0.10 USD:
+
+```sh
+AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run scripts/record-sandbox.ts
+```
+
+The script also prints the growth of the live output files in the container, as a check of the command prefix (`sandbox/live-output`).
