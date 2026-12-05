@@ -229,6 +229,10 @@ function launch(
   // The subagents that run in the background now, from the last
   // background_tasks_changed frame.
   let backgroundAgents = 0
+  // True from a last result that came while a background subagent ran,
+  // until a later last result with none. The input is closed, but `claude`
+  // still works, so a stop must still reach it.
+  let backgroundWork = false
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -455,7 +459,13 @@ function launch(
   // subagent that its Agent call cut gives no result for its own calls, and
   // their steps stop with the Agent call, or for a background Agent call at
   // the end of its subagent.
-  const callOfStep = new Map<number, string>()
+  // A tool that waited before a resume has no step.start in this stream.
+  const callOfStep = new Map<number, string>(
+    resume?.mapperState.waitingTools.map((tool) => [
+      tool.step,
+      tool.toolUseId,
+    ]) ?? []
+  )
 
   const pump = async (): Promise<unknown> => {
     try {
@@ -538,6 +548,7 @@ function launch(
           // writes the last result (tests/live/background-subagent.live.ts).
           // A child that dies before that did not end its work.
           lastSeen = backgroundAgents === 0
+          backgroundWork = !lastSeen
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
           inputOpen = false
@@ -627,7 +638,7 @@ function launch(
     interrupt(options = {}) {
       if (options.now === true) return stopNow()
       if (interrupting) return interrupting
-      if (!inputOpen) return Promise.resolve()
+      if (!inputOpen && !backgroundWork) return Promise.resolve()
       interrupting = stop()
       return interrupting
     },
@@ -637,10 +648,13 @@ function launch(
   // transcript (aborted_streaming), and the model could then call a write
   // again under a new id. The abort keeps the transcript as a crash leaves
   // it. A stream with its input closed has its last result or a failure
-  // already, so it ends on its own and keeps that outcome.
+  // already, so it ends on its own and keeps that outcome. Only a
+  // background subagent that still works after the last result keeps it
+  // open, so the abort ends that one too, and the run goes on at the next
+  // start.
   async function stopNow(): Promise<void> {
     if (ended) return
-    if (inputOpen) {
+    if (inputOpen || backgroundWork) {
       interrupted = true
       settleInit(false)
       closeInput()

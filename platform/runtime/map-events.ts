@@ -160,6 +160,14 @@ export function createEventMapper(options: {
   const background = new Set<string>(savedBackground)
   // The background Agent calls whose subagent has not ended.
   const backgroundAgents = new Set<string>(savedBackground)
+  // The Agent call of each call of a subagent, open or ended, so a call of
+  // a nested subagent finds the background Agent call above it.
+  const parentOf = new Map<string, string>()
+  for (const tool of saved.waitingTools) {
+    if (tool.parentToolUseId !== undefined) {
+      parentOf.set(tool.toolUseId, tool.parentToolUseId)
+    }
+  }
 
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
@@ -191,7 +199,10 @@ export function createEventMapper(options: {
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId
-      if (parentToolUseId !== undefined) step.parentToolUseId = parentToolUseId
+      if (parentToolUseId !== undefined) {
+        step.parentToolUseId = parentToolUseId
+        parentOf.set(toolUseId, parentToolUseId)
+      }
       tools.set(toolUseId, step)
       seen.add(toolUseId)
       emit({
@@ -384,6 +395,19 @@ export function createEventMapper(options: {
     endSubagentCalls(toolUseId)
   }
 
+  // True for a call of a background subagent that still runs, or of a
+  // subagent under it. The end of a main turn does not end such a call.
+  function underLiveBackground(step: Step): boolean {
+    const passed = new Set<string>()
+    let parent = step.parentToolUseId
+    while (parent !== undefined && !passed.has(parent)) {
+      if (backgroundAgents.has(parent)) return true
+      passed.add(parent)
+      parent = parentOf.get(parent)
+    }
+    return false
+  }
+
   // A subagent that its Agent call cut gives no result for its open calls.
   // They stop with the Agent call, as recovery stops them, so no call runs
   // on under an Agent call that ended or waits at the next pause.
@@ -524,7 +548,12 @@ export function createEventMapper(options: {
       }
     } else {
       if (block && block.kind !== "tool") endStep(block, "stopped")
-      for (const open of [...tools.values()]) endStep(open, "stopped")
+      // `claude` 2.1.332 keeps a background subagent running after the
+      // result of the main turn, so its calls stay open until they end or
+      // until its task_notification.
+      for (const open of [...tools.values()]) {
+        if (!underLiveBackground(open)) endStep(open, "stopped")
+      }
     }
     block = null
 

@@ -114,9 +114,12 @@ export function rebuildStream(
   let cost: { totalUsd: number; seq: number } | null = null
   const open = new Map<number, OpenStep>()
   const stepOfTool = new Map<string, number>()
-  // Every background Agent call of the log. The log does not show the end of
-  // its subagent, and a resumed `claude` can resume the subagent, so each one
-  // stays a parent that the frames of the next stream may name.
+  // The background Agent calls whose subagent may still run. The saved
+  // state knows which of its calls ended. The log does not show the end of
+  // a subagent, and a resumed `claude` can resume it, so each background
+  // Agent call after the saved state stays a parent that the frames of the
+  // next stream may name.
+  const savedNextSeq = saved?.nextSeq ?? 1
   const backgroundAgents = new Set(saved?.backgroundAgents ?? [])
   const steers: { id: string; text: string }[] = []
   const notes: { seq: number; text: string }[] = []
@@ -149,7 +152,8 @@ export function rebuildStream(
       case "tool.input":
         if (
           isAgentTool(event.toolName) &&
-          event.input.run_in_background === true
+          event.input.run_in_background === true &&
+          event.seq >= savedNextSeq
         ) {
           backgroundAgents.add(event.toolUseId)
         }
@@ -226,7 +230,6 @@ export function rebuildStream(
     }
   }
 
-  const savedNextSeq = saved?.nextSeq ?? 1
   const costIsNewer = cost !== null && cost.seq >= savedNextSeq
   return {
     sessionId,

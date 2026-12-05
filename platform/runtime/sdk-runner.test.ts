@@ -677,6 +677,40 @@ describe("SdkRunner", () => {
     expect(outcome.failure.kind).toBe("process")
   })
 
+  // Bug: after the last result, a stop for a deploy waited for a background
+  // subagent to end by itself, so the deploy waited as long as it worked.
+  test("a stop for a deploy kills a child whose background subagent works after the last result", async () => {
+    const result = load("text").at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 28 },
+      {
+        type: "emit",
+        message: {
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "a1", task_type: "local_agent" }],
+          session_id: result.session_id,
+          uuid: "00000000-0000-4000-8000-0000000000b2",
+        },
+      },
+      { type: "emit", message: result },
+      { type: "hang" },
+    ])
+    const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
+      agent: plainAgent,
+      run: { id: "run-0038" },
+      context,
+    })
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "result") void handle.interrupt({ now: true })
+    })
+    // The run goes on at the next start.
+    expect(outcome.status).toBe("interrupted")
+    await claude.gone()
+  }, 10_000)
+
   // Bug: the start result of a background Agent call ended the live output
   // of the open calls of its subagent, so a Bash call of the subagent that
   // started first showed no output while it ran.

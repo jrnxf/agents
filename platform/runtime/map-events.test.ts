@@ -678,6 +678,8 @@ describe("a subagent in the sandbox", () => {
     background?: boolean
     /** Ends the subagent with its task_notification, not the Agent result. */
     notified?: boolean
+    /** Maps the last result of the main turn before that end. */
+    mainEnds?: boolean
   }) {
     let frames = load("sandbox-builtins")
     if (opts.background === true) {
@@ -734,6 +736,12 @@ describe("a subagent in the sandbox", () => {
         state: fresh.state(),
       })
     }
+    if (opts.mainEnds === true) {
+      const result = frames.findLast((m) => m.type === "result")
+      if (result === undefined) throw new Error("no result in fixture")
+      const cut = ends(fresh.map(result)).find((e) => e.step === child?.step)
+      if (cut !== undefined) return `${cut.status} at the main result`
+    }
     const end = opts.notified === true ? notification(agentCall) : agentResult
     return ends(fresh.map(end)).find((e) => e.step === child?.step)?.status
   }
@@ -776,6 +784,14 @@ describe("a subagent in the sandbox", () => {
   // subagent ended, and at a pause they waited.
   test("the end of a background subagent stops its open calls", () => {
     expect(cutChild({ background: true, notified: true })).toBe("stopped")
+  })
+
+  // Bug: the result of the main turn stopped the open calls of a background
+  // subagent that still worked, so its Bash call lost its live output.
+  test("the result of the main turn stops no call of a background subagent", () => {
+    expect(cutChild({ background: true, notified: true, mainEnds: true })).toBe(
+      "stopped"
+    )
   })
 
   // Bug: after a resume, the frames of a background subagent mapped to no

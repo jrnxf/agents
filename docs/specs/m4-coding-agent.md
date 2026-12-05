@@ -430,7 +430,7 @@ Hooks:
 - The calls of a subagent pass the same hook, and its model requests pass the same model proxy and the same cap.
 - Current rule: a subagent can call no host tool. The hook denies the call when it carries an `agent_id`. A host tool call can wait for the owner or for the budget. The wait ends the stream, and a resume cannot go back into a subagent, so its Agent call would get no result.
 - Target rule, for the day an agent has a host tool that runs with no question: a subagent may call such a tool. A call that can wait is denied, and the denial tells the subagent to hand the request to the main agent. The hook decides whether a call can wait, before the handler runs, so a call never starts a wait inside a subagent.
-- A subagent that runs in the background (`run_in_background`) keeps the run open. With `claude` 2.1.332, the stream stays open after the input closes, until the subagent ends and one more turn reads its report. Its calls and model requests pass the same hook, proxy and cap, and the run time limit ends it as any other work (S29).
+- A subagent that runs in the background (`run_in_background`) keeps the run open. With `claude` 2.1.332, the stream stays open after the input closes, until the subagent ends and one more turn reads its report. Its calls and model requests pass the same hook, proxy and cap, and the run time limit ends it as any other work (S29). The result of the main turn does not stop its open calls: they stop at their own end, or at the task notification of its Agent call. A stop for a deploy kills `claude` with the subagent, and the run goes on at the next start.
 
 Changes to the platform:
 
