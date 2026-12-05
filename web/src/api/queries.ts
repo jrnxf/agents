@@ -99,15 +99,23 @@ export const agentQuery = (id: string) =>
   })
 
 // The tools in the image of the workspace of an agent. A Podman read, so it
-// loads apart from the agent, and only the Workspace card waits for it.
+// loads apart from the agent, and only the Workspace card waits for it. The
+// list is extra: a failed read shows "Not known" in its row, and never puts
+// the error screen in place of the whole agent page.
 export const workspaceToolsQuery = (id: string) =>
   queryOptions({
     queryKey: keys.workspaceTools(id),
-    queryFn: ({ signal }) =>
-      api.get<WorkspaceToolsResponse>(
-        `/api/agents/${encodeURIComponent(id)}/workspace-tools`,
-        signal
-      ),
+    queryFn: async ({ signal }): Promise<WorkspaceToolsResponse> => {
+      try {
+        return await api.get<WorkspaceToolsResponse>(
+          `/api/agents/${encodeURIComponent(id)}/workspace-tools`,
+          signal
+        )
+      } catch (error) {
+        if (signal.aborted) throw error
+        return { tools: null }
+      }
+    },
     select: (data) => data.tools,
   })
 
