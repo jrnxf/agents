@@ -232,11 +232,21 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   // The hash of the build files is read now, at the start of the service.
   // A deploy that pulls new files into this folder before the restart must
   // not change what this version accepts. A service with no build files
-  // still starts: a run with a sandbox reports the error.
+  // still starts: each run with a sandbox reports the error.
   try {
     sandboxBuildHash()
-  } catch {
-    // The first run with a sandbox reads the files again.
+  } catch (error) {
+    log(describeError(error))
+  }
+
+  // The build files on disk now, or undefined when the folder is gone, as
+  // after a deploy to a new folder that removed the old one.
+  function buildFilesOnDisk(): string | undefined {
+    try {
+      return buildFilesHash()
+    } catch {
+      return undefined
+    }
   }
 
   // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
@@ -260,7 +270,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       if (
         labels.build !== null &&
         labels.build !== sandboxBuildHash() &&
-        labels.build === buildFilesHash()
+        labels.build === buildFilesOnDisk()
       ) {
         throw new Error(
           `The sandbox image ${image} was built for the build files that are now on disk, and this service started with others. Restart the service.`

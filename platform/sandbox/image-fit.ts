@@ -45,18 +45,30 @@ export function parseImageLabels(output: string): ImageLabels {
   }
 }
 
-let cachedHash: string | undefined
+let cachedHash: { hash: string } | { error: Error } | undefined
 
 /**
  * The hash of every file in the build folder: its path and its bytes. The
  * build writes it into `BUILD_LABEL`, so a change of the Containerfile, or
  * of a file that it copies, makes the image stale. The `claude` binary is
- * not in it: `CLAUDE_LABEL` covers it. The first call fixes the hash for
- * the life of the process.
+ * not in it: `CLAUDE_LABEL` covers it. The first call fixes the hash, or
+ * the failure to read it, for the life of the process: files that a deploy
+ * writes later must not change what this process accepts.
  */
 export function sandboxBuildHash(): string {
-  cachedHash ??= buildFilesHash()
-  return cachedHash
+  if (cachedHash === undefined) {
+    try {
+      cachedHash = { hash: buildFilesHash() }
+    } catch (error) {
+      cachedHash = {
+        error: new Error(
+          `The service cannot read its sandbox build files in ${sandboxContextDir}: ${error instanceof Error ? error.message : String(error)}. Install the service again, then restart it.`
+        ),
+      }
+    }
+  }
+  if ("error" in cachedHash) throw cachedHash.error
+  return cachedHash.hash
 }
 
 /**
