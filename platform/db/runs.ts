@@ -794,18 +794,49 @@ export async function appendEvents(
   return (await appendEventsWith(db.orm, runId, events)).size
 }
 
+// The time that the log took each event object that this module wrote: the
+// `created_at` of its row, which a replay of the event gives too. A live
+// notice of the event reads it here, so a live client and a replay show one
+// time. A WeakMap, so an event that nobody holds any more is not kept.
+const loggedTimes = new WeakMap<StoredEvent, Date>()
+
+// The time of an event row: the time of the insert. The column default
+// now() is the start of the transaction, and a service write can wait on
+// the run lock first. Then its event would have a time before an event with
+// a lower seq, and a duration between them would read too short.
+const loggedNow = sql`clock_timestamp()`
+
+/**
+ * The time that the log took an event that this module wrote or found in the
+ * log. Undefined for any other event object.
+ */
+export function loggedAt(event: StoredEvent): Date | undefined {
+  return loggedTimes.get(event)
+}
+
 /**
  * Appends one stored event and returns the time that the log took it: the
- * time that a replay of the event gives too. Null when the log had the
- * event already.
+ * time that a replay of the event gives too. When the log had the event
+ * already, this is the time of that row. Undefined when the row of the seq
+ * holds another type of event, or is gone: then no time is known.
  */
 export async function appendEvent(
   db: Db,
   runId: string,
   event: StoredEvent
-): Promise<Date | null> {
+): Promise<Date | undefined> {
   const logged = await appendEventsWith(db.orm, runId, [event])
-  return logged.get(event.seq) ?? null
+  const at = logged.get(event.seq)
+  if (at !== undefined) return at
+  const [row] = await run(
+    db.orm
+      .select({ type: runEvents.type, at: runEvents.createdAt })
+      .from(runEvents)
+      .where(and(eq(runEvents.runId, runId), eq(runEvents.seq, event.seq)))
+  )
+  if (row === undefined || row.type !== event.type) return undefined
+  loggedTimes.set(event, row.at)
+  return row.at
 }
 
 // The time of each new row by its seq.
@@ -833,8 +864,8 @@ async function appendEventsWith(
   const bodies = sql.param(sorted.map((event) => JSON.stringify(event)))
   const inserted = await run(
     orm.execute<{ seq: number; created_at: Date | string }>(
-      sql`INSERT INTO ${runEvents} (run_id, seq, type, event)
-        SELECT ${runId}, t.seq, t.type, t.event::json
+      sql`INSERT INTO ${runEvents} (run_id, seq, type, event, created_at)
+        SELECT ${runId}, t.seq, t.type, t.event::json, ${loggedNow}
         FROM unnest(${seqs}::int[], ${types}::text[], ${bodies}::text[])
           AS t(seq, type, event)
         ORDER BY t.seq
@@ -842,9 +873,14 @@ async function appendEventsWith(
         RETURNING seq, created_at`
     )
   )
-  return new Map(
+  const logged = new Map(
     inserted.rows.map((row) => [Number(row.seq), new Date(row.created_at)])
   )
+  for (const event of sorted) {
+    const at = logged.get(event.seq)
+    if (at !== undefined) loggedTimes.set(event, at)
+  }
+  return logged
 }
 
 /**
@@ -886,9 +922,13 @@ export async function appendCancelMarker(
       step: last?.step ?? null,
       seq,
     }
-    await run(
-      tx.insert(runEvents).values({ runId, seq, type: event.type, event })
+    const [row] = await run(
+      tx
+        .insert(runEvents)
+        .values({ runId, seq, type: event.type, event, createdAt: loggedNow })
+        .returning({ at: runEvents.createdAt })
     )
+    if (row !== undefined) loggedTimes.set(event, row.at)
     return event
   })
 }
@@ -964,11 +1004,19 @@ export async function appendServiceEventsIn(
     seq: first + index,
   }))
   for (const event of events) {
-    await run(
+    const [row] = await run(
       tx
         .insert(runEvents)
-        .values({ runId, seq: event.seq, type: event.type, event })
+        .values({
+          runId,
+          seq: event.seq,
+          type: event.type,
+          event,
+          createdAt: loggedNow,
+        })
+        .returning({ at: runEvents.createdAt })
     )
+    if (row !== undefined) loggedTimes.set(event, row.at)
   }
   if (
     typeof mapperState === "object" &&
@@ -1063,7 +1111,11 @@ export async function readEventLog(
   const rows = await run(
     options.limit === undefined ? query : query.limit(options.limit)
   )
-  return rows.map((row) => ({ event: row.event as StoredEvent, at: row.at }))
+  return rows.map((row) => {
+    const event = row.event as StoredEvent
+    loggedTimes.set(event, row.at)
+    return { event, at: row.at }
+  })
 }
 
 const defaultPageSize = 50

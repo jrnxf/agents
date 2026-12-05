@@ -86,6 +86,7 @@ import {
   storeRunResult,
   upsertStep,
   appendEvent,
+  loggedAt,
   type NewRun,
   type RunFork,
   type RunTicket,
@@ -201,8 +202,8 @@ function missingEnvMessage(
  */
 export type ExecutorNotice =
   /**
-   * `at`: the time that the log took a stored event of the runner, so a live
-   * client gets the same time as a replay. A service event has none.
+   * `at`: the time that the log took a stored event, so a live client gets
+   * the same time as a replay. Only an event with no seq has none.
    */
   | {
       type: "event"
@@ -674,6 +675,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     event: PlatformEvent,
     at?: Date
   ): void {
+    // A service event has the time of its row from the write that made it.
+    if (at === undefined && "seq" in event) at = loggedAt(event)
     for (const listener of runListeners.get(run.id) ?? []) {
       guarded(() => listener(event))
     }
@@ -839,7 +842,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     run: RunRecord,
     event: StoredEvent,
     stream: StreamState
-  ): Promise<Date | null> {
+  ): Promise<Date | undefined> {
     const at = await appendEvent(db, run.id, event)
     switch (event.type) {
       case "step.start":
@@ -912,7 +915,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   ): Promise<string | null> {
     try {
       for await (const event of handle.events) {
-        let at: Date | null = null
+        let at: Date | undefined
         if (isStored(event)) {
           try {
             at = await record(run, event, stream)
@@ -927,7 +930,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           }
           stream.budget?.observe(event)
         }
-        notifyEvent(run, event, at ?? undefined)
+        notifyEvent(run, event, at)
       }
       return null
     } catch (error) {
