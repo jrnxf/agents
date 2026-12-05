@@ -7,7 +7,7 @@ import { z } from "zod"
 import { defineTool } from "../../define"
 import type { ReadPermission } from "../../github/app"
 import {
-  configClient,
+  githubReader,
   cutToFit,
   requiredBy,
   resultChars,
@@ -365,7 +365,7 @@ function history(results: HistoryResult[], looked?: number) {
 }
 
 export function createCheckTools(options: CheckToolOptions = {}) {
-  const getClient = options.client ?? configClient
+  const getClient = options.client ?? githubReader
 
   function client(): GitHubReader {
     const found = getClient()

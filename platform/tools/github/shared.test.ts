@@ -7,7 +7,7 @@ import type { ToolContext } from "../../define"
 import { memoryStore } from "../kv"
 import { githubChecks } from "./checks"
 import { githubContent } from "./content"
-import { configClient } from "./shared"
+import { githubReader } from "./shared"
 
 const repo = "example-owner/example-repo"
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -57,7 +57,7 @@ describe("the default GitHub tools", () => {
   // writes, as its tools hold the whole client of the shared App. A new call
   // here must be a read.
   test("hold a client that can only read", () => {
-    expect(Object.keys(configClient()!)).toEqual(["request"])
+    expect(Object.keys(githubReader()!)).toEqual(["request"])
   })
 
   // Bug: each set of tools keeps its own tokens, so one run asks GitHub for two

@@ -7,7 +7,7 @@ import { z } from "zod"
 
 import { defineTool } from "../../define"
 import {
-  configClient,
+  githubReader,
   requiredBy,
   cutToFit,
   endOf,
@@ -40,7 +40,7 @@ export type GitHubContentToolOptions = {
 }
 
 function clientOf(options: GitHubContentToolOptions): () => GitHubReader {
-  const given = options.client ?? configClient
+  const given = options.client ?? githubReader
   return () => {
     const client = given()
     if (client === undefined) {

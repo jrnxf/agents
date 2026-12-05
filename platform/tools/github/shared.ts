@@ -15,11 +15,11 @@ let reader: GitHubReader | undefined
 
 /**
  * The reads of the GitHub App of the settings, or undefined when the App is not
- * set up. All default tools use them, because the token cache is inside. The
- * first call makes the client, so the settings are read and the key is parsed
- * one time.
+ * set up. All default tools use them, because the token cache is inside. A
+ * tool of a project uses them too, so it shares those tokens. The first call
+ * makes the client, so the settings are read and the key is parsed one time.
  */
-export function configClient(): GitHubReader | undefined {
+export function githubReader(): GitHubReader | undefined {
   if (!reader) {
     const app = loadConfig(process.env).githubApp
     // Not the client itself: a type does not hold a caller that casts.
