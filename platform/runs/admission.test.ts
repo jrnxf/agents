@@ -31,8 +31,9 @@ import { createCanceller } from "../controls/cancel"
 import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { endRun } from "../db/approvals"
 import { createRun, getRun, moveRun } from "../db/runs"
-import { getWorkspace } from "../db/workspaces"
+import { getWorkspace, insertWorkspace, keepWorkspace } from "../db/workspaces"
 import type { AllRunsResponse } from "../http/api-types"
 import { startServer } from "../http/server"
 import type { Registry } from "../registry"
@@ -42,6 +43,7 @@ import {
   createPodmanSandbox,
   type Sandbox,
 } from "../sandbox"
+import { freeDisk } from "../sandbox/sweeper"
 import { createExecutor, type Executor, type ExecutorDeps } from "./executor"
 import type { RunState } from "./lifecycle"
 
@@ -141,7 +143,11 @@ const registry: Registry = {
 type Limits = NonNullable<ExecutorDeps["sandboxLimits"]>
 
 // The total holds one big run and one small run, and not two big runs.
-function setup(limits: Limits = {}, executorDb: Db = db) {
+function setup(
+  limits: Limits = {},
+  executorDb: Db = db,
+  extra: Partial<ExecutorDeps> = {}
+) {
   // The open command of each run.
   const open = new Map<string, string>()
   const fake = createFakeSandbox({
@@ -166,6 +172,7 @@ function setup(limits: Limits = {}, executorDb: Db = db) {
     sandbox,
     mirrors: fakeMirrors().mirrors,
     sandboxLimits: { memoryTotalMb: 3000, ...limits },
+    ...extra,
     runner: createFakeRunner({
       recordings: (entry) =>
         entry.id === "queue-asker"
@@ -412,6 +419,65 @@ describe("the free disk", () => {
 
       s.fake.setFreeDisk(6 * GIB)
       await s.release(run)
+    } finally {
+      await s.executor.suspend()
+    }
+  })
+
+  // A full disk holds every new run for days: kept volumes go only at the
+  // end of their keep time.
+  test("a run that waits for disk makes the sweeper remove a kept volume before its keep time, and then starts", async () => {
+    const sweeping: { sandbox?: Sandbox } = {}
+    const s = setup({ minFreeDiskGb: 5, diskRecheckMs: 20 }, db, {
+      onDiskHold: () => {
+        const { sandbox } = sweeping
+        if (sandbox === undefined) return
+        void freeDisk({
+          db,
+          sandbox,
+          keepDays: 7,
+          minFreeDiskGb: 5,
+          hasWorkspaceAgent: () => true,
+          log: () => undefined,
+        })
+      },
+    })
+    // The volume of an ended run, with the oldest keep time of the kept
+    // volumes that the tests before left. Its removal frees 2 GB.
+    const ended = await createRun(db, {
+      agentId: small.id,
+      trigger: { kind: "manual" },
+      title: "An ended run",
+      pool: "plan",
+    })
+    await moveRun(db, ended.id, "running")
+    await endRun(db, ended.id, "succeeded", {}, "running")
+    await s.fake.create(ended.id, {
+      image: "agents-sandbox:1",
+      limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    })
+    await s.fake.removeContainer(ended.id)
+    await insertWorkspace(db, {
+      runId: ended.id,
+      volume: `agents-run-${ended.id}`,
+      branch: "agent/queue-small/1",
+    })
+    await keepWorkspace(db, ended.id, new Date(Date.now() + 3600_000))
+    s.fake.setFreeDisk(4 * GIB)
+    sweeping.sandbox = {
+      ...s.sandbox,
+      async remove(runId) {
+        await s.fake.remove(runId)
+        s.fake.setFreeDisk(6 * GIB)
+      },
+    }
+    try {
+      const run = await s.submit(small)
+      await s.release(run)
+      expect(await getWorkspace(db, ended.id)).toMatchObject({
+        state: "removed",
+        removedReason: "disk",
+      })
     } finally {
       await s.executor.suspend()
     }

@@ -469,14 +469,14 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
     // The host stops: the container stops with every process in it.
     await sandbox.stop(runId)
 
-    // The end of the run removes the volume, so the test reads the file at
-    // the resume.
+    // The end of the run removes the container, so the test reads the file
+    // just before that.
     let kept: Uint8Array | undefined
     const reading: Sandbox = {
       ...sandbox,
-      remove: async (id) => {
+      removeContainer: async (id) => {
         kept = await sandbox.readFile(id, "/work/repo/out.txt")
-        await sandbox.remove(id)
+        await sandbox.removeContainer(id)
       },
     }
 

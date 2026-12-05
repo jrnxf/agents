@@ -32,6 +32,11 @@
 // a pause after a rejection by the plan is a budget approval, on the path
 // of the call approvals.
 //
+// A follow-up (interactive session 5.2) is here too: it starts as a retry
+// from the step does, on a copy of the workspace of the run that it continues
+// and on a fork of its session. Its first step after `run.start` is its
+// checkpoint: then the volume of that run goes (source-lease.ts).
+//
 // A group key (M2 5.3) holds a queued run the same way while another run of its
 // agent with that key has started and not ended. The index
 // `runs_group_key_idx` refuses the second start, also for two workers.
@@ -46,6 +51,8 @@
 // room (admission.ts), and it fails when its volume passes the disk limit.
 
 import { randomUUID } from "node:crypto"
+
+import type { PoolClient } from "pg"
 
 import {
   budgetDenied,
@@ -76,6 +83,8 @@ import {
   appendCancelMarker,
   appendServiceEvents,
   createRun,
+  createRunIn,
+  inTransaction,
   addRunningMs,
   markRunningSince,
   getRun,
@@ -129,6 +138,13 @@ import type {
   SteerRemoval,
 } from "../runtime/runner"
 import { createAdmission } from "./admission"
+import {
+  copySourceOf,
+  isFollowUpKind,
+  isInteractive,
+  isStepRetry,
+} from "./chain"
+import { createSourceLeases } from "./source-lease"
 import {
   answeredPrompt,
   approvalDecider,
@@ -259,6 +275,22 @@ export type SubmitInput = {
   model?: string
   /** The effort of the run. The default is none. */
   effort?: Effort
+  /** The ended run that a follow-up goes on from (interactive session 5.2). */
+  continues?: string
+  /** The first run of the chat. With none, the run starts a chat. */
+  chain?: string
+}
+
+/**
+ * Work in the transaction that stores a submitted run, so a check and the
+ * insert see one state (interactive session 5.2). A throw of `before` or of
+ * `after` stores no run, and the submit throws it.
+ */
+export type SubmitLock = {
+  /** Before the insert: the locks and the checks. */
+  before(client: PoolClient): Promise<void>
+  /** After the insert, in the same transaction. */
+  after?(client: PoolClient, run: RunRecord): Promise<void>
 }
 
 /**
@@ -317,8 +349,11 @@ export type RecoverReport = {
 export type NewSubmittedRun = Omit<NewRun, "trigger" | "retryOf" | "fork">
 
 export type Executor = {
-  /** Creates a queued run and starts it when a slot is free. */
-  submit(input: SubmitInput): Promise<RunRecord>
+  /**
+   * Creates a queued run and starts it when a slot is free. With a lock, the
+   * insert runs in one transaction with its work.
+   */
+  submit(input: SubmitInput, lock?: SubmitLock): Promise<RunRecord>
   /**
    * As submit, but `create` stores the run, so a caller can write it with
    * other rows in one transaction (ticket loop spec 5.3). The executor checks
@@ -482,6 +517,11 @@ export type ExecutorDeps = {
     /** The wait before a run that waits for disk is checked again. Default 1 minute. */
     diskRecheckMs?: number
   }
+  /**
+   * The free disk held a new run: the sweeper removes kept volumes before
+   * their keep time (interactive session 5.2).
+   */
+  onDiskHold?: () => void
   now?: () => Date
   log?: (message: string) => void
 }
@@ -563,6 +603,11 @@ type StreamState = {
    * model proxy of the run (M4 6.11).
    */
   proxied: boolean
+  /**
+   * The settle of the source lease at the checkpoint of a follow-up, after
+   * its first step. The end of the stream waits for it.
+   */
+  checkpoint?: Promise<void>
 }
 
 /** The longest last text of the model that a failed run keeps as its reason. */
@@ -637,8 +682,21 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // Shorter than the wait for a recheck, so each recheck reads again.
     freeDiskKeepMs: Math.min(freeDiskKeepMs, diskRecheck / 2),
     onRoom: wake,
+    ...(deps.onDiskHold === undefined ? {} : { onDiskHold: deps.onDiskHold }),
     log,
   })
+  const leases = createSourceLeases({
+    db,
+    sandbox: deps.sandbox,
+    egress: deps.egress,
+    now: clock,
+    log,
+  })
+  // The end of the workspace of a run, and of the lease that the run holds.
+  async function endWorkspace(runId: string): Promise<void> {
+    await workspaces.end(runId)
+    await leases.settle(runId)
+  }
   // The live runs whose sandbox runs, for the kill of a cancel.
   const sandboxed = new Set<string>()
   // The live runs whose workspace opens, for the stop of a cancel: a fetch
@@ -882,6 +940,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const at = await appendEvent(db, run.id, event)
     switch (event.type) {
       case "step.start":
+        // The first own step after `run.start` is the checkpoint of a
+        // follow-up. The settle checks the store, and it is safe to repeat.
+        if (
+          event.reused === undefined &&
+          stream.checkpoint === undefined &&
+          isFollowUpKind(run)
+        ) {
+          stream.checkpoint = leases.settle(run.id)
+        }
         if (event.parentToolUseId === undefined) {
           stream.lastStep = event.step
           if (event.kind === "tool") {
@@ -1007,7 +1074,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
     notifyState(ended.run, undefined, ended.ticket)
-    await workspaces.end(run.id, "failed")
+    await endWorkspace(run.id)
   }
 
   // Closes the model proxy of a sandbox run: it cuts the replies that are
@@ -1174,7 +1241,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
-        await workspaces.end(run.id, "succeeded")
+        await endWorkspace(run.id)
         return
       }
       case "failed": {
@@ -1318,7 +1385,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (!active.has(runId)) drop(runId)
     // A cancel of a waiting run ends it with no stream, and frees its key.
     wake()
-    await workspaces.end(runId, "cancelled")
+    await endWorkspace(runId)
     return cancelled
   }
 
@@ -1337,8 +1404,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // A run that has a session before its first start is a retry from the
-  // failed step (spec 5.8): createRun stored the failed session and the
-  // mapper state to go on from.
+  // failed step (spec 5.8), or a follow-up (interactive session 5.2):
+  // createRun stored the session and the mapper state to go on from. The
+  // first message of a follow-up is the text of the owner.
   function forkOf(run: RunRecord): Resume | string {
     if (run.sessionId === null) return "The run has no session to fork."
     const mapperState = savedMapperState(run.mapperState)
@@ -1347,9 +1415,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return {
       sessionId: run.sessionId,
       mapperState: resumedMapperState(mapperState),
-      prompt: [retryPrompt, stoppedSubagentsPrompt(mapperState)]
-        .filter((part) => part !== "")
-        .join("\n\n"),
+      prompt: isFollowUpKind(run)
+        ? followUpText(run.input)
+        : [retryPrompt, stoppedSubagentsPrompt(mapperState)]
+            .filter((part) => part !== "")
+            .join("\n\n"),
       forkSession: true,
     }
   }
@@ -1359,15 +1429,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // session, so it has no base.
   // The totals of the session that the fork goes on from. A fork stores only
   // its own part, so the totals of the session are the sum along the chain
-  // of step retries, back to the first run of the session.
+  // of step retries and follow-ups, back to the first run of the session.
   async function usageBaseOf(run: RunRecord): Promise<Usage | null> {
     let base: Usage | null = null
     let current = run
     const seen = new Set<string>()
-    while (current.retryOf !== null && isStepRetry(current)) {
+    for (
+      let source = copySourceOf(current);
+      source !== null;
+      source = copySourceOf(current)
+    ) {
       if (seen.has(current.id)) break
       seen.add(current.id)
-      const failed = await getRun(db, current.retryOf)
+      const failed = await getRun(db, source)
       if (failed === null) break
       const part: Usage = { costUsd: failed.costUsd, tokens: failed.tokens }
       base = base === null ? part : addUsage(base, part)
@@ -1456,6 +1530,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           return null
         }
         return { run, entry, resume, usageBase }
+      }
+      case "refork": {
+        // A follow-up before its checkpoint: a new copy, and the same
+        // message, with the steers that no stream read after it.
+        const resume = forkOf(plan.run)
+        if (typeof resume === "string") {
+          await fail(plan.run, `The run could not resume: ${resume}`, null)
+          return null
+        }
+        const prompt = [resume.prompt ?? "", plan.carried]
+          .filter((part) => part !== "")
+          .join("\n\n")
+        return {
+          run: plan.run,
+          entry,
+          resume: { ...resume, prompt },
+          usageBase,
+        }
       }
       case "resume":
         return {
@@ -1648,6 +1740,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // The end of this execute waits for that work, so a late interrupt
     // cannot reach the next stream of the run.
     let breachWork: Promise<void> | null = null
+    let streamState: StreamState | null = null
     const breach = (message: string) => {
       if (breached.has(runId)) return
       breached.set(runId, message)
@@ -1697,13 +1790,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       opening.set(runId, cancel)
       try {
         // A retry from the failed step starts on a copy of the failed
-        // workspace (M4 6.5).
+        // workspace (M4 6.5), and a follow-up on a copy of the workspace of
+        // the run that it continues (interactive session 5.2).
+        const copyFrom = copySourceOf(run)
         const opened = await workspaces.open({ ...run, model }, entry, {
-          ...(run.retryOf !== null && isStepRetry(run)
-            ? { copyFrom: run.retryOf }
-            : {}),
+          ...(copyFrom === null ? {} : { copyFrom }),
           signal: AbortSignal.any([cancel.signal, suspended.signal]),
         })
+        // The copy and its pins are done, so a retry from the step lets the
+        // workspace of the failed run go at its own keep time.
+        if (copyFrom !== null && isStepRetry(run)) {
+          await leases.settle(run.id)
+        }
         sandbox = opened?.sandbox
         container = opened?.container
         fresh = opened?.fresh ?? false
@@ -1885,6 +1983,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         views,
         proxied,
       }
+      streamState = stream
+      const interactive = await isInteractive(run, (id) => getRun(db, id))
       let handle: RunHandle
       try {
         const input = {
@@ -1900,6 +2000,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
           store: createAgentStore(db, entry.id),
+          interactive,
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(container === undefined ? {} : { container }),
         }
@@ -1957,6 +2058,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
     } finally {
       budget?.close()
+      // The removal at the checkpoint ends before the run lets go of its
+      // slot, so a close of the service waits for it.
+      await streamState?.checkpoint
       // No new limit can pass after this. The work of one that passed ends
       // before its handle and its message go.
       if (timeLimit !== null) clearTimeout(timeLimit)
@@ -2101,17 +2205,28 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (run !== null) notifyEvent(run, note)
       return note
     },
-    async submit(input) {
+    async submit(input, lock) {
       const run = await submitThrough(
         input,
-        (prepared) =>
-          createRun(db, {
+        (prepared) => {
+          const newRun: NewRun = {
             ...prepared,
             trigger: input.trigger,
             retryOf: input.retryOf,
             fork: input.fork,
             ticket: input.ticket,
-          }),
+            continues: input.continues,
+            chain: input.chain,
+          }
+          if (lock === undefined) return createRun(db, newRun)
+          // The locks of the check come before the lock of the run counter.
+          return inTransaction(db, async (client) => {
+            await lock.before(client)
+            const created = await createRunIn(client, newRun)
+            await lock.after?.(client, created)
+            return created
+          })
+        },
         // The copied steps of a fork are in the log before the run starts.
         (created) => {
           for (const event of input.fork?.events ?? []) {
@@ -2257,14 +2372,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 }
 
-/** A retry from the failed step, by the detail that the retry stored. */
-function isStepRetry(run: RunRecord): boolean {
-  const detail = run.trigger.detail
-  return (
-    run.trigger.kind === "retry" &&
-    detail !== null &&
-    typeof detail === "object" &&
-    !Array.isArray(detail) &&
-    detail.from === "step"
-  )
+/** The first message of a follow-up: the text of the owner, as stored. */
+function followUpText(input: Json | null): string {
+  return typeof input === "string" ? input : ""
 }

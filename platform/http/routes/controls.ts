@@ -2,6 +2,11 @@ import { z } from "zod"
 
 import { ApprovalError, createApprovals } from "../../controls/approvals"
 import { createCanceller, CancelError } from "../../controls/cancel"
+import {
+  ChatRefusedError,
+  createFollowUps,
+  FollowUpError,
+} from "../../controls/follow-up"
 import { createRetrier, RetryError } from "../../controls/retry"
 import { createSteerer, SteerError } from "../../controls/steer"
 import type { ApprovalRecord } from "../../db/approvals"
@@ -13,6 +18,7 @@ import type {
   AnswerApprovalResponse,
   ApiApproval,
   CancelRunResponse,
+  FollowUpResponse,
   RemoveSteerResponse,
   RetryRunResponse,
   SendNowResponse,
@@ -28,6 +34,7 @@ import {
 } from "./runs"
 
 const steerBody = z.strictObject({ text: z.string() })
+const followUpBody = z.strictObject({ text: z.string() })
 const retryBody = z.strictObject({
   from: z.enum(["step", "start"]),
   ...runModelFields,
@@ -107,8 +114,14 @@ function steerIdOf(params: Record<string, string>): string {
   return steerId
 }
 
-// The controls of a run (spec 5.7, 5.8, 5.14): approve, cancel, steer and
-// retry.
+// A refusal of a follow-up or of a retry of a run of a chat names its check
+// (interactive session 6.1).
+function chatHttpError(error: ChatRefusedError): HttpError {
+  return new HttpError(409, error.code, error.message)
+}
+
+// The controls of a run (spec 5.7, 5.8, 5.14): approve, cancel, steer,
+// retry and follow-up.
 // The Origin and Content-Type checks of every POST and DELETE are in
 // guards.ts.
 export function controlRoutes(deps: {
@@ -121,6 +134,7 @@ export function controlRoutes(deps: {
   const steerer = createSteerer(deps)
   const approvals = createApprovals(deps)
   const retrier = createRetrier(deps)
+  const followUps = createFollowUps(deps)
   return [
     {
       method: "POST",
@@ -181,6 +195,7 @@ export function controlRoutes(deps: {
           const body: RetryRunResponse = { run: toApiRun(run) }
           return json(body, { status: 201 })
         } catch (error) {
+          if (error instanceof ChatRefusedError) throw chatHttpError(error)
           if (error instanceof RetryError) {
             if (error.reason === "unavailable") {
               throw new HttpError(503, "unavailable", error.message)
@@ -191,6 +206,37 @@ export function controlRoutes(deps: {
             throw error.reason === "not_found"
               ? new HttpError(404, "not_found", error.message)
               : new HttpError(409, "conflict", error.message)
+          }
+          if (error instanceof RunRejectedError) {
+            throw new HttpError(503, "unavailable", error.message)
+          }
+          throw error
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/runs/:id/follow-up",
+      handler: async ({ params, request }) => {
+        const id = runId(params)
+        const { text } = parseBody(followUpBody, await readBody(request))
+        try {
+          const run = await followUps.followUp(id, text)
+          const body: FollowUpResponse = { run: toApiRun(run) }
+          return json(body, { status: 201 })
+        } catch (error) {
+          if (error instanceof ChatRefusedError) throw chatHttpError(error)
+          if (error instanceof FollowUpError) {
+            switch (error.reason) {
+              case "not_found":
+                throw new HttpError(404, "not_found", error.message)
+              case "bad_request":
+                throw new HttpError(400, "bad_request", error.message)
+              case "conflict":
+                throw new HttpError(409, "conflict", error.message)
+              case "unavailable":
+                throw new HttpError(503, "unavailable", error.message)
+            }
           }
           if (error instanceof RunRejectedError) {
             throw new HttpError(503, "unavailable", error.message)
