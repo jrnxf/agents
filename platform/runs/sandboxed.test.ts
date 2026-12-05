@@ -456,7 +456,7 @@ describe("a run whose claude runs in its sandbox", () => {
 
     const run = await getRun(db, submitted.id)
     expect(run?.state).toBe("failed")
-    expect(run?.failureMessage).toContain("agents sandbox build")
+    expect(run?.failureMessage).toContain("agents sandbox ensure")
     expect(attaches(submitted.id)).toEqual([])
     expect(proxy.openRuns()).toEqual([])
   })
@@ -584,11 +584,11 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(order).toEqual(["attach"])
     const failed = await getRun(db, run.id)
     expect(failed?.state).toBe("failed")
-    expect(failed?.failureMessage).toContain("agents sandbox build")
+    expect(failed?.failureMessage).toContain("agents sandbox ensure")
   })
 
   // Bug: a run whose container was made before the model proxy, or from an
-  // image of an older SDK, fails with "Build it with: agents sandbox build"
+  // image of an older SDK, fails with "Build it with: agents sandbox ensure"
   // at each resume, and a build cannot fix it.
   test.each([
     ["was made with no model mount", "host"],
@@ -684,7 +684,7 @@ function recoverer(
             limits: { memoryMb: 1, cpus: 1, pids: 1, diskMb: 1 },
             model: { socketDir: `/fake/model/${runId}` },
           }),
-          claude: await fake.claudeVersion(runId),
+          claude: (await fake.imageLabels(runId)).claude,
         }))()
         return runner.resume(input)
       },

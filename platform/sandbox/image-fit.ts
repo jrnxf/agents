@@ -1,0 +1,106 @@
+// Whether an image fits the installed service (M4 6.12). The service checks a
+// run's image with these functions at the start of a run, and
+// `agents sandbox ensure` checks the default image with the same ones, so the
+// two cannot disagree.
+
+import { createHash } from "node:crypto"
+import { readdirSync, readFileSync, statSync } from "node:fs"
+import { join, resolve } from "node:path"
+
+import { bundledCliVersion } from "../runtime/child-detail"
+import {
+  BUILD_LABEL,
+  CLAUDE_LABEL,
+  LIVE_OUTPUT_LABEL,
+  type ImageLabels,
+} from "./types"
+
+/** The folder that holds the Containerfile and the files that it copies. */
+export const sandboxContextDir = resolve(import.meta.dir, "../../sandbox")
+
+/** What an image must hold to fit this service. */
+export type ExpectedImage = {
+  claude: string
+  build: string
+}
+
+/** The `--format` of `podman image inspect` that `parseImageLabels` reads. */
+export const IMAGE_LABELS_FORMAT = [
+  CLAUDE_LABEL,
+  LIVE_OUTPUT_LABEL,
+  BUILD_LABEL,
+]
+  .map((label) => `{{index .Labels "${label}"}}`)
+  .join("|")
+
+/** The labels from the output of `IMAGE_LABELS_FORMAT`. */
+export function parseImageLabels(output: string): ImageLabels {
+  const value = (part: string | undefined) =>
+    part === undefined || part === "" || part === "<no value>" ? null : part
+  const [claude, live, build] = output.trim().split("|")
+  return {
+    claude: value(claude),
+    liveOutput: live === "1",
+    build: value(build),
+  }
+}
+
+let cachedHash: string | undefined
+
+/**
+ * The hash of every file in the build folder: its path and its bytes. The
+ * build writes it into `BUILD_LABEL`, so a change of the Containerfile, or
+ * of a file that it copies, makes the image stale. The `claude` binary is
+ * not in it: `CLAUDE_LABEL` covers it.
+ */
+export function sandboxBuildHash(): string {
+  if (cachedHash !== undefined) return cachedHash
+  const hash = createHash("sha256")
+  const files = readdirSync(sandboxContextDir, { recursive: true })
+    .map(String)
+    .filter((path) => statSync(join(sandboxContextDir, path)).isFile())
+    .sort()
+  for (const path of files) {
+    const bytes = readFileSync(join(sandboxContextDir, path))
+    hash.update(`${path}\0${bytes.length}\0`)
+    hash.update(bytes)
+  }
+  cachedHash = hash.digest("hex")
+  return cachedHash
+}
+
+/**
+ * What the image of this service must hold: the `claude` of its SDK, and the
+ * hash of its build files. Throws when the SDK names no version, which a
+ * build of the image cannot fix.
+ */
+export function expectedImage(claude = bundledCliVersion()): ExpectedImage {
+  if (claude === null) {
+    throw new Error(
+      "The service cannot read the claude version of its SDK. Install the dependencies of the service again."
+    )
+  }
+  return { claude, build: sandboxBuildHash() }
+}
+
+/**
+ * Why an image does not fit, as the end of a sentence that starts with the
+ * image name, or undefined when it fits.
+ */
+export function imageMismatch(
+  labels: ImageLabels,
+  expected: ExpectedImage
+): string | undefined {
+  if (labels.claude !== expected.claude) {
+    return `holds claude ${labels.claude ?? "of no known version"}, and the service needs ${expected.claude}`
+  }
+  if (!labels.liveOutput) {
+    return "has no live-output command, which the service needs"
+  }
+  if (labels.build !== expected.build) {
+    return labels.build === null
+      ? "has no hash of its build files, so it is from an older build"
+      : "was built from other build files than the service has"
+  }
+  return undefined
+}
