@@ -1,19 +1,26 @@
 #!/bin/bash
 # The command prefix of the Bash tool of `claude` (CLAUDE_CODE_SHELL_PREFIX,
 # M4 8, E2). `claude` passes the whole shell string of a command as the one
-# argument. The wrapper runs it as `claude` would, and copies its output to
-# /work/logs/live/<id>.output, with the shell string in <id>.command. The
-# service follows these files to show the output of a running command. The
-# exit code and the split of stdout and stderr stay as they are.
+# argument. The service follows the output of a running command for the
+# transcript, so the wrapper tells it where that output is.
 #
-# A failure to write the copy never stops the command: tee goes on with the
-# streams of `claude` when its file is gone.
+# `claude` writes stdout and stderr of the command into one file of its own.
+# The wrapper puts a link to that file in /work/logs/live/<id>.output, with
+# the shell string in <id>.command, and then runs the command as `claude`
+# would. So the wrapper copies no output: the exit code, the signals, the
+# split of the streams, standard input and a command in the background stay
+# as they are, and the file of `claude` keeps its own size limit. When the
+# output of the command is not a file, the wrapper only runs the command.
 
-dir=/work/logs/live
-id="$(date +%s%N)-$$"
-if mkdir -p "$dir" 2>/dev/null && printf '%s' "$1" >"$dir/$id.command" 2>/dev/null; then
-  exec bash -c "$1" \
-    > >(tee -a -- "$dir/$id.output" 2>/dev/null) \
-    2> >(tee -a -- "$dir/$id.output" >&2 2>/dev/null)
-fi
-exec bash -c "$1"
+target="$(/usr/bin/readlink -- "/proc/$$/fd/1" 2>/dev/null)"
+case $target in
+/*)
+  dir=/work/logs/live
+  id="$(/usr/bin/date +%s%N)-$$"
+  if [ -f "$target" ] && /usr/bin/mkdir -p -- "$dir" 2>/dev/null; then
+    /usr/bin/ln -s -- "$target" "$dir/$id.output" 2>/dev/null &&
+      printf '%s' "$1" >"$dir/$id.command" 2>/dev/null
+  fi
+  ;;
+esac
+exec /bin/bash -c "$1"

@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test"
+import { EventEmitter } from "node:events"
+import { PassThrough, Readable } from "node:stream"
 
-import { matchCall, unquoteShell } from "./live-output"
+import type { AttachedProcess } from "../sandbox/types"
+import {
+  createLiveOutputFollower,
+  evalCommand,
+  matchCall,
+  unquoteShell,
+} from "./live-output"
 
 // The shell string that `claude` 2.1.332 gave the command prefix for the
 // tick loop of tests/fixtures/sdk/sandbox-builtins.jsonl, from the live run
@@ -42,3 +50,62 @@ describe("the call of a live output file", () => {
     )
   })
 })
+
+// Bug: a Bash call of `pwd` took the output of any command, because every
+// shell string of `claude` ends with `pwd -P >| <file>`.
+test("only the eval word of the shell string is the command", () => {
+  const shell = (command: string) =>
+    `source /work/.claude-config/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true && eval '${command}' < /dev/null && pwd -P >| /tmp/claude-1-cwd`
+  const calls = [
+    { toolUseId: "pwd", command: "pwd", at: 1 },
+    { toolUseId: "ls", command: "ls", at: 2 },
+  ]
+  expect(evalCommand(shell("ls -la"))).toBe("ls -la")
+  expect(matchCall(shell("ls -la"), calls)).toBe("ls")
+  expect(matchCall(shell("pwd"), calls)).toBe("pwd")
+})
+
+// Bug: the file of a short command that ended before a poll saw it went to
+// the next Bash call with the same command, and showed the old output there.
+test("a file of a call that ended does not go to the next call with the same command", async () => {
+  let clock = 1_000_000
+  const shell = "eval 'make' < /dev/null && pwd -P >| /tmp/claude-1-cwd"
+  const id = (ms: number) => `${ms}000000-42`
+  const listing: string[] = []
+  const reads: string[][] = []
+  const attach = (command: readonly string[]) => {
+    reads.push(command.slice(command.indexOf("live-output") + 1))
+    const out = Readable.from([Buffer.from(listing.join("\n") + "\n")])
+    return Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: out,
+      killed: false,
+      exitCode: null,
+      kill: () => true,
+    }) as unknown as AttachedProcess
+  }
+  const shown: string[] = []
+  const follower = createLiveOutputFollower({
+    attach,
+    onOutput: (toolUseId) => shown.push(toolUseId),
+    now: () => clock,
+    intervalMs: 1,
+  })
+  // The first call ends before any poll lists its file.
+  follower.start("first", "make")
+  follower.end("first")
+  clock += 10_000
+  listing.push(`C ${id(1_000_100)} ${Buffer.from(shell).toString("base64")}`)
+  follower.start("second", "make")
+  await waitFor(() =>
+    reads.some((args) => args.includes(`${id(1_000_100)}:rm`))
+  )
+  follower.close()
+  expect(reads.flat()).not.toContain(`${id(1_000_100)}:0`)
+  expect(shown).toEqual([])
+})
+
+async function waitFor(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(5)
+  expect(done()).toBe(true)
+}
