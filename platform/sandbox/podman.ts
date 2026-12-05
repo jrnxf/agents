@@ -194,7 +194,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       late.reject(
         new SandboxError(
           "no_answer",
-          `podman ${args[0]} did not answer in ${timeLimitMs} ms, so it was killed.`
+          `podman ${args[0]} did not answer in ${timeLimitMs / 1000}s, so it was killed.`
         )
       )
     }, timeLimitMs)
