@@ -110,7 +110,8 @@ test("Approve at the card runs the call, and the run goes on", async ({
   await expect(cards).toHaveCount(0)
   // The call ran, and the model wrote its answer.
   await expect(transcript.getByText("Saved the note trip.")).toBeVisible()
-  await expect(transcript.getByText(/^I saved the note "trip"/)).toBeVisible()
+  const answerText = transcript.locator("[data-slot=turn-text]")
+  await expect(answerText.getByText(/^I saved the note "trip"/)).toBeVisible()
   const answer = (await storedEvents(request, run.id)).find(
     (event) => event.type === "approval.update"
   )
@@ -148,7 +149,9 @@ test("Deny sends the note of the composer with the answer", async ({
   await step.getByText("Denied demo.save_note").click()
   await expect(step.getByText(new RegExp(denyNote))).toBeVisible()
   await expect(
-    transcript.getByText(/^I couldn't save the "trip" note/)
+    transcript
+      .locator("[data-slot=turn-text]")
+      .getByText(/^I couldn't save the "trip" note/)
   ).toBeVisible()
 })
 
@@ -230,9 +233,9 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
       )
     )
   ).toBeVisible()
-  // Step 2 is the tool call of the reused steps.
+  // The reused steps are one turn of their own.
   await expect(
-    transcript.locator("[data-slot=step][data-step='2']").getByText("reused")
+    transcript.getByRole("heading", { name: "Steps 1 to 3, reused" })
   ).toBeVisible()
   const response = await request.get(`/api/runs/${retryId}`)
   const detail = (await response.json()) as { run: { retryOf: string } }

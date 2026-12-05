@@ -38,6 +38,6 @@ test("a manual start opens the live run and it streams to Passed", async ({
     timeout: 30_000,
   })
   await expect(
-    page.locator("[data-slot=run-header]").getByText("Passed")
+    page.locator("[data-slot=run-header]").getByText("Run finished")
   ).toBeVisible()
 })

@@ -56,6 +56,10 @@ export type RunStartEvent = {
 /**
  * `reused` marks a step that a retry from the failed step copied from the
  * failed run (spec 5.8). The mapper never sets it.
+ *
+ * `turn` is the first step of the model call that holds this step, so the
+ * steps of one call share it. The run page groups the steps by it. Events
+ * from before the field have none.
  */
 export type StepStartEvent =
   | {
@@ -64,6 +68,7 @@ export type StepStartEvent =
       kind: "text" | "thinking"
       toolName?: undefined
       toolUseId?: undefined
+      turn?: number
       reused?: true
     }
   | {
@@ -72,6 +77,7 @@ export type StepStartEvent =
       kind: "tool"
       toolName: string
       toolUseId: string
+      turn?: number
       reused?: true
     }
 
