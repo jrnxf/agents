@@ -2,8 +2,11 @@
 // the workspace of each run. The Sandbox interface holds the container and the
 // volume themselves.
 
+import { and, eq, inArray, lte, ne, sql } from "drizzle-orm"
+
 import type { RunState } from "../runs/lifecycle"
-import type { Db } from "./pool"
+import { run, type Db } from "./pool"
+import { runs, workspaces } from "./schema"
 
 export type WorkspaceState = "live" | "kept" | "removed"
 
@@ -20,28 +23,17 @@ export type RunWorkspace = {
   copyPending: boolean
 }
 
-type WorkspaceRow = {
-  run_id: string
-  state: WorkspaceState
-  volume: string
-  base_commit: string | null
-  branch: string
-  keep_until: Date | null
-  copy_pending: boolean
-}
-
-const columns =
-  "run_id, state, volume, base_commit, branch, keep_until, copy_pending"
+type WorkspaceRow = typeof workspaces.$inferSelect
 
 function toWorkspace(row: WorkspaceRow): RunWorkspace {
   return {
-    runId: row.run_id,
-    state: row.state,
+    runId: row.runId,
+    state: row.state as WorkspaceState,
     volume: row.volume,
-    baseCommit: row.base_commit,
+    baseCommit: row.baseCommit,
     branch: row.branch,
-    keepUntil: row.keep_until,
-    copyPending: row.copy_pending,
+    keepUntil: row.keepUntil,
+    copyPending: row.copyPending,
   }
 }
 
@@ -57,17 +49,17 @@ export async function insertWorkspace(
     copyPending?: boolean
   }
 ): Promise<RunWorkspace> {
-  const rows = await db.query<WorkspaceRow>(
-    `INSERT INTO workspaces (run_id, volume, branch, base_commit, copy_pending)
-     VALUES ($1, $2, $3, $4, $5)
-     RETURNING ${columns}`,
-    [
-      workspace.runId,
-      workspace.volume,
-      workspace.branch,
-      workspace.baseCommit ?? null,
-      workspace.copyPending ?? false,
-    ]
+  const rows = await run(
+    db.orm
+      .insert(workspaces)
+      .values({
+        runId: workspace.runId,
+        volume: workspace.volume,
+        branch: workspace.branch,
+        baseCommit: workspace.baseCommit ?? null,
+        copyPending: workspace.copyPending ?? false,
+      })
+      .returning()
   )
   return toWorkspace(rows[0] as WorkspaceRow)
 }
@@ -76,9 +68,8 @@ export async function getWorkspace(
   db: Db,
   runId: string
 ): Promise<RunWorkspace | null> {
-  const rows = await db.query<WorkspaceRow>(
-    `SELECT ${columns} FROM workspaces WHERE run_id = $1`,
-    [runId]
+  const rows = await run(
+    db.orm.select().from(workspaces).where(eq(workspaces.runId, runId))
   )
   const row = rows[0]
   return row === undefined ? null : toWorkspace(row)
@@ -90,11 +81,13 @@ export async function getWorkspaces(
   runIds: readonly string[]
 ): Promise<Map<string, RunWorkspace>> {
   if (runIds.length === 0) return new Map()
-  const rows = await db.query<WorkspaceRow>(
-    `SELECT ${columns} FROM workspaces WHERE run_id = ANY($1::uuid[])`,
-    [runIds]
+  const rows = await run(
+    db.orm
+      .select()
+      .from(workspaces)
+      .where(sql`${workspaces.runId} = ANY(${sql.param([...runIds])}::uuid[])`)
   )
-  return new Map(rows.map((row) => [row.run_id, toWorkspace(row)]))
+  return new Map(rows.map((row) => [row.runId, toWorkspace(row)]))
 }
 
 /** Stores the commit that the service clones for a run. */
@@ -103,10 +96,12 @@ export async function setBaseCommit(
   runId: string,
   baseCommit: string
 ): Promise<void> {
-  await db.query("UPDATE workspaces SET base_commit = $2 WHERE run_id = $1", [
-    runId,
-    baseCommit,
-  ])
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({ baseCommit })
+      .where(eq(workspaces.runId, runId))
+  )
 }
 
 /**
@@ -118,10 +113,11 @@ export async function keepWorkspace(
   runId: string,
   keepUntil: Date
 ): Promise<void> {
-  await db.query(
-    `UPDATE workspaces SET state = 'kept', keep_until = $2
-     WHERE run_id = $1 AND state <> 'removed'`,
-    [runId, keepUntil]
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({ state: "kept", keepUntil })
+      .where(and(eq(workspaces.runId, runId), ne(workspaces.state, "removed")))
   )
 }
 
@@ -130,9 +126,11 @@ export async function markWorkspaceCopied(
   db: Db,
   runId: string
 ): Promise<void> {
-  await db.query(
-    `UPDATE workspaces SET copy_pending = false WHERE run_id = $1`,
-    [runId]
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({ copyPending: false })
+      .where(eq(workspaces.runId, runId))
   )
 }
 
@@ -141,31 +139,42 @@ export async function markWorkspaceRemoved(
   db: Db,
   runId: string
 ): Promise<void> {
-  await db.query(`UPDATE workspaces SET state = 'removed' WHERE run_id = $1`, [
-    runId,
-  ])
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({ state: "removed" })
+      .where(eq(workspaces.runId, runId))
+  )
 }
 
 /** The runs whose workspace is `live` and that have ended, with their end. */
 export async function listEndedLiveWorkspaces(
   db: Db
 ): Promise<{ runId: string; state: "succeeded" | "failed" | "cancelled" }[]> {
-  const rows = await db.query<{
-    id: string
-    state: "succeeded" | "failed" | "cancelled"
-  }>(
-    `SELECT runs.id, runs.state FROM workspaces
-     JOIN runs ON runs.id = workspaces.run_id
-     WHERE workspaces.state = 'live'
-       AND runs.state IN ('succeeded', 'failed', 'cancelled')`
+  const rows = await run(
+    db.orm
+      .select({ runId: runs.id, state: runs.state })
+      .from(workspaces)
+      .innerJoin(runs, eq(runs.id, workspaces.runId))
+      .where(
+        and(
+          eq(workspaces.state, "live"),
+          inArray(runs.state, ["succeeded", "failed", "cancelled"])
+        )
+      )
   )
-  return rows.map((row) => ({ runId: row.id, state: row.state }))
+  return rows.map((row) => ({
+    runId: row.runId,
+    state: row.state as "succeeded" | "failed" | "cancelled",
+  }))
 }
 
 /** True when any run ever had a workspace. */
 export async function hasWorkspaces(db: Db): Promise<boolean> {
-  const rows = await db.query<{ found: boolean }>(
-    "SELECT EXISTS (SELECT 1 FROM workspaces) AS found"
+  const { rows } = await run(
+    db.orm.execute<{ found: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM ${workspaces}) AS found`
+    )
   )
   return rows[0]?.found === true
 }
@@ -186,26 +195,25 @@ export async function listRunLeftovers(
   runIds: readonly string[]
 ): Promise<Map<string, RunLeftover>> {
   // The ids come from names of containers, so they compare as text.
-  const rows = await db.query<{
-    id: string
-    run_state: RunState
-    workspace_state: WorkspaceState | null
-    keep_until: Date | null
-  }>(
-    `SELECT runs.id, runs.state AS run_state,
-            workspaces.state AS workspace_state, workspaces.keep_until
-     FROM runs
-     LEFT JOIN workspaces ON workspaces.run_id = runs.id
-     WHERE runs.id::text = ANY($1::text[])`,
-    [runIds]
+  const rows = await run(
+    db.orm
+      .select({
+        id: runs.id,
+        runState: runs.state,
+        workspaceState: workspaces.state,
+        keepUntil: workspaces.keepUntil,
+      })
+      .from(runs)
+      .leftJoin(workspaces, eq(workspaces.runId, runs.id))
+      .where(sql`${runs.id}::text = ANY(${sql.param([...runIds])}::text[])`)
   )
   return new Map(
     rows.map((row) => [
       row.id,
       {
-        runState: row.run_state,
-        workspaceState: row.workspace_state,
-        keepUntil: row.keep_until,
+        runState: row.runState as RunState,
+        workspaceState: row.workspaceState as WorkspaceState | null,
+        keepUntil: row.keepUntil,
       },
     ])
   )
@@ -216,11 +224,12 @@ export async function listExpiredWorkspaces(
   db: Db,
   now: Date
 ): Promise<RunWorkspace[]> {
-  const rows = await db.query<WorkspaceRow>(
-    `SELECT ${columns} FROM workspaces
-     WHERE state = 'kept' AND keep_until <= $1
-     ORDER BY keep_until`,
-    [now]
+  const rows = await run(
+    db.orm
+      .select()
+      .from(workspaces)
+      .where(and(eq(workspaces.state, "kept"), lte(workspaces.keepUntil, now)))
+      .orderBy(workspaces.keepUntil)
   )
   return rows.map(toWorkspace)
 }
