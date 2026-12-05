@@ -61,17 +61,23 @@ export function runModelOf(
   agent: Agent,
   requested: string | undefined,
   previous: string | null = null
-): string {
+): string | null {
   try {
     return pickRunModel(agent, requested, previous)
   } catch (error) {
-    if (error instanceof RunModelError) {
-      throw error.reason === "not_allowed"
-        ? new HttpError(400, "bad_request", error.message)
-        : new HttpError(409, "conflict", error.message)
-    }
-    throw error
+    throw runModelHttpError(error)
   }
+}
+
+/**
+ * The HTTP error of a RunModelError: a 400 for a model of the body, a 409
+ * for a model of an earlier run. Any other error stays as it is.
+ */
+export function runModelHttpError(error: unknown): unknown {
+  if (!(error instanceof RunModelError)) return error
+  return error.reason === "not_allowed"
+    ? new HttpError(400, "bad_request", error.message)
+    : new HttpError(409, "conflict", error.message)
 }
 
 const inputField = z.string()
@@ -296,12 +302,14 @@ export function runRoutes(deps: {
         agentId,
         trigger: { kind: "manual" },
         input: text,
-        model,
+        ...(model === null ? {} : { model }),
         ...(body.effort === undefined ? {} : { effort: body.effort }),
       })
       const created: RunResponse = { run: toApiRun(run) }
       return json(created, { status: 201 })
     } catch (error) {
+      // The agent changed after the check of runModelOf.
+      if (error instanceof RunModelError) throw runModelHttpError(error)
       // The registry check above makes this a race at most.
       if (error instanceof RunRejectedError) {
         const later =

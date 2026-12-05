@@ -158,6 +158,16 @@ export function reusedStepRows(
     }))
 }
 
+// A model that the agent does not allow: a 400 for a model of the body, a
+// 409 for the model of the failed run.
+function retryModelError(error: unknown): unknown {
+  if (!(error instanceof RunModelError)) return error
+  return new RetryError(
+    error.reason === "not_allowed" ? "bad_request" : "conflict",
+    error.message
+  )
+}
+
 export type RetrierDeps = {
   db: Db
   executor: Executor
@@ -218,31 +228,25 @@ export function createRetrier(deps: RetrierDeps): Retrier {
   }
 
   // The model of the retry: the one of the body, else the one of the failed
-  // run. A run from before migration 0041 has none and takes the model of
-  // its agent. An agent that is gone fails at the submit.
-  function modelOf(failed: RunRecord, choice: RetryChoice): string | undefined {
+  // run. Null when neither picked one: the retry then uses the model that
+  // its agent has. An agent that is gone fails at the submit.
+  function modelOf(failed: RunRecord, choice: RetryChoice): string | null {
     const agent = registry.getAgent(failed.agentId)
-    if (agent === undefined) return undefined
+    if (agent === undefined) return null
     try {
       return pickRunModel(agent, choice.model, failed.model)
     } catch (error) {
-      if (error instanceof RunModelError) {
-        throw new RetryError(
-          error.reason === "not_allowed" ? "bad_request" : "conflict",
-          error.message
-        )
-      }
-      throw error
+      throw retryModelError(error)
     }
   }
 
   async function submit(
     failed: RunRecord,
-    choice: RetryChoice,
+    choice: { model: string | null; effort?: Effort },
     detail: RetryDetail,
     fork?: RunFork
   ): Promise<RunRecord> {
-    const model = modelOf(failed, choice)
+    const { model } = choice
     const effort = choice.effort ?? failed.effort ?? undefined
     try {
       return await executor.submit({
@@ -252,10 +256,12 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         groupKey: failed.groupKey ?? undefined,
         retryOf: failed.id,
         fork,
-        ...(model === undefined ? {} : { model }),
+        ...(model === null ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
       })
     } catch (error) {
+      // The agent changed after the check of modelOf.
+      if (error instanceof RunModelError) throw retryModelError(error)
       // The run is there, but its agent is gone or is a placeholder now. A
       // stop or a check that could not decide is a 503 at the route.
       if (
@@ -293,8 +299,11 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           "This run is a ticket run. Retry it from its ticket, which checks the ticket and its pull requests first."
         )
       }
+      // Before the copy check, which can take seconds: a bad model gets
+      // its own answer at once.
+      const picked = { ...choice, model: modelOf(failed, choice) }
       if (from === "start") {
-        return submit(failed, choice, {
+        return submit(failed, picked, {
           from,
           retryOfNumber: failed.number,
           step: null,
@@ -322,7 +331,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       const rows = reusedStepRows(steps, failedStep)
       return submit(
         failed,
-        choice,
+        picked,
         {
           from,
           retryOfNumber: failed.number,

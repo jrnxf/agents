@@ -124,3 +124,15 @@ test("the start route refuses a model that the agent does not allow, and the pro
   await executor.idle()
   expect(proxy.runs.get(run.id)?.models[0]).toBe("claude-sonnet-5-5")
 })
+
+// The bug: "an edit of the model of an agent fails its queued and waiting
+// runs". A run that picked no model must store none, so each stream takes
+// the model that its agent has then.
+test("a run that names no model stores none and runs on the model of its agent", async () => {
+  const response = await start({ agentId: coder.id })
+  expect(response.status).toBe(201)
+  const { run } = (await response.json()) as RunResponse
+  expect(run.model).toBeNull()
+  await executor.idle()
+  expect(proxy.runs.get(run.id)?.models[0]).toBe("claude-haiku-5-5")
+})

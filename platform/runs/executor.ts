@@ -58,6 +58,7 @@ import {
   assertRunModel,
   fromSdkName,
   pickRunModel,
+  RunModelError,
   type Agent,
   type ApprovalView,
   type ApprovedCall,
@@ -247,8 +248,9 @@ export type SubmitInput = {
    */
   ticket?: RunTicket
   /**
-   * The model of the run, as the route picked it (`pickRunModel`). The
-   * default is the model of the agent. The executor checks it again.
+   * The model of the run, as the route picked it (`pickRunModel`). With
+   * none, the run stores no model, and each stream uses the model that its
+   * agent has then. The executor checks it again.
    */
   model?: string
   /** The effort of the run. The default is none. */
@@ -1644,6 +1646,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, timeLimitMessage(entry.limits.maxMinutes), null)
         return
       }
+      // A run that picked a model keeps it while it is queued or waits, and
+      // the agent can drop it in that time. Before the workspace opens, so
+      // the run fails with the model message and starts no proxy.
+      let model: string
+      try {
+        model = assertRunModel(entry, run.model)
+      } catch (error) {
+        if (!(error instanceof RunModelError)) throw error
+        await fail(run, error.message, null)
+        return
+      }
       // Before the calls settle: the reconcile and the rerun of a call of a
       // workspace tool need the sandbox.
       let sandbox: ToolSandbox | undefined
@@ -1830,7 +1843,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run: {
             id: run.id,
             number: run.number,
-            model: assertRunModel(entry, run.model),
+            model,
             effort: run.effort,
           },
           context: { now: clock(), input: run.input, runNumber: run.number },
@@ -1977,7 +1990,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         throw new RunRejectedError("not_installed", entry.id, [repository])
       }
     }
-    // The route checked it already. The agent may have changed since.
+    // The route checked it already. The agent may have changed since: the
+    // RunModelError then goes to the route.
     const model = pickRunModel(entry, input.model)
     const title = safeTitle(entry, input.input ?? null)
     return serial(async () => {
@@ -1989,7 +2003,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         groupKey: input.groupKey,
         title,
         pool: entry.pool,
-        model,
+        ...(model === null ? {} : { model }),
         ...(input.effort === undefined ? {} : { effort: input.effort }),
       })
       if (run === null) return null

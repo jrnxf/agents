@@ -186,8 +186,8 @@ export type ApiRun = {
   resultSentence: string | null
   label: string | null
   // The model and the effort of the run (interactive session spec 5.6). The
-  // model is null on a run from before they were stored: it used the model
-  // of its agent. The effort is null when the run sends none.
+  // model is null when the run picked none: each stream of it uses the model
+  // that its agent has then. The effort is null when the run sends none.
   model: string | null
   effort: Effort | null
   // What the agent found: "ok", "warn" or "alert". Null when the agent gave
