@@ -42,6 +42,7 @@ import { createMirrors } from "./repo/mirror"
 import { createSkillLists } from "./runs/skills"
 import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { createEgress, createPodmanSandbox } from "./sandbox"
+import { sandboxStartProblems } from "./sandbox/image-fit"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { PostgresSessionStore } from "./runtime/session-store"
 import { publishTicketChange } from "./tickets/changes"
@@ -126,6 +127,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // folders must outlive a reboot, so they sit in the data dir.
     const sandbox = createPodmanSandbox({ instance: config.sandbox.instance })
+    // Once, at the start: these reads stay fixed until a restart.
+    if (registry.agents().some((agent) => agent.workspace !== undefined)) {
+      for (const line of sandboxStartProblems()) log(line)
+    }
     const egressDir = join(resolve(config.dataDir), "egress")
     const egress = createEgress({
       dir: egressDir,

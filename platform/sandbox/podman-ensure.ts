@@ -17,6 +17,7 @@ import { randomBytes } from "node:crypto"
 import { tmpdir } from "node:os"
 
 import { defaultImage } from "../define/agent"
+import { bundledCli } from "../runtime/child-detail"
 import { ENVOY_IMAGE } from "./egress"
 import {
   expectedImage,
@@ -53,7 +54,7 @@ export type EnsureOptions = {
   /** The tag of the sandbox image. Default: the image of the service. */
   image?: string
   /** The `claude` version that the image must hold. Default: the SDK's. */
-  claude?: string | null
+  claude?: string
   /**
    * The custom `workspace.image` of each agent. Each is built from the
    * sandbox image and keeps its labels, so it goes stale with it. The
@@ -77,9 +78,19 @@ export async function ensureSandbox(
     return 1
   }
 
+  // A build of the image cannot fix an SDK with no version: the install
+  // must run again.
+  const cli =
+    options.claude === undefined ? bundledCli() : { version: options.claude }
+  if ("error" in cli) {
+    deps.printError(
+      `The claude version of the Agent SDK cannot be read: ${cli.error}. Install the dependencies again with: bun install --frozen-lockfile`
+    )
+    return 1
+  }
   let expected: ExpectedImage
   try {
-    expected = expectedImage(options.claude)
+    expected = expectedImage(cli.version)
   } catch (error) {
     return failed(
       "The check of the sandbox image",
