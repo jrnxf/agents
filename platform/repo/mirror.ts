@@ -22,6 +22,7 @@ import {
 } from "../define"
 import { SandboxError } from "../sandbox/types"
 import { follow, REPO } from "../tools/sandbox"
+import { bundleLimits, checkBundle } from "./intake"
 
 // The origin of the clone in the sandbox. It does not exist, and the image is
 // read-only there, so `git push` and `git fetch` fail.
@@ -49,6 +50,11 @@ const HEAD_BYTES = 4096
 
 /** The most of the output of a failed command that an error holds. */
 const ERROR_CHARS = 500
+
+// The largest file that `pr.open` sends. GitHub refuses a file over 100 MB.
+// The service holds each file in memory to send it, and a pack can hold a
+// file that is a thousand times larger than its bytes in the bundle.
+const MAX_FILE_BYTES = 100 * 1024 * 1024
 
 export type CloneRun = {
   agentId: string
@@ -99,8 +105,16 @@ export type Mirrors = {
     bundle: Uint8Array,
     signal?: AbortSignal
   ): Promise<Received>
-  /** The work that an earlier receive of the call kept, or null. */
-  kept(key: ReceiveKey, signal?: AbortSignal): Promise<Received | null>
+  /**
+   * The work of one commit that a receive of the run imported. Throws a
+   * ToolError when the run imported no such commit, or when it does not
+   * descend from the base.
+   */
+  imported(
+    key: Omit<ReceiveKey, "callId">,
+    commit: string,
+    signal?: AbortSignal
+  ): Promise<Received>
   /** The bytes of a blob in the mirror of a repository. */
   blob(
     repository: string,
@@ -127,6 +141,16 @@ export type MirrorOptions = {
   remoteUrl?: (repository: string) => string
   /** The time limit of one git command. */
   timeoutMs?: number
+  /**
+   * Where a git command that reads a bundle runs. "systemd" puts each one in
+   * its own scope of the user manager, with a memory and a processor limit
+   * (M4 6.7). It fails when the scope cannot start. Default: "none".
+   */
+  gitScope?: "systemd" | "none"
+  /** The memory of a git command in its scope. Default: 1G. */
+  gitMemory?: string
+  /** The largest file of the work of a run. A test gives a small one. */
+  maxFileBytes?: number
   log?: (message: string) => void
 }
 
@@ -164,11 +188,16 @@ function oneLine(text: string, secrets: string[] = []): string {
     .slice(-ERROR_CHARS)
 }
 
-/** A git command that failed. `refused` is true when the server answered 401. */
+/**
+ * A git command that failed. `refused` is true when the server answered 401.
+ * `silent` is true when it exited with 1 and printed nothing, as
+ * `rev-parse --verify --quiet` does for a ref that does not exist.
+ */
 class GitError extends Error {
   constructor(
     message: string,
-    readonly refused: boolean
+    readonly refused: boolean,
+    readonly silent = false
   ) {
     super(message)
     this.name = "GitError"
@@ -180,18 +209,52 @@ class GitError extends Error {
 const REFUSED =
   /Authentication failed|could not read (Username|Password)|returned error: 401/
 
+/** The limits of the scope of one git command. */
+type GitScope = { memory: string; cpuQuota: string }
+
 type GitOptions = {
   timeoutMs: number
   signal?: AbortSignal
   signIn?: Credential
+  scope?: GitScope
+  /** What the command reads. With none, it reads nothing. */
+  input?: string
+}
+
+// systemd-run starts the scope and then runs git in its own process, so the
+// kill of the process group still reaches git. A system unit gives the
+// service no XDG_RUNTIME_DIR, and systemd-run finds the user manager there.
+function inScope(scope: GitScope | undefined, command: string[]) {
+  if (scope === undefined) return { command, env: {} }
+  const runtime =
+    process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 0}`
+  return {
+    command: [
+      "systemd-run",
+      "--user",
+      "--scope",
+      "--quiet",
+      "--collect",
+      "-p",
+      `MemoryMax=${scope.memory}`,
+      "-p",
+      "MemorySwapMax=0",
+      "-p",
+      `CPUQuota=${scope.cpuQuota}`,
+      "--",
+      ...command,
+    ],
+    env: { XDG_RUNTIME_DIR: runtime },
+  }
 }
 
 async function runGit(
   args: string[],
-  { timeoutMs, signal, signIn }: GitOptions
+  { timeoutMs, signal, signIn, scope, input }: GitOptions
 ): Promise<Uint8Array> {
   signal?.throwIfAborted()
-  const child = Bun.spawn(["git", ...args], {
+  const scoped = inScope(scope, ["git", ...args])
+  const child = Bun.spawn(scoped.command, {
     cwd: tmpdir(),
     // Nothing of the env of the service, and no config of the host.
     env: {
@@ -199,9 +262,10 @@ async function runGit(
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_TERMINAL_PROMPT: "0",
+      ...scoped.env,
       ...signIn?.env,
     },
-    stdin: "ignore",
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",
     // Its own process group, so a kill also ends the helpers that git
@@ -228,16 +292,32 @@ async function runGit(
       child.exited,
     ])
     signal?.throwIfAborted()
-    const command = args.find((arg) => !arg.startsWith("-")) ?? "git"
+    // The first word that is no option and no value of `-c`.
+    const command =
+      args.find(
+        (arg, index) => !arg.startsWith("-") && args[index - 1] !== "-c"
+      ) ?? "git"
     if (late) {
       throw new Error(
         `git ${command} did not end within its time limit of ${timeoutMs / 1000} s.`
       )
     }
+    // In its scope, only the kernel kills git or a helper of git (such as
+    // index-pack), when the scope goes over its memory.
+    if (
+      scope !== undefined &&
+      (child.signalCode === "SIGKILL" || /died of signal 9\b/.test(stderr))
+    ) {
+      throw new GitError(
+        `git ${command} was killed, most likely for memory over its limit of ${scope.memory}.`,
+        false
+      )
+    }
     if (exitCode !== 0) {
       throw new GitError(
         `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`,
-        REFUSED.test(stderr)
+        REFUSED.test(stderr),
+        exitCode === 1 && stderr.trim() === ""
       )
     }
     return stdout
@@ -345,8 +425,15 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     refused,
     remoteUrl = (repository) => `https://github.com/${repository}.git`,
     timeoutMs = GIT_TIMEOUT_MS,
+    gitScope = "none",
+    gitMemory = bundleLimits.gitMemory,
+    maxFileBytes = MAX_FILE_BYTES,
     log = () => undefined,
   } = options
+  const scope: GitScope | undefined =
+    gitScope === "systemd"
+      ? { memory: gitMemory, cpuQuota: bundleLimits.gitCpuQuota }
+      : undefined
 
   // One git work at a time in each mirror: two runs on one repository can
   // start together, and git fails on the lock of the other one.
@@ -447,16 +534,28 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
   }
 
+  // A git command of the intake or of step 3. The bundle came from the
+  // sandbox, so it runs in its scope, with one thread.
   const inMirrorOf =
-    (repository: string, signal: AbortSignal | undefined) => (args: string[]) =>
-      runGit([`--git-dir=${mirrorPath(dir, repository)}`, ...args], {
-        timeoutMs,
-        signal,
-      })
+    (repository: string, signal: AbortSignal | undefined) =>
+    (args: string[], input?: string) =>
+      runGit(
+        [
+          `--git-dir=${mirrorPath(dir, repository)}`,
+          "-c",
+          "pack.threads=1",
+          ...args,
+        ],
+        { timeoutMs, signal, scope, ...(input === undefined ? {} : { input }) }
+      )
 
   // The ref of the work of one call. A later call of the run gets its own.
   const callRef = ({ runId, callId }: ReceiveKey) =>
     `refs/calls/${runId}/${callId}`
+  // The ref of each commit that the run imported. The approval names a
+  // commit, and this ref keeps it in the mirror whatever a later call does.
+  const importRef = (runId: string, commit: string) =>
+    `refs/imports/${runId}/${commit}`
 
   async function receive(
     key: ReceiveKey,
@@ -464,6 +563,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     signal: AbortSignal | undefined
   ): Promise<Received> {
     signal?.throwIfAborted()
+    checkBundle(bundle)
     const git = inMirrorOf(key.repository, signal)
     // git reads a bundle from a file only. The name is new for each call.
     const file = resolve(tmpdir(), `agents-bundle-${randomUUID()}.bundle`)
@@ -489,22 +589,39 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     } finally {
       await rm(file, { force: true })
     }
-    return read(key, signal)
+    try {
+      const head = (
+        await text(git, ["rev-parse", "--verify", `${callRef(key)}^{commit}`])
+      ).trim()
+      const work = await read(key, head, signal)
+      await git(["update-ref", importRef(key.runId, head), head])
+      return work
+    } catch (error) {
+      return readFailed(error)
+    }
+  }
+
+  // A git failure after the fetch, such as a kill for memory, reaches the
+  // model with its reason, so it can make the change smaller.
+  function readFailed(error: unknown): never {
+    if (error instanceof GitError) {
+      throw new ToolError(
+        `The service could not read the commits of the workspace: ${error.message}`
+      )
+    }
+    throw error
   }
 
   // Step 3: what the service itself sees in the mirror. Nothing here runs in
   // the workspace.
   async function read(
-    key: ReceiveKey,
+    key: Omit<ReceiveKey, "callId">,
+    head: string,
     signal: AbortSignal | undefined
   ): Promise<Received> {
     const git = inMirrorOf(key.repository, signal)
-    const text = async (args: string[]) =>
-      new TextDecoder().decode(await git(args))
+    const textOf = (args: string[], input?: string) => text(git, args, input)
     const { base } = key
-    const head = (
-      await text(["rev-parse", "--verify", `${callRef(key)}^{commit}`])
-    ).trim()
     const descends = await git([
       "merge-base",
       "--is-ancestor",
@@ -512,7 +629,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       head,
     ]).then(
       () => true,
-      () => false
+      // Only an exit of 1 with no output means "no". A scope that does not
+      // start or a kill for memory keeps its own message.
+      (error: unknown) => {
+        if (error instanceof GitError && error.silent) return false
+        throw error
+      }
     )
     if (!descends) {
       throw new ToolError(
@@ -520,12 +642,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       )
     }
     const [baseTree, headTree] = (
-      await text(["rev-parse", `${base}^{tree}`, `${head}^{tree}`])
+      await textOf(["rev-parse", `${base}^{tree}`, `${head}^{tree}`])
     )
       .trim()
       .split("\n")
     const files = parseRaw(
-      await text([
+      await textOf([
         "diff",
         "--raw",
         "-z",
@@ -535,8 +657,27 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         head,
       ])
     )
+    // Before the card, so the owner never approves work that cannot be sent.
+    // Git prints one size for each id, in the order of the ids.
+    const changed = files.filter((file) => file.blob !== null)
+    const sizes = (
+      await textOf(
+        ["cat-file", "--batch-check=%(objectsize)"],
+        changed.map((file) => `${file.blob}\n`).join("")
+      )
+    )
+      .trim()
+      .split("\n")
+    for (const [index, file] of changed.entries()) {
+      const size = Number(sizes[index])
+      if (!(size <= maxFileBytes)) {
+        throw new ToolError(
+          `The file ${file.path} of the work has ${size} bytes, and pr.open sends no file over ${maxFileBytes} bytes. Take it out of the commits, and try again.`
+        )
+      }
+    }
     const lines = parseNumstat(
-      await text(["diff", "--numstat", "-z", "--no-renames", base, head])
+      await textOf(["diff", "--numstat", "-z", "--no-renames", base, head])
     )
     for (const file of files) {
       const counted = lines.get(file.path)
@@ -552,18 +693,54 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
   }
 
-  async function kept(
-    key: ReceiveKey,
+  async function imported(
+    key: Omit<ReceiveKey, "callId">,
+    commit: string,
     signal: AbortSignal | undefined
-  ): Promise<Received | null> {
-    const there = await inMirrorOf(
-      key.repository,
-      signal
-    )(["rev-parse", "--verify", "--quiet", `${callRef(key)}^{commit}`]).then(
-      () => true,
-      () => false
-    )
-    return there ? read(key, signal) : null
+  ): Promise<Received> {
+    const git = inMirrorOf(key.repository, signal)
+    // Only a ref that does not exist means "not imported". Any other
+    // failure, such as a scope that does not start, keeps its own message.
+    const there =
+      /^[0-9a-f]{40}$/.test(commit) &&
+      (await git([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `${importRef(key.runId, commit)}^{commit}`,
+      ]).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof GitError && error.silent) return false
+          throw error
+        }
+      ))
+    if (!there) {
+      throw new ToolError(
+        `The service imported no commit ${commit} for this run, so it opened no pull request. Call pr.open again so the owner can review the current commit.`
+      )
+    }
+    return read(key, commit, signal).catch(readFailed)
+  }
+
+  async function blob(
+    repository: string,
+    sha: string,
+    signal: AbortSignal | undefined
+  ): Promise<Uint8Array> {
+    if (!/^[0-9a-f]{40}$/.test(sha)) {
+      throw new Error(`"${sha}" is not a blob id.`)
+    }
+    const git = inMirrorOf(repository, signal)
+    const size = Number((await text(git, ["cat-file", "-s", sha])).trim())
+    // The check before the card covers the files of the work. This one also
+    // covers a blob that an approved call names in some other way.
+    if (!(size <= maxFileBytes)) {
+      throw new ToolError(
+        `A file of the work has ${size} bytes, and pr.open sends no file over ${maxFileBytes} bytes. Take it out of the commits, and try again.`
+      )
+    }
+    return git(["cat-file", "blob", sha])
   }
 
   return {
@@ -579,18 +756,23 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         ),
         signal
       ),
-    kept: (key, signal) =>
+    imported: (key, commit, signal) =>
       untilAborted(
-        inTurn(mirrorPath(dir, key.repository), () => kept(key, signal)),
+        inTurn(mirrorPath(dir, key.repository), () =>
+          imported(key, commit, signal)
+        ),
         signal
       ),
-    blob: (repository, sha, signal) => {
-      if (!/^[0-9a-f]{40}$/.test(sha)) {
-        return Promise.reject(new Error(`"${sha}" is not a blob id.`))
-      }
-      return inMirrorOf(repository, signal)(["cat-file", "blob", sha])
-    },
+    blob: (repository, sha, signal) => blob(repository, sha, signal),
   }
+}
+
+async function text(
+  git: (args: string[], input?: string) => Promise<Uint8Array>,
+  args: string[],
+  input?: string
+): Promise<string> {
+  return new TextDecoder().decode(await git(args, input))
 }
 
 const statuses: Record<string, ChangedFile["status"]> = {

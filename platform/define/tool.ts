@@ -83,11 +83,18 @@ export type ToolRepository = {
     bundle: Uint8Array,
     signal?: AbortSignal
   ): Promise<Received>
-  /** The work that an earlier receive of the call kept, or null. */
-  kept(callId: string, signal?: AbortSignal): Promise<Received | null>
+  /**
+   * The work of one commit that an earlier receive of the run imported.
+   * Reads only the mirror, never the workspace. Throws a ToolError when the
+   * mirror has no such commit, or when it does not descend from the base.
+   */
+  imported(commit: string, signal?: AbortSignal): Promise<Received>
   /**
    * Steps 4 and 5: creates the branch with one commit of the work, and opens
-   * the pull request. It never moves a branch that exists.
+   * the pull request. It never moves a branch that exists. The signal stops
+   * it only before the branch is made: from there the writes run to their
+   * end, each one with its own time limit, so a stop never leaves a branch
+   * with no pull request (M4 6.7).
    */
   openPullRequest(
     work: Received,
@@ -96,6 +103,8 @@ export type ToolRepository = {
   ): Promise<{ url: string }>
   /** The pull request from the branch, or null when there is none. */
   findPullRequest(signal?: AbortSignal): Promise<{ url: string } | null>
+  /** True when the branch of the run exists on GitHub. */
+  hasBranch(): Promise<boolean>
 }
 
 /** The limits of the workspace that a tool can read with no sandbox. */
@@ -133,8 +142,14 @@ export type ToolContext = {
   run: { id: string; number?: number }
   agent: { id: string }
   toolCall: { id: string }
-  /** The saved card behind this call, including when a repeat has a new id. */
-  approvedCall?: { toolUseId: string; fields: readonly ApprovalField[] }
+  /**
+   * The approval of the owner behind this call, as the service found it in
+   * its own records, also when a repeat has a new id. Set only for a tool
+   * with the rule `ask`. A handler of such a tool must refuse to run when it
+   * is absent: the call can come from a process in the sandbox with no hook
+   * before it (M4 6.4).
+   */
+  approvedCall?: ApprovedCall
   store: ToolStore
   /** Absent for an agent with no `workspace`. */
   sandbox?: ToolSandbox
@@ -153,12 +168,27 @@ export type ToolContext = {
 
 export type ApprovalField = { label: string; value: string }
 
+/** The approved card of an `ask` call (M4 6.4, 6.7). */
+export type ApprovedCall = {
+  /** The call id of the card, which can differ from the id of the call. */
+  toolUseId: string
+  /** The input of the call that made the card, without `reason`. */
+  input: Readonly<Record<string, unknown>>
+  /** The commit that the card binds to, or null when it names none. */
+  commit: string | null
+}
+
 // What the approval card shows. The model supplies the reason, not the tool.
 export type ApprovalView = {
   question: string
   effect: string
   fields: readonly ApprovalField[]
   body?: string
+  /**
+   * The full SHA of the commit that the service imported for the card. The
+   * approval row keeps it, and the handler gets it in `approvedCall`.
+   */
+  commit?: string
 }
 
 export type ToolDefinition<S extends z.ZodType, Output> = {
@@ -168,6 +198,9 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // The tool works in the sandbox of the run, so only an agent with a
   // `workspace` can take it (M4 7).
   needsSandbox?: boolean
+  // Each call needs an answer of the owner, so an agent cannot give the tool
+  // the "auto" policy. Its handler reads the approved card.
+  alwaysAsk?: boolean
   output?: ToolOutput
   /**
    * The time limit of one call, in seconds, for the time bar of the live
@@ -214,6 +247,7 @@ export type AnyTool = Readonly<{
   description: string
   effect: ToolEffect
   needsSandbox?: boolean
+  alwaysAsk?: boolean
   output?: ToolOutput
   limitSec?: (input: never, limits: ToolLimits) => number
   requires?: readonly string[]

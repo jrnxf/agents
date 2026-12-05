@@ -9,6 +9,7 @@
 // json and jsonb use the columns below. schema.test.ts fails when a column or
 // a primary key differs.
 
+import { sql } from "drizzle-orm"
 import {
   bigint,
   customType,
@@ -84,6 +85,11 @@ export const approvals = pgTable("approvals", {
   answeredAt: timestamp("answered_at", { withTimezone: true, mode: "date" }),
   kind: text("kind").default("call").notNull(),
   resumeAt: timestamp("resume_at", { withTimezone: true, mode: "date" }),
+  commitSha: text("commit_sha"),
+  takenBy: text("taken_by")
+    .array()
+    .default(sql`'{}'`)
+    .notNull(),
 })
 
 export const machineSamples = pgTable("machine_samples", {
@@ -128,6 +134,7 @@ export const workspaces = pgTable("workspaces", {
   branch: text("branch").notNull(),
   keepUntil: timestamp("keep_until", { withTimezone: true, mode: "date" }),
   copyPending: boolean("copy_pending").default(false).notNull(),
+  sessionId: text("session_id"),
 })
 
 export const ticketLists = pgTable("ticket_lists", {

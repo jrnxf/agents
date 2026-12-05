@@ -21,6 +21,7 @@ import { join } from "node:path"
 
 import { loadConfig } from "../platform/config"
 import { listApprovals } from "../platform/db/approvals"
+import { beginToolCall, finishToolCall } from "../platform/db/ledger"
 import { createDb, type Db } from "../platform/db/pool"
 import { listenTicketChanges } from "../platform/db/ticket-changes"
 import { migrate } from "../platform/db/migrate"
@@ -165,7 +166,7 @@ async function writeNoResult(dir: string): Promise<void> {
 // recording holds all of it: the two commands of workspace-shell, the search,
 // the read and the edit of workspace-files, and the result of
 // structured-output, here with the link of a pull request. No recording calls
-// `pr.open` yet. Each recording numbers its tool calls and its messages from
+// `pr.open` yet (see recordPullRequest). Each recording numbers its tool calls and its messages from
 // 01, so the later parts get ids of their own.
 const workspaceFlow = "workspace-flow"
 export const workspaceResult = {
@@ -217,6 +218,27 @@ async function writeWorkspaceFlow(dir: string): Promise<void> {
     ...end,
   ]
   await writeFile(join(dir, `${workspaceFlow}.jsonl`), `${body.join("\n")}\n`)
+}
+
+// No recording calls `pr.open` yet, so the service writes the record that
+// its call would leave. A run with a workspace links only the pull request
+// of that record, not the link of its result (M4 6.7).
+async function recordPullRequest(db: Db, runId: string): Promise<void> {
+  const toolUseId = "toolu_pr_open"
+  await beginToolCall(db, {
+    runId,
+    toolUseId,
+    toolName: "pr.open",
+    effect: "write",
+    input: { title: "Say Hi", body: "The greeting says Hi now." },
+  })
+  await finishToolCall(db, runId, toolUseId, 1, {
+    state: "done",
+    source: "handler",
+    output: JSON.stringify({ url: workspaceResult.url }),
+    isError: false,
+    error: null,
+  })
 }
 
 // A handle for a stream that starts after a read of the database. The run
@@ -272,7 +294,12 @@ function fixtureRunner(
           ? failingNoResult.start(input)
           : failing.start(input)
       }
-      if (input.agent.id === "workspace-agent") return workspace.start(input)
+      if (input.agent.id === "workspace-agent") {
+        return lateHandle(
+          input.run.id,
+          recordPullRequest(db, input.run.id).then(() => workspace.start(input))
+        )
+      }
       if (input.agent.id !== "ask-agent") return fallback.start(input)
       if (input.context.input !== "two") return askApproved.start(input)
       twoCalls.add(input.run.id)
