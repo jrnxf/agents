@@ -19,7 +19,13 @@ import { wrappedDb } from "@/tests/support/faulty-db"
 import { getAttachment, toRef, unsentBytes } from "../db/attachments"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { appendEvents, createRun, moveRun, setRunSession } from "../db/runs"
+import {
+  appendEvents,
+  createRun,
+  moveRun,
+  readEventsAfter,
+  setRunSession,
+} from "../db/runs"
 import { insertWorkspace, markWorkspaceRemoved } from "../db/workspaces"
 import type { Registry } from "../registry"
 import { recoverRun } from "../runs/recovery"
@@ -328,8 +334,9 @@ describe("the delivery", () => {
     expect(await service.forStream(run, "fork")).toBeUndefined()
   })
 
-  test("a follow-up that a restart cut before its first step still gets the image of its open steer", async () => {
-    // Bug: the note of the steer kept only its text, so the image was lost.
+  test("a follow-up that two restarts cut before its first step still gets the image of its read steer once", async () => {
+    // Bug: the new fork of the follow-up lost the image of a steer that the
+    // cut stream read, as only unread notes carried attachments.
     const service = createAttachments({ db, store, registry })
     const source = await newRun("imager")
     await setRunSession(db, source.id, {
@@ -349,25 +356,35 @@ describe("the delivery", () => {
     const steerId = randomUUID()
     const [image] = await service.claim(
       [(await upload(picture, "map.png")).id],
-      {
-        run: followUp,
-        steerId,
-      }
+      { run: followUp, steerId }
     )
+    const runStart = (seq: number) => ({
+      type: "run.start" as const,
+      model: "claude-haiku-5-5",
+      tools: [],
+      sessionId: randomUUID(),
+      resumed: false,
+      seq,
+    })
     await appendEvents(db, followUp.id, [
+      runStart(1),
       {
         type: "steer",
         id: steerId,
         text: "Read the map.",
         attachments: [toRef(image!)],
-        seq: 1,
+        seq: 2,
       },
+      { type: "steer.read", id: steerId, seq: 3 },
     ])
 
-    const plan = await recoverRun(db, followUp)
+    const first = await recoverRun(db, followUp)
+    const last = (await readEventsAfter(db, followUp.id, 0)).at(-1)?.seq ?? 0
+    await appendEvents(db, followUp.id, [runStart(last + 1)])
+    const second = await recoverRun(db, followUp)
     const message = await service.forStream(followUp, "follow-up")
 
-    expect(plan.kind).toBe("refork")
+    expect([first.kind, second.kind]).toEqual(["refork", "refork"])
     expect(message?.images.map((block) => block.source.data)).toEqual([
       base64(picture),
     ])

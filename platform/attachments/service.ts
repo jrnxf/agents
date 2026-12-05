@@ -11,6 +11,7 @@ import {
   chatTotalsIn,
   claimAttachmentsIn,
   firstMessageAttachments,
+  keptSteerRefs,
   listAttachments,
   lockChatIn,
   releaseAttachments,
@@ -276,7 +277,10 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
         records = found.get(run.id) ?? []
       }
       if (start === "resume" || start === "follow-up") {
-        const refs = await unreadNoteRefs(db, run.id)
+        const refs =
+          start === "resume"
+            ? await unreadNoteRefs(db, run.id)
+            : await keptSteerRefs(db, run.id)
         records = [
           ...records,
           ...(await listAttachments(

@@ -18,7 +18,12 @@ import type { PoolClient } from "pg"
 
 import type { ImageType } from "../attachments/sniff"
 import { isFollowUpKind, isStepRetry } from "../runs/chain"
-import type { AttachmentRef, Json, NoteEvent } from "../runtime/events"
+import type {
+  AttachmentRef,
+  Json,
+  NoteEvent,
+  SteerEvent,
+} from "../runtime/events"
 import { run, type Db, type Orm } from "./pool"
 import { ormOf, type TriggerKind } from "./runs"
 import { attachments, runEvents, runs, workspaces } from "./schema"
@@ -407,6 +412,45 @@ export async function unreadNoteRefs(
       .orderBy(asc(runEvents.seq))
   )
   return rows.flatMap((row) => (row.event as NoteEvent).attachments ?? [])
+}
+
+/**
+ * The attachments of every steer and note in the log of a run that the owner
+ * did not remove and that did not drop, one time per id, in order. A new fork
+ * of a follow-up holds no message of the cut stream, so it sends them all.
+ */
+export async function keptSteerRefs(
+  db: Db,
+  runId: string
+): Promise<AttachmentRef[]> {
+  const rows = await run(
+    db.orm
+      .select({ event: runEvents.event })
+      .from(runEvents)
+      .where(
+        and(
+          eq(runEvents.runId, runId),
+          inArray(runEvents.type, [
+            "steer",
+            "note",
+            "steer.remove",
+            "steer.drop",
+          ])
+        )
+      )
+      .orderBy(asc(runEvents.seq))
+  )
+  const kept = new Map<string, AttachmentRef[]>()
+  const gone = new Set<string>()
+  for (const { event } of rows) {
+    const one = event as SteerEvent | NoteEvent | { type: string; id: string }
+    if ("attachments" in one && one.attachments && !kept.has(one.id)) {
+      kept.set(one.id, one.attachments)
+    } else if (one.type === "steer.remove" || one.type === "steer.drop") {
+      gone.add(one.id)
+    }
+  }
+  return [...kept].filter(([id]) => !gone.has(id)).flatMap(([, refs]) => refs)
 }
 
 /**
