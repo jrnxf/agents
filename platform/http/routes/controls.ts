@@ -42,6 +42,8 @@ const steerBody = z.strictObject({
 })
 const followUpBody = z.strictObject({
   text: z.string(),
+  // Uploads for the first message of the follow-up (spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
   ...runModelFields,
 })
 const retryBody = z.strictObject({
@@ -229,16 +231,24 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/follow-up",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { text, ...choice } = parseBody(
+        const { text, attachments, ...choice } = parseBody(
           followUpBody,
           await readBody(request)
         )
         try {
-          const run = await followUps.followUp(id, text, choice)
+          const run = await followUps.followUp(
+            id,
+            text,
+            choice,
+            attachments ?? []
+          )
           const body: FollowUpResponse = { run: toApiRun(run) }
           return json(body, { status: 201 })
         } catch (error) {
           if (error instanceof ChatRefusedError) throw chatHttpError(error)
+          if (error instanceof AttachmentError) {
+            throw attachmentHttpError(error)
+          }
           if (error instanceof FollowUpError) {
             switch (error.reason) {
               case "not_found":

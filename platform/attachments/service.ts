@@ -65,6 +65,11 @@ export type StreamStart =
   | "start"
   /** A retry from the step: the copied session has every message. */
   | "fork"
+  /**
+   * A follow-up, or a retry from the start of one: it forks the session,
+   * and its first message is the text of the owner with its attachments.
+   */
+  | "follow-up"
   /** A resume: the notes that no stream has read. */
   | "resume"
 
@@ -271,7 +276,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     async forStream(run, start) {
       let records: AttachmentRecord[]
       if (start === "fork") return undefined
-      if (start === "start") {
+      if (start === "start" || start === "follow-up") {
         const found = await firstMessageAttachments(db, [run.id])
         records = found.get(run.id) ?? []
       } else {
