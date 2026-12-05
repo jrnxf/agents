@@ -45,7 +45,8 @@ export type EnsureOptions = {
   /**
    * The custom `workspace.image` of each agent. Each is built from the
    * sandbox image and keeps its labels, so it goes stale with it. The
-   * command cannot build one, so it fails when one does not fit.
+   * command cannot build one, and the new one can only come from the image
+   * that this command builds, so it warns when one does not fit.
    */
   customImages?: readonly string[]
 }
@@ -74,6 +75,33 @@ export async function ensureSandbox(
       "bun install --frozen-lockfile"
     )
   }
+
+  // The pull comes first: a failed pull then leaves the old sandbox image
+  // in place, which the running version may still need.
+  let present: boolean
+  try {
+    present = await deps.imageExists(ENVOY_IMAGE)
+  } catch (error) {
+    return failed(
+      "The check of the egress proxy image",
+      message(error),
+      `podman image exists ${ENVOY_IMAGE}`
+    )
+  }
+  if (!present) {
+    deps.print("The egress proxy image is not on this machine. Pulling it.")
+    const code = await deps.pull(ENVOY_IMAGE)
+    if (code !== 0) {
+      return failed(
+        "The pull of the egress proxy image",
+        `exit ${code}`,
+        `podman pull ${ENVOY_IMAGE}`
+      )
+    }
+    deps.print(`Pulled the egress proxy image ${ENVOY_IMAGE}.`)
+    worked = true
+  }
+
   const build = `agents sandbox build`
   let labels: ImageLabels | undefined
   try {
@@ -120,57 +148,31 @@ export async function ensureSandbox(
     worked = true
   }
 
-  let present: boolean
-  try {
-    present = await deps.imageExists(ENVOY_IMAGE)
-  } catch (error) {
-    return failed(
-      "The check of the egress proxy image",
-      message(error),
-      `podman image exists ${ENVOY_IMAGE}`
-    )
-  }
-  if (!present) {
-    deps.print("The egress proxy image is not on this machine. Pulling it.")
-    const code = await deps.pull(ENVOY_IMAGE)
-    if (code !== 0) {
-      return failed(
-        "The pull of the egress proxy image",
-        `exit ${code}`,
-        `podman pull ${ENVOY_IMAGE}`
-      )
-    }
-    deps.print(`Pulled the egress proxy image ${ENVOY_IMAGE}.`)
-    worked = true
-  }
-
-  // A run of an agent with a stale custom image fails at its start, so the
-  // deploy must stop here and keep the old version.
+  // A run of an agent with a stale custom image fails at its start. The
+  // command cannot build that image, so it warns, and the warning names the
+  // way to fix it. The check at the start of a run stays the gate.
+  let warned = false
   for (const custom of new Set(options.customImages ?? [])) {
     if (custom === image) continue
-    let customLabels: ImageLabels | undefined
+    let stale: string | undefined
     try {
-      customLabels = await deps.readLabels(custom)
+      const customLabels = await deps.readLabels(custom)
+      stale =
+        customLabels === undefined
+          ? "is not on this machine"
+          : imageMismatch(customLabels, expected)
     } catch (error) {
-      return failed(
-        `The check of the custom image ${custom}`,
-        message(error),
-        `podman image inspect ${custom}`
-      )
+      stale = `cannot be read (${message(error)})`
     }
-    const stale =
-      customLabels === undefined
-        ? "is not on this machine"
-        : imageMismatch(customLabels, expected)
     if (stale !== undefined) {
       deps.printError(
-        `The custom image ${custom} ${stale}. Build it again from ${image}, then run agents sandbox ensure again.`
+        `Warning: the custom image ${custom} ${stale}. Each run of an agent with it fails at its start. Build it again from ${image}.`
       )
-      return 1
+      warned = true
     }
   }
 
-  if (!worked) {
+  if (!worked && !warned) {
     deps.print(
       `The sandbox image ${image} and the egress proxy image are up to date.`
     )
