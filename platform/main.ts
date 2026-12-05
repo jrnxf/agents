@@ -120,6 +120,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
   let ticketChanges: TicketChangeListener | undefined
+  let modelProxy: ModelProxy | undefined
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // folders must outlive a reboot, so they sit in the data dir.
@@ -132,7 +133,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // The model proxy holds the plan token and the API key, so `claude` in
     // the sandbox never sees them (M4 6.11). Its socket sits in the socket
     // folder of the egress of the run, which the container mounts.
-    const modelProxy = createModelProxy({
+    modelProxy = createModelProxy({
       dir: egressDir,
       db,
       credentials: { planToken: config.planToken, apiKey: config.apiKey },
@@ -325,6 +326,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
     await server?.stop().catch(() => undefined)
+    // The cost records that wait go to the database before it closes.
+    await modelProxy?.flush().catch(() => undefined)
     await db.close().catch(() => undefined)
     throw error
   }

@@ -103,8 +103,8 @@ export function createEventMapper(options: {
   /**
    * False for a stream from the sandbox (M4 6.11). Code in the sandbox can
    * forge it, so the mapper takes no tokens, no cost and no rate limit
-   * sample from it: no `step.usage`, no `cost` event, a result with no total,
-   * and no `rate_limit.sample`. The model proxy of the run gives the cost,
+   * sample from it: no `step.usage`, no `cost` event, a result with no total
+   * and zero tokens, and no `rate_limit.sample`. The model proxy of the run gives the cost,
    * the tokens and the plan windows of the run from the host.
    */
   trusted?: boolean
@@ -419,7 +419,7 @@ export function createEventMapper(options: {
       terminalReason: result.terminal_reason ?? null,
       totalCostUsd: trusted ? result.total_cost_usd : null,
       costIsEstimate: true,
-      usage: runUsage(result),
+      usage: trusted ? runUsage(result) : noTokens(),
       text: success && result.result !== "" ? result.result : null,
       structuredOutput: success ? toJson(result.structured_output) : null,
       errors: success ? [] : result.errors,
@@ -549,14 +549,18 @@ export function createEventMapper(options: {
   return { map, record, state, seal, toolOutput }
 }
 
-function runUsage(result: SDKResultMessage): TokenCounts {
-  const counts: TokenCounts = {
+function noTokens(): TokenCounts {
+  return {
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
     thinkingTokens: 0,
   }
+}
+
+function runUsage(result: SDKResultMessage): TokenCounts {
+  const counts = noTokens()
   for (const usage of Object.values(result.modelUsage)) {
     counts.inputTokens += usage.inputTokens
     counts.outputTokens += usage.outputTokens

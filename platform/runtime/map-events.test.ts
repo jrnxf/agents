@@ -593,6 +593,7 @@ test("a stream from the sandbox gives no tokens, no cost and no plan sample", ()
   expect(ofType(events, "cost")).toEqual([])
   expect(ofType(events, "rate_limit.sample")).toEqual([])
   expect(results(events).map((e) => e.totalCostUsd)).toEqual([null])
+  expect(results(events).map((e) => e.usage.outputTokens)).toEqual([0])
 })
 
 describe("rate-limit sample", () => {

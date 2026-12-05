@@ -789,7 +789,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         written()
         return
       }
-      if (isPermanent(error)) {
+      // After the stop, no loop writes the queue again.
+      if (isPermanent(error) || stopped) {
         log(
           `The cost of ${record.costUsd} USD of the run ${run.runId} is lost.`
         )
