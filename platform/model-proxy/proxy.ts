@@ -283,7 +283,9 @@ function takeUsage(tokens: ReplyTokens, usage: unknown): void {
     max("cacheWrite5mTokens", fiveMinutes)
     max("cacheWrite1hTokens", Math.max(oneHour, total - fiveMinutes))
   } else {
-    max("cacheWrite1hTokens", total)
+    // A total with no split after a split counts only what the split did
+    // not hold.
+    max("cacheWrite1hTokens", total - tokens.cacheWrite5mTokens)
   }
 }
 
