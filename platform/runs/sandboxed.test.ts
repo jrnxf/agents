@@ -43,6 +43,7 @@ import {
 } from "../runtime/sandboxed"
 import {
   createFakeSandbox,
+  type FakeSandbox,
   type AttachedProcess,
   type AttachOptions,
   type Sandbox,
@@ -346,10 +347,13 @@ describe("a run whose claude runs in its sandbox", () => {
   // the version check, and the old claude goes on with the proxy that the
   // recovery opened again.
   test("a recovery that fails at the version check still kills the old claude", async () => {
-    const { fake, sandbox, order } = spySandbox()
+    // The container and the image hold the claude of the SDK before the
+    // deploy.
+    const { sandbox, order } = spySandbox("0.0.1")
     const proxy = createFakeModelProxy()
-    const { run, old } = await crashedRun(sandbox, proxy)
-    fake.setClaudeVersion("0.0.1")
+    const { run, old } = await crashedRun(sandbox, proxy, {
+      claudeVersion: "0.0.1",
+    })
 
     const executor = createExecutor({
       db,
@@ -365,61 +369,43 @@ describe("a run whose claude runs in its sandbox", () => {
     await executor.idle()
     await executor.close()
 
+    // The remove of the container that does not fit killed it.
     expect(ended(old)).toBe(true)
-    expect(order).toEqual(["attach", "kill"])
+    expect(order).toEqual(["attach"])
     const failed = await getRun(db, run.id)
     expect(failed?.state).toBe("failed")
     expect(failed?.failureMessage).toContain("agents sandbox build")
   })
 
   // Bug: a run whose container was made before the model proxy, or from an
-  // image that a build replaced, fails with "Build it with: agents sandbox
-  // build" at each resume, and a build cannot fix it.
+  // image of an older SDK, fails with "Build it with: agents sandbox build"
+  // at each resume, and a build cannot fix it.
   test.each([
     ["was made with no model mount", "host"],
-    ["holds an older image", "rebuilt"],
+    ["holds the claude of an older SDK", "older"],
   ] as const)(
     "a recovery whose container %s resumes on a new container on the same volume",
     async (_, old) => {
       const { fake, sandbox } = spySandbox()
       const proxy = createFakeModelProxy()
-      const image = coder.workspace?.image ?? ""
+      if (old === "older") fake.setClaudeVersion("0.0.1")
       // With no proxy, the open makes the container of the host path.
-      const { run, old: oldClaude } =
-        old === "host"
-          ? await crashedRun(sandbox, proxy, { modelProxy: false })
-          : await crashedRun(sandbox, proxy)
-      if (old === "rebuilt") fake.buildImage(image)
+      const { run, old: oldClaude } = await crashedRun(
+        sandbox,
+        proxy,
+        old === "host" ? { modelProxy: false } : { claudeVersion: "0.0.1" }
+      )
+      // The build of the image for the SDK of the service.
+      fake.setClaudeVersion(bundledCliVersion())
       const sessionFile = `${CLAUDE_HOME}/session.jsonl`
       await fake.writeFile(run.id, sessionFile, new TextEncoder().encode("s"))
 
-      // What the resume sees, before the end of the run removes the volume.
-      const resumes: ResumeRunInput[] = []
-      const runner = resumeOnly(resumes)
-      let seen: Promise<[Uint8Array | undefined, boolean]> | undefined
-      const executor = createExecutor({
-        db,
-        registry,
-        liveRunLimit: 4,
-        log: () => undefined,
+      const { executor, resumes, seen } = recoverer(
+        fake,
         sandbox,
-        mirrors: fakeMirrors().mirrors,
-        modelProxy: proxy,
-        runner: {
-          ...runner,
-          resume(input) {
-            seen = Promise.all([
-              fake.readFile(run.id, sessionFile),
-              fake.fits(run.id, {
-                image,
-                limits: { memoryMb: 1, cpus: 1, pids: 1, diskMb: 1 },
-                model: { socketDir: `/fake/model/${run.id}` },
-              }),
-            ])
-            return runner.resume(input)
-          },
-        },
-      })
+        proxy,
+        run.id
+      )
       await executor.recover()
       await executor.idle()
       await executor.close()
@@ -427,12 +413,75 @@ describe("a run whose claude runs in its sandbox", () => {
       expect((await getRun(db, run.id))?.state).toBe("succeeded")
       expect(ended(oldClaude)).toBe(true)
       expect(resumes[0]?.sessionId).toBe(sessionId)
-      const [file, fits] = (await seen) ?? []
-      expect(file).toEqual(new TextEncoder().encode("s"))
-      expect(fits).toBe(true)
+      expect(await seen()).toEqual({
+        file: new TextEncoder().encode("s"),
+        model: true,
+        claude: bundledCliVersion(),
+      })
     }
   )
+
+  // Bug: the image is built for the next SDK before its deploy, as
+  // docs/release.md says, and the old service then fails each run that
+  // resumes, on a new container whose claude it cannot speak to.
+  test("a recovery before the deploy of a new SDK keeps the container of its claude", async () => {
+    const { fake, sandbox, order } = spySandbox()
+    const proxy = createFakeModelProxy()
+    const { run, old } = await crashedRun(sandbox, proxy)
+    fake.setClaudeVersion("99.0.0")
+
+    const { executor, resumes, seen } = recoverer(fake, sandbox, proxy, run.id)
+    await executor.recover()
+    await executor.idle()
+    await executor.close()
+
+    expect((await getRun(db, run.id))?.state).toBe("succeeded")
+    expect(ended(old)).toBe(true)
+    expect(order).toEqual(["attach", "kill"])
+    expect(resumes[0]?.sessionId).toBe(sessionId)
+    expect((await seen())?.claude).toBe(bundledCliVersion())
+  })
 })
+
+// An executor that recovers a crashed run, and what its resume sees in the
+// sandbox, before the end of the run removes the volume.
+function recoverer(
+  fake: FakeSandbox,
+  sandbox: Sandbox,
+  proxy: ModelProxy,
+  runId: string
+) {
+  const resumes: ResumeRunInput[] = []
+  const runner = resumeOnly(resumes)
+  let seen:
+    | Promise<{ file?: Uint8Array; model: boolean; claude: string | null }>
+    | undefined
+  const executor = createExecutor({
+    db,
+    registry,
+    liveRunLimit: 4,
+    log: () => undefined,
+    sandbox,
+    mirrors: fakeMirrors().mirrors,
+    modelProxy: proxy,
+    runner: {
+      ...runner,
+      resume(input) {
+        seen = (async () => ({
+          file: await fake.readFile(runId, `${CLAUDE_HOME}/session.jsonl`),
+          model: await fake.fits(runId, {
+            image: coder.workspace?.image ?? "",
+            limits: { memoryMb: 1, cpus: 1, pids: 1, diskMb: 1 },
+            model: { socketDir: `/fake/model/${runId}` },
+          }),
+          claude: await fake.claudeVersion(runId),
+        }))()
+        return runner.resume(input)
+      },
+    },
+  })
+  return { executor, resumes, seen: async () => seen }
+}
 
 // A run whose stream a crash of the service cut off: its workspace, its
 // claude, which still runs, and its session. With `modelProxy: false`, the
@@ -441,7 +490,7 @@ describe("a run whose claude runs in its sandbox", () => {
 async function crashedRun(
   sandbox: Sandbox,
   proxy: ModelProxy,
-  options: { modelProxy?: boolean } = {}
+  options: { modelProxy?: boolean; claudeVersion?: string } = {}
 ) {
   const run = await createRun(db, {
     agentId: coder.id,
@@ -455,6 +504,9 @@ async function crashedRun(
     sandbox,
     mirrors: fakeMirrors().mirrors,
     ...(options.modelProxy === false ? {} : { modelProxy: proxy }),
+    ...(options.claudeVersion === undefined
+      ? {}
+      : { claudeVersion: options.claudeVersion }),
     now: () => new Date(),
     log: () => undefined,
     keepDays: 7,

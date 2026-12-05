@@ -27,8 +27,9 @@
 // model proxy, which opens before the container and closes when it stops
 // (M4 6.6). Each open of such a run ends every process that a stop left in
 // its container before `claude` starts again (M4 6.5 step 2). A container
-// that does not fit the run now (an image that a build replaced, or no mount
-// of the model proxy) goes, and a new one starts on the same volume.
+// that does not fit the run now (no mount of the model proxy, or an image
+// with another `claude` than the SDK) goes, and a new one starts on the same
+// volume.
 
 import type { Agent, ToolSandbox } from "../define"
 import type { Db } from "../db/pool"
@@ -208,7 +209,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
   // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
   // and the binary speak one protocol.
-  async function checkClaude(box: Sandbox, runId: string) {
+  function expectedClaude(): string {
     const expected =
       deps.claudeVersion === undefined
         ? bundledCliVersion()
@@ -220,6 +221,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         "The service cannot read the claude version of its SDK. Install the dependencies of the service again."
       )
     }
+    return expected
+  }
+
+  async function checkClaude(box: Sandbox, runId: string) {
+    const expected = expectedClaude()
     const found = await box.claudeVersion(runId)
     if (found !== expected) {
       throw new Error(
@@ -305,16 +311,21 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ? {}
           : { model: { socketDir: model.socketDir } }),
       }
-      // A container from an image that a build replaced, or from before the
-      // model proxy, cannot run this `claude` (M4 6.12), and a start does not
-      // change it. The workspace and the session live in the volume (M4 6.5,
-      // 6.6), so a new container on it loses nothing. The remove kills every
-      // process of the old container, and keeps the volume.
+      // A container from before the model proxy, or from an image with
+      // another `claude` than the SDK (M4 6.12), cannot run this run, and a
+      // start does not change it. The workspace and the session live in the
+      // volume (M4 6.5, 6.6), so a new container on it loses nothing. The
+      // remove kills every process of the old container, and keeps the
+      // volume. The check is the label, not the image id: an image built for
+      // the next SDK before its deploy must not take the runs of this one.
       if (
         !copying &&
         known !== null &&
         model !== undefined &&
-        !(await sandbox.fits(run.id, spec))
+        !(
+          (await sandbox.fits(run.id, spec)) &&
+          (await sandbox.claudeVersion(run.id)) === expectedClaude()
+        )
       ) {
         await sandbox.removeContainer(run.id)
       }
@@ -392,14 +403,15 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     },
 
     async pause(runId, agent) {
-      if (sandbox === undefined || agent.workspace === undefined) return
-      await quietly(`The stop of the sandbox of the run ${runId}`, () =>
-        sandbox.stop(runId)
-      )
-      if (egress !== undefined) {
-        await quietly(`The stop of the proxy of the run ${runId}`, () =>
-          egress.stop(runId)
+      if (sandbox !== undefined && agent.workspace !== undefined) {
+        await quietly(`The stop of the sandbox of the run ${runId}`, () =>
+          sandbox.stop(runId)
         )
+        if (egress !== undefined) {
+          await quietly(`The stop of the proxy of the run ${runId}`, () =>
+            egress.stop(runId)
+          )
+        }
       }
       // The agent can change while the run waits, so the close does not ask
       // it. A run with no proxy has nothing to close.

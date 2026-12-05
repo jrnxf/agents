@@ -470,26 +470,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const [container] = JSON.parse(
         new TextDecoder().decode(found.stdout)
       ) as {
-        Image?: string
         Mounts?: { Source?: string; Destination?: string }[] | null
         Config?: { Cmd?: string[] | null }
       }[]
-      const image = await podman([
-        "image",
-        "inspect",
-        "--format",
-        "{{.Id}}",
-        spec.image,
-      ])
-      // An image that is gone fits no container. The create that follows
-      // gives the command that builds it.
-      if (image.exitCode !== 0) return false
-      const imageId = new TextDecoder().decode(image.stdout).trim()
-      if (container?.Image !== imageId) return false
-      const mount = container.Mounts?.find(
+      const mount = container?.Mounts?.find(
         (one) => one.Destination === MODEL_DIR
       )
-      const relayed = (container.Config?.Cmd ?? []).some((part) =>
+      const relayed = (container?.Config?.Cmd ?? []).some((part) =>
         part.includes(`TCP-LISTEN:${MODEL_PORT},`)
       )
       return spec.model === undefined
