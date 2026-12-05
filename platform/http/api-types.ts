@@ -59,6 +59,9 @@ export type ApiTrigger =
       // The body schema stays on the server. The UI only needs to know that
       // the webhook checks one.
       checksInput: boolean
+      // The label and the repository of an issue label trigger (M4 6.13),
+      // or null for another webhook.
+      issueLabel: { label: string; repository: string } | null
     }
   | {
       kind: "manual"

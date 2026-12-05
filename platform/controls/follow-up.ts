@@ -261,6 +261,7 @@ export async function submitFollowUp(
       agentId: source.agentId,
       ...run,
       groupKey: source.groupKey ?? undefined,
+      ...(source.issue === null ? {} : { issue: source.issue }),
       continues: source.id,
       chain: source.chain,
       ...(fork === null ? {} : { fork }),

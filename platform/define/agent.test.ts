@@ -6,6 +6,7 @@ import {
   definePlaceholder,
   defineTool,
   effectiveInputSchema,
+  issueLabel,
   manual,
   schedule,
   tickets,
@@ -160,6 +161,33 @@ describe("defineAgent", () => {
     expect(
       failure(() => defineAgent({ ...base, triggers, workspace }))
     ).toContain("result.url")
+  })
+
+  // Bug: a label on an issue of one repository starts a run in a clone of
+  // another, and its pull request closes an issue of that other one.
+  test("an issueLabel trigger names only the repository of the workspace", () => {
+    const triggers = [
+      issueLabel({ label: "coding-agent", repository: "Example/Project" }),
+    ]
+    expect(
+      defineAgent({
+        ...base,
+        triggers,
+        workspace: { repository: "example/project" },
+      }).id
+    ).toBe("daily-digest")
+    expect(failure(() => defineAgent({ ...base, triggers }))).toContain(
+      "workspace"
+    )
+    expect(
+      failure(() =>
+        defineAgent({
+          ...base,
+          triggers,
+          workspace: { repository: "example/other" },
+        })
+      )
+    ).toContain("triggers")
   })
 
   test("the budget field must fit the pool", () => {

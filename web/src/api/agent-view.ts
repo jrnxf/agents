@@ -71,6 +71,15 @@ export function triggerRows(
           .join(" "),
       }
     }
+    if (trigger.kind === "webhook" && trigger.issueLabel !== null) {
+      const { label, repository } = trigger.issueLabel
+      return {
+        key,
+        kind: "event",
+        label: "Issue label",
+        detail: `Your label "${label}" on an open issue of ${repository} starts a run. Its pull request closes the issue.`,
+      }
+    }
     if (trigger.kind === "webhook") {
       return {
         key,
