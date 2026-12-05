@@ -2,7 +2,10 @@
 // takes the memory of its agent from the total of all sandboxes, from the
 // start of a stream to its end. A new run also needs free disk. A run with no
 // room is held: it keeps its state and has a reason. A new run is held too when
-// the read of the free disk gets no answer in its time.
+// the read of the free disk gets no answer in its time. A recheck claims each
+// held run in turn, so the runs of one recheck share one read of the free
+// disk. With a hung Podman, the recheck then waits for one time limit, not one
+// for each run.
 //
 // The runs that wait for memory go on in their order. No later run with a
 // workspace passes the first of them, so small runs do not starve a big one.
@@ -10,6 +13,7 @@
 // fails at once, and it blocks no other run.
 
 import type { Agent } from "../define"
+import { remember } from "../remember"
 import { SandboxError, type Sandbox } from "../sandbox"
 
 const GIB = 1024 ** 3
@@ -45,6 +49,11 @@ export type AdmissionDeps = {
   /** `config.sandbox.minFreeDiskGb`. */
   minFreeDiskGb: number
   /**
+   * How long one read of the free disk serves each new run, a failed read
+   * too. Shorter than the wait before a recheck, so a recheck reads again.
+   */
+  freeDiskKeepMs: number
+  /**
    * Memory became free, or another run is now first in the wait for it: a
    * held run can have room.
    */
@@ -54,6 +63,11 @@ export type AdmissionDeps = {
 
 export function createAdmission(deps: AdmissionDeps): Admission {
   const { sandbox, memoryTotalMb, minFreeDiskGb, onRoom, log } = deps
+  const freeDisk =
+    sandbox &&
+    remember(() => sandbox.freeDiskBytes(), deps.freeDiskKeepMs, {
+      failMs: deps.freeDiskKeepMs,
+    })
   // The memory of each run that has a stream, in MB.
   const reserved = new Map<string, number>()
   // The runs that wait for memory, in the order of their first try.
@@ -65,10 +79,12 @@ export function createAdmission(deps: AdmissionDeps): Admission {
   }
 
   /** Why the disk holds a new run, or null. */
-  async function diskHold(from: Sandbox): Promise<string | null> {
+  async function diskHold(
+    read: (key: string) => Promise<number>
+  ): Promise<string | null> {
     if (minFreeDiskGb === 0) return null
     try {
-      const free = await from.freeDiskBytes()
+      const free = await read("free disk")
       if (free >= minFreeDiskGb * GIB) return null
       const gb = (free / GIB).toFixed(1)
       return `Waits for free disk. The container storage has ${gb} GB free, and a new workspace needs ${minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`
@@ -89,9 +105,9 @@ export function createAdmission(deps: AdmissionDeps): Admission {
   return {
     async admit(runId, agent, { newStart }) {
       const need = agent.workspace?.limits.memoryMb
-      if (need === undefined || sandbox === undefined) return "go"
+      if (need === undefined || freeDisk === undefined) return "go"
       if (newStart) {
-        const reason = await diskHold(sandbox)
+        const reason = await diskHold(freeDisk)
         if (reason !== null) {
           hold(runId, reason)
           // A resume needs no free disk, so it must not stay behind this run.
