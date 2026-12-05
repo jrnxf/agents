@@ -800,6 +800,12 @@ export async function appendEvents(
 // time. A WeakMap, so an event that nobody holds any more is not kept.
 const loggedTimes = new WeakMap<StoredEvent, Date>()
 
+// The time of an event row: the time of the insert. The column default
+// now() is the start of the transaction, and a service write can wait on
+// the run lock first. Then its event would have a time before an event with
+// a lower seq, and a duration between them would read too short.
+const loggedNow = sql`clock_timestamp()`
+
 /**
  * The time that the log took an event that this module wrote or found in the
  * log. Undefined for any other event object.
@@ -859,8 +865,8 @@ async function appendEventsWith(
   const bodies = sql.param(sorted.map((event) => JSON.stringify(event)))
   const inserted = await run(
     orm.execute<{ seq: number; created_at: Date | string }>(
-      sql`INSERT INTO ${runEvents} (run_id, seq, type, event)
-        SELECT ${runId}, t.seq, t.type, t.event::json
+      sql`INSERT INTO ${runEvents} (run_id, seq, type, event, created_at)
+        SELECT ${runId}, t.seq, t.type, t.event::json, ${loggedNow}
         FROM unnest(${seqs}::int[], ${types}::text[], ${bodies}::text[])
           AS t(seq, type, event)
         ORDER BY t.seq
@@ -920,7 +926,7 @@ export async function appendCancelMarker(
     const [row] = await run(
       tx
         .insert(runEvents)
-        .values({ runId, seq, type: event.type, event })
+        .values({ runId, seq, type: event.type, event, createdAt: loggedNow })
         .returning({ at: runEvents.createdAt })
     )
     if (row !== undefined) loggedTimes.set(event, row.at)
@@ -1002,7 +1008,13 @@ export async function appendServiceEventsIn(
     const [row] = await run(
       tx
         .insert(runEvents)
-        .values({ runId, seq: event.seq, type: event.type, event })
+        .values({
+          runId,
+          seq: event.seq,
+          type: event.type,
+          event,
+          createdAt: loggedNow,
+        })
         .returning({ at: runEvents.createdAt })
     )
     if (row !== undefined) loggedTimes.set(event, row.at)
