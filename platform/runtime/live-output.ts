@@ -319,17 +319,23 @@ export function createLiveOutputFollower(deps: {
   function found(id: string, encoded: string): void {
     const ms = Number((fileId.exec(id)?.[1] ?? "0").slice(0, -6))
     const shell = Buffer.from(encoded, "base64").toString("utf8")
-    // A file from before this stream, or of a call that ended, is old.
+    // A file from before this stream, or of a call that ended, is old. An
+    // open call with the same command can own the file, so it is not old.
+    const forms = commandForms(shell)
+    const open = [...calls.values()].some((call) =>
+      forms.includes(call.command)
+    )
     const old =
       gone.has(id) ||
       ms < startedAt - 5000 ||
-      ended.some(
-        (call) =>
-          call.file === undefined &&
-          ms >= call.at - EARLY_MS &&
-          ms <= (call.endedAt ?? 0) &&
-          matchCall(shell, [call]) !== undefined
-      )
+      (!open &&
+        ended.some(
+          (call) =>
+            call.file === undefined &&
+            ms >= call.at - EARLY_MS &&
+            ms <= (call.endedAt ?? 0) &&
+            forms.includes(call.command)
+        ))
     if (old) {
       drop(id)
       return

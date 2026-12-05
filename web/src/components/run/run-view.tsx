@@ -16,6 +16,7 @@ import {
   runStateOf,
   toolArgument,
   type ApprovalCardState,
+  activeMs,
 } from "@/api/transcript"
 import { useCancelRun } from "@/api/queries"
 import { failureOf, failureView } from "@/api/failure"
@@ -130,13 +131,8 @@ function Elapsed({
     return <Stat value={clock(now - started)} label="elapsed" />
   }
   if (state === "waiting") {
-    // A waiting run has no process, so the time it worked is its steps. An
-    // Agent call holds the time of the steps of its subagent.
-    const active = steps.reduce(
-      (sum, s) =>
-        s.parentToolUseId === null ? sum + (s.durationMs ?? 0) : sum,
-      0
-    )
+    // A waiting run has no process, so the time it worked is its steps.
+    const active = activeMs(steps)
     return active > 0 ? <Stat value={minutes(active)} label="active" /> : null
   }
   const ended = run.endedAt === null ? now : Date.parse(run.endedAt)

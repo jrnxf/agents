@@ -48,6 +48,11 @@ export type TerminalCut =
    * got before and after the cut.
    */
   | { at: "middle"; log: string; headChars: number; tailChars: number }
+  /**
+   * A result that `claude` kept only the start of: its end is gone. `log`
+   * is the file with the full output.
+   */
+  | { at: "end"; log: string; headChars: number }
 
 export type TerminalView = {
   command: string

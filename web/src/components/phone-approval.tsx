@@ -20,6 +20,7 @@ import {
   liveTotals,
   runStateOf,
   type ApprovalCardState,
+  activeMs,
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -223,11 +224,7 @@ function NothingWaits({
 
 /** The line under the buttons: what the run did before it asked. */
 function waitLine(run: ApiRun, stream: RunStream): string {
-  // An Agent call holds the time of the steps of its subagent.
-  const active = stream.steps.reduce(
-    (sum, s) => (s.parentToolUseId === null ? sum + (s.durationMs ?? 0) : sum),
-    0
-  )
+  const active = activeMs(stream.steps)
   const cost = liveTotals(run, stream).costUsd
   const parts = [
     // Less than a second of work reads as "0:00", so it has no part.
