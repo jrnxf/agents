@@ -144,6 +144,37 @@ test("a file waits a poll for the call of its own command before a shorter comma
   expect(shown[0]).toBe("ls: src\n")
 })
 
+// Bug: with no open call, a sandbox that wrote an old file for each read
+// made the follower read the folder again with no pause.
+test("a follower with no open call waits between reads", async () => {
+  let n = 0
+  let reads = 0
+  const attach = () => {
+    reads++
+    // Each read lists a new file from before the stream, which is dropped.
+    const line = `C ${1_000 + n++}000000-1 ${Buffer.from("eval 'x'").toString("base64")}`
+    const out = Readable.from([Buffer.from(line + "\n")])
+    return Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: out,
+      killed: false,
+      exitCode: null,
+      kill: () => true,
+    }) as unknown as AttachedProcess
+  }
+  const follower = createLiveOutputFollower({
+    attach,
+    onOutput: () => {},
+    now: () => 1_000_000,
+    intervalMs: 50,
+  })
+  follower.start("a", "make")
+  follower.end("a")
+  await Bun.sleep(200)
+  follower.close()
+  expect(reads).toBeLessThan(10)
+})
+
 async function waitFor(done: () => boolean): Promise<void> {
   for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(5)
   expect(done()).toBe(true)
