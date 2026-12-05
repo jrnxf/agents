@@ -137,9 +137,9 @@ export function sandboxPromptLines(agent: Agent, branch: string): string {
 }
 
 // The SDK adds names of its own to the env of the child, such as
-// CLAUDE_CODE_ENTRYPOINT. These pass. A name that can hold a credential
-// never does.
-const sdkNames = /^(CLAUDE_|BUN_|MCP_|MAX_|DISABLE_)/
+// CLAUDE_CODE_ENTRYPOINT. These pass, if `podman exec --env` takes them as
+// one pair. A name that can hold a credential never does.
+const sdkNames = /^(CLAUDE_|BUN_|MCP_|MAX_|DISABLE_)[A-Za-z0-9_]*$/
 const credentialNames = /(TOKEN|SECRET|PASSWORD|_KEY)$/
 
 /**
