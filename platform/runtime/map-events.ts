@@ -102,9 +102,10 @@ export function createEventMapper(options: {
   now: () => number
   /**
    * False for a stream from the sandbox (M4 6.11). Code in the sandbox can
-   * forge it, so the mapper takes no cost and no rate limit sample from it:
-   * no `cost` event, a result with no total, and no `rate_limit.sample`. The
-   * model proxy of the run gives those from the host.
+   * forge it, so the mapper takes no tokens, no cost and no rate limit
+   * sample from it: no `step.usage`, no `cost` event, a result with no total,
+   * and no `rate_limit.sample`. The model proxy of the run gives the cost,
+   * the tokens and the plan windows of the run from the host.
    */
   trusted?: boolean
 }): EventMapper {
@@ -280,7 +281,7 @@ export function createEventMapper(options: {
   // output tokens split over the other steps by the length of their content.
   function onCallUsage(current: Call, final: MessageDelta["usage"]): void {
     const { start, steps } = current
-    if (steps.length === 0) return
+    if (steps.length === 0 || !trusted) return
     const input = final.input_tokens ?? start.input_tokens
     const cacheRead =
       final.cache_read_input_tokens ?? start.cache_read_input_tokens ?? 0

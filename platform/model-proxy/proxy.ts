@@ -318,6 +318,13 @@ export type ModelProxyEnd = {
    * cap of the run, and let no later model request through.
    */
   capRefused: boolean
+  /**
+   * The spend of the run after its requests ended, as the last `model.spend`
+   * line would give it: no request holds its worst cost now. Null when the
+   * run had no open socket. The stream of the run has ended at a close, so
+   * the caller stores it (M4 6.11).
+   */
+  spendUsd: number | null
 }
 
 export interface ModelProxy {
@@ -716,8 +723,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
   // The spend of the run on its page: the replies that ended, and the worst
   // cost of the open requests. A line goes out when the figure changes.
+  function spendOf(ledger: Ledger): number {
+    return Math.round((ledger.spentUsd + ledger.heldUsd) * 1e6) / 1e6
+  }
+
   function report(ledger: Ledger): void {
-    const usd = Math.round((ledger.spentUsd + ledger.heldUsd) * 1e6) / 1e6
+    const usd = spendOf(ledger)
     if (usd === ledger.reportedUsd) return
     ledger.reportedUsd = usd
     line(ledger.runId, { type: "model.spend", usd })
@@ -1370,7 +1381,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const run = live.get(runId)
     if (run === undefined) {
       await settled(runId)
-      return { capRefused: false }
+      return { capRefused: false, spendUsd: null }
     }
     live.delete(runId)
     const { ledger } = run
@@ -1385,7 +1396,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       ledger.open = false
       forget(ledger)
     }
-    return { capRefused: ledger.capRefused }
+    return { capRefused: ledger.capRefused, spendUsd: spendOf(ledger) }
   }
 
   // The open and close calls of one run, in order. So two calls cannot

@@ -305,7 +305,7 @@ describe("the rules", () => {
     expect(seen).toHaveLength(1)
 
     // The service restarts: a new proxy reads the records of the run.
-    expect(await proxy.close(runId)).toEqual({ capRefused: true })
+    expect((await proxy.close(runId)).capRefused).toBe(true)
     const spend = await readModelSpend(db, runId)
     expect(spend.usd).toBeCloseTo(usageCost, 6)
     expect(spend.requests).toBe(1)
@@ -425,17 +425,19 @@ describe("the rules", () => {
       read += new TextDecoder().decode(value)
     }
     await reader.cancel()
-    await proxy.close(runId)
-    expect(await spentUsd(runId)).toBeCloseTo(
-      replyCostUsd("claude-sonnet-5-5", {
-        inputTokens: 10,
-        outputTokens: 10_000,
-        cacheReadTokens: 0,
-        cacheWrite5mTokens: 0,
-        cacheWrite1hTokens: 0,
-      }),
-      6
-    )
+    const end = await proxy.close(runId)
+    const cost = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 10,
+      outputTokens: 10_000,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    expect(await spentUsd(runId)).toBeCloseTo(cost, 6)
+    // Bug: a run that waits after the close showed the worst cost of the
+    // request that the close cut until it resumed. The close gives the
+    // spend that the run shows then.
+    expect(end.spendUsd).toBeCloseTo(cost, 6)
   })
 
   // Bug: a sandbox drops a plain request before its reply arrives, so the

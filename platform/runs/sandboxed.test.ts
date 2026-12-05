@@ -120,7 +120,7 @@ const demoTool = (name: string, effect: "read" | "write") =>
   })
 
 // No tool of design A, so `claude` runs in the container.
-const coder = defineAgent({
+const coderDefinition = {
   id: "sb-coder",
   description: "An agent for the sandbox tests.",
   model: "claude-haiku-5-5",
@@ -141,9 +141,17 @@ const coder = defineAgent({
     demoTool("demo.send_mail", "write"),
   ],
   limits: { maxTurns: 6, maxMinutes: 1 },
+} as const
+const coder = defineAgent(coderDefinition)
+// The same agent with its own weekly budget, for a test that needs the
+// budget of the service and no spend of the other tests.
+const budgetCoder = defineAgent({
+  ...coderDefinition,
+  id: "sb-budget-coder",
+  tools: [...coder.tools],
 })
 
-const agents: Agent[] = [coder]
+const agents: Agent[] = [coder, budgetCoder]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -318,7 +326,7 @@ describe("a run whose claude runs in its sandbox", () => {
       const submitted = await executor.submit({ agentId: coder.id, trigger })
       await executor.idle()
       // The resumed stream ends with a failed result.
-      proxy.ends.set(submitted.id, { capRefused })
+      proxy.ends.set(submitted.id, { capRefused, spendUsd: null })
       await insertModelRequest(db, proxyRecord(submitted.id, 5))
       const [approval] = await listApprovals(db, submitted.id)
       if (approval === undefined) throw new Error("The run has no approval.")
@@ -351,7 +359,7 @@ describe("a run whose claude runs in its sandbox", () => {
     const submitted = await executor.submit({ agentId: coder.id, trigger })
     await executor.idle()
     // A side request after the result was refused at the cap.
-    proxy.ends.set(submitted.id, { capRefused: true })
+    proxy.ends.set(submitted.id, { capRefused: true, spendUsd: null })
     await insertModelRequest(db, proxyRecord(submitted.id, 5.2))
     const [approval] = await listApprovals(db, submitted.id)
     if (approval === undefined) throw new Error("The run has no approval.")
@@ -366,6 +374,78 @@ describe("a run whose claude runs in its sandbox", () => {
 
     // The cost comes from the records, not from the result of the sandbox.
     expect((await getRun(db, submitted.id))?.costUsd).toBe(5.2)
+  })
+
+  // Bug: the proxy refused a request at the spend cap, and the plan also
+  // rejected a request of the run. The run pauses for the plan window and
+  // resumes past its cap. The cap wins: the run fails.
+  test("a run with both a cap refusal and a plan rejection fails at its cap", async () => {
+    const { sandbox } = spySandbox()
+    const fakeProxy = createFakeModelProxy()
+    const inner = createFakeRunner({
+      recordings: () => ({
+        start: "defer-allow.start",
+        resumes: ["defer-allow.refused"],
+      }),
+      fixtureDir,
+      delayMs: 0,
+      runTools: true,
+    })
+    // The proxy writes a rejected plan sample into the resumed stream.
+    const rejected = {
+      type: "rate_limit.sample" as const,
+      window: "five_hour",
+      utilization: 1,
+      resetsAt: Math.floor(Date.now() / 1000) + 3600,
+      status: "rejected",
+    }
+    const runner: Runner = {
+      start: (input) => inner.start(input),
+      resume(input) {
+        const handle = inner.resume(input)
+        handle.serviceLine?.(rejected)
+        return handle
+      },
+    }
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      sandbox,
+      mirrors: fakeMirrors().mirrors,
+      modelProxy: fakeProxy,
+      budget: { planCeiling: 1, apiCreditMonthlyUsd: 100 },
+      runner,
+    })
+    const submitted = await executor.submit({
+      agentId: budgetCoder.id,
+      trigger,
+    })
+    await executor.idle()
+    fakeProxy.ends.set(submitted.id, { capRefused: true, spendUsd: null })
+    const [approval] = await listApprovals(db, submitted.id)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    await waitFor(
+      async () => (await getRun(db, submitted.id))?.state === "failed",
+      "the resumed run to fail"
+    )
+    await executor.idle()
+
+    const run = await getRun(db, submitted.id)
+    expect(run?.failureMessage).toBe(
+      "The run reached its model spend limit of 5 USD."
+    )
+    const approvals = await listApprovals(db, submitted.id)
+    expect(approvals.some((one) => one.toolUseId === "budget:rejected")).toBe(
+      false
+    )
+    const events = await readEventsAfter(db, submitted.id, 0)
+    expect(events.some((e) => e.type === "rate_limit.sample")).toBe(true)
+    await executor.close()
   })
 
   // Bug: the SDK and a claude of another version speak another protocol.
