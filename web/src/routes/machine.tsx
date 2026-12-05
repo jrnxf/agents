@@ -517,10 +517,12 @@ function RelayCard({
               {problems} {problems === 1 ? "problem" : "problems"}
             </Flag>
           )}
-          {ackRefused && <Flag tone="attn">Acknowledge refused</Flag>}
-          <Flag tone={pull.failing ? "attn" : "off"}>
+          {/* One flag for the state of the calls, so the head holds two
+              flags at most and stays on one line at phone width, as its
+              skeleton does. */}
+          <Flag tone={pull.failing || ackRefused ? "attn" : "off"}>
             <span data-relay-pull className="num">
-              {pull.text}
+              {ackRefused ? "Acknowledge refused" : pull.text}
             </span>
           </Flag>
         </div>
