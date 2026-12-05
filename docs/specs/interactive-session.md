@@ -1,6 +1,6 @@
 # Spec: the interactive session
 
-Status: draft. Nothing of it is built. The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
+Status: draft. Only the Send now task (5.3) is built. The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
 Date: 2026-12-05.
 
 This is a delta spec on [the M4 spec](m4-coding-agent.md). It changes only what it names. Where it is silent, the M4 spec holds. "M4 6.7" means section 6.7 of the M4 spec. Section 13 lists the edits that this spec makes to the M4 spec.
@@ -220,7 +220,7 @@ Send now stops the turn in flight and runs one queued steer as the next turn of 
 1. `sendNow` checks that the steer is still queued: pushed to `claude` and not read. When the steer is held (the cut table below), `sendNow` accepts it, and the held case ends at this step. The runner pushes its text again once with `priority: "next"`, with its `Attached:` lines and no image block. It sends no interrupt, sets no Send now in flight, starts no grace timer and writes no `steer.now`. The steer is no longer held. It is queued again, so a second Send now on it before its turn starts is a normal Send now of a queued steer, and it interrupts the turn in flight. Once its turn starts, the answer is `read`. In any other case `sendNow` answers `read`, `removed` or `dropped` and sends no interrupt. For a queued steer, it then calls `run.interrupt()`. Steps 2 to 4 and the `in_flight` rule apply only to a queued steer. It does not withdraw the queue, close the input, or set `interrupted`. Those are what `stop()` does.
 2. While a Send now is in flight, the pump takes the next result with `terminal_reason` `aborted_streaming` or `aborted_tools` as the end of a turn, not the end of the run. Today `isLastResult` returns true for it.
 3. The mapper does not keep that result as the outcome of the run. It has `is_error: true`. The next `success` result replaces it.
-4. A grace timer of `interruptGraceMs` (2s, as `stop()`) waits for the interrupt result. On a time-out the run takes the cancel path and ends as cancelled.
+4. A grace timer of `interruptGraceMs` (2s, as `stop()`) waits for the interrupt result. On a time-out the run takes the cancel path and ends as cancelled, but only when `interrupt()` did not answer, or when it answered and the turn that was active at the send is still active with no result. An interrupt while `claude` is idle answers and writes no result (claude 2.1.332), so that case is not a stuck child.
 5. The steer states stay. `command_lifecycle started` marks the steer read, as today.
 
 The queue is inside `claude`: `steer()` pushes each steer at once with `priority: "next"`, so the service cannot reorder it. So Send now sends the whole queue in its order, and the button shows on the first queued steer only. The spike tested one queued steer. The live test of Send now (section 9) queues two, and records if `claude` runs them as one turn or as two. Both are correct for the owner.
