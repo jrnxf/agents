@@ -52,7 +52,7 @@ These decisions are made. This spec does not reopen them.
 | State is the full run history plus a small key-value store for each agent | Owner requirement. The design must not block embeddings later |
 | A usage budget protects the plan limits that the owner needs for interactive work | Owner requirement |
 | Fewer than 10 runs at the same time | Owner requirement |
-| UI shape: sidebar and main pane, transcript run view, inline controls with a pinned bar, a phone approval screen, neutral primary colour, no blue | Settled on a clickable prototype in four review rounds |
+| UI shape: sidebar and main pane, transcript run view, inline controls with a pinned bar, a phone approval screen, neutral primary colour, blue only for a running state | Settled on a clickable prototype in four review rounds |
 | graphile-worker is the job queue and cron | Confirmed on 2026-11-27. Test T12: it ran the cron slots that it missed while it was down |
 | Web Push sends the notifications to the phone | Confirmed on 2026-11-27. The payload is encrypted. It needs no account, no extra server and no extra app. See 5.12 |
 | The host is a Linux machine with systemd | Confirmed on 2026-11-27. See 5.15 |
@@ -439,8 +439,8 @@ Phone approval:
 
 Look:
 
-- shadcn/ui on Base UI, style `base-nova`, base colour neutral. The primary colour is neutral. No blue is in the UI.
-- Green marks a live run. Amber marks a waiting run. Red marks a failure. A passed run is quiet.
+- shadcn/ui on Base UI, style `base-nova`, base colour neutral. The primary colour is neutral. Blue marks only a running state.
+- State dots have one meaning across the app. Green is success. Red is fail. Yellow is a state in between: a waiting run or a warn result. Blue is a running run.
 - Geist Sans and Geist Mono. Agent ids, tool names and run numbers are in mono.
 - Light and dark themes follow the system setting.
 - The transcript uses the AI Elements patterns of shadcn/ui: Chat on Message Scroller, Message, Reasoning, Tool with Code Block, Stack Trace, Confirmation, Chain of Thought, Context, Marker, Prompt Input, and the shimmer utility.
@@ -658,7 +658,7 @@ Phone:
 UI:
 
 23. Each screen in section 7 exists and matches the prototype in layout, states and wording.
-24. No blue is in the UI, in light or dark theme.
+24. Blue is in the UI only as the mark of a running state, in light or dark theme.
 25. Each control works with the keyboard. An accessibility scan of each screen finds no violation before a release.
 
 Digest:
