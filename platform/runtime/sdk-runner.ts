@@ -142,6 +142,8 @@ type Steer = {
   uuid: string
   /** The files of the steer. */
   attachments?: AttachmentRef[]
+  /** The `Attached:` lines of its files in the sandbox. */
+  lines?: string[]
 }
 
 // The steers that the CLI may still take into a model call.
@@ -791,7 +793,18 @@ function launch(
         message !== undefined && message.refs.length > 0
           ? { attachments: message.refs }
           : {}
-      const steer: Steer = { id, text, state: "sent", uuid: id, ...attachments }
+      const lines =
+        message !== undefined && message.lines.length > 0
+          ? { lines: message.lines }
+          : {}
+      const steer: Steer = {
+        id,
+        text,
+        state: "sent",
+        uuid: id,
+        ...attachments,
+        ...lines,
+      }
       steers.set(id, steer)
       byUuid.set(id, steer)
       channel.push(
@@ -927,14 +940,17 @@ function launch(
 
   // Pushes the text of the steer again, with a new uuid. The session holds
   // the user message of the cut turn already, with its image blocks, so the
-  // push carries the text only (spec 5.3).
+  // push carries the text and its `Attached:` lines only (spec 5.3, 5.5).
   function pushAgain(steer: Steer) {
     const uuid = randomUUID()
     steer.uuid = uuid
     steer.state = "sent"
     byUuid.set(uuid, steer)
     prompt.push(
-      userMessage(messageContent(steer.text), { priority: "next", uuid })
+      userMessage(
+        messageContent(steer.text, { images: [], lines: steer.lines ?? [] }),
+        { priority: "next", uuid }
+      )
     )
   }
 
