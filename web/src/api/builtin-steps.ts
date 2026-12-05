@@ -23,7 +23,7 @@ import {
  */
 export function isBuiltinStep(step: StreamStep): boolean {
   return (
-    step.toolName !== null && builtinArgumentKeys[step.toolName] !== undefined
+    step.toolName !== null && Object.hasOwn(builtinArgumentKeys, step.toolName)
   )
 }
 
@@ -50,7 +50,10 @@ export function builtinArgument(
   toolName: string | null,
   input: ApiJsonObject | null
 ): string | null {
-  const keys = toolName === null ? undefined : builtinArgumentKeys[toolName]
+  const keys =
+    toolName !== null && Object.hasOwn(builtinArgumentKeys, toolName)
+      ? builtinArgumentKeys[toolName]
+      : undefined
   if (keys === undefined || input === null) return null
   for (const key of keys) {
     const value = text(input[key])

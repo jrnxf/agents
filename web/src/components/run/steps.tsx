@@ -963,6 +963,7 @@ function ToolStep({
               </div>
             )}
             {input && <IoBlock label="Input" value={input} />}
+            {children.length > 0 && <SubagentSteps steps={children} />}
           </TraceCollapsibleContent>
         </TraceCollapsible>
       </Trace>

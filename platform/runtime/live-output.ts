@@ -468,11 +468,14 @@ export function createLiveOutputFollower(deps: {
       call.endedAt = now()
       ended.push(call)
       if (ended.length > 32) ended.shift()
-      // A short command can end before a poll gives its file a call.
+      // A short command can end before a poll gives its file a call. An
+      // open call with the same command can own such a file, so it stays.
+      const twin = [...calls.values()].some((c) => c.command === call.command)
       for (const [id, file] of files) {
         const mine =
           id === call.file ||
-          (file.toolUseId === undefined &&
+          (!twin &&
+            file.toolUseId === undefined &&
             commandForms(file.shell).includes(call.command))
         if (mine) drop(id)
       }
