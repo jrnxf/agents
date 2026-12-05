@@ -531,6 +531,30 @@ describe("the rules", () => {
     expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost, 6)
   })
 
+  // Bug: a record that the database can never take, as one whose run is
+  // gone, stays at the head of the queue, and no later record is written.
+  test("a record that the database refuses for its data does not wait", async () => {
+    const refusing: Db = {
+      ...db,
+      query: (text, values) =>
+        text.includes("INSERT INTO model_requests")
+          ? Promise.reject(
+              Object.assign(new Error("The run is gone."), { code: "23503" })
+            )
+          : db.query(text, values),
+    }
+    const logs: string[] = []
+    const { proxy, runId, agentId, send } = await openProxy(
+      {},
+      { db: refusing, logs }
+    )
+    answer = streamed
+    await (await send(message())).text()
+    await proxy.close(runId)
+    expect(proxy.pending.agent(agentId)).toBe(0)
+    expect(logs.some((line) => line.includes("is lost"))).toBe(true)
+  })
+
   // Bug: a write that the database made but whose answer was lost is tried
   // again, and the run counts the reply two times.
   test("a record written two times counts once", async () => {

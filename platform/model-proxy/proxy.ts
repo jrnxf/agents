@@ -638,6 +638,17 @@ function apiError(status: number, type: string, message: string): Response {
   )
 }
 
+// A write that the database refuses for its data, as a record whose run is
+// gone: SQLSTATE class 22 (data) or 23 (integrity). A later try fails the
+// same way, so the record must not wait in the queue.
+function isPermanent(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String(error.code)
+      : ""
+  return code.startsWith("22") || code.startsWith("23")
+}
+
 function describe(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
   return text.split("\n")[0] ?? text
@@ -742,6 +753,13 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         written()
         return
       }
+      if (isPermanent(error)) {
+        log(
+          `The cost of ${record.costUsd} USD of the run ${run.runId} is lost.`
+        )
+        written()
+        return
+      }
       queue.push({ record, written })
       drainLater()
     })
@@ -794,6 +812,15 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         try {
           await insertModelRequest(db, next.record)
         } catch (error) {
+          // One record that can never be written must not stop the others.
+          if (isPermanent(error)) {
+            queue.shift()
+            log(
+              `The cost of ${next.record.costUsd} USD of the run ${next.record.runId} is lost: ${describe(error)}`
+            )
+            next.written()
+            continue
+          }
           queueWaitMs = Math.min(queueWaitMs * 2, QUEUE_RETRY_MAX_MS)
           log(
             `${queue.length} records of model requests wait for the database: ${describe(error)}`
