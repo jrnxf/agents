@@ -5,7 +5,7 @@
 // but readFailureCause is pure.
 
 import {
-  readLastModelRequest,
+  readFailedModelRequest,
   type ModelRequestRow,
 } from "../db/model-requests"
 import type { Db } from "../db/pool"
@@ -194,10 +194,10 @@ export function limitRecord(
  * (spec 2.4). The class picks the next action, and where the retry goes.
  */
 export function failureClass(
-  cause: Pick<FailureCause, "layer" | "status" | "limits">
+  cause: Pick<FailureCause, "layer" | "status" | "errorType" | "limits">
 ): FailureClass {
   if (cause.limits.some((limit) => limit.held)) return "limit"
-  const { status } = cause
+  const status = statusOf(cause)
   if (typeof status !== "number") return "input"
   if (status === 401 || status === 403) return "credential"
   // The model API sends 402 billing_error for the billing of the account
@@ -205,6 +205,28 @@ export function failureClass(
   if (status === 402 && cause.layer === "model_api") return "credential"
   if (status === 429 || status >= 500) return "unreachable"
   return "input"
+}
+
+// The status that the model API gives each error type (its errors page).
+// An error event inside a stream comes after the status 200 of the reply,
+// so the class takes the status of its type.
+const statusOfErrorType: Record<string, number> = {
+  authentication_error: 401,
+  billing_error: 402,
+  permission_error: 403,
+  rate_limit_error: 429,
+  api_error: 500,
+  timeout_error: 504,
+  overloaded_error: 529,
+}
+
+function statusOf(
+  cause: Pick<FailureCause, "layer" | "status" | "errorType">
+): FailureStatus {
+  const { status, errorType } = cause
+  if (cause.layer !== "model_api" || typeof status !== "number") return status
+  if (status >= 400 || errorType === null) return status
+  return statusOfErrorType[errorType] ?? status
 }
 
 /** The facts that a failure site knows. Each is optional. */
@@ -240,23 +262,28 @@ export function runFailureFacts(failure: RunFailure): CauseFacts {
 
 // A record that the model API or the proxy answered with an error.
 function failed(record: ModelRequestRow | null): record is ModelRequestRow {
-  return record !== null && (record.status >= 400 || record.refusal !== null)
+  return (
+    record !== null &&
+    (record.status >= 400 ||
+      record.refusal !== null ||
+      record.errorType !== null)
+  )
 }
 
 /**
  * The cause of a failed run (spec 3). The explicit layer of the failure site
- * comes first. Then the last model request of the run, when it failed and
- * the run failed on the model. Then the kind of the failure.
+ * comes first. Then the failed model request of the stream, when the run
+ * failed on the model. Then the kind of the failure.
  */
 export function causeOf(input: {
   kind: FailureKind
   facts: CauseFacts
   /** True when the run had a sandbox. */
   sandboxed: boolean
-  /** The last model request record of the run, or null. */
-  lastRequest: ModelRequestRow | null
+  /** The failed model request of the stream (readFailedModelRequest). */
+  failedRequest: ModelRequestRow | null
 }): FailureCause {
-  const { kind, facts, lastRequest } = input
+  const { kind, facts, failedRequest } = input
   const limits = facts.limits ?? []
   const own = (layer: FailureLayer, status: FailureStatus): FailureCause => ({
     layer,
@@ -269,14 +296,14 @@ export function causeOf(input: {
   if (facts.layer !== undefined) return own(facts.layer, null)
   if (
     (kind === "model_api" || kind === "result" || kind === "process") &&
-    failed(lastRequest)
+    failed(failedRequest)
   ) {
     return {
-      layer: lastRequest.refusal === null ? "model_api" : "model_proxy",
-      status: lastRequest.status,
-      errorType: lastRequest.errorType,
-      upstreamRequestId: lastRequest.upstreamRequestId,
-      requestId: lastRequest.requestId,
+      layer: failedRequest.refusal === null ? "model_api" : "model_proxy",
+      status: failedRequest.status,
+      errorType: failedRequest.errorType,
+      upstreamRequestId: failedRequest.upstreamRequestId,
+      requestId: failedRequest.requestId,
       limits,
     }
   }
@@ -327,23 +354,27 @@ export function runLimitFacts(
 }
 
 /**
- * The cause of a failure, with the last model request of the run. A failed
- * read of the request gives none: the end of the run must not fail on it.
+ * The cause of a failure, with the failed model request of the stream that
+ * started at `since`. A failed read of the request gives none: the end of
+ * the run must not fail on it.
  */
 export async function readFailureCause(
   db: Db,
   runId: string,
-  input: Omit<Parameters<typeof causeOf>[0], "lastRequest">,
+  input: Omit<Parameters<typeof causeOf>[0], "failedRequest"> & {
+    since: Date | null
+  },
   log: (message: string) => void
 ): Promise<FailureCause> {
-  let lastRequest: ModelRequestRow | null = null
+  const { since, ...rest } = input
+  let failedRequest: ModelRequestRow | null = null
   try {
-    lastRequest = await readLastModelRequest(db, runId)
+    failedRequest = await readFailedModelRequest(db, runId, since)
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error)
     log(
-      `The last model request of the run ${runId} could not be read: ${text.split("\n")[0]}`
+      `The failed model request of the run ${runId} could not be read: ${text.split("\n")[0]}`
     )
   }
-  return causeOf({ ...input, lastRequest })
+  return causeOf({ ...rest, failedRequest })
 }

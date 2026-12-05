@@ -759,6 +759,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   const breached = new Map<string, string>()
   // The limit record of each breach, for the failure cause.
   const breachedFacts = new Map<string, CauseFacts>()
+  // The start of the stream of each live run, in the time of the database
+  // records: the failure cause reads only the model requests of the stream.
+  const streamStarts = new Map<string, Date>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -1139,6 +1142,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         kind: source.kind,
         facts: facts ?? breachedFacts.get(run.id) ?? {},
         sandboxed: sandboxed.has(run.id),
+        since: streamStarts.get(run.id) ?? null,
       },
       log
     )
@@ -2071,6 +2075,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const proxy = container === undefined ? undefined : deps.modelProxy
       const proxied = proxy !== undefined
       proxiedStream = proxied
+      streamStarts.set(runId, new Date())
       budget =
         enforcer?.openStream(run, entry, decide, { costFromProxy: proxied }) ??
         null
@@ -2169,6 +2174,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       handles.delete(runId)
       breached.delete(runId)
       breachedFacts.delete(runId)
+      streamStarts.delete(runId)
       sandboxed.delete(runId)
       skillLists.close(runId)
       if (began !== null) {
