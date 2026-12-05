@@ -177,6 +177,14 @@ export type RunView = {
   ended: boolean
 }
 
+/**
+ * The last step of the main loop. A steer, note or refusal sits after it, as
+ * the steps of a subagent show only under their Agent call.
+ */
+function lastMainStep(view: RunView): number | null {
+  return view.steps.findLast((s) => s.parentToolUseId === null)?.step ?? null
+}
+
 export function initialRunView(): RunView {
   return {
     lastSeq: 0,
@@ -523,7 +531,7 @@ function applyStored(
       const steer: RunSteer = {
         id: event.id,
         text: event.text,
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
         status: "queued",
       }
       return { ...view, steers: [...view.steers, steer] }
@@ -533,7 +541,7 @@ function applyStored(
       // after the steps that came before that call.
       return patchSteer(view, event.id, {
         status: "read",
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
       })
     case "steer.remove":
       return patchSteer(view, event.id, { status: "removed" })
@@ -551,7 +559,7 @@ function applyStored(
       const refusal: RunRefusal = {
         reason: event.reason,
         message: event.message,
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
       }
       return { ...view, refusals: [...view.refusals, refusal] }
     }

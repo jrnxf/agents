@@ -130,8 +130,13 @@ function Elapsed({
     return <Stat value={clock(now - started)} label="elapsed" />
   }
   if (state === "waiting") {
-    // A waiting run has no process, so the time it worked is its steps.
-    const active = steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0)
+    // A waiting run has no process, so the time it worked is its steps. An
+    // Agent call holds the time of the steps of its subagent.
+    const active = steps.reduce(
+      (sum, s) =>
+        s.parentToolUseId === null ? sum + (s.durationMs ?? 0) : sum,
+      0
+    )
     return active > 0 ? <Stat value={minutes(active)} label="active" /> : null
   }
   const ended = run.endedAt === null ? now : Date.parse(run.endedAt)
@@ -254,7 +259,10 @@ function RunViewInner({
           failure: runFailure,
           saidAt:
             view.steps.findLast(
-              (s) => s.kind === "text" && s.text.trim() !== ""
+              (s) =>
+                s.parentToolUseId === null &&
+                s.kind === "text" &&
+                s.text.trim() !== ""
             )?.step ?? null,
           agentId: run.agentId,
         }
