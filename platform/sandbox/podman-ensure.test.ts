@@ -16,7 +16,12 @@ const fitting: ImageLabels = {
 // the sandbox image `built` and exits with `buildCode`.
 function fakePodman(
   start: ImageLabels | undefined,
-  options: { buildCode?: number; built?: ImageLabels; envoy?: boolean } = {}
+  options: {
+    buildCode?: number
+    built?: ImageLabels
+    envoy?: boolean
+    custom?: Record<string, ImageLabels>
+  } = {}
 ) {
   let labels = start
   const images = new Set(options.envoy === false ? [] : [ENVOY_IMAGE])
@@ -25,7 +30,8 @@ function fakePodman(
   const out: string[] = []
   const err: string[] = []
   const deps: EnsureDeps = {
-    readLabels: async () => labels,
+    readLabels: async (image) =>
+      image === "agents-sandbox:2" ? labels : options.custom?.[image],
     build: async (image) => {
       builds.push(image)
       const code = options.buildCode ?? 0
@@ -70,10 +76,29 @@ describe("agents sandbox ensure", () => {
     expect(podman.out).toHaveLength(1)
   })
 
+  // Bug: "a deploy that changed ENVOY_IMAGE kept the old proxy image", and
+  // each run with an egress list then failed at its start.
   test("pulls the proxy image of the package when it is absent", async () => {
     const podman = fakePodman(fitting, { envoy: false })
     expect(await run(podman.deps)).toBe(0)
     expect(podman.pulls).toEqual([ENVOY_IMAGE])
+  })
+
+  // Bug: "a change of the Containerfile made ensure report success", and
+  // then each run of an agent with a custom image built from the old
+  // sandbox image failed at its start.
+  test("fails when a custom image is from the old sandbox image", async () => {
+    const podman = fakePodman(
+      { ...fitting, build: "old" },
+      { custom: { "mine:1": { ...fitting, build: "old" } } }
+    )
+    const code = await ensureSandbox(podman.deps, {
+      claude: CLAUDE,
+      customImages: ["mine:1"],
+    })
+    expect(code).toBe(1)
+    expect(podman.builds).toEqual(["agents-sandbox:2"])
+    expect(podman.err.join("\n")).toContain("mine:1")
   })
 
   // Bug: "a failed build let the deploy restart the service", which then

@@ -59,6 +59,7 @@ import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import {
   expectedImage,
   imageMismatch,
+  sandboxBuildHash,
   type ExpectedImage,
 } from "../sandbox/image-fit"
 import {
@@ -226,6 +227,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       }
     )
   }
+
+  // The hash of the build files is read now, at the start of the service.
+  // A deploy that pulls new files into this folder before the restart must
+  // not change what this version accepts.
+  sandboxBuildHash()
 
   // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
   // and the binary speak one protocol. It must also come from the build

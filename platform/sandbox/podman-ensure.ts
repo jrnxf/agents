@@ -15,6 +15,7 @@ import { defaultImage } from "../define/agent"
 import { ENVOY_IMAGE } from "./egress"
 import {
   expectedImage,
+  type ExpectedImage,
   IMAGE_LABELS_FORMAT,
   imageMismatch,
   parseImageLabels,
@@ -41,6 +42,12 @@ export type EnsureOptions = {
   image?: string
   /** The `claude` version that the image must hold. Default: the SDK's. */
   claude?: string | null
+  /**
+   * The custom `workspace.image` of each agent. Each is built from the
+   * sandbox image and keeps its labels, so it goes stale with it. The
+   * command cannot build one, so it fails when one does not fit.
+   */
+  customImages?: readonly string[]
 }
 
 /** Ensures both images. Returns the exit code of the command. */
@@ -57,7 +64,16 @@ export async function ensureSandbox(
     return 1
   }
 
-  const expected = expectedImage(options.claude)
+  let expected: ExpectedImage
+  try {
+    expected = expectedImage(options.claude)
+  } catch (error) {
+    return failed(
+      "The check of the sandbox image",
+      message(error),
+      "bun install --frozen-lockfile"
+    )
+  }
   const build = `agents sandbox build`
   let labels: ImageLabels | undefined
   try {
@@ -79,7 +95,16 @@ export async function ensureSandbox(
     if (code !== 0) {
       return failed("The build of the sandbox image", `exit ${code}`, build)
     }
-    const built = await deps.readLabels(image).catch(() => undefined)
+    let built: ImageLabels | undefined
+    try {
+      built = await deps.readLabels(image)
+    } catch (error) {
+      return failed(
+        "The check of the new sandbox image",
+        message(error),
+        `podman image inspect ${image}`
+      )
+    }
     const still =
       built === undefined
         ? "is not on this machine"
@@ -117,6 +142,32 @@ export async function ensureSandbox(
     }
     deps.print(`Pulled the egress proxy image ${ENVOY_IMAGE}.`)
     worked = true
+  }
+
+  // A run of an agent with a stale custom image fails at its start, so the
+  // deploy must stop here and keep the old version.
+  for (const custom of new Set(options.customImages ?? [])) {
+    if (custom === image) continue
+    let customLabels: ImageLabels | undefined
+    try {
+      customLabels = await deps.readLabels(custom)
+    } catch (error) {
+      return failed(
+        `The check of the custom image ${custom}`,
+        message(error),
+        `podman image inspect ${custom}`
+      )
+    }
+    const stale =
+      customLabels === undefined
+        ? "is not on this machine"
+        : imageMismatch(customLabels, expected)
+    if (stale !== undefined) {
+      deps.printError(
+        `The custom image ${custom} ${stale}. Build it again from ${image}, then run agents sandbox ensure again.`
+      )
+      return 1
+    }
   }
 
   if (!worked) {
