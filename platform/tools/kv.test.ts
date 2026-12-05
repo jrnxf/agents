@@ -119,11 +119,12 @@ describe("kv tools", () => {
       title: () => "Caller",
       prompt: () => "Go.",
     })
+    const store = createAgentStore(db, agent.id)
     const callTool = createToolCaller({
       ledger: memoryLedger(),
       run: { id: "run-caller" },
       agent: { id: agent.id },
-      store: createAgentStore(db, agent.id),
+      store,
     })
     const set = prepareCall(agent, kv.set, "toolu_1", {
       key: "n",
@@ -131,6 +132,9 @@ describe("kv tools", () => {
     })
     if ("error" in set) throw new Error(set.error)
     expect((await callTool(set.call)).isError).toBe(false)
+    // The write is in the database row of the agent. A caller that drops the
+    // store writes to memory, and this read finds nothing.
+    expect((await createAgentStore(db, agent.id).get("n"))?.value).toBe(1)
     const get = prepareCall(agent, kv.get, "toolu_2", { key: "n" })
     if ("error" in get) throw new Error(get.error)
     const result = await callTool(get.call)
