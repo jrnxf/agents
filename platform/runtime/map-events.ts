@@ -166,6 +166,12 @@ export function createEventMapper(options: {
   const background = new Set<string>(savedBackground)
   // The background Agent calls whose subagent has not ended.
   const backgroundAgents = new Set<string>(savedBackground)
+  // The background Agent calls that this stream started and whose subagent
+  // runs now. The run page keeps its clock running while one runs, so each
+  // change of the count gives a `background.agents` event. A saved call is
+  // not in it: its `claude` ended, so its subagent is gone until a frame
+  // names it again.
+  const liveAgents = new Set<string>()
   // The Agent call of each call of a subagent, open or ended, so a call of
   // a nested subagent finds the background Agent call above it.
   const parentOf = new Map<string, string>()
@@ -319,7 +325,7 @@ export function createEventMapper(options: {
         step.size = Math.max(1, JSON.stringify(input).length)
         if (input.run_in_background === true) {
           background.add(content.id)
-          if (isAgentTool(content.name)) backgroundAgents.add(content.id)
+          if (isAgentTool(content.name)) addBackgroundAgent(content.id)
         }
         emit({
           type: "tool.input",
@@ -358,7 +364,7 @@ export function createEventMapper(options: {
         const input = toJsonObject(content.input)
         if (input.run_in_background === true) {
           background.add(content.id)
-          if (isAgentTool(content.name)) backgroundAgents.add(content.id)
+          if (isAgentTool(content.name)) addBackgroundAgent(content.id)
         }
         emit({
           type: "tool.input",
@@ -387,6 +393,9 @@ export function createEventMapper(options: {
       })
       if (step) endStep(step, isError ? "error" : "done")
       if (!background.has(part.tool_use_id)) endSubagentCalls(part.tool_use_id)
+      // A background Agent call that fails starts no subagent, so no
+      // task_notification ends it.
+      else if (isError) endBackgroundAgent(part.tool_use_id)
     }
   }
 
@@ -394,11 +403,27 @@ export function createEventMapper(options: {
   // ended, so its open calls stop as at the end of a foreground Agent call.
   function onTaskNotification(message: SDKMessage): void {
     const toolUseId = field(message, "tool_use_id")
-    if (typeof toolUseId !== "string" || !backgroundAgents.has(toolUseId)) {
-      return
-    }
+    if (typeof toolUseId === "string") endBackgroundAgent(toolUseId)
+  }
+
+  function endBackgroundAgent(toolUseId: string): void {
+    if (!backgroundAgents.has(toolUseId)) return
     backgroundAgents.delete(toolUseId)
     endSubagentCalls(toolUseId)
+    if (liveAgents.delete(toolUseId)) emitBackgroundAgents()
+  }
+
+  function addBackgroundAgent(toolUseId: string): void {
+    backgroundAgents.add(toolUseId)
+    // Code in the sandbox can forge any number of calls. The count only
+    // needs to say that one runs, so the set stops at a cap.
+    if (liveAgents.has(toolUseId) || liveAgents.size >= MAX_LIVE_AGENTS) return
+    liveAgents.add(toolUseId)
+    emitBackgroundAgents()
+  }
+
+  function emitBackgroundAgents(): void {
+    emit({ type: "background.agents", count: liveAgents.size })
   }
 
   // True for a call of a background subagent that still runs, or of a
@@ -694,6 +719,11 @@ export function createEventMapper(options: {
     for (const open of [...tools.values()]) {
       if (underLiveBackground(open)) endStep(open, "stopped")
     }
+    // The end of `claude` ends its subagents.
+    if (liveAgents.size > 0) {
+      liveAgents.clear()
+      emitBackgroundAgents()
+    }
     const ended = out
     out = []
     return ended
@@ -737,6 +767,9 @@ export function createEventMapper(options: {
 
   return { map, record, state, seal, toolOutput, endBackground }
 }
+
+/** The most background subagents that the count of the run page counts. */
+export const MAX_LIVE_AGENTS = 64
 
 // The tool that starts a subagent. `claude` 2.1.332 names it Agent, and an
 // older one Task.

@@ -669,6 +669,31 @@ describe("a subagent in the sandbox", () => {
     expect(starts(fresh.map(said))).toEqual([])
   })
 
+  // The fixture with its Agent call in the background.
+  function backgroundFrames(): SDKMessage[] {
+    return load("sandbox-builtins").map((m) =>
+      m.type === "assistant" && m.parent_tool_use_id === null
+        ? {
+            ...m,
+            message: {
+              ...m.message,
+              content: m.message.content.map((c) =>
+                c.type === "tool_use" && c.id === agentCall
+                  ? {
+                      ...c,
+                      input: {
+                        ...(c.input as Record<string, unknown>),
+                        run_in_background: true,
+                      },
+                    }
+                  : c
+              ),
+            },
+          }
+        : m
+    )
+  }
+
   // Maps the fixture up to the first result of a call of the subagent, then
   // the result of the Agent call. Gives the status of the open child call.
   function cutChild(opts: {
@@ -681,30 +706,8 @@ describe("a subagent in the sandbox", () => {
     /** Ends the stream before the subagent ends. */
     streamEnds?: boolean
   }) {
-    let frames = load("sandbox-builtins")
-    if (opts.background === true) {
-      frames = frames.map((m) =>
-        m.type === "assistant" && m.parent_tool_use_id === null
-          ? {
-              ...m,
-              message: {
-                ...m.message,
-                content: m.message.content.map((c) =>
-                  c.type === "tool_use" && c.id === agentCall
-                    ? {
-                        ...c,
-                        input: {
-                          ...(c.input as Record<string, unknown>),
-                          run_in_background: true,
-                        },
-                      }
-                    : c
-                ),
-              },
-            }
-          : m
-      )
-    }
+    const frames =
+      opts.background === true ? backgroundFrames() : load("sandbox-builtins")
     const childResult = frames.findIndex(
       (m) =>
         m.type === "user" &&
@@ -813,6 +816,64 @@ describe("a subagent in the sandbox", () => {
     expect(cutChild({ background: true, resume: true, notified: true })).toBe(
       "stopped"
     )
+  })
+
+  // Bug: the run clock stopped at the result of the main turn while a
+  // background subagent still worked, as the stream said nothing of it.
+  test("the count of live background subagents follows their start and end", () => {
+    const counts = (events: PlatformEvent[]) =>
+      ofType(events, "background.agents").map((e) => e.count)
+    const frames = backgroundFrames()
+    // The fixture ends the subagent with its task_notification.
+    const notified = createEventMapper({ now: () => 0, trusted: false })
+    expect(counts(frames.flatMap((m) => notified.map(m)))).toEqual([1, 0])
+    // A notification that comes again changes nothing.
+    expect(counts(notified.map(notification(agentCall)))).toEqual([])
+    expect(counts(notified.endBackground())).toEqual([])
+    // The end of `claude` ends a subagent with no notification.
+    const end = frames.findIndex(
+      (m) => m.type === "system" && m.subtype === "task_notification"
+    )
+    const cut = createEventMapper({ now: () => 0, trusted: false })
+    expect(counts(frames.slice(0, end).flatMap((m) => cut.map(m)))).toEqual([1])
+    expect(counts(cut.endBackground())).toEqual([0])
+  })
+
+  // Bug: a background Agent call that failed (a denial or bad input) starts
+  // no subagent and gets no notification, so the clock ran to the end.
+  test("a background Agent call that fails counts no live subagent", () => {
+    const counts = (events: PlatformEvent[]) =>
+      ofType(events, "background.agents").map((e) => e.count)
+    const frames = backgroundFrames()
+    const call = frames.findIndex(
+      (m) =>
+        m.type === "assistant" &&
+        m.message.content.some(
+          (c) => c.type === "tool_use" && c.id === agentCall
+        )
+    )
+    const failed = {
+      type: "user",
+      parent_tool_use_id: null,
+      session_id: "00000000-0000-4000-8000-000000000001",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: agentCall,
+            is_error: true,
+            content: "denied",
+          },
+        ],
+      },
+    } as SDKMessage
+    const fresh = createEventMapper({ now: () => 0, trusted: false })
+    const mapped = [...frames.slice(0, call + 1), failed].flatMap((m) =>
+      fresh.map(m)
+    )
+    expect(counts(mapped)).toEqual([1, 0])
+    expect(counts(fresh.endBackground())).toEqual([])
   })
 
   test("the steps of the main loop have no parent, and each step ends", () => {
