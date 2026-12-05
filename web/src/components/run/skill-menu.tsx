@@ -8,12 +8,12 @@
 // above it, at its full width.
 import * as React from "react"
 import { SparklesIcon } from "lucide-react"
-import { QueryErrorResetBoundary } from "@tanstack/react-query"
+import { QueryErrorResetBoundary, useQueryClient } from "@tanstack/react-query"
 
 import { cn } from "@/lib/utils"
 import type { ApiSkill } from "@platform/http/api-types"
 import { ApiRequestError } from "@/api/client"
-import { useSuspenseSkills, type SkillSource } from "@/api/queries"
+import { skillsQuery, useSuspenseSkills, type SkillSource } from "@/api/queries"
 import { filterSkills } from "@/api/run-pick"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -60,13 +60,26 @@ export function SkillMenu({
   const ownId = React.useId()
   const listId = id ?? ownId
   const list = React.useRef<ListHandle | null>(null)
+  const client = useQueryClient()
+  const { queryKey } = skillsQuery(source)
+  const sourceKey = JSON.stringify(queryKey)
+  // A failed list stays in the cache, and a Suspense query does not fetch it
+  // again on mount. So each open of the menu drops a failed list and reads it
+  // again: a run with no base commit yet has one a few seconds later.
+  React.useState(() => {
+    if (client.getQueryState(queryKey)?.status === "error") {
+      client.removeQueries({ queryKey, exact: true })
+    }
+  })
 
   React.useImperativeHandle(
     ref,
     () => ({
       handleKey(event) {
-        // An IME uses its keys to finish a word.
-        if (event.nativeEvent.isComposing) return false
+        // An IME uses its keys to finish a word. Safari sends the last Enter
+        // of a word with isComposing false and the key code 229.
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+          return false
         if (event.key === "Escape") {
           event.preventDefault()
           onClose()
@@ -106,7 +119,8 @@ export function SkillMenu({
       </div>
       <QueryErrorResetBoundary>
         {({ reset }) => (
-          <SkillErrorBoundary onReset={reset}>
+          // A new source starts with no error.
+          <SkillErrorBoundary key={sourceKey} onReset={reset}>
             <React.Suspense fallback={<SkillListSkeleton />}>
               <SkillList
                 ref={list}
@@ -141,8 +155,10 @@ function SkillList({
 }) {
   const { data } = useSuspenseSkills(source)
   const skills = filterSkills(data.skills, query)
-  // A new query starts at the first match.
+  // A new query starts at the first match, also a query that goes back to
+  // an earlier one.
   const [moved, setMoved] = React.useState({ query, active: 0 })
+  if (moved.query !== query) setMoved({ query, active: 0 })
   const active =
     moved.query === query ? Math.min(moved.active, skills.length - 1) : 0
   const optionId = (skill: ApiSkill) => `${listId}-${skill.name}`
@@ -162,6 +178,11 @@ function SkillList({
     ref,
     () => ({
       handleKey(event) {
+        // A key with a modifier keeps its own job: a new line, a send
+        // shortcut, a text selection or a focus move back.
+        if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) {
+          return false
+        }
         const n = skills.length
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault()
@@ -280,7 +301,12 @@ function SkillListSkeleton() {
 
 function errorText(error: unknown): string {
   if (error instanceof ApiRequestError) {
-    if (error.status === 404) return "This run or agent has no repository now."
+    if (error.status === 404) {
+      return "The repository or its commit is not there now."
+    }
+    if (error.status === 409) {
+      return "The run has no base commit yet. Try again soon."
+    }
     if (error.status === 503) return "The repository is busy. Try again soon."
   }
   return "The skills could not be read."

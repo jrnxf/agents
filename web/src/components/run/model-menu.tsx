@@ -47,7 +47,11 @@ export function ModelMenu({
 }: ModelMenuProps) {
   const { data: agent } = useSuspenseAgent(agentId)
   if (agent.kind !== "agent") return null
-  const effort = value.effort ?? DEFAULT_EFFORT
+  // With no effort, claude uses medium. Show it only when the agent allows
+  // it, so the trigger never names an effort that the menu does not list.
+  const effort =
+    value.effort ??
+    (agent.efforts.includes(DEFAULT_EFFORT) ? DEFAULT_EFFORT : null)
   const maxUsd = agent.workspace?.limits.maxUsd
 
   return (
@@ -65,7 +69,8 @@ export function ModelMenu({
         }
       >
         <span className="truncate">
-          {modelLabel(value.model)} · {effort}
+          {modelLabel(value.model)}
+          {effort !== null && ` · ${effort}`}
         </span>
         <ChevronDownIcon className="size-3" />
       </DropdownMenuTrigger>
@@ -89,7 +94,7 @@ export function ModelMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel>Effort</DropdownMenuLabel>
           <DropdownMenuRadioGroup
-            value={effort}
+            value={effort ?? ""}
             onValueChange={(picked: Effort) =>
               onChange({ ...value, effort: picked })
             }
