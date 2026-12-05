@@ -41,6 +41,8 @@ function run(
     input: null,
     title: `Run ${number}`,
     pool: "plan",
+    model: null,
+    effort: null,
     resultSentence: state === "succeeded" ? "Done" : null,
     label,
     resultLevel: null,

@@ -39,6 +39,8 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     pool: "api",
     resultSentence: "Read the note",
     label: null,
+    model: null,
+    effort: null,
     resultLevel: null,
     resultUrl: null,
     workspace: null,

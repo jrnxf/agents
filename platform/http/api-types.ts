@@ -1,11 +1,16 @@
 // Plain types only. The web app imports this file with `import type`, so
 // nothing here may pull in server code.
 
+import type { Effort } from "../define/run-model"
 import type {
   ApprovalState,
   StepStartEvent,
   ToolInputEvent,
 } from "../runtime/events"
+
+// The effort of a run (interactive session spec 5.6). None: `claude` picks
+// its default, "medium" in 2.1.332.
+export type { Effort }
 
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
@@ -82,6 +87,11 @@ type ApiAgentBase = {
   // The definition file, from the working folder of the service.
   file: string
   model: string
+  // The models that a run may use, the default first (interactive session
+  // spec 5.6). The start, follow-up and retry bodies name one of them.
+  models: string[]
+  // The efforts that a run may use.
+  efforts: Effort[]
   triggers: ApiTrigger[]
   tools: ApiTool[]
   // The rule of each tool by name, after the defaults of spec 5.7.
@@ -185,6 +195,11 @@ export type ApiRun = {
   pool: "plan" | "api"
   resultSentence: string | null
   label: string | null
+  // The model and the effort of the run (interactive session spec 5.6). The
+  // model is null when the run picked none: each stream of it uses the model
+  // that its agent has then. The effort is null when the run sends none.
+  model: string | null
+  effort: Effort | null
   // What the agent found: "ok", "warn" or "alert". Null when the agent gave
   // no level. The feed icon of a passed run shows it.
   resultLevel: "ok" | "warn" | "alert" | null
@@ -249,10 +264,14 @@ export type ApiStep = {
 }
 
 // POST /api/runs. `input` is the text of the input of the manual trigger.
-// `attachments` names uploads for the first message (spec 5.5).
+// `model` is one of `ApiAgent.models`, the first by default. `effort` is one
+// of `ApiAgent.efforts`, none by default. A 400 names a model that the agent
+// does not allow. `attachments` names uploads for the first message (spec 5.5).
 export type StartRunRequest = {
   agentId: string
   input?: string
+  model?: string
+  effort?: Effort
   attachments?: string[]
 }
 export type RunResponse = { run: ApiRun }
@@ -274,7 +293,14 @@ export type RemoveSteerResponse = { id: string; state: "removed" }
 // POST /api/runs/:id/retry (spec 5.8). Only a failed run. "step" forks the
 // failed session and reuses the steps before the failed step. "start" is a
 // new session with the same input. The new run is in the answer, queued.
-export type RetryRunRequest = { from: "step" | "start" }
+// `model` and `effort` default to those of the failed run. A 400 names a
+// model that the agent does not allow, and a 409 a model of the failed run
+// that the agent no longer allows when the body names none.
+export type RetryRunRequest = {
+  from: "step" | "start"
+  model?: string
+  effort?: Effort
+}
 export type RetryRunResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
@@ -682,6 +708,13 @@ export type ApiRelay =
       lastError: { at: string; text: string } | null
       // The start of a refusal of the queue API that goes on now.
       refusedSince: string | null
+      // The pull alone. `failing` holds the HTTP status of the last failed
+      // pull, or null when no answer came or the answer held no list of
+      // messages.
+      pull:
+        | { state: "waiting" }
+        | { state: "working" }
+        | { state: "failing"; since: string; httpStatus: number | null }
     }
 
 export type MachineResponse = {
@@ -820,6 +853,10 @@ export type PushSubscribeResponse = { subscribed: true }
 
 // DELETE /api/push/subscriptions. `removed` is false for an unknown endpoint.
 export type PushUnsubscribeResponse = { removed: boolean }
+
+// GET /api/push/devices: how many devices have notifications on. At 0, every
+// push reaches nobody, so the console warns.
+export type PushDevicesResponse = { count: number }
 
 // The ticket loop (ticket loop spec 8). A list holds no body text: the card
 // shows the title and the blockers of each ticket.

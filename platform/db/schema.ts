@@ -219,6 +219,8 @@ export const runs = pgTable("runs", {
   ticketAttempt: integer("ticket_attempt"),
   resultUrl: text("result_url"),
   resultLevel: text("result_level"),
+  model: text("model"),
+  effort: text("effort"),
 })
 
 export const modelRequests = pgTable("model_requests", {

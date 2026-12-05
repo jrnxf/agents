@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import type { Agent } from "../../define"
+import { efforts, pickRunModel, RunModelError, type Agent } from "../../define"
 import type { Registry } from "../../registry"
 
 import { AttachmentError, type Attachments } from "../../attachments/service"
@@ -27,7 +27,11 @@ import {
 } from "../../db/runs"
 import type { Db } from "../../db/pool"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
-import { RunRejectedError, type Executor } from "../../runs/executor"
+import {
+  RunRejectedError,
+  type Executor,
+  type SubmitInput,
+} from "../../runs/executor"
 import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
 import type {
@@ -47,12 +51,52 @@ import type { RunExtras } from "./run-extras"
 // The run number is an integer column.
 const maxRunNumber = 2_147_483_647
 
+/**
+ * The model and the effort of a start, a follow-up or a retry body
+ * (interactive session spec 5.6). The model is checked against the agent
+ * with `runModelOf`.
+ */
+export const runModelFields = {
+  model: z.string().min(1).max(200).optional(),
+  effort: z.enum(efforts).optional(),
+}
+
+/**
+ * The model of a new run (`pickRunModel`), with its errors as HTTP errors:
+ * 400 for a model that the body named and the agent does not allow, 409 for
+ * the model of the run before (`previous`) when the agent no longer allows
+ * it. The follow-up route calls it with the run that it continues.
+ */
+export function runModelOf(
+  agent: Agent,
+  requested: string | undefined,
+  previous: string | null = null
+): string | null {
+  try {
+    return pickRunModel(agent, requested, previous)
+  } catch (error) {
+    throw runModelHttpError(error)
+  }
+}
+
+/**
+ * The HTTP error of a RunModelError: a 400 for a model of the body, a 409
+ * for a model of an earlier run. Any other error stays as it is.
+ */
+export function runModelHttpError(error: unknown): unknown {
+  if (!(error instanceof RunModelError)) return error
+  return error.reason === "not_allowed"
+    ? new HttpError(400, "bad_request", error.message)
+    : new HttpError(409, "conflict", error.message)
+}
+
 const inputField = z.string()
 const startBody = z.strictObject({
   agentId: z.string().min(1),
   input: inputField.optional(),
   // Uploads for the first message (interactive session spec 5.5).
   attachments: z.array(z.uuid()).optional(),
+  ...runModelFields,
 })
 
 export const uuidPattern =
@@ -72,6 +116,8 @@ export function toApiRun(run: RunRecord): ApiRun {
     pool: run.pool,
     resultSentence: run.resultSentence,
     label: run.label,
+    model: run.model,
+    effort: run.effort,
     resultLevel: run.resultLevel,
     // Only a run that passed links its result. The model wrote the link, so
     // it is checked on each read too: old rows came from the events as-is.
@@ -245,20 +291,18 @@ export function runRoutes(deps: {
   // A start that names uploads claims them in the transaction of its run
   // (spec 5.5). A refused claim rolls the run back, and nothing queues.
   async function submit(
-    agentId: string,
-    input: string | undefined,
+    input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
     ids: readonly string[]
   ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
     if (ids.length === 0) {
       const run = await deps.executor.submit({
-        agentId,
+        ...input,
         trigger: { kind: "manual" },
-        input,
       })
       return { run, claimed: [] }
     }
     let claimed: AttachmentRecord[] = []
-    const run = await deps.executor.submitWith({ agentId, input }, (prepared) =>
+    const run = await deps.executor.submitWith(input, (prepared) =>
       inTransaction(deps.db, async (client) => {
         const created = await createRunIn(client, {
           ...prepared,
@@ -275,11 +319,8 @@ export function runRoutes(deps: {
     return { run, claimed }
   }
 
-  async function start(
-    agentId: string,
-    input: string | undefined,
-    attachments: readonly string[]
-  ): Promise<Response> {
+  async function start(body: z.infer<typeof startBody>): Promise<Response> {
+    const { agentId, input } = body
     const entry = deps.registry.get(agentId)
     if (entry === undefined) {
       throw new HttpError(404, "not_found", `No agent with id "${agentId}".`)
@@ -301,14 +342,25 @@ export function runRoutes(deps: {
       }
       throw error
     }
+    const model = runModelOf(entry, body.model)
     try {
-      const { run, claimed } = await submit(agentId, text, attachments)
-      const body: RunResponse = {
+      const { run, claimed } = await submit(
+        {
+          agentId,
+          input: text,
+          ...(model === null ? {} : { model }),
+          ...(body.effort === undefined ? {} : { effort: body.effort }),
+        },
+        body.attachments ?? []
+      )
+      const created: RunResponse = {
         run: { ...toApiRun(run), attachments: claimed.map(toApiAttachment) },
       }
-      return json(body, { status: 201 })
+      return json(created, { status: 201 })
     } catch (error) {
       if (error instanceof AttachmentError) throw attachmentHttpError(error)
+      // The agent changed after the check of runModelOf.
+      if (error instanceof RunModelError) throw runModelHttpError(error)
       // The registry check above makes this a race at most.
       if (error instanceof RunRejectedError) {
         const later =
@@ -332,8 +384,7 @@ export function runRoutes(deps: {
       method: "POST",
       path: "/api/runs",
       handler: async ({ request }) => {
-        const body = parseBody(startBody, await readBody(request))
-        return start(body.agentId, body.input, body.attachments ?? [])
+        return start(parseBody(startBody, await readBody(request)))
       },
     },
     {

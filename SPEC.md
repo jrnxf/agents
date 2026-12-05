@@ -311,6 +311,7 @@ The first channel is Web Push, sent by the service itself:
 | `GET /api/events` | SSE for live state of all runs |
 | `POST /api/push/subscriptions`, `DELETE /api/push/subscriptions` | Store a Web Push subscription of a device, remove it |
 | `GET /api/push/key` | The public VAPID key for the browser, or null when push is off |
+| `GET /api/push/devices` | How many devices have notifications on. At 0 the notifications row of the settings page warns that alerts reach nobody |
 | `POST /hooks/:agent` | Webhook trigger |
 
 ### 5.15 Host
