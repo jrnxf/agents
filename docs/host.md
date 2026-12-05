@@ -103,8 +103,8 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
    ```
    [Unit]
    Description=Agents platform
-   After=network-online.target postgresql.service
-   Wants=network-online.target
+   After=network-online.target postgresql.service user@<uid>.service
+   Wants=network-online.target user@<uid>.service
 
    [Service]
    User=agents
@@ -112,13 +112,16 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
    EnvironmentFile=/srv/agents/agents.env
    ExecStart=/usr/local/bin/bun ./node_modules/.bin/agents start
    Restart=on-failure
+   KillMode=mixed
    TimeoutStopSec=90
 
    [Install]
    WantedBy=multi-user.target
    ```
 
-   Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service.
+   Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service. Put the id of the account (`id -u agents`) in place of `<uid>`.
+
+   Keep `KillMode=mixed`. A stop then sends SIGTERM to the service only, and the service suspends its live runs, so they resume at the next start. With the default (`control-group`), systemd also sends SIGTERM to the `podman exec` client of each run. Podman exits with code 1 on it and ends the command in the sandbox, so the run fails with "Claude Code process exited with code 1" before the service can suspend it. The order after `user@<uid>.service` starts the service after the user manager of the account (step 3 of [The sandbox](#the-sandbox)). Without it, a Podman call after a boot can find no user session and fall back to cgroupfs, which leaves the process that holds the container in this unit, where a stop kills it.
 
 9. Start it.
 
@@ -154,10 +157,16 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
 
    If the account ran Podman before it had a range, also run `podman system migrate` as the account.
 
-3. Turn on linger. The user manager of the account then runs with no login.
+3. Turn on linger. The user manager of the account then runs with no login. The containers of the runs live under it, not under `agents.service`, so a restart of the service leaves them up. The unit of step 8 starts after this manager.
 
    ```
    sudo loginctl enable-linger agents
+   ```
+
+   During a run, check that the service holds no process of a container. The output must list only `bun` and its `podman exec` clients, and no `conmon`:
+
+   ```
+   systemd-cgls --no-pager -u agents.service
    ```
 
 4. Check that the `cpu`, `memory` and `pids` controllers are delegated to the account. The limits of a sandbox need them. The intake of a bundle from `pr.open` needs the `cpu` and `memory` controllers: on Linux, each git command that reads a bundle runs with `systemd-run --user --scope`, with 1 GiB of memory and 1 processor, and fails when the scope cannot start. If one is missing, add a `Delegate=` drop-in for `user@.service`.
