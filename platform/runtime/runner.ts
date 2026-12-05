@@ -65,6 +65,14 @@ export type ImageBlock = {
  */
 export type MessageAttachments = { images: ImageBlock[]; lines: string[] }
 
+/**
+ * A held steer of an earlier stream, as the log keeps it (spec 5.3). `lines`
+ * are the `Attached:` lines of its files in the sandbox. `images` are the
+ * image blocks of a steer with no text and no files: its push again sends
+ * them (5.5).
+ */
+export type HeldSteer = { text: string; lines: string[]; images: ImageBlock[] }
+
 /** A steer with its attachments. The service claimed them under `id`. */
 export type SteerMessage = MessageAttachments & {
   id: UUID
@@ -251,7 +259,7 @@ export type RunHandle = {
    * runner with no turns of its own, as a test double, may leave it out,
    * and the executor then answers not_live.
    */
-  sendNow?(id: string, held?: { text: string }): Promise<SendNowAnswer>
+  sendNow?(id: string, held?: HeldSteer): Promise<SendNowAnswer>
   /**
    * Stops the run. The outcome is interrupted. With `now`, the stop for a
    * deploy: the child dies at once, with no SDK interrupt, so the CLI writes

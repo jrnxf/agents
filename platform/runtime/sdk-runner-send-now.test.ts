@@ -371,6 +371,8 @@ describe("Send now on a turn that started with steers", () => {
         text: "Use the map.\n\nAttached: /work/attachments/notes.txt",
       },
     ])
+    // A Send now after a restart reads the lines from the log.
+    expect(run.stored("steer")[0]).toMatchObject({ lines })
   })
 
   // Bug: a steer with images only that Send now pushes again sends an empty
@@ -547,17 +549,22 @@ describe("Send now on a turn that started with steers", () => {
   }
 
   // Bug: Send again on a held steer answers 404 after a defer or a restart
-  // started the stream again.
+  // started the stream again, or sends it again with no file paths.
   test("a held steer of an earlier stream goes to the queue again", async () => {
     const run = sendNowRun()
     run.send(...init, ...turnStart)
     const id = "00000000-0000-4000-8000-0000000000aa"
     expect(await run.handle.sendNow?.(id)).toBe("not_found")
-    expect(await run.handle.sendNow?.(id, { text: "Use the map." })).toBe(
-      "sending"
-    )
+    const held = {
+      text: "Use the map.",
+      lines: ["Attached: /work/attachments/notes.txt"],
+      images: [],
+    }
+    expect(await run.handle.sendNow?.(id, held)).toBe("sending")
     const pushed = await run.pushes(2)
-    expect(textOf(pushed[1])).toBe("Use the map.")
+    expect(textOf(pushed[1])).toBe(
+      "Use the map.\n\nAttached: /work/attachments/notes.txt"
+    )
     expect(pushed[1]?.priority).toBe("next")
     expect(run.interrupts()).toBe(0)
     run.send(frame(pushed[1]?.uuid ?? "", "started"), ...turn.slice(3), success)

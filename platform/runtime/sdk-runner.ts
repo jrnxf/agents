@@ -827,6 +827,7 @@ function launch(
           ...(attachments.attachments === undefined
             ? {}
             : { attachments: attachments.attachments }),
+          ...lines,
         })
       )
       // A steer that reaches the CLI after it wrote its last result, and
@@ -846,7 +847,14 @@ function launch(
       // A held steer of an earlier stream is in the session history, as
       // one of this stream.
       if (!steers.has(id) && held !== undefined && inputOpen) {
-        const steer: Steer = { id, text: held.text, state: "held", uuid: id }
+        const steer: Steer = {
+          id,
+          text: held.text,
+          state: "held",
+          uuid: id,
+          ...(held.lines.length > 0 ? { lines: held.lines } : {}),
+          ...(held.images.length > 0 ? { images: held.images } : {}),
+        }
         steers.set(id, steer)
         byUuid.set(id, steer)
       }

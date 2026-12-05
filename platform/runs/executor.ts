@@ -139,6 +139,7 @@ import type {
   Runner,
   SteerMessage,
   SendNowAnswer,
+  HeldSteer,
   SteerRemoval,
 } from "../runtime/runner"
 import { createAdmission } from "./admission"
@@ -453,7 +454,7 @@ export type Executor = {
   sendNow(
     runId: string,
     steerId: string,
-    held?: { text: string }
+    held?: HeldSteer
   ): Promise<SendNowAnswer | null>
   /**
    * Writes a note for the coming answer of a waiting run, and tells the

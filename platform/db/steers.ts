@@ -3,12 +3,13 @@
 
 import { and, asc, eq, inArray } from "drizzle-orm"
 
-import type { StoredEvent } from "../runtime/events"
+import type { AttachmentRef, StoredEvent } from "../runtime/events"
 import { run, type Db } from "./pool"
 import { runEvents } from "./schema"
 
 /**
- * The text of the steer when the log shows it held: a Send now cut the turn
+ * The steer when the log shows it held, with its `Attached:` lines and the
+ * references of its files: a Send now cut the turn
  * that it started, during a tool call, and nobody sent it again since. Null
  * for any other steer. A stream that a defer or a restart started again
  * does not know the steers of an earlier stream, so the steerer reads them
@@ -18,7 +19,7 @@ export async function readHeldSteer(
   db: Db,
   runId: string,
   steerId: string
-): Promise<{ text: string } | null> {
+): Promise<{ text: string; lines: string[]; refs: AttachmentRef[] } | null> {
   const rows = await run(
     db.orm
       .select({ event: runEvents.event })
@@ -38,10 +39,17 @@ export async function readHeldSteer(
       )
       .orderBy(asc(runEvents.seq))
   )
-  let text: string | null = null
+  let steer: { text: string; lines: string[]; refs: AttachmentRef[] } | null =
+    null
   let held = false
   for (const { event } of rows as { event: StoredEvent }[]) {
-    if (event.type === "steer" && event.id === steerId) text = event.text
+    if (event.type === "steer" && event.id === steerId) {
+      steer = {
+        text: event.text,
+        lines: event.lines ?? [],
+        refs: event.attachments ?? [],
+      }
+    }
     // A held steer that the owner sent again is read at its turn, or the
     // owner took it back. One that a stream end left undelivered became a
     // note or a drop.
@@ -59,5 +67,5 @@ export async function readHeldSteer(
       if (event.resent.includes(steerId)) held = false
     }
   }
-  return held && text !== null ? { text } : null
+  return held ? steer : null
 }
