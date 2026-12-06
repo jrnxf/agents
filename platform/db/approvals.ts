@@ -37,6 +37,7 @@ import {
   moveRunIn,
   ormOf,
   readPendingNotesIn,
+  stopOpenStepsIn,
   type RunRecord,
 } from "./runs"
 
@@ -470,8 +471,9 @@ async function endApprovalsIn(
 }
 
 /**
- * Moves a run to its end and marks its open approvals, in one transaction.
- * The events of the marks are in the log before the run ends. The claim of a
+ * Moves a run to its end, stops its open steps and marks its open approvals,
+ * in one transaction. The events of the stops and the marks are in the log
+ * before the run ends. The claim of a
  * ticket run moves in the same transaction (ticket loop spec 5.3), so a run
  * never ends with its claim left at `running`. `ticket` is the moved claim,
  * or null.
@@ -500,7 +502,10 @@ export async function endRun(
       }
     }
     const moved = await moveRunIn(client, runId, to, detail)
-    const events = await endApprovalsIn(client, runId)
+    const events = [
+      ...(await stopOpenStepsIn(client, runId)),
+      ...(await endApprovalsIn(client, runId)),
+    ]
     const ticket = await settleTicketClaimIn(client, moved, resultUrl)
     return { run: moved, events, ticket }
   })
