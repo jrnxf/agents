@@ -8,6 +8,7 @@ import {
 import { Message, MessageContent } from "@/components/ai/message"
 import { Shimmer } from "@/components/ai/shimmer"
 import { AgentMessage, type ReplyTurn } from "./agent-message"
+import { CallSheetProvider } from "./call-sheet"
 import { PrCard } from "./chat-parts"
 import { MarkerRow } from "./markers"
 import { useAnchorRef } from "./pinned-bar"
@@ -17,6 +18,7 @@ import { RetryCard, type FailureContext } from "./retry-card"
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 
 const NO_CARDS: ReadonlyMap<number, ApprovalCardState> = new Map()
+const NO_ANCHOR: RegisterAnchor = () => undefined
 
 /**
  * A row of the chat: a message of the owner, a marker, a failure with no
@@ -143,11 +145,23 @@ export function Transcript({
                 failure={failure}
                 registerAnchor={registerAnchor}
               />
+            ) : row.past ? (
+              // An earlier run of the chat: history. Its calls open in a
+              // sheet of their own, and the pinned bar never points at it.
+              <CallSheetProvider turns={row.turns.map((t) => t.turn)}>
+                <AgentMessage
+                  turns={row.turns}
+                  cards={NO_CARDS}
+                  failure={null}
+                  thinking={false}
+                  registerAnchor={NO_ANCHOR}
+                />
+              </CallSheetProvider>
             ) : (
               <AgentMessage
                 turns={row.turns}
-                cards={row.past ? NO_CARDS : cards}
-                failure={row.past ? null : failure}
+                cards={cards}
+                failure={failure}
                 thinking={thinking && row === last}
                 registerAnchor={registerAnchor}
               />

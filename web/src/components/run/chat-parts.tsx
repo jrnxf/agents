@@ -103,7 +103,8 @@ function chipText(sandbox: Sandbox, now: number): string {
     case "stopped":
       return "Sandbox stopped"
     case "kept":
-      return sandbox.keepUntil === null
+      // The sweeper removes it a little after the keep time ends.
+      return sandbox.keepUntil === null || Date.parse(sandbox.keepUntil) <= now
         ? "Sandbox kept"
         : `Sandbox kept ${leftLabel(sandbox.keepUntil, now)}`
     case "removed":
@@ -197,8 +198,9 @@ export function SandboxChip({
               <>
                 <dt className="text-muted-foreground">Kept until</dt>
                 <dd className="num">
-                  {dayTime(sandbox.keepUntil)} (
-                  {leftLabel(sandbox.keepUntil, now)})
+                  {dayTime(sandbox.keepUntil)}
+                  {Date.parse(sandbox.keepUntil) > now &&
+                    ` (${leftLabel(sandbox.keepUntil, now)})`}
                 </dd>
               </>
             )}
