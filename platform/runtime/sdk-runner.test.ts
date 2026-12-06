@@ -1092,6 +1092,143 @@ describe("SdkRunner", () => {
     )
   })
 
+  // Bug: "a plain steer after a /skill steer reaches the model before the
+  // skill". `claude` 2.1.332 takes a plain message into the turn in flight,
+  // but starts a `/` message only after the result of that turn, and that
+  // result counts no queued turn (tests/live/steer-order.live.ts). The fake
+  // plays that order.
+  test("a steer after a / steer reaches the CLI only when the CLI starts the / steer", async () => {
+    const text = load("text")
+    const result = text.at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const end = text.length - 1
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      // Time for a second message that the runner pushes at once.
+      { type: "sleep", ms: 300 },
+      { type: "fixture", file: "text.jsonl", from: 2, to: end },
+      { type: "emit", message: { ...result, queued_turn_count: 0 } },
+      { type: "mark", label: "start the / steer" },
+      { type: "wait_user" },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0049" },
+      context,
+    })
+    const { events, outcome } = await drain(handle, (event) => {
+      if (event.type !== "run.start") return
+      handle.steer("/marker Say the word.")
+      handle.steer("Also the sea.")
+    })
+    expect(outcome.status).toBe("finished")
+    expect(outcome.undeliveredSteers).toEqual([])
+    const order = claude
+      .log()
+      .flatMap((entry) =>
+        entry.kind === "mark"
+          ? [entry.label]
+          : entry.kind === "user"
+            ? userTexts([entry])
+            : []
+      )
+    expect(order).toEqual([
+      "Read the note groceries.",
+      "/marker Say the word.",
+      "start the / steer",
+      "Also the sea.",
+    ])
+    expect(events.filter((event) => event.type === "steer.read")).toHaveLength(
+      2
+    )
+  })
+
+  // Bug: "a plain steer after a /skill steer with an image waits for a
+  // steer that `claude` takes at once". The CLI reads only the last block of
+  // a message for the `/`, and the image block goes after a `/` text.
+  test("a steer after a / steer with an image reaches the CLI at once", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      // Time for a second message that the runner pushes at once.
+      { type: "sleep", ms: 300 },
+      { type: "mark", label: "the next model call" },
+      { type: "wait_user" },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0051" },
+      context,
+    })
+    const image = {
+      type: "image" as const,
+      source: {
+        type: "base64" as const,
+        media_type: "image/png" as const,
+        data: "aGk=",
+      },
+    }
+    await drain(handle, (event) => {
+      if (event.type !== "run.start") return
+      handle.steer("/marker Say the word.", {
+        id: crypto.randomUUID(),
+        refs: [],
+        images: [image],
+        lines: [],
+      })
+      handle.steer("Also the sea.")
+    })
+    const order = claude
+      .log()
+      .flatMap((entry) =>
+        entry.kind === "mark"
+          ? [entry.label]
+          : entry.kind === "user"
+            ? userTexts([entry])
+            : []
+      )
+    expect(order).toEqual([
+      "Read the note groceries.",
+      "/marker Say the word.",
+      "Also the sea.",
+      "the next model call",
+    ])
+  })
+
+  // Bug: "a run never ends when `claude` starts no turn for a queued /
+  // steer", as the result before it counts no queued turn.
+  test("a result with a / steer that the CLI never starts ends the run after the queued wait, and the steer is undelivered", async () => {
+    const text = load("text")
+    const result = text.at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      { type: "fixture", file: "text.jsonl", from: 2, to: text.length - 1 },
+      { type: "emit", message: { ...result, queued_turn_count: 0 } },
+      { type: "wait_cancel" },
+    ])
+    const handle = runner(claude, { steerWaits: { queuedMs: 100 } }).start({
+      agent: plainAgent,
+      run: { id: "run-0050" },
+      context,
+    })
+    let id = ""
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") id = handle.steer("/marker Hi.").id
+    })
+    expect(outcome.status).toBe("finished")
+    expect(outcome.undeliveredSteers).toEqual([{ id, text: "/marker Hi." }])
+  })
+
   test.each([
     ["does not stop after the interrupt", [], 100],
     [
