@@ -2,6 +2,15 @@ export { createFakeSandbox } from "./fake"
 export type { FakeCommandResult, FakeSandbox, FakeScript } from "./fake"
 export { createEgress, ENVOY_IMAGE } from "./egress"
 export type { Egress, EgressLogLine, EgressOptions } from "./egress"
+export {
+  DEFAULT_NETWORK,
+  egressNetwork,
+  isNetworkLevel,
+  LIMITED_HOSTS,
+  networkLevels,
+  runNetwork,
+} from "./network"
+export type { EgressNetwork, NetworkLevel } from "./network"
 export { createPodmanSandbox } from "./podman"
 export type { PodmanSandboxOptions } from "./podman"
 export { LIST_LIMIT_MS, MEASURE_LIMIT_MS } from "./podman-run"

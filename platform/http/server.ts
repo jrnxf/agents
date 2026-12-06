@@ -20,6 +20,7 @@ import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { machineRoutes } from "./routes/machine"
 import { pushRoutes } from "./routes/push"
+import { repositoryRoutes } from "./routes/repositories"
 import { createRunExtras } from "./routes/run-extras"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
@@ -30,6 +31,7 @@ import { usageRoutes } from "./routes/usage"
 import type { Attachments } from "../attachments/service"
 import type { Config } from "../config"
 import type { Db } from "../db/pool"
+import type { GitHubClient } from "../github/app"
 import type { NotificationChannel } from "../notify/channel"
 import type { Registry } from "../registry"
 import type { Executor } from "../runs/executor"
@@ -66,6 +68,9 @@ export type ServerDeps = {
   // The skill lists, shared with the executor for the lists of live runs.
   // With none, the routes have no mirror and answer 503.
   skills?: SkillLists
+  // The repository list of the start form (M4 6.15). With none, the GitHub
+  // App is not set up, and the list gets 503.
+  github?: Pick<GitHubClient, "repositories">
 }
 
 export type ServerOptions = {
@@ -148,6 +153,7 @@ export function defaultRoutes(
     }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
+    ...repositoryRoutes(deps),
     ...pushRoutes({ db: deps.db, push: config.push }),
     ...ticketRoutes(deps),
     ...machineRoutes({

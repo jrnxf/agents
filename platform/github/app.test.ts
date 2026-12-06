@@ -375,4 +375,35 @@ describe("the GitHub App client", () => {
       expect(Bun.inspect(error)).not.toContain("fake-installation-token")
     }
   })
+
+  // The start form lists these names to the owner (M4 6.15). The risk: the
+  // token of the list reaches the content of each repository.
+  test("lists the repositories with a token that reads only metadata, newest push first, with no archived one", async () => {
+    await github.stop()
+    github = startFakeGitHub({
+      installed: ["one/old", "two/new", "three/archived"],
+      facts: {
+        "one/old": { pushedAt: "2026-01-01T00:00:00Z" },
+        "two/new": { pushedAt: "2026-06-01T00:00:00Z", private: true },
+        "three/archived": { archived: true, pushedAt: "2026-12-01T00:00:00Z" },
+      },
+    })
+    const client = createGitHubClient(app, { apiUrl: github.url })
+
+    const found = await client.repositories()
+
+    expect(found.map((repository) => repository.fullName)).toEqual([
+      "two/new",
+      "one/old",
+    ])
+    expect(found[0]?.private).toBe(true)
+    const tokenBodies = github.requests
+      .filter((request) => request.path.endsWith("/access_tokens"))
+      .map((request) => JSON.parse(request.body) as unknown)
+    expect(tokenBodies).toEqual([
+      { permissions: { metadata: "read" } },
+      { permissions: { metadata: "read" } },
+      { permissions: { metadata: "read" } },
+    ])
+  })
 })

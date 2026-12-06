@@ -19,6 +19,8 @@ import {
 } from "../tools/address-guard"
 import { createEgress, envoyConfig } from "./egress"
 
+import type { EgressNetwork } from "./network"
+
 type Json = Record<string, unknown>
 
 /** Every object in the config, at any depth, that has the key. */
@@ -45,9 +47,14 @@ function filterRanges(config: unknown): string[] {
   )
 }
 
+const limited = (hosts: string[]): EgressNetwork => ({
+  level: "limited",
+  hosts,
+})
+
 describe("the Envoy config of a run", () => {
   test("refuses every address that the address guard refuses, also in its IPv4-mapped and NAT64 forms", () => {
-    const ranges = filterRanges(envoyConfig(["registry.npmjs.org"]))
+    const ranges = filterRanges(envoyConfig(limited(["registry.npmjs.org"])))
     expect(ranges.toSorted()).toEqual(
       [
         ...blockedV4Ranges,
@@ -87,7 +94,7 @@ describe("the Envoy config of a run", () => {
   })
 
   test("routes only CONNECT, and only to a listed host on port 443", () => {
-    const config = envoyConfig(["registry.npmjs.org", "Example.COM"])
+    const config = envoyConfig(limited(["registry.npmjs.org", "Example.COM"]))
     const hosts = find(config, "virtual_hosts") as {
       domains: string[]
       routes: { match: Json }[]
@@ -110,7 +117,85 @@ describe("the Envoy config of a run", () => {
     "registry.npmjs.org:8443",
     "API.anthropic.com",
   ])("refuses %p on an egress list", (host) => {
-    expect(() => envoyConfig([host])).toThrow(/egress/i)
+    expect(() => envoyConfig(limited([host]))).toThrow(/egress/i)
+  })
+
+  // What a route of `full` does with an authority, as Envoy matches it: the
+  // first route whose CONNECT and `:authority` match wins. RE2 and
+  // JavaScript read these patterns the same way. The Podman probes check the
+  // real Envoy (podman.sandbox.ts).
+  function fullRoute(authority: string): "tunnel" | "refused" | "no route" {
+    const hosts = find(envoyConfig({ level: "full" }), "virtual_hosts") as {
+      domains: string[]
+      routes: {
+        match: {
+          connect_matcher?: Json
+          headers?: {
+            name: string
+            string_match: { safe_regex: { regex: string } }
+          }[]
+        }
+        route?: Json
+        direct_response?: { status: number }
+      }[]
+    }[][]
+    expect(hosts[0]!.map((host) => host.domains)).toEqual([["*"]])
+    for (const route of hosts[0]![0]!.routes) {
+      expect(route.match.connect_matcher).toEqual({})
+      const matches = (route.match.headers ?? []).every((header) => {
+        expect(header.name).toBe(":authority")
+        const { regex } = header.string_match.safe_regex
+        return regex.startsWith("(?i)")
+          ? new RegExp(regex.slice(4), "i").test(authority)
+          : new RegExp(regex).test(authority)
+      })
+      if (!matches) continue
+      if (route.direct_response !== undefined) {
+        expect(route.direct_response.status).toBe(403)
+        return "refused"
+      }
+      return "tunnel"
+    }
+    return "no route"
+  }
+
+  test("full tunnels CONNECT to port 443 of any host name", () => {
+    for (const authority of [
+      "example.com:443",
+      "Pkg.Example.COM:443",
+      "a-b.c0.example.io:443",
+    ]) {
+      expect(fullRoute(authority)).toBe("tunnel")
+    }
+  })
+
+  // An address in a request skips DNS, so the address filter never sees it.
+  // The model API would pass around the spend cap of the model proxy.
+  test("full refuses an IP address, the model API and every port but 443", () => {
+    for (const authority of [
+      "93.184.215.14:443",
+      "10.0.0.1:443",
+      "127.1:443",
+      "2130706433:443",
+      "0x7f000001:443",
+      "[::1]:443",
+      "[::ffff:10.0.0.1]:443",
+      "localhost:443",
+      "example.com.:443",
+      "example.com:8443",
+      "example.com:80",
+      "example.com",
+      "user@example.com:443",
+    ]) {
+      expect(fullRoute(authority)).toBe("no route")
+    }
+    for (const authority of [
+      "api.anthropic.com:443",
+      "API.Anthropic.com:443",
+      "api.anthropic.com.:443",
+    ]) {
+      expect(fullRoute(authority)).toBe("refused")
+    }
   })
 })
 
@@ -133,13 +218,13 @@ test.each([
       instance: "test",
       binary: "/nonexistent",
     })
-    await expect(egress.start("run-1", [address])).rejects.toThrow(
+    await expect(egress.start("run-1", limited([address]))).rejects.toThrow(
       /host names only/,
     )
   },
 )
 
-test("an empty egress list starts no proxy and gives the sandbox no way out", async () => {
+test("level none starts no proxy and gives the sandbox no way out", async () => {
   // Each Podman call succeeds with this binary and does nothing, so a start
   // of a proxy would wait for a socket that never comes, and fail.
   const egress = createEgress({
@@ -147,7 +232,7 @@ test("an empty egress list starts no proxy and gives the sandbox no way out", as
     instance: "test",
     binary: "true",
   })
-  expect(await egress.start("run-1", [])).toBeUndefined()
+  expect(await egress.start("run-1", { level: "none" })).toBeUndefined()
 })
 
 // A forced stop of Envoy can cut a line, and a start after it appends to
