@@ -325,7 +325,7 @@ export async function recordMissedSlots(
     }
     const keys = [...missed.keys()]
     const firstSlot = keys[0]
-    const lastSlot = keys[keys.length - 1]
+    const lastSlot = keys.at(-1)
     if (firstSlot === undefined || lastSlot === undefined) continue
     entries.push(
       await insertMissedSlots(deps.db, {

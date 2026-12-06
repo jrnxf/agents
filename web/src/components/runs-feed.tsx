@@ -518,7 +518,8 @@ function FailedBox({ run }: { run: Run }) {
   // The line of the entry shows the message when the run has no result
   // sentence, or when the message is the text of the model. The box then says
   // what a retry does.
-  const repeats = message === "" || message === run.summary || !!view.said
+  const repeats =
+    message === "" || message === run.summary || Boolean(view.said)
   let text: React.ReactNode
   if (!repeats) {
     text =

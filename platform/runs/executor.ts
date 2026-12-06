@@ -2621,7 +2621,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       closed = true
       stopTimers()
       await tail
-      await Promise.allSettled([...active.values()])
+      await Promise.allSettled(active.values())
     },
 
     async suspend() {
@@ -2636,7 +2636,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       await Promise.allSettled(
         [...handles.values()].map((handle) => handle.interrupt({ now: true })),
       )
-      await Promise.allSettled([...active.values()])
+      await Promise.allSettled(active.values())
       return held
     },
   }

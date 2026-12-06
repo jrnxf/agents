@@ -498,7 +498,7 @@ describe("a follow-up", () => {
     expect(failed.state).toBe("failed")
     const kept = await getWorkspace(db, source.id)
     expect(kept).toMatchObject({ state: "kept", heldBy: null })
-    const dayAfterEnd = (failed.endedAt?.getTime() ?? 0) + 24 * 3600_000
+    const dayAfterEnd = (failed.endedAt?.getTime() ?? 0) + 24 * 3_600_000
     expect(kept?.keepUntil?.getTime()).toBeGreaterThanOrEqual(dayAfterEnd)
 
     const second = await chat.followUps.followUp(source.id, "Do this again.")

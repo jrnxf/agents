@@ -150,7 +150,7 @@ export function sparkline(
   parts.forEach((value, index) => {
     if (value === null) return
     if (index === 0 || parts[index - 1] === null) pieces.push([])
-    pieces[pieces.length - 1]?.push({ x: x(index), y: y(value) })
+    pieces.at(-1)?.push({ x: x(index), y: y(value) })
   })
   const line = pieces
     .map((piece) => {
@@ -165,7 +165,7 @@ export function sparkline(
   const area = pieces
     .map((piece) => {
       const first = piece[0]
-      const end = piece[piece.length - 1]
+      const end = piece.at(-1)
       if (!first || !end) return ""
       return `M${f(first.x)} 40.0${piece.map((p) => `L${f(p.x)} ${f(p.y)}`).join("")}L${f(end.x)} 40.0Z`
     })
@@ -225,7 +225,7 @@ export function uptimeLine(
   // The stretches in which the service ran, as [from, to] in ms.
   const runs: [number, number][] = []
   for (const at of times) {
-    const run = runs[runs.length - 1]
+    const run = runs.at(-1)
     // The service started between the sample before and this one.
     const started =
       startedAtMs <= at && (run ? run[1] < startedAtMs : start <= startedAtMs)
@@ -235,7 +235,7 @@ export function uptimeLine(
       run[1] = at
     }
   }
-  const last = runs[runs.length - 1]
+  const last = runs.at(-1)
   if (last === undefined) {
     if (startedAtMs < start || startedAtMs > endMs) return ""
     runs.push([startedAtMs, endMs])

@@ -108,7 +108,7 @@ function position(text: string, offset: number) {
   const before = text.slice(0, offset).split("\n")
   return {
     line: before.length,
-    column: (before[before.length - 1]?.length ?? 0) + 1,
+    column: (before.at(-1)?.length ?? 0) + 1,
   }
 }
 

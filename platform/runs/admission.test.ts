@@ -462,7 +462,7 @@ describe("the free disk", () => {
       volume: `agents-run-${ended.id}`,
       branch: "agent/queue-small/1",
     })
-    await keepWorkspace(db, ended.id, new Date(Date.now() + 3600_000))
+    await keepWorkspace(db, ended.id, new Date(Date.now() + 3_600_000))
     s.fake.setFreeDisk(4 * GIB)
     sweeping.sandbox = {
       ...s.sandbox,
