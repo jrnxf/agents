@@ -92,6 +92,7 @@ function PlanCard({ usage }: { usage: UsageResponse }) {
 
 function ApiCard({ usage }: { usage: UsageResponse }) {
   const { api } = usage
+  // oxlint-disable-next-line react/purity -- the card shows the day of this render
   const { day, total, month } = monthDays(usage, new Date())
   const percent =
     api.monthlyCreditUsd > 0 ? (api.spentUsd / api.monthlyCreditUsd) * 100 : 0

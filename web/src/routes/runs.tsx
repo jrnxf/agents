@@ -126,6 +126,7 @@ export function RunsScreen() {
   const [cut, setCut] = React.useState<AllFeedCut>({ agent: "", trigger: "" })
   // A change of the cut keeps the old feed, dimmed, until the new one is in.
   const shown = React.useDeferredValue(cut)
+  // oxlint-disable-next-line react/hooks -- FeedPanel calls it as a hook, on each render
   const useFeed = (filter: ApiFeedFilter) => useSuspenseAllFeed(filter, shown)
   // The message of a feed with no run at all, under the cut that it shows.
   const empty =

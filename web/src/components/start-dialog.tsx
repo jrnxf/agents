@@ -123,6 +123,7 @@ export function StartDialog() {
           }}
         >
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pb-5">
+            {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- the radios inside take the focus */}
             <div
               role="radiogroup"
               aria-label="Agent"
@@ -203,6 +204,7 @@ export function StartDialog() {
                 </button>
               ))}
               {disabled.map((row) => (
+                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- its text is the agent id and the reason
                 <button
                   key={row.id}
                   type="button"

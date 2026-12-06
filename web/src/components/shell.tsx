@@ -73,6 +73,7 @@ function Sidebar({
   )
   const waiting = live.filter((r) => r.state === "waiting").length
   return (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- it hears the clicks of its links, which are the controls
     <div
       data-slot="sidebar"
       className={cn("flex min-h-0 flex-col bg-sidebar", className)}

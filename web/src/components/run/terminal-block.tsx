@@ -125,6 +125,7 @@ function useOverflows(
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new text measures again
   }, [ref, text])
   return overflows
 }
@@ -145,6 +146,7 @@ function useFollowEnd(
     if (live && element !== null && atEnd.current) {
       element.scrollTop = element.scrollHeight
     }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new text scrolls to the end again
   }, [ref, text, live])
   return React.useCallback((event) => {
     const element = event.currentTarget

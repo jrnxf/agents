@@ -179,6 +179,7 @@ function TabSkeleton({ tab }: { tab: AgentTab }) {
 
 function RunsTab({ agentId }: { agentId: string }) {
   const useFeed = (filter: ApiFeedFilter) =>
+    // oxlint-disable-next-line react/hooks -- FeedPanel calls it as a hook, on each render
     useSuspenseAgentFeed(agentId, filter)
   return <FeedPanel useFeed={useFeed} empty="This agent has no run yet." />
 }

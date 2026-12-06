@@ -386,6 +386,7 @@ function NameCount({
         <div className="overflow-hidden rounded-md border">
           <ul
             // A list that scrolls must take the keyboard focus.
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll region
             tabIndex={0}
             aria-label={title}
             className="max-h-56 scroll-fade-y scrollbar-thin divide-y overflow-y-auto overscroll-contain font-mono text-xs leading-5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
