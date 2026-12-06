@@ -122,7 +122,7 @@ A service with no egress proxy runs only the level `none`. A run at another leve
 
 #### The tools in the sandbox
 
-`claude` has these built-in tools, and each one runs in the sandbox: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Agent` (a subagent), `Skill`, `TaskCreate`, `TaskGet`, `TaskList` and `TaskUpdate`. They need no approval. `commandSec` is the longest time limit of a `Bash` command. The run page shows the output of a command while it runs. The tools in `tools` run in the service, on the host. The platform refuses each other tool.
+`claude` has these built-in tools, and each one runs in the sandbox: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Agent` (a subagent), `Skill`, `TaskCreate`, `TaskGet`, `TaskList` and `TaskUpdate`. A run at the network level `full` also has `WebSearch`. They need no approval. `commandSec` is the longest time limit of a `Bash` command. The run page shows the output of a command while it runs. The tools in `tools` run in the service, on the host. The platform refuses each other tool.
 
 `claude` reads the project settings of the repository: its `CLAUDE.md`, its subagents and its skills.
 
