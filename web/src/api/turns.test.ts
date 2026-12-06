@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 
-import type { StreamStep } from "./sse"
 import { activeMs, buildTurns, callSummary, groupTurns } from "./turns"
+
+import type { StreamStep } from "./sse"
 
 function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
   return {
@@ -151,7 +152,7 @@ describe("buildTurns", () => {
           usageAt: i === 12 ? 3300 : null,
           costUsd: 0.001,
           tokens: i === 0 ? tokens(1000, 50) : tokens(0, 10),
-        })
+        }),
       ),
       step(15, { turn: 15, openedAt: 14_000, usageAt: 30_000 }),
       tool(16, "mail.send", {

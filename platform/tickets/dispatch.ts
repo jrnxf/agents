@@ -30,10 +30,7 @@ import {
   type TicketItem,
   type TicketList,
 } from "../db/tickets"
-import type { Db } from "../db/pool"
-import type { NotificationChannel } from "../notify/channel"
 import { runUrl } from "../notify/notifier"
-import type { Json } from "../runtime/events"
 import { ticketAgentOf, type Registry } from "../registry"
 import { RunRejectedError, type Executor } from "../runs/executor"
 import { claimMoveOnPullRequest, parsePullRequestUrl } from "./claim-moves"
@@ -46,6 +43,10 @@ import {
 } from "./github"
 import { blockerCardNotice, needsHumanNotice } from "./notices"
 import { ticketStatus, type TicketStatus } from "./ready"
+
+import type { Db } from "../db/pool"
+import type { NotificationChannel } from "../notify/channel"
+import type { Json } from "../runtime/events"
 
 export const DISPATCH_TASK = "tickets:dispatch"
 
@@ -137,7 +138,7 @@ function closeOf(blocker: BlockerRead): CardCloseReason | null {
 function seenBlockers(
   items: readonly TicketItem[],
   read: TickRead["issues"],
-  statuses: ReadonlyMap<number, TicketStatus>
+  statuses: ReadonlyMap<number, TicketStatus>,
 ): SeenBlocker[] {
   const seen = new Map<string, SeenBlocker>()
   for (const item of items) {
@@ -159,7 +160,7 @@ function seenBlockers(
 
 /** One tick of the dispatcher. It throws only when the database fails. */
 export async function dispatchTickets(
-  deps: DispatchDeps
+  deps: DispatchDeps,
 ): Promise<DispatchReport> {
   const { db, reader } = deps
   const log = deps.log ?? ((message: string) => console.warn(message))
@@ -175,7 +176,7 @@ export async function dispatchTickets(
 
   async function push(
     notice: { title: string; body: string; url: string },
-    what: string
+    what: string,
   ): Promise<void> {
     if (!deps.channel) return
     await deps.channel.send(notice).catch((error: unknown) => {
@@ -185,7 +186,7 @@ export async function dispatchTickets(
 
   // The oldest approval first. A repository has one approved list.
   const lists = (await listTicketLists(db, { state: "approved" })).toSorted(
-    (a, b) => (a.answeredAt?.getTime() ?? 0) - (b.answeredAt?.getTime() ?? 0)
+    (a, b) => (a.answeredAt?.getTime() ?? 0) - (b.answeredAt?.getTime() ?? 0),
   )
   // A claim at `pr_open` moves also when no approved list holds its ticket
   // now, as when a newer list replaced its list.
@@ -201,11 +202,11 @@ export async function dispatchTickets(
   const claims = new Set(
     (
       await listTicketClaims(db, [...new Set(lists.map((l) => l.repository))])
-    ).map((claim) => claimKey(claim.repository, claim.issueNumber))
+    ).map((claim) => claimKey(claim.repository, claim.issueNumber)),
   )
   const released = await releasedBlockers(
     db,
-    lists.map((list) => list.id)
+    lists.map((list) => list.id),
   )
   // A claim under the lock checks again. This read only saves a claim try.
   let busy = await loopHasLiveRun(db)
@@ -220,7 +221,7 @@ export async function dispatchTickets(
       (item) =>
         item.cancelledAt === null &&
         item.stoppedAt === null &&
-        !claims.has(claimKey(repository, item.issueNumber))
+        !claims.has(claimKey(repository, item.issueNumber)),
     )
     const pulls = new Map<number, OpenPullRequestClaim[]>()
     for (const claim of pullRequestClaims) {
@@ -228,7 +229,7 @@ export async function dispatchTickets(
       const number = parsePullRequestUrl(claim.prUrl)?.number
       if (number === undefined) {
         log(
-          `The claim of ${repository}#${claim.issueNumber} has no pull request link.`
+          `The claim of ${repository}#${claim.issueNumber} has no pull request link.`,
         )
         continue
       }
@@ -241,11 +242,11 @@ export async function dispatchTickets(
       read = await reader.readTick(
         repository,
         open.map((item) => item.issueNumber),
-        [...pulls.keys()]
+        [...pulls.keys()],
       )
     } catch (error) {
       log(
-        `The dispatcher could not read the tickets of ${repository}: ${describeError(error)}`
+        `The dispatcher could not read the tickets of ${repository}: ${describeError(error)}`,
       )
       report.failed.push(repository)
       continue
@@ -258,7 +259,7 @@ export async function dispatchTickets(
           { ...claim, prNumber: number },
           claim.agentId,
           repository,
-          pr
+          pr,
         )
         if (move === null || move.state === "pr_open") continue
         const moved = await movePullRequestClaim(db, claim, move)
@@ -267,7 +268,7 @@ export async function dispatchTickets(
         if (moved.state === "needs_human") {
           await push(
             needsHumanNotice(moved, runUrl(moved.runId)),
-            `${repository}#${moved.issueNumber}`
+            `${repository}#${moved.issueNumber}`,
           )
         }
       }
@@ -286,7 +287,7 @@ export async function dispatchTickets(
       const status = ticketStatus(
         item,
         read.issues.get(item.issueNumber) ?? null,
-        context
+        context,
       )
       statuses.set(item.issueNumber, status)
       if (status.kind === "ready") ready.push(item)
@@ -302,7 +303,7 @@ export async function dispatchTickets(
     const cards = await syncBlockerCards(
       db,
       list.id,
-      seenBlockers(open, read.issues, statuses)
+      seenBlockers(open, read.issues, statuses),
     )
     for (const card of cards) {
       report.cards.push(card)
@@ -310,7 +311,7 @@ export async function dispatchTickets(
       // that wait through others, so the push counts what the button does.
       await push(
         blockerCardNotice(card, card.dependents.length),
-        `the blocker card ${card.id}`
+        `the blocker card ${card.id}`,
       )
     }
 
@@ -318,7 +319,7 @@ export async function dispatchTickets(
     const found = ticketAgentOf(deps.registry, repository)
     if (found === undefined) {
       log(
-        `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`
+        `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`,
       )
       continue
     }
@@ -337,7 +338,7 @@ export async function dispatchTickets(
               run,
             })
             return outcome.result.claimed ? outcome.result.run : null
-          }
+          },
         )
       } catch (error) {
         // A database failure fails the tick.
@@ -345,7 +346,7 @@ export async function dispatchTickets(
         // The agent cannot run (no env, or the service stops). The next tick
         // tries again.
         log(
-          `The dispatcher could not claim #${item.issueNumber} of ${repository}: ${describeError(error)}`
+          `The dispatcher could not claim #${item.issueNumber} of ${repository}: ${describeError(error)}`,
         )
         break
       }

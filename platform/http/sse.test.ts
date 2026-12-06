@@ -1,16 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { z } from "zod"
 
-import { loadConfig } from "@/platform/config"
-import { defineAgent, defineTool } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
-import { wrappedDb } from "@/tests/support/faulty-db"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
+import { noLiveSpend } from "../budget/rules"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -22,14 +13,24 @@ import {
   readEventLog,
   type RunRecord,
 } from "../db/runs"
-import type { Registry } from "../registry"
 import {
   createExecutor,
   type Executor,
   type ExecutorNotice,
 } from "../runs/executor"
-import { noLiveSpend } from "../budget/rules"
 import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
+import { loadConfig } from "@/platform/config"
+import { defineAgent, defineTool } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import echo from "@/tests/fixtures/agents/echo"
+import { wrappedDb } from "@/tests/support/faulty-db"
+
+import type { Registry } from "../registry"
 import type {
   JsonObject,
   PlatformEvent,
@@ -44,7 +45,6 @@ import type {
   ApiToolInput,
   ApiToolOutput,
 } from "./api-types"
-import { startServer, type HttpServer } from "./server"
 
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
@@ -162,7 +162,7 @@ type Client = {
 async function connect(
   base: string,
   path: string,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
 ): Promise<Client> {
   const controller = new AbortController()
   const response = await fetch(`${base}${path}`, {
@@ -185,7 +185,7 @@ async function connect(
       }
       if (done || reader === undefined) return null
       const timeout = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("No SSE data in 5 s.")), 5000)
+        setTimeout(() => reject(new Error("No SSE data in 5 s.")), 5000),
       )
       const chunk = await Promise.race([reader.read(), timeout])
       if (chunk.done) done = true
@@ -246,7 +246,7 @@ const readHooks: {
 // A Db that lets the test act around a statement, to make a race on purpose.
 function spyDb(
   inner: Db,
-  around: (text: string, run: () => Promise<void>) => Promise<void>
+  around: (text: string, run: () => Promise<void>) => Promise<void>,
 ): Db {
   return wrappedDb(inner, async (text, _values, send) => {
     let result: Awaited<ReturnType<typeof send>> | undefined
@@ -292,7 +292,7 @@ afterAll(async () => {
 
 async function newRun(
   to?: "running" | "succeeded" | "failed",
-  agentId = "echo"
+  agentId = "echo",
 ): Promise<RunRecord> {
   let run = await createRun(db, {
     agentId,
@@ -322,7 +322,7 @@ function delta(
   run: RunRecord,
   type: "text.delta" | "thinking.delta",
   step: number,
-  text: string
+  text: string,
 ) {
   const event: PlatformEvent = { type, step, text, stored: false }
   hub.emit({ type: "event", runId: run.id, agentId: run.agentId, event })
@@ -399,11 +399,11 @@ function assemble(frames: Frame[]): Map<number, string> {
   for (const frame of frames) {
     if (frame.event === "text.delta") {
       const body = dataOf<{ step: number; text: string; snapshot?: true }>(
-        frame
+        frame,
       )
       text.set(
         body.step,
-        body.snapshot ? body.text : `${text.get(body.step) ?? ""}${body.text}`
+        body.snapshot ? body.text : `${text.get(body.step) ?? ""}${body.text}`,
       )
     }
   }
@@ -413,7 +413,7 @@ function assemble(frames: Frame[]): Map<number, string> {
 describe("GET /api/runs/:id/events", () => {
   test("answers 404 as JSON before a stream starts", async () => {
     const missing = await fetch(
-      `${base}/api/runs/00000000-0000-4000-8000-000000000000/events`
+      `${base}/api/runs/00000000-0000-4000-8000-000000000000/events`,
     )
     expect(missing.status).toBe(404)
     expect(missing.headers.get("content-type")).toContain("application/json")
@@ -426,7 +426,7 @@ describe("GET /api/runs/:id/events", () => {
     const run = await newRun("running")
     const client = await connect(base, `/api/runs/${run.id}/events`)
     expect(client.response.headers.get("content-type")).toContain(
-      "text/event-stream"
+      "text/event-stream",
     )
     expect(client.response.headers.get("cache-control")).toBe("no-store")
     // The client reads comments only while it waits for a frame.
@@ -435,7 +435,7 @@ describe("GET /api/runs/:id/events", () => {
       // The second one shows that the keepalive repeats.
       await waitFor(
         () => client.comments().filter((c) => c === "keepalive").length >= 2,
-        "a second keepalive comment"
+        "a second keepalive comment",
       )
     } finally {
       client.close()
@@ -486,7 +486,7 @@ describe("GET /api/runs/:id/events", () => {
 
     const query = await connect(
       base,
-      `/api/runs/${run.id}/events?lastEventId=2`
+      `/api/runs/${run.id}/events?lastEventId=2`,
     )
     expect(seqs(await query.rest())).toEqual([3])
 
@@ -494,7 +494,7 @@ describe("GET /api/runs/:id/events", () => {
     const both = await connect(
       base,
       `/api/runs/${run.id}/events?lastEventId=1`,
-      { "Last-Event-ID": "2" }
+      { "Last-Event-ID": "2" },
     )
     expect(seqs(await both.rest())).toEqual([3])
 
@@ -508,7 +508,7 @@ describe("GET /api/runs/:id/events", () => {
     const run = await newRun("running")
     for (const value of ["abc", "-1", "1.5", ""]) {
       const response = await fetch(
-        `${base}/api/runs/${run.id}/events?lastEventId=${value}`
+        `${base}/api/runs/${run.id}/events?lastEventId=${value}`,
       )
       // An empty value counts as no value.
       expect(response.status).toBe(value === "" ? 200 : 400)
@@ -784,7 +784,7 @@ describe("GET /api/runs/:id/events", () => {
       delta(run, "thinking.delta", 1, "Hmm")
       const client = await connect(base, `/api/runs/${run.id}/events`)
       const frames = await client.until(
-        (frame) => frame.event === "thinking.delta"
+        (frame) => frame.event === "thinking.delta",
       )
       expect(dataOf(frames.at(-1)!)).toMatchObject({
         type: "thinking.delta",
@@ -809,7 +809,7 @@ describe("GET /api/runs/:id/events", () => {
     const frames = await client.until((frame) => frame.event === "text.delta")
     expect(dataOf(frames.at(-1)!)).toMatchObject({ step: 2, text: "new" })
     expect(frames.filter((frame) => frame.event === "text.delta")).toHaveLength(
-      1
+      1,
     )
     client.close()
 
@@ -830,7 +830,7 @@ describe("GET /api/runs/:id/events", () => {
       const frames = await client.rest()
       const endAt = frames.findIndex((frame) => frame.event === "step.end")
       expect(
-        frames.slice(endAt + 1).filter((frame) => frame.event === "text.delta")
+        frames.slice(endAt + 1).filter((frame) => frame.event === "text.delta"),
       ).toEqual([])
       expect(seqs(frames)).toEqual([1, 2, 3])
     }
@@ -858,7 +858,7 @@ describe("GET /api/runs/:id/events", () => {
     const run = await newRun("running")
     await publish(run, runStart, 1)
     const clients = await Promise.all(
-      [1, 2, 3].map(() => connect(base, `/api/runs/${run.id}/events`))
+      [1, 2, 3].map(() => connect(base, `/api/runs/${run.id}/events`)),
     )
     for (const client of clients) await client.next()
     expect(hub.listenerCount()).toBe(before + 3)
@@ -893,7 +893,7 @@ describe("GET /api/events", () => {
     const finished = await newRun("succeeded")
     const client = await connect(base, "/api/events")
     expect(client.response.headers.get("content-type")).toContain(
-      "text/event-stream"
+      "text/event-stream",
     )
     expect(client.response.headers.get("cache-control")).toBe("no-store")
     const first = await client.next()
@@ -974,12 +974,12 @@ describe("GET /api/events", () => {
     try {
       const client = await connect(
         `http://127.0.0.1:${own.port}`,
-        "/api/events"
+        "/api/events",
       )
       const frames: Frame[] = []
       frames.push((await client.next())!)
       frames.push(
-        ...(await client.until((frame) => frameOf(frame).type === "run"))
+        ...(await client.until((frame) => frameOf(frame).type === "run")),
       )
       expect(frames[0]?.event).toBe("snapshot")
       expect(frameOf(frames.at(-1)!)).toMatchObject({
@@ -1038,7 +1038,7 @@ describe("with the real executor", () => {
     // The text of each block, from the deltas, equals the stored text.
     const texts = assemble(frames)
     const ends = log.flatMap((event) =>
-      event.type === "step.end" && event.kind === "text" ? [event] : []
+      event.type === "step.end" && event.kind === "text" ? [event] : [],
     )
     expect(ends.length).toBeGreaterThan(0)
     for (const end of ends) expect(texts.get(end.step)).toBe(end.text)
@@ -1048,7 +1048,7 @@ describe("with the real executor", () => {
       "Last-Event-ID": String(cut),
     })
     expect(seqs(await again.rest())).toEqual(
-      log.filter((event) => event.seq > cut).map((event) => event.seq)
+      log.filter((event) => event.seq > cut).map((event) => event.seq),
     )
   })
 })

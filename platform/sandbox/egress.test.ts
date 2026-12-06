@@ -7,11 +7,10 @@
 // list gets a way out".
 
 import { describe, expect, test } from "bun:test"
+import ipaddr from "ipaddr.js"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
-import ipaddr from "ipaddr.js"
 
 import {
   blockedV4Ranges,
@@ -42,7 +41,7 @@ function filterRanges(config: unknown): string[] {
   expect(filters.length).toBeGreaterThan(0)
   for (const filter of filters) expect(filter).toEqual(filters[0]!)
   return filters[0]!.ranges.map(
-    (range) => `${range.address_prefix}/${range.prefix_len}`
+    (range) => `${range.address_prefix}/${range.prefix_len}`,
   )
 }
 
@@ -55,7 +54,7 @@ describe("the Envoy config of a run", () => {
         ...blockedV6Ranges,
         "::ffff:0:0/96",
         "64:ff9b::/96",
-      ].toSorted()
+      ].toSorted(),
     )
 
     // Envoy compares an address with each range as it is. The guard turns
@@ -65,7 +64,7 @@ describe("the Envoy config of a run", () => {
       const ip = ipaddr.parse(address)
       return parsed.some(
         ([prefix, length]) =>
-          prefix.kind() === ip.kind() && ip.match(prefix, length)
+          prefix.kind() === ip.kind() && ip.match(prefix, length),
       )
     }
     for (const address of [
@@ -135,9 +134,9 @@ test.each([
       binary: "/nonexistent",
     })
     await expect(egress.start("run-1", [address])).rejects.toThrow(
-      /host names only/
+      /host names only/,
     )
-  }
+  },
 )
 
 test("an empty egress list starts no proxy and gives the sandbox no way out", async () => {
@@ -162,7 +161,7 @@ test("the log skips a line that a forced stop cut, and reads the lines after it"
     await mkdir(join(dir, "run-1"))
     await writeFile(
       join(dir, "run-1", "access.log"),
-      `${line("a.example.com:443")}\n{"method":"CONN${line("b.example.com:443")}\n${line("c.example.com:443")}\n{"meth`
+      `${line("a.example.com:443")}\n{"method":"CONN${line("b.example.com:443")}\n${line("c.example.com:443")}\n{"meth`,
     )
     const egress = createEgress({
       dir,
@@ -170,7 +169,7 @@ test("the log skips a line that a forced stop cut, and reads the lines after it"
       binary: "/nonexistent",
     })
     expect((await egress.log("run-1")).map((entry) => entry.authority)).toEqual(
-      ["a.example.com:443", "c.example.com:443"]
+      ["a.example.com:443", "c.example.com:443"],
     )
   } finally {
     await rm(dir, { recursive: true, force: true })

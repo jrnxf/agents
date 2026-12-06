@@ -2,6 +2,7 @@
 // so this file imports no SDK: the fake runner must load without it.
 
 import { fromSdkName, type Agent, type ToolName } from "../define"
+
 import type { Json, JsonObject } from "./events"
 import type { ToolDecision } from "./runner"
 

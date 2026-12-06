@@ -1,10 +1,11 @@
-import type { StreamStep } from "@/api/sse"
-import { diffView, terminalView, type DiffView } from "@/api/steps"
-import { bashView, builtinDiff, isBuiltinStep } from "@/api/builtin-steps"
-import { formatStepDuration } from "@/api/transcript"
 import { DiffBlock } from "./diff-block"
 import { IoBlock, inputText, showsError } from "./steps"
 import { TerminalBlock } from "./terminal-block"
+import { bashView, builtinDiff, isBuiltinStep } from "@/api/builtin-steps"
+import { diffView, terminalView, type DiffView } from "@/api/steps"
+import { formatStepDuration } from "@/api/transcript"
+
+import type { StreamStep } from "@/api/sse"
 
 /** The time of a call. A call of a few milliseconds must not read as no time. */
 export function callDuration(ms: number | null): string {
@@ -18,7 +19,7 @@ export function callDuration(ms: number | null): string {
  * nothing, so it has no diff and shows its error.
  */
 export function callDiff(
-  step: StreamStep
+  step: StreamStep,
 ): { view: DiffView; text: string | null } | null {
   if (step.format !== "diff") return null
   if (isBuiltinStep(step)) return showsError(step) ? null : builtinDiff(step)

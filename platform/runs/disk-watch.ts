@@ -51,7 +51,7 @@ export function watchDisk(options: {
       if (stopped) return
       const text = error instanceof Error ? error.message : String(error)
       log(
-        `The volume of the run ${runId} could not be measured: ${text.split("\n")[0]}`
+        `The volume of the run ${runId} could not be measured: ${text.split("\n")[0]}`,
       )
     }
     timer = setTimeout(() => void measure(), intervalMs)

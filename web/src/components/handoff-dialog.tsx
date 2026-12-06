@@ -1,6 +1,6 @@
-import * as React from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { WrenchIcon } from "lucide-react"
+import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
 import { useAgents, useStartRun } from "@/api/queries"
@@ -83,7 +83,7 @@ function HandoffForm({
   const start = useStartRun()
   const { handoff, from } = offer
   const target = useAgents().data?.find(
-    (entry) => entry.kind === "agent" && entry.id === handoff.agentId
+    (entry) => entry.kind === "agent" && entry.id === handoff.agentId,
   )
   const manual =
     target?.kind === "agent"
@@ -108,7 +108,7 @@ function HandoffForm({
           close()
           void navigate({ to: "/runs/$runId", params: { runId: run.id } })
         },
-      }
+      },
     )
   }
 

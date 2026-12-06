@@ -29,7 +29,7 @@ function apply() {
   const root = document.documentElement
   root.classList.toggle("dark", dark)
   for (const meta of document.querySelectorAll<HTMLMetaElement>(
-    'meta[name="theme-color"]'
+    'meta[name="theme-color"]',
   )) {
     meta.content = dark ? barColor.dark : barColor.light
   }
@@ -72,6 +72,6 @@ export function useTheme(): Theme {
   return React.useSyncExternalStore(
     subscribe,
     () => current,
-    () => "system"
+    () => "system",
   )
 }

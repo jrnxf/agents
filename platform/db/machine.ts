@@ -18,7 +18,7 @@ export type MachineSampleRow = {
 
 export async function insertMachineSample(
   db: Db,
-  sample: MachineSampleRow
+  sample: MachineSampleRow,
 ): Promise<void> {
   await run(
     db.orm
@@ -35,20 +35,20 @@ export async function insertMachineSample(
         liveRuns: sample.liveRuns,
         queuedRuns: sample.queuedRuns,
       })
-      .onConflictDoNothing({ target: machineSamples.at })
+      .onConflictDoNothing({ target: machineSamples.at }),
   )
 }
 
 /** Deletes the samples older than `before`. Returns how many it deleted. */
 export async function deleteMachineSamplesBefore(
   db: Db,
-  before: Date
+  before: Date,
 ): Promise<number> {
   const rows = await run(
     db.orm
       .delete(machineSamples)
       .where(lt(machineSamples.at, before))
-      .returning({ at: machineSamples.at })
+      .returning({ at: machineSamples.at }),
   )
   return rows.length
 }
@@ -56,7 +56,7 @@ export async function deleteMachineSamplesBefore(
 /** The samples since `since`, oldest first. */
 export async function listMachineSamples(
   db: Db,
-  since: Date
+  since: Date,
 ): Promise<MachineSampleRow[]> {
   return run(
     db.orm
@@ -71,7 +71,7 @@ export async function listMachineSamples(
       })
       .from(machineSamples)
       .where(gte(machineSamples.at, since))
-      .orderBy(machineSamples.at)
+      .orderBy(machineSamples.at),
   )
 }
 
@@ -95,8 +95,8 @@ export async function readDatabase(db: Db): Promise<DatabaseReading> {
             pg_database_size(current_database()) AS size,
             (SELECT count(*) FROM pg_stat_activity
              WHERE datname = current_database()) AS connections,
-            current_setting('max_connections') AS max_connections`
-    )
+            current_setting('max_connections') AS max_connections`,
+    ),
   )
   const row = rows[0]
   if (!row) throw new Error("The database reading returned no row.")
@@ -127,7 +127,7 @@ export async function readRunCounts(db: Db): Promise<RunCounts> {
           FILTER (WHERE ${runs.state} = 'queued')) * 1000)`,
       })
       .from(runs)
-      .where(inArray(runs.state, ["running", "queued"]))
+      .where(inArray(runs.state, ["running", "queued"])),
   )
   return {
     running: Number(row?.running ?? 0),

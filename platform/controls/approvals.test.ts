@@ -23,30 +23,30 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { listApprovals, type ApprovalRecord } from "../db/approvals"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { getRun, readEventsAfter, type RunRecord } from "../db/runs"
+import { startServer, type HttpServer } from "../http/server"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createSdkRunner } from "../runtime/sdk-runner"
+import { ApprovalError, createApprovals, type Approvals } from "./approvals"
+import { createCanceller } from "./cancel"
+import { createSteerer } from "./steer"
 import { loadConfig } from "@/platform/config"
-import type { Agent } from "@/platform/define"
-import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent"
-import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent"
 
-import { listApprovals, type ApprovalRecord } from "../db/approvals"
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { getRun, readEventsAfter, type RunRecord } from "../db/runs"
 import type { AnswerApprovalResponse, ApiError } from "../http/api-types"
-import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
 import type { StoredEvent } from "../runtime/events"
 import type { ResumeRunInput, Runner, StartRunInput } from "../runtime/runner"
-import { createSdkRunner } from "../runtime/sdk-runner"
-import { createCanceller } from "./cancel"
-import { createSteerer } from "./steer"
-import { ApprovalError, createApprovals, type Approvals } from "./approvals"
+import type { Agent } from "@/platform/define"
+import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -201,7 +201,7 @@ function threeResume(denyNote: string): FakeStep[] {
     {
       type: "emit",
       message: JSON.parse(
-        saved.replaceAll("toolu_fixture_06", "toolu_fixture_04")
+        saved.replaceAll("toolu_fixture_06", "toolu_fixture_04"),
       ),
     },
     {
@@ -210,7 +210,7 @@ function threeResume(denyNote: string): FakeStep[] {
         denied
           .replaceAll("toolu_fixture_01", "toolu_fixture_05")
           .replaceAll("mcp__demo__save_note", "mcp__demo__send_mail")
-          .replaceAll("not now, the trip is cancelled.", denyNote)
+          .replaceAll("not now, the trip is cancelled.", denyNote),
       ),
     },
     play("ask-three.resume-2.jsonl", 23),
@@ -254,12 +254,12 @@ function writeStoveVariant(): void {
   writeVariant(
     "ask-stove.resume.jsonl",
     lines("ask-two.resume.jsonl").map((line, index) =>
-      index >= 16 ? stove(line) : line
-    )
+      index >= 16 ? stove(line) : line,
+    ),
   )
   writeVariant(
     "ask-stove.resume-2.jsonl",
-    lines("ask-two.resume-2.jsonl").map(stove)
+    lines("ask-two.resume-2.jsonl").map(stove),
   )
 }
 
@@ -311,9 +311,9 @@ function writeSameVariant(): void {
       }
       return line.replaceAll(
         "Sent the mail to crew@example.com.",
-        "Saved the note trip."
+        "Saved the note trip.",
       )
-    })
+    }),
   )
   writeVariant("ask-same.resume-2.jsonl", lines("ask-two.resume-2.jsonl"))
 }
@@ -338,7 +338,7 @@ function fake(steps: FakeStep[]): Fake {
   writeFileSync(scriptPath, JSON.stringify(script))
   writeFileSync(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${join(supportDir, "fake-claude.ts")}" "${scriptPath}" "$@"\n`
+    `#!/bin/sh\nexec "${process.execPath}" "${join(supportDir, "fake-claude.ts")}" "${scriptPath}" "$@"\n`,
   )
   chmodSync(executable, 0o755)
   return {
@@ -423,7 +423,7 @@ const manual = { kind: "manual" } as const
 async function waitFor(
   check: () => boolean | Promise<boolean>,
   what: string,
-  timeoutMs = 15_000
+  timeoutMs = 15_000,
 ): Promise<void> {
   const start = Date.now()
   while (!(await check())) {
@@ -483,7 +483,7 @@ function userTexts(child: Fake): string[] {
         .map((block: { type?: unknown; text?: unknown }) =>
           block.type === "text" && typeof block.text === "string"
             ? block.text
-            : ""
+            : "",
         )
         .join("")
     })
@@ -507,10 +507,10 @@ function ranOnce(): void {
 
 function ofType<T extends StoredEvent["type"]>(
   events: StoredEvent[],
-  type: T
+  type: T,
 ): Extract<StoredEvent, { type: T }>[] {
   return events.filter(
-    (event): event is Extract<StoredEvent, { type: T }> => event.type === type
+    (event): event is Extract<StoredEvent, { type: T }> => event.type === type,
   )
 }
 
@@ -559,14 +559,17 @@ describe("an ask call", () => {
     // Each approval sits at the step of its call.
     const stored = await readEventsAfter(db, run.id, 0)
     const steps = new Map(
-      ofType(stored, "step.start").map((event) => [event.toolUseId, event.step])
+      ofType(stored, "step.start").map((event) => [
+        event.toolUseId,
+        event.step,
+      ]),
     )
     expect(note.step).toBe(steps.get("toolu_fixture_01") ?? -1)
     expect(mail.step).toBe(steps.get("toolu_fixture_02") ?? -1)
     // The approval events come after the result, one for each approval.
     const opened = ofType(stored, "approval")
     expect(opened.map((event) => event.id).sort()).toEqual(
-      [note.id, mail.id].sort()
+      [note.id, mail.id].sort(),
     )
     const resultSeq = ofType(stored, "result").at(-1)?.seq ?? Infinity
     for (const event of opened) expect(event.seq).toBeGreaterThan(resultSeq)
@@ -743,7 +746,7 @@ describe("several ask calls in one turn", () => {
     // The mark is in the transcript too, before the end of the run.
     const updates = ofType(
       await readEventsAfter(db, run.id, 0),
-      "approval.update"
+      "approval.update",
     )
     expect(updates.at(-1)).toMatchObject({
       id: byTool(after, "demo.save_note").id,
@@ -758,7 +761,7 @@ describe("several ask calls in one turn", () => {
       twoStart.map((step) =>
         step.type === "fixture"
           ? { ...step, file: step.file.replace("ask-two", "ask-stove") }
-          : step
+          : step,
       ),
       [
         waitUser,
@@ -782,7 +785,7 @@ describe("several ask calls in one turn", () => {
     // The resume defers the new call, and the run waits again.
     await waitFor(
       async () => (await listApprovals(db, run.id)).length === 3,
-      "the new approval"
+      "the new approval",
     )
     await settled(run.id, "waiting")
     await s.executor.idle()
@@ -806,7 +809,7 @@ describe("several ask calls in one turn", () => {
     ])
     ranOnce()
     expect(
-      (await listApprovals(db, run.id)).map((a) => [a.wait, a.state])
+      (await listApprovals(db, run.id)).map((a) => [a.wait, a.state]),
     ).toEqual([
       [1, "not_used"],
       [1, "approved"],
@@ -823,7 +826,7 @@ describe("several ask calls in one turn", () => {
           ? { ...step, file: step.file.replace("ask-two", "ask-same") }
           : step.type === "tool" && step.toolUseId === "toolu_fixture_02"
             ? call("ask-same.start.jsonl", 25)
-            : step
+            : step,
       ),
       twoResume("ask-same"),
     ])
@@ -837,7 +840,7 @@ describe("several ask calls in one turn", () => {
       uses: 0,
     })
     expect(
-      ofType(await readEventsAfter(db, run.id, 0), "approval")
+      ofType(await readEventsAfter(db, run.id, 0), "approval"),
     ).toHaveLength(1)
 
     await s.approvals.answer(approvals[0]?.id ?? "", { decision: "approve" })
@@ -911,7 +914,7 @@ describe("the answer of the owner", () => {
     expect(userTexts(s.launched[1] as Fake)).toEqual([""])
     const updates = ofType(
       await readEventsAfter(db, run.id, 0),
-      "approval.update"
+      "approval.update",
     )
     expect(updates).toEqual([
       expect.objectContaining({
@@ -1081,11 +1084,11 @@ describe("POST /api/approvals/:id", () => {
     const mail = byTool(approvals, "demo.send_mail")
 
     expect(
-      (await post(`/api/approvals/${note.id}`, { decision: "maybe" })).status
+      (await post(`/api/approvals/${note.id}`, { decision: "maybe" })).status,
     ).toBe(400)
     expect(
       (await post(`/api/approvals/${note.id}`, { decision: "approve", x: 1 }))
-        .status
+        .status,
     ).toBe(400)
 
     const response = await post(`/api/approvals/${note.id}`, {
@@ -1111,10 +1114,10 @@ describe("POST /api/approvals/:id", () => {
         await post("/api/approvals/00000000-0000-4000-8000-000000000000", {
           decision: "approve",
         })
-      ).status
+      ).status,
     ).toBe(404)
     expect(
-      (await post("/api/approvals/not-an-id", { decision: "approve" })).status
+      (await post("/api/approvals/not-an-id", { decision: "approve" })).status,
     ).toBe(404)
 
     const last = await post(`/api/approvals/${mail.id}`, {

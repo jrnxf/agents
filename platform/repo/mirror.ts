@@ -118,7 +118,7 @@ export type Mirrors = {
    */
   pin(
     run: CloneRun & { baseCommit: string; pushedCommit?: string | null },
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<void>
   /**
    * Fetches a bundle of the work of a run into the mirror, with a check of each
@@ -129,7 +129,7 @@ export type Mirrors = {
   receive(
     key: ReceiveKey,
     bundle: Uint8Array,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<Received>
   /**
    * The work of one commit that a receive of the run imported. Throws a
@@ -139,13 +139,13 @@ export type Mirrors = {
   imported(
     key: Omit<ReceiveKey, "callId">,
     commit: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<Received>
   /** The bytes of a blob in the mirror of a repository. */
   blob(
     repository: string,
     sha: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<Uint8Array>
   /**
    * Removes the refs of each run that `keep` does not return, in every
@@ -156,7 +156,7 @@ export type Mirrors = {
    */
   forget(
     keep: (runIds: string[]) => Promise<ReadonlySet<string>>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<number>
   /**
    * Fetches the head of the default branch of a repository into its mirror,
@@ -172,7 +172,7 @@ export type Mirrors = {
   skills(
     repository: string,
     commit: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<Skill[]>
 }
 
@@ -264,7 +264,7 @@ class GitError extends Error {
   constructor(
     message: string,
     readonly refused: boolean,
-    readonly silent = false
+    readonly silent = false,
   ) {
     super(message)
     this.name = "GitError"
@@ -298,7 +298,7 @@ type GitOptions = {
 async function readUpTo(
   stream: ReadableStream<Uint8Array>,
   limitBytes: number | undefined,
-  kill: () => void
+  kill: () => void,
 ): Promise<{ bytes: Uint8Array; cut: boolean }> {
   if (limitBytes === undefined) {
     return { bytes: await new Response(stream).bytes(), cut: false }
@@ -350,7 +350,7 @@ function inScope(scope: GitScope | undefined, command: string[]) {
 
 async function runGit(
   args: string[],
-  { timeoutMs, signal, signIn, scope, input, limitBytes }: GitOptions
+  { timeoutMs, signal, signIn, scope, input, limitBytes }: GitOptions,
 ): Promise<Uint8Array> {
   signal?.throwIfAborted()
   const scoped = inScope(scope, ["git", ...args])
@@ -397,11 +397,11 @@ async function runGit(
     // The first word that is no option and no value of `-c`.
     const command =
       args.find(
-        (arg, index) => !arg.startsWith("-") && args[index - 1] !== "-c"
+        (arg, index) => !arg.startsWith("-") && args[index - 1] !== "-c",
       ) ?? "git"
     if (late) {
       throw new Error(
-        `git ${command} did not end within its time limit of ${timeoutMs / 1000} s.`
+        `git ${command} did not end within its time limit of ${timeoutMs / 1000} s.`,
       )
     }
     // In its scope, only the kernel kills git or a helper of git (such as
@@ -412,14 +412,14 @@ async function runGit(
     ) {
       throw new GitError(
         `git ${command} was killed, most likely for memory over its limit of ${scope.memory}.`,
-        false
+        false,
       )
     }
     if (exitCode !== 0) {
       throw new GitError(
         `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`,
         REFUSED.test(stderr),
-        exitCode === 1 && stderr.trim() === ""
+        exitCode === 1 && stderr.trim() === "",
       )
     }
     return stdout.bytes
@@ -452,7 +452,7 @@ export async function hasClone(sandbox: ToolSandbox): Promise<boolean> {
 async function cloneBundle(
   sandbox: ToolSandbox,
   from: { bundle: Uint8Array; ref: string; branch: string; commit: string },
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
 ): Promise<boolean> {
   signal?.throwIfAborted()
   const callId = `clone-${randomUUID()}`
@@ -475,7 +475,7 @@ async function cloneBundle(
       `mv ${CLONE_DIR} ${REPO}`,
       `: > ${CLONED}`,
     ].join("\n"),
-    { timeoutSeconds: CLONE_TIMEOUT_SEC }
+    { timeoutSeconds: CLONE_TIMEOUT_SEC },
   )
   const status = await follow(sandbox, callId, CLONE_TIMEOUT_SEC, { signal })
   if (status.state === "ended" && status.exitCode === 0) {
@@ -484,14 +484,14 @@ async function cloneBundle(
   const how =
     status.state === "ended" ? `exit code ${status.exitCode}` : "it was lost"
   throw new Error(
-    `The clone of the repository in the sandbox failed (${how}): ${oneLine(status.output)}`
+    `The clone of the repository in the sandbox failed (${how}): ${oneLine(status.output)}`,
   )
 }
 
 // The result of the work, or the reason of the signal when that comes first.
 function untilAborted<T>(
   work: Promise<T>,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
 ): Promise<T> {
   if (signal === undefined) return work
   return new Promise<T>((resolve, reject) => {
@@ -544,7 +544,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     const next = (turns.get(key) ?? Promise.resolve()).then(work)
     turns.set(
       key,
-      next.catch(() => undefined)
+      next.catch(() => undefined),
     )
     return next
   }
@@ -566,7 +566,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     source: string,
     ref: string,
     signal: AbortSignal | undefined,
-    again = true
+    again = true,
   ): Promise<void> {
     const url = remoteUrl(repository)
     const secret = await token?.(repository, signal)
@@ -587,7 +587,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
           timeoutMs,
           signal,
           ...(secret === undefined ? {} : { signIn: credential(url, secret) }),
-        }
+        },
       )
     } catch (error) {
       if (
@@ -616,7 +616,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     const has = (commit: string) =>
       inMirror(["cat-file", "-e", `${commit}^{commit}`]).then(
         () => true,
-        () => false
+        () => false,
       )
 
     const fetchRef = (source: string) =>
@@ -633,12 +633,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         } catch (error) {
           throw new Error(
             `The base commit ${baseCommit} of the run is not on ${run.repository} any more, so its workspace cannot be made again: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error }
+            { cause: error },
           )
         }
       }
       await inMirror(["maintenance", "run", "--auto", "--quiet"]).catch(
-        (error: Error) => log(`The care of a mirror failed: ${error.message}`)
+        (error: Error) => log(`The care of a mirror failed: ${error.message}`),
       )
     }
     // The commit of the first clone, also when the default branch moved.
@@ -648,7 +648,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
 
   async function prepare(
     run: CloneRun,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<Checkout> {
     const { ref, inMirror } = await place(run, signal)
     const commit = new TextDecoder()
@@ -674,7 +674,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
           "pack.threads=1",
           ...args,
         ],
-        { timeoutMs, signal, scope, ...(input === undefined ? {} : { input }) }
+        { timeoutMs, signal, scope, ...(input === undefined ? {} : { input }) },
       )
 
   // The ref of the work of one call. A later call of the run gets its own.
@@ -688,7 +688,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   async function receive(
     key: ReceiveKey,
     bundle: Uint8Array,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<Received> {
     signal?.throwIfAborted()
     checkBundle(bundle)
@@ -712,7 +712,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       ])
     } catch (error) {
       throw new ToolError(
-        `The service could not take the commits of the workspace: ${(error as Error).message}`
+        `The service could not take the commits of the workspace: ${(error as Error).message}`,
       )
     } finally {
       await rm(file, { force: true })
@@ -734,7 +734,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   function readFailed(error: unknown): never {
     if (error instanceof GitError) {
       throw new ToolError(
-        `The service could not read the commits of the workspace: ${error.message}`
+        `The service could not read the commits of the workspace: ${error.message}`,
       )
     }
     throw error
@@ -745,7 +745,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   async function read(
     key: Omit<ReceiveKey, "callId">,
     head: string,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<Received> {
     const git = inMirrorOf(key.repository, signal)
     const textOf = (args: string[], input?: string) => text(git, args, input)
@@ -763,11 +763,11 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       (error: unknown) => {
         if (error instanceof GitError && error.silent) return false
         throw error
-      }
+      },
     )
     if (!descends) {
       throw new ToolError(
-        `The commit ${head} of the workspace does not descend from the base commit ${base} of the clone. Make the branch from the clone of the run, and try again.`
+        `The commit ${head} of the workspace does not descend from the base commit ${base} of the clone. Make the branch from the clone of the run, and try again.`,
       )
     }
     const [baseTree, headTree] = (
@@ -784,7 +784,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         "--no-abbrev",
         from,
         head,
-      ])
+      ]),
     )
     // Before the card, so the owner never approves work that cannot be sent.
     // Git prints one size for each id, in the order of the ids.
@@ -792,7 +792,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     const sizes = (
       await textOf(
         ["cat-file", "--batch-check=%(objectsize)"],
-        changed.map((file) => `${file.blob}\n`).join("")
+        changed.map((file) => `${file.blob}\n`).join(""),
       )
     )
       .trim()
@@ -801,12 +801,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       const size = Number(sizes[index])
       if (!(size <= maxFileBytes)) {
         throw new ToolError(
-          `The file ${file.path} of the work has ${size} bytes, and pr.open sends no file over ${maxFileBytes} bytes. Take it out of the commits, and try again.`
+          `The file ${file.path} of the work has ${size} bytes, and pr.open sends no file over ${maxFileBytes} bytes. Take it out of the commits, and try again.`,
         )
       }
     }
     const lines = parseNumstat(
-      await textOf(["diff", "--numstat", "-z", "--no-renames", from, head])
+      await textOf(["diff", "--numstat", "-z", "--no-renames", from, head]),
     )
     for (const file of files) {
       const counted = lines.get(file.path)
@@ -825,7 +825,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   async function imported(
     key: Omit<ReceiveKey, "callId">,
     commit: string,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<Received> {
     const git = inMirrorOf(key.repository, signal)
     // Only a ref that does not exist means "not imported". Any other
@@ -842,11 +842,11 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         (error: unknown) => {
           if (error instanceof GitError && error.silent) return false
           throw error
-        }
+        },
       ))
     if (!there) {
       throw new ToolError(
-        `The service imported no commit ${commit} for this run, so it opened no pull request. Call pr.open again so the owner can review the current commit.`
+        `The service imported no commit ${commit} for this run, so it opened no pull request. Call pr.open again so the owner can review the current commit.`,
       )
     }
     return read(key, commit, signal).catch(readFailed)
@@ -855,7 +855,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   async function blob(
     repository: string,
     sha: string,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<Uint8Array> {
     if (!/^[0-9a-f]{40}$/.test(sha)) {
       throw new Error(`"${sha}" is not a blob id.`)
@@ -866,7 +866,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     // covers a blob that an approved call names in some other way.
     if (!(size <= maxFileBytes)) {
       throw new ToolError(
-        `A file of the work has ${size} bytes, and pr.open sends no file over ${maxFileBytes} bytes. Take it out of the commits, and try again.`
+        `A file of the work has ${size} bytes, and pr.open sends no file over ${maxFileBytes} bytes. Take it out of the commits, and try again.`,
       )
     }
     return git(["cat-file", "blob", sha])
@@ -878,7 +878,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
 
   async function head(
     repository: string,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<string> {
     signal?.throwIfAborted()
     const mirror = mirrorPath(dir, repository)
@@ -888,7 +888,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       await text(
         (args) =>
           runGit([`--git-dir=${mirror}`, ...args], { timeoutMs, signal }),
-        ["rev-parse", "--verify", `${headRef}^{commit}`]
+        ["rev-parse", "--verify", `${headRef}^{commit}`],
       )
     ).trim()
   }
@@ -896,7 +896,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   async function skills(
     repository: string,
     commit: string,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<Skill[]> {
     signal?.throwIfAborted()
     if (!/^[0-9a-f]{40}$/.test(commit)) {
@@ -927,7 +927,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
     // No folder of skills, or a file or a link in its place: no skills.
     const [dirEntry] = treeEntries(
-      await git(["ls-tree", "-z", commit, "--", skillsDir])
+      await git(["ls-tree", "-z", commit, "--", skillsDir]),
     )
     if (dirEntry?.type !== "tree") return []
     // A hostile repository can hold a great many folders. The list needs
@@ -937,7 +937,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     const folders = treeEntries(
       await git(["ls-tree", "-z", dirEntry.oid], {
         limitBytes: folderListBytes,
-      })
+      }),
     )
       .filter((entry) => entry.type === "tree" && canList(entry.name))
       .slice(0, skillLimits.count * 10)
@@ -953,13 +953,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         commit,
         "--",
         ...folders.map((folder) => `${skillsDir}/${folder}/SKILL.md`),
-      ])
+      ]),
     )
       .filter(
         (entry) =>
           (entry.mode === "100644" || entry.mode === "100755") &&
           entry.size !== null &&
-          entry.size <= skillLimits.fileBytes
+          entry.size <= skillLimits.fileBytes,
       )
       .slice(0, skillLimits.count)
     if (files.length === 0) return []
@@ -993,7 +993,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   async function forgetIn(
     mirror: string,
     keep: (runIds: string[]) => Promise<ReadonlySet<string>>,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<number> {
     const inMirror = (args: string[], input?: string) =>
       runGit([`--git-dir=${mirror}`, ...args], {
@@ -1002,7 +1002,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         ...(input === undefined ? {} : { input }),
       })
     const listed = new TextDecoder().decode(
-      await inMirror(["for-each-ref", "--format=%(refname)", ...runRefs])
+      await inMirror(["for-each-ref", "--format=%(refname)", ...runRefs]),
     )
     const byRun = new Map<string, string[]>()
     for (const ref of listed.split("\n")) {
@@ -1019,12 +1019,12 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     // One transaction: each ref goes, or none does.
     await inMirror(
       ["update-ref", "--stdin"],
-      gone.map((ref) => `delete ${ref}\n`).join("")
+      gone.map((ref) => `delete ${ref}\n`).join(""),
     )
     // The commits of the refs are now unreachable. The care of git prunes them
     // when they are old enough.
     await inMirror(["maintenance", "run", "--auto", "--quiet"]).catch(
-      (error: Error) => log(`The care of a mirror failed: ${error.message}`)
+      (error: Error) => log(`The care of a mirror failed: ${error.message}`),
     )
     return gone.length
   }
@@ -1035,7 +1035,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       (error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return []
         throw error
-      }
+      },
     )
     const found: string[] = []
     for (const owner of owners) {
@@ -1053,14 +1053,14 @@ export function createMirrors(options: MirrorOptions): Mirrors {
 
   async function forget(
     keep: (runIds: string[]) => Promise<ReadonlySet<string>>,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<number> {
     let removed = 0
     for (const mirror of await mirrorFolders()) {
       signal?.throwIfAborted()
       removed += await untilAborted(
         inTurn(mirror, () => forgetIn(mirror, keep, signal)),
-        signal
+        signal,
       )
     }
     return removed
@@ -1071,7 +1071,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     prepare: (run, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, run.repository), () => prepare(run, signal)),
-        signal
+        signal,
       ),
     pin: (run, signal) =>
       untilAborted(
@@ -1085,34 +1085,34 @@ export function createMirrors(options: MirrorOptions): Mirrors {
             await inMirror(["update-ref", importRef(run.runId, pushed), pushed])
           }
         }),
-        signal
+        signal,
       ),
     receive: (key, bundle, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, key.repository), () =>
-          receive(key, bundle, signal)
+          receive(key, bundle, signal),
         ),
-        signal
+        signal,
       ),
     imported: (key, commit, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, key.repository), () =>
-          imported(key, commit, signal)
+          imported(key, commit, signal),
         ),
-        signal
+        signal,
       ),
     blob: (repository, sha, signal) => blob(repository, sha, signal),
     head: (repository, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, repository), () => head(repository, signal)),
-        signal
+        signal,
       ),
     skills: (repository, commit, signal) =>
       untilAborted(
         inTurn(mirrorPath(dir, repository), () =>
-          skills(repository, commit, signal)
+          skills(repository, commit, signal),
         ),
-        signal
+        signal,
       ),
   }
 }
@@ -1148,7 +1148,7 @@ function treeEntries(output: Uint8Array): TreeEntry[] {
 async function text(
   git: (args: string[], input?: string) => Promise<Uint8Array>,
   args: string[],
-  input?: string
+  input?: string,
 ): Promise<string> {
   return new TextDecoder().decode(await git(args, input))
 }
@@ -1174,13 +1174,13 @@ function parseRaw(output: string): ChangedFile[] {
     const [oldMode, newMode, , blob, letter] = meta.slice(1).split(" ")
     if (oldMode === SUBMODULE || newMode === SUBMODULE) {
       throw new ToolError(
-        `The work changes the submodule ${path}. pr.open cannot open a pull request that changes a submodule. Undo that change, and try again.`
+        `The work changes the submodule ${path}. pr.open cannot open a pull request that changes a submodule. Undo that change, and try again.`,
       )
     }
     const status = statuses[letter ?? ""]
     if (status === undefined) {
       throw new Error(
-        `The diff of the mirror has the unknown status "${letter}".`
+        `The diff of the mirror has the unknown status "${letter}".`,
       )
     }
     const deleted = status === "deleted"
@@ -1199,7 +1199,7 @@ function parseRaw(output: string): ChangedFile[] {
 // The `--numstat -z` diff: `<added>\t<removed>\t<path>\0`. A binary file
 // has `-` for both.
 function parseNumstat(
-  output: string
+  output: string,
 ): Map<string, { added: number | null; removed: number | null }> {
   const lines = new Map<
     string,

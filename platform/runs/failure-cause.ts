@@ -8,10 +8,11 @@ import {
   readFailedModelRequest,
   type ModelRequestRow,
 } from "../db/model-requests"
+import { statusOf } from "./error-status"
+
 import type { Db } from "../db/pool"
 import type { Pool } from "../define"
 import type { RunFailure } from "../runtime/runner"
-import { statusOf } from "./error-status"
 import type { FailureKind } from "./lifecycle"
 
 export const failureLayers = [
@@ -155,7 +156,7 @@ export function limitRecord(
     queued?: boolean
     override?: { by: string; at: string } | null
     holds?: string[]
-  }
+  },
 ): LimitRecord {
   const resetsAt =
     fields.resetsAt instanceof Date
@@ -195,7 +196,7 @@ export function limitRecord(
  * (spec 2.4). The class picks the next action, and where the retry goes.
  */
 export function failureClass(
-  cause: Pick<FailureCause, "layer" | "status" | "errorType" | "limits">
+  cause: Pick<FailureCause, "layer" | "status" | "errorType" | "limits">,
 ): FailureClass {
   if (cause.limits.some((limit) => limit.held)) return "limit"
   const status = statusOf(cause)
@@ -320,7 +321,7 @@ export function factsOf(cause: FailureCause): FailureFacts {
 export function runLimitFacts(
   limit: "run_time" | "sandbox_disk" | "run_spend",
   max: number | null,
-  used: number | null
+  used: number | null,
 ): CauseFacts {
   const unit =
     limit === "run_time" ? "minutes" : limit === "sandbox_disk" ? "gb" : "usd"
@@ -343,7 +344,7 @@ export async function readFailureCause(
   input: Omit<Parameters<typeof causeOf>[0], "failedRequest"> & {
     since: Date | null
   },
-  log: (message: string) => void
+  log: (message: string) => void,
 ): Promise<FailureCause> {
   const { since, ...rest } = input
   let failedRequest: ModelRequestRow | null = null
@@ -352,7 +353,7 @@ export async function readFailureCause(
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error)
     log(
-      `The failed model request of the run ${runId} could not be read: ${text.split("\n")[0]}`
+      `The failed model request of the run ${runId} could not be read: ${text.split("\n")[0]}`,
     )
   }
   return causeOf({ ...rest, failedRequest })

@@ -22,6 +22,14 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { startFakeModelApi, type FakeModelApi } from "./fake-model-api"
+import {
+  makeBareRepository,
+  MODEL,
+  REPOSITORY,
+  startHarness,
+  type Harness,
+} from "./sandbox-harness"
 import { createSteerer, type Steerer } from "@/platform/controls/steer"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
@@ -32,16 +40,8 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import { until } from "@/tests/support/service-process"
 import { testInstance } from "@/tests/support/sandbox"
-import { startFakeModelApi, type FakeModelApi } from "./fake-model-api"
-import {
-  makeBareRepository,
-  MODEL,
-  REPOSITORY,
-  startHarness,
-  type Harness,
-} from "./sandbox-harness"
+import { until } from "@/tests/support/service-process"
 
 const skill = "live-marker"
 const marker = "SKILLBODY-7781"
@@ -120,7 +120,7 @@ const settled = (runId: string): Promise<RunRecord> =>
         ? run
         : null
     },
-    180_000
+    180_000,
   )
 
 test("a plain steer after a /skill steer reaches the model after the skill", async () => {
@@ -133,9 +133,9 @@ test("a plain steer after a /skill steer reaches the model after the skill", asy
     "the Bash call starts",
     async () =>
       (await readEventsAfter(db, runId, 0)).some(
-        (event) => event.type === "tool.input" && event.toolName === "Bash"
+        (event) => event.type === "tool.input" && event.toolName === "Bash",
       ) || null,
-    120_000
+    120_000,
   )
   const slash = await steerer.steer(runId, `/${skill} STEER-A`)
   const plain = await steerer.steer(runId, "STEER-B: say two.")
@@ -144,7 +144,7 @@ test("a plain steer after a /skill steer reaches the model after the skill", asy
   const run = await settled(runId)
   expect(run.state).toBe("succeeded")
   const read = (await readEventsAfter(db, runId, 0)).flatMap((event) =>
-    event.type === "steer.read" ? [event.id] : []
+    event.type === "steer.read" ? [event.id] : [],
   )
   expect(read).toEqual([slash.id, plain.id])
   // The skill text sits before the plain steer in the history of the model.

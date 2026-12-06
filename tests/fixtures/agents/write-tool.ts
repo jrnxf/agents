@@ -1,6 +1,5 @@
-import { z } from "zod"
-
 import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { z } from "zod"
 
 // An agent for the ledger tests (spec 5.6). It has a write tool with a
 // reconcile, a write tool without one, and a read tool. Each handler writes

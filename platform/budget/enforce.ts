@@ -17,7 +17,6 @@
 // The executor tells the listeners about each hold, ask and pause with a
 // "budget" notice (BudgetNotice). The phone notifications (T36) hang off it.
 
-import type { Agent, Pool } from "../define"
 import {
   answerApproval,
   listApprovals,
@@ -27,13 +26,8 @@ import {
   type NewApproval,
 } from "../db/approvals"
 import { listBudgetOverrides } from "../db/budget-overrides"
-import type { Db } from "../db/pool"
-import type { RunRecord } from "../db/runs"
-import type { FailureCause, LimitRecord } from "../runs/failure-cause"
-import { holdCause, holdLimits } from "./hold"
 import { latestWindowSamples, sumCostByAgent } from "../db/usage"
-import type { ApprovalField, StoredEvent } from "../runtime/events"
-import type { RunOutcome, ToolDecider } from "../runtime/runner"
+import { holdCause, holdLimits } from "./hold"
 import {
   budgetOf,
   ceilingState,
@@ -51,6 +45,13 @@ import {
   type LiveSpend,
 } from "./rules"
 import { planBudgetWindow } from "./samples"
+
+import type { Db } from "../db/pool"
+import type { RunRecord } from "../db/runs"
+import type { Agent, Pool } from "../define"
+import type { FailureCause, LimitRecord } from "../runs/failure-cause"
+import type { ApprovalField, StoredEvent } from "../runtime/events"
+import type { RunOutcome, ToolDecider } from "../runtime/runner"
 
 /**
  * What the owner hears about the budget. T36 sends it to the phone. It is
@@ -251,7 +252,7 @@ export type Enforcer = {
     run: RunRecord,
     agent: Agent,
     inner: ToolDecider,
-    options?: { costFromProxy?: boolean }
+    options?: { costFromProxy?: boolean },
   ): BudgetStream
   /** Sets the timer of a paused run. */
   arm(approval: Pick<ApprovalRecord, "id" | "resumeAt">): void
@@ -311,7 +312,7 @@ type Reading = { budget: AgentBudget; view: BudgetView }
 function agentNotice(
   action: "queued" | "ask",
   { budget, view }: Reading,
-  now: Date
+  now: Date,
 ): BudgetNotice {
   const ends = budget.period.end.getTime() > now.getTime()
   return {
@@ -330,7 +331,7 @@ function agentNotice(
 function ceilingNotice(
   action: "queued" | "ask",
   ceiling: Extract<CeilingState, { reached: true }>,
-  planCeiling: number
+  planCeiling: number,
 ): BudgetNotice {
   return {
     reason: "ceiling",
@@ -349,7 +350,7 @@ function capNotice(
   action: "queued" | "ask",
   reason: "agent-share" | "api-cap",
   { budget, view }: Reading,
-  now: Date
+  now: Date,
 ): BudgetNotice {
   const ends = budget.period.end.getTime() > now.getTime()
   return {
@@ -371,7 +372,7 @@ function noticeOf(
   reason: BudgetReason,
   reading: Reading,
   planCeiling: number,
-  now: Date
+  now: Date,
 ): BudgetNotice {
   const { view } = reading
   const pool = { pool: view.pool }
@@ -389,7 +390,7 @@ function askApproval(
   reason: BudgetReason,
   { budget, view }: Reading,
   planCeiling: number,
-  toolUseId: string
+  toolUseId: string,
 ): NewApproval {
   const shared = {
     kind: "budget" as const,
@@ -472,7 +473,7 @@ function pauseApproval(resumeAt: Date): NewApproval {
 
 /** The reasons of the budget approvals that the owner approved for a run. */
 function approvedReasons(
-  approvals: readonly ApprovalRecord[]
+  approvals: readonly ApprovalRecord[],
 ): Set<BudgetReason> {
   const reasons = new Set<BudgetReason>()
   for (const approval of approvals) {
@@ -501,7 +502,7 @@ export async function budgetDenied(db: Db, runId: string): Promise<boolean> {
     (approval) =>
       approval.wait === lastWait &&
       approval.kind === "budget" &&
-      approval.state === "denied"
+      approval.state === "denied",
   )
 }
 
@@ -603,7 +604,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         timers.delete(id)
         void resume(id, tries + 1)
       },
-      Math.min(base * 2 ** tries, maxRetryMs)
+      Math.min(base * 2 ** tries, maxRetryMs),
     )
     timer.unref?.()
     timers.set(id, timer)
@@ -624,7 +625,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
         }
         void resume(id, 0)
       },
-      Math.min(delay, maxTimerMs)
+      Math.min(delay, maxTimerMs),
     )
     timer.unref?.()
     timers.set(id, timer)
@@ -676,7 +677,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
             view.ceiling.reached ? view.ceiling.resetsAt : null,
             ends ? budget.period.end : null,
           ],
-          at
+          at,
         ),
       }
     },
@@ -698,8 +699,8 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
       }
       return holdCause(
         own.limits.map((limit) =>
-          limit.held ? { ...limit, holds: [...others].sort() } : limit
-        )
+          limit.held ? { ...limit, holds: [...others].sort() } : limit,
+        ),
       )
     },
 
@@ -746,7 +747,8 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
             listApprovals(db, run.id).then(approvedReasons),
             listBudgetOverrides(db, run.id),
           ]).then(
-            ([reasons, overrides]) => new Set([...reasons, ...overrides.keys()])
+            ([reasons, overrides]) =>
+              new Set([...reasons, ...overrides.keys()]),
           )
           loaded.catch(() => {
             if (approved === loaded) approved = null
@@ -794,7 +796,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
                 reason,
                 reading,
                 planCeiling,
-                toolUseId
+                toolUseId,
               ),
               notice: noticeOf("ask", reason, reading, planCeiling, now()),
               deferredIds,

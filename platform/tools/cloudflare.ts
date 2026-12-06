@@ -120,7 +120,7 @@ export function createBuildLogTool(options: BuildLogToolOptions = {}) {
       const config = getConfig()
       if (config === undefined) {
         throw new Error(
-          "The Cloudflare build log is not set up. Set CLOUDFLARE_BUILDS_READ_TOKEN and CLOUDFLARE_ACCOUNT_ID."
+          "The Cloudflare build log is not set up. Set CLOUDFLARE_BUILDS_READ_TOKEN and CLOUDFLARE_ACCOUNT_ID.",
         )
       }
       const get: Get = async (path, shape) => {
@@ -136,7 +136,7 @@ export function createBuildLogTool(options: BuildLogToolOptions = {}) {
         const answer = shape.safeParse(body)
         if (!answer.success) {
           throw new Error(
-            "Cloudflare gave an answer that the tool cannot read."
+            "Cloudflare gave an answer that the tool cannot read.",
           )
         }
         return answer.data
@@ -153,12 +153,12 @@ export function createBuildLogTool(options: BuildLogToolOptions = {}) {
       }
       if (log.stop !== null) {
         header.push(
-          `Stopped before the end of the log: ${log.stop}. The text below may not be the end of the log.`
+          `Stopped before the end of the log: ${log.stop}. The text below may not be the end of the log.`,
         )
       }
       if (log.cut) {
         header.push(
-          `Cut: only the last ${buildLogLimits.logChars} characters of the log that the tool read follow.`
+          `Cut: only the last ${buildLogLimits.logChars} characters of the log that the tool read follow.`,
         )
       }
       return `${header.join("\n")}\n\n${log.end}`

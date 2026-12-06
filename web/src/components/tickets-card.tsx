@@ -1,19 +1,18 @@
-// The Tickets card of the home screen (ticket loop spec 5.1, 5.3, 5.4): each
-// list as one tree of rows in the pulse task-row style, the answers of a
-// pending list, the review of a ticket that needs the owner, and the blocker
-// question at the top of its list.
-import * as React from "react"
+import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { useQueryClient } from "@tanstack/react-query"
 import { CatchBoundary, Link } from "@tanstack/react-router"
-import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
+import { cn } from "cn"
 import {
   ArrowUpRightIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   GitBranchIcon,
 } from "lucide-react"
-import type { ApiTicket } from "@platform/http/api-types"
-import { cn } from "cn"
+// The Tickets card of the home screen (ticket loop spec 5.1, 5.3, 5.4): each
+// list as one tree of rows in the pulse task-row style, the answers of a
+// pending list, the review of a ticket that needs the owner, and the blocker
+// question at the top of its list.
+import * as React from "react"
 
 import {
   ticketsQuery,
@@ -51,6 +50,8 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { useMinute } from "@/hooks/use-minute"
 
+import type { ApiTicket } from "@platform/http/api-types"
+
 type Width = "phone" | "desktop"
 
 const wideQuery = "(min-width: 48rem)"
@@ -64,7 +65,7 @@ function useWidth(): Width {
       return () => media.removeEventListener("change", onChange)
     },
     () => window.matchMedia(wideQuery).matches,
-    () => true
+    () => true,
   )
   return wide ? "desktop" : "phone"
 }
@@ -111,7 +112,7 @@ function RelationProvider({
       setTarget(n)
       return row?.querySelector<HTMLElement>("[data-deps-trigger]") ?? row
     },
-    [scope]
+    [scope],
   )
   return (
     <CardContext value={{ model, phone, target, jump, scope }}>
@@ -127,7 +128,7 @@ function useRowTarget(n: number) {
     props: { id: `${card.scope}-t${n}` },
     className: cn(
       card.target === n &&
-        "bg-accent after:absolute after:inset-y-0 after:left-0 after:w-0.5 after:bg-foreground hover:bg-accent"
+        "bg-accent after:absolute after:inset-y-0 after:left-0 after:w-0.5 after:bg-foreground hover:bg-accent",
     ),
   }
 }
@@ -145,7 +146,7 @@ function ListBadge({
       className={cn(
         "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap",
         tone === "attn" && "border-border text-foreground",
-        tone === "plain" && "border-border text-muted-foreground"
+        tone === "plain" && "border-border text-muted-foreground",
       )}
     >
       {tone === "attn" && (
@@ -193,7 +194,7 @@ function Ext({
 function QuietLink({ link }: { link: StatusLink }) {
   const className = cn(
     extClass,
-    "text-xs text-muted-foreground no-underline hover:text-foreground hover:underline"
+    "text-xs text-muted-foreground no-underline hover:text-foreground hover:underline",
   )
   const arrow = (
     <ArrowUpRightIcon
@@ -261,7 +262,7 @@ function Dot({ kind, className }: { kind: DotKind; className?: string }) {
             kind === "run" && "live-dot",
             kind === "done" && "size-2 bg-pass-fill",
             kind === "todo" && "size-1.5 bg-muted-foreground",
-            kind === "wait" && "size-1.5 border border-muted-foreground"
+            kind === "wait" && "size-1.5 border border-muted-foreground",
           )}
         />
       )}
@@ -293,7 +294,7 @@ function Guides({ node }: { node: TreeNode }) {
         className={cn(
           GUIDE,
           ELBOW,
-          node.last ? "before:top-0 before:h-1/2" : "before:inset-y-0"
+          node.last ? "before:top-0 before:h-1/2" : "before:inset-y-0",
         )}
       />
     </span>
@@ -362,7 +363,7 @@ function TreeRow({
       className={cn(
         "relative flex min-h-10 items-center gap-2.5 px-4 py-2 text-[0.8125rem] leading-[1.45] hover:bg-accent/70",
         (muted ?? quietDot(dot)) && "text-muted-foreground",
-        row.className
+        row.className,
       )}
     >
       {lead}
@@ -379,7 +380,7 @@ function TreeRow({
           <span
             className={cn(
               "block text-xs text-muted-foreground num",
-              !phone && "truncate"
+              !phone && "truncate",
             )}
           >
             {second}
@@ -435,7 +436,7 @@ function outsideOf(model: ListModel, t: ApiTicket) {
       !(
         sameRepository(b.repository, model.list.repository) &&
         model.numbers.includes(b.number)
-      )
+      ),
   )
 }
 
@@ -479,7 +480,7 @@ function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
           // The ::after widens the tap area to 32 px tall without moving any text.
           "relative inline-flex items-center text-left whitespace-nowrap num outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']",
           // The trigger of pulse's "+1 more wait": dotted, and darker on hover.
-          "cursor-default rounded-sm underline decoration-muted-foreground/40 decoration-dotted underline-offset-4 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-popup-open:text-foreground"
+          "cursor-default rounded-sm underline decoration-muted-foreground/40 decoration-dotted underline-offset-4 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-popup-open:text-foreground",
         )}
       >
         {children}
@@ -498,7 +499,7 @@ function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
               // The classes of the app's PopoverContent, with no padding of its own.
               phone ? "w-[calc(100vw-2.5rem)]" : "w-[26rem]",
               "z-50 flex max-w-[calc(100vw-2rem)] origin-(--transform-origin) flex-col rounded-lg bg-popover py-1.5 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden",
-              "duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-97 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-97"
+              "duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-97 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-97",
             )}
           >
             <DepsList
@@ -587,7 +588,7 @@ function DepsList({
                     "grid w-full items-center gap-x-2 px-3 py-1.5 text-left text-[0.8125rem] leading-5 outline-none hover:bg-muted focus-visible:bg-muted",
                     states
                       ? "grid-cols-[1rem_2.25rem_minmax(0,1fr)_auto]"
-                      : "grid-cols-[2.25rem_minmax(0,1fr)]"
+                      : "grid-cols-[2.25rem_minmax(0,1fr)]",
                   )}
                 >
                   {s && <Dot kind={dotOf[s.kind]} />}
@@ -691,7 +692,7 @@ function ListSource({ className }: { className?: string }) {
     <span
       className={cn(
         "flex min-w-0 items-baseline gap-2 text-[0.8125rem]",
-        className
+        className,
       )}
     >
       <Mono className="shrink-0">{repository}</Mono>
@@ -813,7 +814,7 @@ function PendingRow({ node, pick }: { node: TreeNode; pick: Pick }) {
             <ChevronDownIcon
               className={cn(
                 "size-4 transition-transform",
-                open && "rotate-180"
+                open && "rotate-180",
               )}
             />
           </CollapsibleTrigger>
@@ -891,7 +892,7 @@ function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
               "min-h-0 resize-none bg-background",
               phone
                 ? "rounded-xl py-2.5 text-base md:text-base"
-                : "py-1.5 text-sm"
+                : "py-1.5 text-sm",
             )}
           />
           <p
@@ -911,7 +912,7 @@ function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
         className={cn(
           phone
             ? "grid grid-cols-2 gap-2.5"
-            : "flex items-center justify-end gap-2"
+            : "flex items-center justify-end gap-2",
         )}
       >
         <Button
@@ -961,7 +962,7 @@ function OldBranches({ t, className }: { t: ApiTicket; className?: string }) {
             "min-w-0 text-[0.8125rem] leading-5",
             phone
               ? "grid grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2"
-              : "flex items-center gap-2"
+              : "flex items-center gap-2",
           )}
         >
           <GitBranchIcon
@@ -974,7 +975,7 @@ function OldBranches({ t, className }: { t: ApiTicket; className?: string }) {
           <span
             className={cn(
               "text-xs text-muted-foreground",
-              phone ? "col-start-2" : "shrink-0"
+              phone ? "col-start-2" : "shrink-0",
             )}
           >
             {attemptNote(a, a.attempt === claim.attempt ? claim.prUrl : null)}
@@ -1019,7 +1020,7 @@ function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
           variant="outline"
           className={cn(
             "bg-background",
-            phone && "h-10 flex-1 rounded-xl text-[0.9375rem]"
+            phone && "h-10 flex-1 rounded-xl text-[0.9375rem]",
           )}
           disabled={busy}
           onClick={() => {
@@ -1049,7 +1050,7 @@ function BlockerHelp({ q, className }: { q: Question; className?: string }) {
     <ul
       className={cn(
         "grid gap-0.5 text-xs leading-5 text-muted-foreground",
-        className
+        className,
       )}
     >
       <li>
@@ -1075,7 +1076,7 @@ function BlockerActions({ q, className }: { q: Question; className?: string }) {
       <div
         className={cn(
           phone ? "grid gap-2" : "flex flex-wrap items-center gap-2",
-          className
+          className,
         )}
       >
         <Button
@@ -1089,7 +1090,7 @@ function BlockerActions({ q, className }: { q: Question; className?: string }) {
           variant="outline"
           className={cn(
             "bg-background",
-            phone && "h-10 rounded-xl text-[0.9375rem]"
+            phone && "h-10 rounded-xl text-[0.9375rem]",
           )}
           disabled={answer.isPending}
           onClick={() => send("cancel")}
@@ -1131,7 +1132,7 @@ function BlockerQuestion({
             <ChevronDownIcon
               className={cn(
                 "size-3.5 transition-transform",
-                open && "rotate-180"
+                open && "rotate-180",
               )}
             />
           </CollapsibleTrigger>
@@ -1245,7 +1246,7 @@ function Shell({ children }: { children: React.ReactNode }) {
       <div
         className={cn(
           "border-b bg-subtle px-4 py-2.5",
-          phone ? "grid gap-1.5" : "flex items-center gap-3"
+          phone ? "grid gap-1.5" : "flex items-center gap-3",
         )}
       >
         <ListSource className="min-w-0 flex-1" />

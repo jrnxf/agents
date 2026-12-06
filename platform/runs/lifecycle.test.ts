@@ -39,14 +39,14 @@ describe("transition over every pair of states", () => {
     const refused = runStates.flatMap((from) =>
       runStates
         .filter((to) => !allowed.some(([a, b]) => a === from && b === to))
-        .map((to) => [from, to] as const)
+        .map((to) => [from, to] as const),
     )
     // 36 pairs, 8 of them allowed.
     expect(refused).toHaveLength(28)
     for (const [from, to] of refused) {
       expect(canMove(from, to)).toBe(false)
       expect(() => transition(from, to, detailFor(to))).toThrow(
-        InvalidRunMoveError
+        InvalidRunMoveError,
       )
     }
   })
@@ -68,18 +68,18 @@ describe("a failed run names its failed step", () => {
 
   test("throws with an empty message or with a step that is not a positive whole number", () => {
     expect(() =>
-      transition("running", "failed", { failure: { message: " ", step: 1 } })
+      transition("running", "failed", { failure: { message: " ", step: 1 } }),
     ).toThrow(/message/)
     for (const step of [0, -1, 1.5, Number.NaN]) {
       expect(() =>
-        transition("running", "failed", { failure: { message: "x", step } })
+        transition("running", "failed", { failure: { message: "x", step } }),
       ).toThrow(/step/)
     }
   })
 
   test("throws when a failure comes with another state, and other moves carry no failure", () => {
     expect(() => transition("running", "succeeded", { failure })).toThrow(
-      /Only a failed run/
+      /Only a failed run/,
     )
     expect(transition("queued", "running").failure).toBeNull()
   })
@@ -95,7 +95,7 @@ describe("deriveResult", () => {
           level: "warn",
         },
         text: "ignored",
-      })
+      }),
     ).toEqual({
       sentence: "Digest sent, 4 items",
       label: "digest sent",
@@ -109,7 +109,7 @@ describe("deriveResult", () => {
 
   test("the label is optional", () => {
     expect(
-      deriveResult({ structuredOutput: { sentence: "Done" }, text: null })
+      deriveResult({ structuredOutput: { sentence: "Done" }, text: null }),
     ).toEqual({
       sentence: "Done",
       label: null,
@@ -127,7 +127,7 @@ describe("deriveResult", () => {
   test("a run asks for a notification only through a valid result", () => {
     const asked = { sentence: "Check failed on main", notify: true }
     expect(deriveResult({ structuredOutput: asked, text: null }).notify).toBe(
-      true
+      true,
     )
     for (const structuredOutput of [
       { sentence: "Fixed since", notify: false },
@@ -136,7 +136,7 @@ describe("deriveResult", () => {
       null,
     ]) {
       expect(deriveResult({ structuredOutput, text: "Some text" }).notify).toBe(
-        false
+        false,
       )
     }
   })
@@ -168,7 +168,7 @@ describe("deriveResult", () => {
       deriveResult({
         structuredOutput: { sentence: 5 },
         text: "\n  Sent the mail.  \nMore detail follows.",
-      })
+      }),
     ).toEqual({
       sentence: "Sent the mail.",
       label: null,
@@ -183,7 +183,7 @@ describe("deriveResult", () => {
   test("an empty sentence does not parse", () => {
     expect(
       deriveResult({ structuredOutput: { sentence: "  " }, text: "Text" })
-        .source
+        .source,
     ).toBe("text")
   })
 
@@ -197,7 +197,7 @@ describe("deriveResult", () => {
         url: null,
         handoff: null,
         source: "text",
-      }
+      },
     )
   })
 
@@ -216,7 +216,7 @@ describe("deriveResult", () => {
         structuredOutput: null,
         text: null,
         failureMessage: "The run ended with error_max_turns.",
-      })
+      }),
     ).toEqual({
       sentence: "The run ended with error_max_turns.",
       label: null,
@@ -234,7 +234,7 @@ describe("deriveResult", () => {
         structuredOutput: null,
         text: "I tried.",
         failureMessage: "Tool failed.",
-      }).source
+      }).source,
     ).toBe("failure")
   })
 
@@ -260,14 +260,14 @@ describe("deriveResult", () => {
         structuredOutput: { sentence: "Not ok" },
         text: "fallback",
         schema,
-      }).source
+      }).source,
     ).toBe("text")
     expect(
       deriveResult({
         structuredOutput: { sentence: "OK, 2 items" },
         text: null,
         schema,
-      }).sentence
+      }).sentence,
     ).toBe("OK, 2 items")
   })
 })

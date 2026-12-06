@@ -1,6 +1,5 @@
-import { z } from "zod"
-
 import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { z } from "zod"
 
 /**
  * The note whose read fails. A test sets it before a run and sets it to null

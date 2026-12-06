@@ -27,13 +27,14 @@
 //   The model never sees the error text of the tool (A12): the result of
 //   the failed call is the interrupt text of the CLI.
 
+import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
+import { removeClaudeProject } from "./support"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import {
@@ -42,10 +43,8 @@ import {
   manual,
   type AgentDefinition,
 } from "@/platform/define"
-import { configDirVariable, type Credentials } from "@/platform/runtime/env"
-import type { PlatformEvent } from "@/platform/runtime/events"
 import { retryPrompt } from "@/platform/runs/executor"
-import type { RunOutcome } from "@/platform/runtime/runner"
+import { configDirVariable, type Credentials } from "@/platform/runtime/env"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
 import {
@@ -53,7 +52,9 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import { removeClaudeProject } from "./support"
+
+import type { PlatformEvent } from "@/platform/runtime/events"
+import type { RunOutcome } from "@/platform/runtime/runner"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
@@ -169,7 +170,7 @@ async function entriesOf(sessionId: string): Promise<Row[]> {
   return db.query<Row>(
     `SELECT project_key, subpath, entry::text AS entry FROM session_entries
      WHERE session_id = $1 ORDER BY id`,
-    [sessionId]
+    [sessionId],
   )
 }
 
@@ -177,7 +178,7 @@ function report(name: string, outcome: RunOutcome) {
   // The session id names the session file that the CLI writes under the
   // config dir, for the cleanup after a live run.
   console.log(
-    `${name}: session ${outcome.sessionId}, status ${outcome.status}, cost ${outcome.result?.totalCostUsd} USD`
+    `${name}: session ${outcome.sessionId}, status ${outcome.status}, cost ${outcome.result?.totalCostUsd} USD`,
   )
 }
 
@@ -227,13 +228,13 @@ test("a fork of a failed session has the context and goes on", async () => {
   expect(failed.failure.kind).toBe("tool")
   // No step after the failed one: the run stops the turn at the failure.
   const failedStep = firstEvents.find(
-    (event) => event.type === "tool.result" && event.isError
+    (event) => event.type === "tool.result" && event.isError,
   )
   if (failedStep?.type !== "tool.result" || failedStep.step === null) {
     throw new Error("no failed tool step")
   }
   const stepNumbers = firstEvents.flatMap((event) =>
-    event.type === "step.start" ? [event.step] : []
+    event.type === "step.start" ? [event.step] : [],
   )
   console.log(`steps ${stepNumbers.join(",")}, failed step ${failedStep.step}`)
   expect(Math.max(...stepNumbers)).toBe(failedStep.step)
@@ -298,7 +299,7 @@ test("a fork of a failed session has the context and goes on", async () => {
     "usage of the fork",
     JSON.stringify(forked.result?.usage),
     "usage of its fork",
-    JSON.stringify(again.result?.usage)
+    JSON.stringify(again.result?.usage),
   )
   expect(again.status).toBe("finished")
   expect(again.sessionId).not.toBe(forked.sessionId)

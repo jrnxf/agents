@@ -1,11 +1,9 @@
+import { ChevronDownIcon } from "lucide-react"
 // The Runs screen (spec 7): the feed of all agents, with an agent column and
 // two menus that cut it by agent and by trigger. The feed itself is the one
 // of the agent page.
 import * as React from "react"
-import { ChevronDownIcon } from "lucide-react"
-import type { ApiFeedFilter } from "@platform/http/api-types"
 
-import { cn } from "@/lib/utils"
 import {
   useSuspenseAgents,
   useSuspenseAllFeed,
@@ -20,6 +18,9 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { cn } from "@/lib/utils"
+
+import type { ApiFeedFilter } from "@platform/http/api-types"
 
 const triggers = [
   { value: "schedule", label: "Schedule" },
@@ -56,7 +57,7 @@ function CutMenu({
         disabled={onValue === undefined}
         className={cn(
           "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none data-popup-open:bg-muted/60 data-popup-open:text-foreground",
-          value !== "" && "border-foreground/40 bg-selected text-foreground"
+          value !== "" && "border-foreground/40 bg-selected text-foreground",
         )}
       >
         {name}

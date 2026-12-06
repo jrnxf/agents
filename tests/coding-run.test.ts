@@ -104,7 +104,7 @@ beforeAll(async () => {
   // The stock load of a folder of agents: the fixture is one file there.
   const registry = await loadRegistry(
     join(import.meta.dir, "fixtures/workspace-agents"),
-    { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY: "set" }
+    { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY: "set" },
   )
   executor = createExecutor({
     db,
@@ -129,7 +129,7 @@ beforeAll(async () => {
     }),
     github: createGitHubClient(
       { appId: 1, privateKey },
-      { apiUrl: github.url }
+      { apiUrl: github.url },
     ),
     runner: createFakeRunner({
       recordings: { start: "coding.start", resumes: ["coding.resume"] },
@@ -152,7 +152,7 @@ type Message = Record<string, unknown>
 async function load(name: string): Promise<Message[]> {
   const text = await readFile(
     join(import.meta.dir, "fixtures/sdk", `${name}.jsonl`),
-    "utf8"
+    "utf8",
   )
   return text
     .split("\n")
@@ -191,7 +191,9 @@ async function writeRecordings() {
   const deferred = (await load("defer-allow.start"))
     .filter(
       (m) =>
-        !["system", "rate_limit_event", "stream_event"].includes(String(m.type))
+        !["system", "rate_limit_event", "stream_event"].includes(
+          String(m.type),
+        ),
     )
     .map(asPrOpen)
   const start = [...builtins.slice(0, end).map(withTools), ...deferred]
@@ -232,7 +234,7 @@ function hostSandbox(): Sandbox {
     async exec(runId, callId, command) {
       const result = Bun.spawnSync(
         ["sh", "-c", `{ ${here(runId, command)}\n} 2>&1`],
-        { cwd: root, env: gitEnv }
+        { cwd: root, env: gitEnv },
       )
       calls.set(`${runId}/${callId}`, {
         state: "ended",
@@ -270,7 +272,7 @@ function hostSandbox(): Sandbox {
 
 async function until(
   what: string,
-  check: () => Promise<RunRecord | null>
+  check: () => Promise<RunRecord | null>,
 ): Promise<RunRecord> {
   const deadline = Date.now() + 20_000
   for (;;) {
@@ -335,8 +337,8 @@ describe("a whole run of the coding agent", () => {
     const events = await readEventsAfter(db, runId, 0)
     const called = new Set(
       events.flatMap((event) =>
-        event.type === "tool.input" ? [event.toolName] : []
-      )
+        event.type === "tool.input" ? [event.toolName] : [],
+      ),
     )
     for (const name of ["Edit", "Bash", "Agent", PR_TOOL]) {
       expect(called).toContain(name)

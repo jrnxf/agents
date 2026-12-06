@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 
-import type { ApiFailureCause, ApiLimitRecord } from "@platform/http/api-types"
-
 import { causeView, type CauseInput } from "./failure-cause"
+
+import type { ApiFailureCause, ApiLimitRecord } from "@platform/http/api-types"
 
 const now = Date.parse("2026-12-06T10:00:00Z")
 
@@ -72,13 +72,13 @@ describe("causeView", () => {
   test("a retry goes on from the failed step only for a layer inside a step", () => {
     expect(view({ cause: cause({ layer: "tool" }) }).retry?.from).toBe("step")
     expect(view({ cause: cause({ layer: "sandbox" }) }).retry?.from).toBe(
-      "start"
+      "start",
     )
     expect(view({ cause: cause({ layer: "schema" }) }).retry?.from).toBe(
-      "start"
+      "start",
     )
     expect(
-      view({ cause: cause({ layer: "tool" }), stepCopyOk: false }).retry?.from
+      view({ cause: cause({ layer: "tool" }), stepCopyOk: false }).retry?.from,
     ).toBe("start")
   })
 
@@ -89,7 +89,7 @@ describe("causeView", () => {
     expect(view({ cause: held, step: null, queued: true }).override).toBe(true)
     expect(view({ cause: held, step: null, queued: true }).retry).toBeNull()
     expect(view({ cause: held, step: null, queued: false }).override).toBe(
-      false
+      false,
     )
     const twice = cause({
       layer: "budget",
@@ -99,7 +99,7 @@ describe("causeView", () => {
       ],
     })
     expect(view({ cause: twice, step: null, queued: true }).override).toBe(
-      false
+      false,
     )
     const plan = cause({
       layer: "budget",

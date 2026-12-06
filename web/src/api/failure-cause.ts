@@ -3,16 +3,16 @@
 // records write all the words and pick the actions. No rule here reads the
 // text of an error: the page shows the raw text as it is.
 
+import { statusOf } from "@platform/runs/error-status"
+
+import { modelName } from "./transcript"
+
 import type {
   ApiFailedRequest,
   ApiFailureCause,
   ApiFailureLayer,
   ApiLimitRecord,
 } from "@platform/http/api-types"
-
-import { statusOf } from "@platform/runs/error-status"
-
-import { modelName } from "./transcript"
 
 export type CauseInput = {
   cause: ApiFailureCause
@@ -389,7 +389,7 @@ function meterOf(record: ApiLimitRecord, now: number): LimitMeter {
 /** The credential that a layer uses, by the pool of the run. */
 function credentialOf(
   layer: ApiFailureLayer,
-  pool: "plan" | "api"
+  pool: "plan" | "api",
 ): { name: string; key: string; where: string } | null {
   if (layer === "model_api") {
     return pool === "plan"
@@ -418,7 +418,7 @@ function callOf(
   cause: ApiFailureCause,
   request: ApiFailedRequest | null,
   queued: boolean,
-  step: number | null
+  step: number | null,
 ): { name: string; target: string | null } {
   switch (cause.layer) {
     case "model_api":
@@ -517,7 +517,7 @@ export function causeView(input: CauseInput): CauseView {
       const record = held ?? cause.limits[0]
       const name = record ? limitName(record, agentId) : "a limit"
       const agentFine = cause.limits.filter(
-        (l) => !l.held && l.scope === "agent"
+        (l) => !l.held && l.scope === "agent",
       )
       const wide = record?.scope === "account" || record?.scope === "pool"
       title = `${cap(name)} is at its limit${wide && agentFine.length > 0 ? ", not this agent" : ""}`
@@ -542,7 +542,7 @@ export function causeView(input: CauseInput): CauseView {
         fix.push(
           queued
             ? `Nothing, if it can wait. The run starts by itself at the reset, ${reset}.`
-            : `Wait for the reset, ${reset}. Then retry from ${from}.`
+            : `Wait for the reset, ${reset}. Then retry from ${from}.`,
         )
       }
       const canPass =

@@ -55,7 +55,7 @@ export class HttpError extends Error {
     status: number,
     code: ApiErrorCode,
     message: string,
-    headers: Record<string, string> = {}
+    headers: Record<string, string> = {},
   ) {
     super(message)
     this.name = "HttpError"

@@ -52,8 +52,6 @@
 
 import { randomUUID } from "node:crypto"
 
-import type { PoolClient } from "pg"
-
 import {
   budgetDenied,
   createEnforcer,
@@ -63,25 +61,15 @@ import {
 import { budgetHoldSentence } from "../budget/hold"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import {
-  assertRunModel,
-  fromSdkName,
-  pickRunModel,
-  RunModelError,
-  type Agent,
-  type ApprovalView,
-  type ApprovedCall,
-  type Effort,
-  type ToolSandbox,
-} from "../define"
-import type { Attachments } from "../attachments/service"
-import {
   claimResume,
   endRun,
   listResumableRuns,
   openApprovals,
 } from "../db/approvals"
 import { releaseAttachments } from "../db/attachments"
-import { readSteerIds } from "../db/steers"
+import { insertBudgetOverride } from "../db/budget-overrides"
+import { openedPullRequest } from "../db/ledger"
+import { setRunInput } from "../db/run-input"
 import {
   addStepMetrics,
   appendCancelMarker,
@@ -111,20 +99,24 @@ import {
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
-import { insertBudgetOverride } from "../db/budget-overrides"
-import { openedPullRequest } from "../db/ledger"
-import type { TicketClaim } from "../db/tickets"
-import type { Db } from "../db/pool"
-import type { GitHubClient } from "../github/app"
+import { readSteerIds } from "../db/steers"
 import { createAgentStore } from "../db/store"
-import type { Registry } from "../registry"
-import type { Mirrors } from "../repo/mirror"
-import { setRunInput } from "../db/run-input"
-import { createSkillLists, type SkillLists } from "./skills"
-import { escapedInput, slashRule } from "./slash"
-import { createLedger } from "../runtime/ledger"
-import type { Egress, Sandbox } from "../sandbox"
-import { sandboxDefaults } from "../sandbox/defaults"
+import {
+  assertRunModel,
+  fromSdkName,
+  pickRunModel,
+  RunModelError,
+  type Agent,
+  type ApprovalView,
+  type ApprovedCall,
+  type Effort,
+  type ToolSandbox,
+} from "../define"
+import {
+  TOO_LARGE_MESSAGE,
+  type ModelProxy,
+  type ModelProxyEnd,
+} from "../model-proxy"
 import {
   isStored,
   type AttachmentRef,
@@ -135,6 +127,56 @@ import {
   type StoredEvent,
   type TokenCounts,
 } from "../runtime/events"
+import { createLedger } from "../runtime/ledger"
+import {
+  sandboxRecoveryPrompt,
+  sandboxSessionLostMessage,
+  type RunContainer,
+} from "../runtime/sandboxed"
+import { sandboxDefaults } from "../sandbox/defaults"
+import { createAdmission, type AdmissionAnswer } from "./admission"
+import {
+  answeredPrompt,
+  approvalDecider,
+  callApprovals,
+  newApprovals,
+  resumedMapperState,
+  savedMapperState,
+  stoppedSubagentsPrompt,
+} from "./approvals"
+import {
+  copySourceOf,
+  isFollowUpKind,
+  isInteractive,
+  isStepRetry,
+} from "./chain"
+import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
+import {
+  readFailureCause,
+  runFailureFacts,
+  runLimitFacts,
+  type CauseFacts,
+  type FailureCause,
+} from "./failure-cause"
+import {
+  interruptedCallNotes,
+  runReruns,
+  settleInterruptedCalls,
+} from "./interrupted"
+import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
+import { createSkillLists, type SkillLists } from "./skills"
+import { escapedInput, slashRule } from "./slash"
+import { createSourceLeases } from "./source-lease"
+import { createWorkspaces } from "./workspace"
+
+import type { PoolClient } from "pg"
+
+import type { Attachments } from "../attachments/service"
+import type { Db } from "../db/pool"
+import type { TicketClaim } from "../db/tickets"
+import type { GitHubClient } from "../github/app"
+import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
 import type {
   ResumeRunInput,
   RunFailure,
@@ -146,49 +188,8 @@ import type {
   HeldSteer,
   SteerRemoval,
 } from "../runtime/runner"
-import { createAdmission, type AdmissionAnswer } from "./admission"
-import {
-  copySourceOf,
-  isFollowUpKind,
-  isInteractive,
-  isStepRetry,
-} from "./chain"
-import { createSourceLeases } from "./source-lease"
-import {
-  answeredPrompt,
-  approvalDecider,
-  callApprovals,
-  newApprovals,
-  resumedMapperState,
-  savedMapperState,
-  stoppedSubagentsPrompt,
-} from "./approvals"
-import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
-import {
-  interruptedCallNotes,
-  runReruns,
-  settleInterruptedCalls,
-} from "./interrupted"
-import {
-  readFailureCause,
-  runFailureFacts,
-  runLimitFacts,
-  type CauseFacts,
-  type FailureCause,
-} from "./failure-cause"
+import type { Egress, Sandbox } from "../sandbox"
 import type { FailureKind } from "./lifecycle"
-import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
-import { createWorkspaces } from "./workspace"
-import {
-  TOO_LARGE_MESSAGE,
-  type ModelProxy,
-  type ModelProxyEnd,
-} from "../model-proxy"
-import {
-  sandboxRecoveryPrompt,
-  sandboxSessionLostMessage,
-  type RunContainer,
-} from "../runtime/sandboxed"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
 export class RunRejectedError extends Error {
@@ -201,7 +202,7 @@ export class RunRejectedError extends Error {
      * For "missing_env": the variables that are not set. For
      * "not_installed" and "unavailable": the repository.
      */
-    missing: readonly string[] = []
+    missing: readonly string[] = [],
   ) {
     super(
       reason === "unknown_agent"
@@ -214,7 +215,7 @@ export class RunRejectedError extends Error {
               ? `The agent "${agentId}" cannot run: the GitHub App is not installed on ${missing[0]}.`
               : reason === "unavailable"
                 ? `The agent "${agentId}" cannot run now: GitHub did not say if the App is installed on ${missing[0]}. Try again later.`
-                : "The service is shutting down and takes no new runs."
+                : "The service is shutting down and takes no new runs.",
     )
     this.name = "RunRejectedError"
     this.reason = reason
@@ -236,7 +237,7 @@ type RunRejection =
 
 function missingEnvMessage(
   agentId: string,
-  missing: readonly string[]
+  missing: readonly string[],
 ): string {
   return `The agent "${agentId}" cannot run. Not set: ${missing.join(", ")}.`
 }
@@ -394,7 +395,7 @@ export type Executor = {
    */
   submitWith(
     input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
-    create: (run: NewSubmittedRun) => Promise<RunRecord | null>
+    create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
   ): Promise<RunRecord | null>
   /**
    * For the start of the service: queues the recovery of each `running`
@@ -447,7 +448,7 @@ export type Executor = {
    */
   overrideBudget(
     runId: string,
-    by: string
+    by: string,
   ): Promise<
     | { kind: "overridden"; run: RunRecord }
     | { kind: "not_found" }
@@ -464,7 +465,7 @@ export type Executor = {
    */
   settleCancelled(
     runId: string,
-    from: "queued" | "running" | "waiting"
+    from: "queued" | "running" | "waiting",
   ): Promise<RunRecord>
   /**
    * Gives a live run of this executor a steer. Null when it has no such run.
@@ -476,7 +477,7 @@ export type Executor = {
   steer(
     runId: string,
     text: string,
-    prepare?: () => Promise<SteerMessage>
+    prepare?: () => Promise<SteerMessage>,
   ): Promise<{ id: string } | null>
   /**
    * Writes one line from the model proxy into the transcript of a live run
@@ -496,7 +497,7 @@ export type Executor = {
   sendNow(
     runId: string,
     steerId: string,
-    held?: HeldSteer
+    held?: HeldSteer,
   ): Promise<SendNowAnswer | null>
   /**
    * Writes a note for the coming answer of a waiting run, and tells the
@@ -506,7 +507,7 @@ export type Executor = {
   addNote(
     runId: string,
     text: string,
-    message?: { id: string; attachments: AttachmentRef[] }
+    message?: { id: string; attachments: AttachmentRef[] },
   ): Promise<NoteEvent & { seq: number }>
   /** The runs that hold a slot and the runs that wait for one. */
   slots(): { live: number; queued: number }
@@ -779,7 +780,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
                 if (removed === 0) return
                 scheduleRecheck(new Date(clock().getTime() + diskKeep))
               },
-              () => undefined
+              () => undefined,
             )
           },
         }),
@@ -856,7 +857,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   function notifyState(
     run: RunRecord,
     notify?: boolean,
-    ticket?: TicketClaim | null
+    ticket?: TicketClaim | null,
   ): void {
     const notice: ExecutorNotice = {
       type: "state",
@@ -872,7 +873,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   function notifyEvent(
     run: { id: string; agentId: string },
     event: PlatformEvent,
-    at?: Date
+    at?: Date,
   ): void {
     // A service event has the time of its row from the write that made it.
     if (at === undefined && "seq" in event) at = loggedAt(event)
@@ -887,14 +888,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           agentId: run.agentId,
           event,
           ...(at === undefined ? {} : { at }),
-        })
+        }),
       )
     }
   }
 
   function notifyBudget(
     run: { id: string; agentId: string; number?: number },
-    budget: BudgetNotice
+    budget: BudgetNotice,
   ): void {
     for (const listener of allListeners) {
       guarded(() =>
@@ -904,7 +905,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           agentId: run.agentId,
           ...(run.number === undefined ? {} : { runNumber: run.number }),
           budget,
-        })
+        }),
       )
     }
   }
@@ -957,7 +958,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         recheckAt = null
         unpark()
       },
-      Math.max(0, at.getTime() - clock().getTime())
+      Math.max(0, at.getTime() - clock().getTime()),
     )
     recheckTimer.unref?.()
   }
@@ -980,7 +981,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (id === undefined) break
       startGate.set(
         id,
-        new Promise<void>((resolve) => starting.set(id, resolve))
+        new Promise<void>((resolve) => starting.set(id, resolve)),
       )
       // The count of releases before the claim of this run.
       let seen = freed
@@ -1042,7 +1043,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function record(
     run: RunRecord,
     event: StoredEvent,
-    stream: StreamState
+    stream: StreamState,
   ): Promise<Date | undefined> {
     const at = await appendEvent(db, run.id, event)
     switch (event.type) {
@@ -1121,7 +1122,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function consume(
     run: RunRecord,
     handle: RunHandle,
-    stream: StreamState
+    stream: StreamState,
   ): Promise<string | null> {
     try {
       for await (const event of handle.events) {
@@ -1178,7 +1179,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       facts?: CauseFacts
     } = {
       kind: "platform",
-    }
+    },
   ): Promise<void> {
     const { facts, ...kept } = source
     // A limit of the run that it breached is the cause, unless the site
@@ -1192,7 +1193,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         sandboxed: sandboxed.has(run.id),
         since: streamStarts.get(run.id) ?? null,
       },
-      log
+      log,
     )
     const ended = await endRun(db, run.id, "failed", {
       failure: { message, step, ...kept, cause },
@@ -1213,7 +1214,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return await proxy.close(runId)
     } catch (error) {
       log(
-        `The close of the model proxy of the run ${runId} failed: ${describeError(error)}`
+        `The close of the model proxy of the run ${runId} failed: ${describeError(error)}`,
       )
       return { capRefused: false, spendUsd: null }
     }
@@ -1225,7 +1226,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     outcome: RunOutcome,
     stream: StreamState,
     streamError: string | null,
-    usageBase: Usage | null
+    usageBase: Usage | null,
   ): Promise<void> {
     if (outcome.sessionId !== null || outcome.status === "deferred") {
       await setRunSession(db, run.id, {
@@ -1254,7 +1255,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           for (const event of spend) notifyEvent(run, event)
         } catch (error) {
           log(
-            `The spend of the run ${run.id} was not written into its log: ${describeError(error)}`
+            `The spend of the run ${run.id} was not written into its log: ${describeError(error)}`,
           )
         }
       }
@@ -1267,8 +1268,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             costUsd: outcome.result.totalCostUsd ?? 0,
             tokens: outcome.result.usage,
           },
-          usageBase
-        )
+          usageBase,
+        ),
       )
     } else {
       // A stream with no result (a failure, a stop) still paid for the
@@ -1323,7 +1324,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const read = await readSteerIds(
         db,
         run.id,
-        outcome.undeliveredSteers.map((steer) => steer.id)
+        outcome.undeliveredSteers.map((steer) => steer.id),
       )
       const ended = await appendServiceEvents(
         db,
@@ -1336,8 +1337,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
                 text,
                 ...(attachments && !read.has(id) && { attachments }),
               }
-            : { type: "steer.drop" as const, id }
-        )
+            : { type: "steer.drop" as const, id },
+        ),
       )
       for (const event of ended) notifyEvent(run, event)
       if (!asNotes) {
@@ -1348,7 +1349,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         // and before the end or the pause of the workspace, so the container
         // still runs. A failed delete goes to the log and never throws.
         await Promise.all(
-          ids.map((id) => deps.attachments?.removeSteerFiles(run.id, id))
+          ids.map((id) => deps.attachments?.removeSteerFiles(run.id, id)),
         )
         await releaseAttachments(db, run.id, ids)
       }
@@ -1367,7 +1368,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           kind: "model_api",
           detail: outcome.failure.message,
           facts: runLimitFacts("run_spend", maxUsd ?? null, null),
-        }
+        },
       )
       return
     }
@@ -1377,7 +1378,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         run,
         `The event stream failed: ${streamError}`,
         stream.lastStep,
-        { kind: "process" }
+        { kind: "process" },
       )
       return
     }
@@ -1402,7 +1403,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           "succeeded",
           {},
           undefined,
-          result.url
+          result.url,
         )
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
@@ -1418,7 +1419,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           notifyState(opened.run)
           notifyBudget(run, budgetStop.notice)
           const paused = opened.events.find(
-            (event) => event.type === "approval"
+            (event) => event.type === "approval",
           )
           if (paused !== undefined) {
             enforcer?.arm({
@@ -1459,7 +1460,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           said === null ? failure.message : clip(said, maxSaidLength),
           failedStep(failure, stream),
-          { kind: failure.kind, detail, facts: runFailureFacts(failure) }
+          { kind: failure.kind, detail, facts: runFailureFacts(failure) },
         )
         return
       }
@@ -1470,14 +1471,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           await fail(
             run,
             "The run deferred a call, but no call of an agent tool was deferred.",
-            stream.lastStep
+            stream.lastStep,
           )
           return
         }
         // The calls that the budget deferred wait for the budget approval
         // alone. Their repeat after the answer meets the policy again.
         const calls = outcome.deferred.filter(
-          (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true
+          (call) => budgetStop?.deferredIds.has(call.toolUseId) !== true,
         )
         // A stop for a deploy or a limit cut the view of a call off
         // (approvalDecider), so no card can open. The stream ends as a stop.
@@ -1509,7 +1510,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function endStopped(
     run: RunRecord,
     stream: StreamState,
-    staysRunning: boolean
+    staysRunning: boolean,
   ): Promise<void> {
     // The stop for a deploy cut the stream off. The run stays in
     // `running`, and the next start recovers it. A cancel wins.
@@ -1528,7 +1529,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
   async function settleCancelled(
     runId: string,
-    from: "queued" | "running" | "waiting"
+    from: "queued" | "running" | "waiting",
   ): Promise<RunRecord> {
     // The move first: it throws for a run that has ended, and then no marker
     // is written. The marker comes before the state notice, so a stream
@@ -1657,7 +1658,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       await fail(
         run,
         `The agent "${run.agentId}" is not in the registry, so the run cannot resume.`,
-        null
+        null,
       )
       return null
     }
@@ -1677,7 +1678,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     if (plan === undefined) {
       log(
-        `The run ${run.id} could not recover after ${recoveryAttempts} tries, and stays running for the next start: ${describeError(lastError)}`
+        `The run ${run.id} could not recover after ${recoveryAttempts} tries, and stays running for the next start: ${describeError(lastError)}`,
       )
       return null
     }
@@ -1737,7 +1738,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // nothing.
   async function roomFor(
     runId: string,
-    expected: "queued" | "running" | "waiting"
+    expected: "queued" | "running" | "waiting",
   ): Promise<"go" | "held" | Extract<AdmissionAnswer, object>> {
     const run = await getRun(db, runId)
     const agent =
@@ -1817,11 +1818,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           // no stream, and nothing would pick it up before a restart. Hold
           // it and check it again.
           log(
-            `The budget of the run ${runId} could not be read: ${describeError(error)}`
+            `The budget of the run ${runId} could not be read: ${describeError(error)}`,
           )
           admission.release(runId)
           scheduleRecheck(
-            new Date(clock().getTime() + (deps.budget?.retryMs ?? 5000))
+            new Date(clock().getTime() + (deps.budget?.retryMs ?? 5000)),
           )
           return "held"
         }
@@ -1864,7 +1865,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(
           run,
           `The agent "${run.agentId}" is not in the registry, so the run cannot start.`,
-          null
+          null,
         )
         return null
       }
@@ -1939,7 +1940,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           facts: runLimitFacts(
             "run_time",
             entry.limits.maxMinutes,
-            usedMs / 60_000
+            usedMs / 60_000,
           ),
         })
         return
@@ -2001,7 +2002,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           `The workspace could not start: ${describeError(error)}`,
           null,
-          { kind: "start", facts: { layer: "sandbox" } }
+          { kind: "start", facts: { layer: "sandbox" } },
         )
         return
       } finally {
@@ -2024,10 +2025,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             runLimitFacts(
               "run_time",
               entry.limits.maxMinutes,
-              entry.limits.maxMinutes
-            )
+              entry.limits.maxMinutes,
+            ),
           ),
-        Math.max(0, limitMs - usedMs - (performance.now() - began))
+        Math.max(0, limitMs - usedMs - (performance.now() - began)),
       )
       timeLimit.unref?.()
       const diskGb = entry.workspace?.limits.diskGb
@@ -2041,7 +2042,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           onOver: () =>
             breach(
               diskLimitMessage(diskGb),
-              runLimitFacts("sandbox_disk", diskGb, null)
+              runLimitFacts("sandbox_disk", diskGb, null),
             ),
         })
       }
@@ -2077,7 +2078,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           entry,
           { id: runId, number: run.number },
           () => suspending || breached.has(runId),
-          scope
+          scope,
         )
         if (reran.failure !== null) {
           // A limit that killed the command of the rerun is the real reason.
@@ -2085,7 +2086,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             run,
             breached.get(runId) ??
               `The rerun of an interrupted call failed: ${reran.failure}`,
-            null
+            null,
           )
           return
         }
@@ -2093,7 +2094,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           db,
           entry,
           runId,
-          resume.mapperState.waitingTools.map((tool) => tool.toolUseId)
+          resume.mapperState.waitingTools.map((tool) => tool.toolUseId),
         )
         if (notes.failure !== null) {
           // The call failed in a tool that returns no errors, and the process
@@ -2136,7 +2137,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const escaped = escapedInput(
           entry,
           { now, input: firstInput, runNumber: run.number },
-          skillNames ?? new Set()
+          skillNames ?? new Set(),
         )
         if (escaped !== firstInput) {
           // A list that could not be read escapes every `/`. The stored
@@ -2173,7 +2174,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         run.id,
         scope,
         views,
-        approvedCalls
+        approvedCalls,
       )
       const proxy = container === undefined ? undefined : deps.modelProxy
       const proxied = proxy !== undefined
@@ -2207,7 +2208,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
               ? "resume"
               : isFollowUpKind(run)
                 ? "follow-up"
-                : "fork"
+                : "fork",
         )
         const input = {
           agent: entry,
@@ -2245,7 +2246,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(
           run,
           `The run could not ${resume === null ? "start" : "resume"}: ${describeError(error)}`,
-          null
+          null,
         )
         return
       }
@@ -2272,7 +2273,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(
           run,
           `The runner failed: ${describeError(error)}`,
-          stream.lastStep
+          stream.lastStep,
         )
         return
       }
@@ -2285,7 +2286,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       } catch (secondError) {
         // The database is out. The run stays as it is, and recovery (T31) finds it.
         log(
-          `The run ${runId} could not be marked failed: ${describeError(secondError)}`
+          `The run ${runId} could not be marked failed: ${describeError(secondError)}`,
         )
       }
     } finally {
@@ -2308,7 +2309,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const ms = performance.now() - began
         await addRunningMs(db, runId, ms).catch((error: unknown) => {
           log(
-            `The running time of the run ${runId} was not stored: ${describeError(error)}`
+            `The running time of the run ${runId} was not stored: ${describeError(error)}`,
           )
         })
       }
@@ -2346,7 +2347,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       "agentId" | "input" | "groupKey" | "model" | "effort"
     >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
-    queued?: (run: RunRecord) => void
+    queued?: (run: RunRecord) => void,
   ): Promise<RunRecord | null> {
     if (closed) throw new RunRejectedError("closed", input.agentId)
     const entry = registry.get(input.agentId)
@@ -2370,7 +2371,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       } catch (error) {
         // A 5xx, a rate limit or a timeout says nothing about the App.
         log(
-          `The App installation lookup of ${repository} failed: ${describeError(error)}`
+          `The App installation lookup of ${repository} failed: ${describeError(error)}`,
         )
         throw new RunRejectedError("unavailable", entry.id, [repository])
       }
@@ -2419,7 +2420,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           return handle === undefined
             ? null
             : handle.steer(slashRule(text, names), message)
-        }
+        },
       )
       const tail = result.catch(() => undefined)
       steerTails.set(runId, tail)
@@ -2448,7 +2449,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         db,
         runId,
         [{ type: "note", id: message?.id ?? randomUUID(), text, ...message }],
-        { inState: "waiting" }
+        { inState: "waiting" },
       )
       if (note?.type !== "note") throw new Error("The note was not written.")
       const run = await getRun(db, runId)
@@ -2483,7 +2484,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           for (const event of input.fork?.events ?? []) {
             notifyEvent(created, event)
           }
-        }
+        },
       )
       if (run === null) throw new Error("The create of the run stored none.")
       return run
@@ -2503,11 +2504,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           queue.push(id)
         }
         const queued = (await listRunsInState(db, "queued")).filter(
-          (run) => !known.has(run.id)
+          (run) => !known.has(run.id),
         )
         for (const run of queued) queue.push(run.id)
         const resumed = (await listResumableRuns(db)).filter(
-          (id) => !known.has(id)
+          (id) => !known.has(id),
         )
         for (const id of resumed) {
           resuming.add(id)
@@ -2633,7 +2634,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // A run whose claim is still going has no handle yet. execute() sees
       // the flag and does not start its stream.
       await Promise.allSettled(
-        [...handles.values()].map((handle) => handle.interrupt({ now: true }))
+        [...handles.values()].map((handle) => handle.interrupt({ now: true })),
       )
       await Promise.allSettled([...active.values()])
       return held

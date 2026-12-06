@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { PassThrough, Readable } from "node:stream"
 
-import type { AttachedProcess } from "../sandbox/types"
 import {
   createLiveOutputFollower,
   evalCommand,
   matchCall,
   unquoteShell,
 } from "./live-output"
+
+import type { AttachedProcess } from "../sandbox/types"
 
 // The shell string that `claude` 2.1.332 gave the command prefix for the
 // tick loop of tests/fixtures/sdk/sandbox-builtins.jsonl, from the live run
@@ -46,7 +47,7 @@ describe("the call of a live output file", () => {
 
   test("ANSI-C and double quotes come out", () => {
     expect(unquoteShell(String.raw`echo $'a\nb' "c\"d" e\ f`)).toBe(
-      'echo a\nb c"d e f'
+      'echo a\nb c"d e f',
     )
   })
 })
@@ -98,7 +99,7 @@ test("a file of a call that ended does not go to the next call with the same com
   listing.push(`C ${id(1_000_100)} ${Buffer.from(shell).toString("base64")}`)
   follower.start("second", "make")
   await waitFor(() =>
-    reads.some((args) => args.includes(`${id(1_000_100)}:rm`))
+    reads.some((args) => args.includes(`${id(1_000_100)}:rm`)),
   )
   follower.close()
   expect(reads.flat()).not.toContain(`${id(1_000_100)}:0`)

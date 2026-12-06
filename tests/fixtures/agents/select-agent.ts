@@ -1,6 +1,5 @@
-import { z } from "zod"
-
 import { defineAgent, webhook } from "@jrnxf/agents/define"
+import { z } from "zod"
 
 // The schema takes every event of the sender, also one that `select` drops, so
 // an event of no interest is ignored and not rejected.

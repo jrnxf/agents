@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 
-import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
-
-import type { ToolContext } from "../../define"
 import { memoryStore } from "../kv"
 import { githubChecks } from "./checks"
 import { githubContent } from "./content"
 import { configClient } from "./shared"
+import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
+
+import type { ToolContext } from "../../define"
 
 const repo = "example-owner/example-repo"
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -39,7 +39,7 @@ beforeEach(() => {
   globalThis.fetch = ((input, init) =>
     realFetch(
       String(input).replace("https://api.github.com", github.url),
-      init
+      init,
     )) as typeof fetch
 })
 
@@ -65,12 +65,12 @@ describe("the default GitHub tools", () => {
   test("share the token of a repository", async () => {
     github.route("commits", () => Response.json([]))
     github.route("commits/:ref", ({ params }) =>
-      Response.json({ sha: params.ref, commit: { message: "A change" } })
+      Response.json({ sha: params.ref, commit: { message: "A change" } }),
     )
 
     await githubChecks.history.handler(
       { repo, branch: "main", app: "example-ci", checkName: "test" },
-      context
+      context,
     )
     await githubContent.diff.handler({ repo, head: "main" }, context)
 

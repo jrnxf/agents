@@ -18,13 +18,14 @@ import {
   passedCheckpoint,
   releaseLease,
 } from "../db/chains"
-import type { Db } from "../db/pool"
 import { getRun } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
-import type { Egress } from "../sandbox/egress"
-import type { Sandbox } from "../sandbox/types"
 import { isFollowUpKind, isStepRetry } from "./chain"
 import { isTerminalState } from "./lifecycle"
+
+import type { Db } from "../db/pool"
+import type { Egress } from "../sandbox/egress"
+import type { Sandbox } from "../sandbox/types"
 
 /** How long a source stays after a holder that ended before its checkpoint. */
 export const LEASE_GRACE_MS = 24 * 60 * 60 * 1000
@@ -65,7 +66,7 @@ export function createSourceLeases(deps: SourceLeaseDeps): SourceLeases {
       // After the sandbox: its container mounts the folder of the proxy.
       await egress?.remove(source)
       log(
-        `The follow-up ${holder} passed its checkpoint, so the volume of the run ${source} went.`
+        `The follow-up ${holder} passed its checkpoint, so the volume of the run ${source} went.`,
       )
       return
     }
@@ -88,7 +89,7 @@ export function createSourceLeases(deps: SourceLeaseDeps): SourceLeases {
       await settleOne(holder)
     } catch (error) {
       log(
-        `The source lease of the run ${holder} could not settle: ${describeError(error)}`
+        `The source lease of the run ${holder} could not settle: ${describeError(error)}`,
       )
     }
   }

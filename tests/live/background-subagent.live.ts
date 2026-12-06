@@ -5,25 +5,12 @@
 //
 // Run: AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run test:live background-subagent
 
+import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
 
-import { defineAgent, manual } from "@/platform/define"
-import { migrate } from "@/platform/db/migrate"
-import { readModelSpend } from "@/platform/db/model-requests"
-import { createDb, type Db } from "@/platform/db/pool"
-import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
-import { sandboxName } from "@/platform/sandbox"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-import { until } from "@/tests/support/service-process"
-import { testInstance } from "@/tests/support/sandbox"
 import {
   MODEL,
   REPOSITORY,
@@ -34,6 +21,19 @@ import {
   startHarness,
   type Harness,
 } from "./sandbox-harness"
+import { migrate } from "@/platform/db/migrate"
+import { readModelSpend } from "@/platform/db/model-requests"
+import { createDb, type Db } from "@/platform/db/pool"
+import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
+import { defineAgent, manual } from "@/platform/define"
+import { sandboxName } from "@/platform/sandbox"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { testInstance } from "@/tests/support/sandbox"
+import { until } from "@/tests/support/service-process"
 
 const token = planToken()
 const live = token === undefined ? describe.skip : describe
@@ -100,7 +100,7 @@ const traced: typeof query = (input) => {
   const logHook = async (hook: { hook_event_name: string }) => {
     const one = hook as Record<string, unknown>
     trace.push(
-      `${at()} hook ${hook.hook_event_name} ${String(one.tool_name ?? "")} agent=${String(one.agent_id ?? "-")}`
+      `${at()} hook ${hook.hook_event_name} ${String(one.tool_name ?? "")} agent=${String(one.agent_id ?? "-")}`,
     )
     return {}
   }
@@ -129,7 +129,7 @@ const traced: typeof query = (input) => {
             const brief = JSON.stringify(m).slice(0, 400)
             if (m.type === "result") {
               trace.push(
-                `${at()} RESULT queued=${String(m.queued_turn_count)} terminal=${String(m.terminal_reason)} stop=${String(m.stop_reason)} keys=${Object.keys(m).join(",")}`
+                `${at()} RESULT queued=${String(m.queued_turn_count)} terminal=${String(m.terminal_reason)} stop=${String(m.stop_reason)} keys=${Object.keys(m).join(",")}`,
               )
             }
             if (m.type !== "stream_event") trace.push(`${at()} msg ${brief}`)
@@ -162,7 +162,7 @@ beforeAll(async () => {
     query: traced,
     before: async (step, runId) => {
       atStep.push(
-        `${at()} ${step}: marker ${marker(runId)}; processes ${JSON.stringify(processesOf(runId).filter((l) => /claude|tail|timeout/.test(l)))}`
+        `${at()} ${step}: marker ${marker(runId)}; processes ${JSON.stringify(processesOf(runId).filter((l) => /claude|tail|timeout/.test(l)))}`,
       )
     },
   })
@@ -199,7 +199,7 @@ live("a background subagent at the end of the main turn", () => {
           ? one
           : null
       },
-      400_000
+      400_000,
     )
     const spend = await readModelSpend(db, run.id)
     console.log(
@@ -207,7 +207,7 @@ live("a background subagent at the end of the main turn", () => {
         `state ${done.state}, cost ${done.costUsd}, proxy ${spend.usd} USD in ${spend.requests} requests`,
         ...atStep,
         ...trace.filter((line) => !line.includes(" msg ")),
-      ].join("\n")
+      ].join("\n"),
     )
     expect(done.state).toBe("succeeded")
     // The subagent wrote its marker about 60 s after its first call.
@@ -219,7 +219,7 @@ live("a background subagent at the end of the main turn", () => {
     expect(
       trace
         .slice(closedAt)
-        .some((line) => /hook PostToolUse Bash agent=(?!-)/.test(line))
+        .some((line) => /hook PostToolUse Bash agent=(?!-)/.test(line)),
     ).toBe(true)
     // The run ends after the report of the subagent, not at the first result.
     const events = await readEventsAfter(db, run.id, 0)

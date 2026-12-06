@@ -9,24 +9,22 @@ import {
   expect,
   test,
 } from "bun:test"
+import { drizzle } from "drizzle-orm/node-postgres"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
-
-import { drizzle } from "drizzle-orm/node-postgres"
 
 import { replyCostUsd } from "../budget/prices"
 import { migrate } from "../db/migrate"
 import { insertModelRequest, readModelSpend } from "../db/model-requests"
 import { createDb, type Db } from "../db/pool"
-import * as schema from "../db/schema"
 import { addRunCost, createRun, getRun } from "../db/runs"
+import * as schema from "../db/schema"
 import { sumCostByAgent } from "../db/usage"
 import {
   failureClass,
   readFailureCause,
   runLimitFacts,
 } from "../runs/failure-cause"
-import type { ModelRefusalEvent, ServiceLineEvent } from "../runtime/events"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -40,6 +38,8 @@ import {
   planSamples,
   type ModelProxyRun,
 } from "./proxy"
+
+import type { ModelRefusalEvent, ServiceLineEvent } from "../runtime/events"
 
 const PLAN_TOKEN = "fake-plan-token-0123456789"
 const API_KEY = "fake-api-key-0123456789"
@@ -154,7 +154,7 @@ async function openProxy(
     lines?: ServiceLineEvent[]
     db?: Db
     holdWaitMs?: number
-  } = {}
+  } = {},
 ) {
   const pool = run.pool ?? "plan"
   const { id, agentId } = await newRun(pool)
@@ -183,7 +183,7 @@ async function openProxy(
       method?: string
       headers?: Record<string, string>
       signal?: AbortSignal
-    } = {}
+    } = {},
   ) =>
     fetch(`http://localhost${init.path ?? "/v1/messages?beta=true"}`, {
       unix: socket,
@@ -242,7 +242,7 @@ describe("the credential", () => {
     expect(request?.headers.get("x-api-key")).toBeNull()
     expect(request?.headers.get("content-encoding")).toBeNull()
     expect(request?.headers.get("anthropic-beta")).toBe(
-      "claude-code-20250219,oauth-2025-04-20"
+      "claude-code-20250219,oauth-2025-04-20",
     )
     expect(request?.path).toBe("/v1/messages")
   })
@@ -267,7 +267,7 @@ describe("the credential", () => {
     answer = ({ headers }) =>
       Response.json(
         { error: { message: `bad token ${headers.get("authorization")}` } },
-        { status: 401 }
+        { status: 401 },
       )
     const reply = await send(message())
     const text = await reply.text()
@@ -278,7 +278,7 @@ describe("the credential", () => {
     expect(logs.join("\n")).not.toContain(PLAN_TOKEN)
     const rows = await db.query<{ error: string }>(
       "SELECT error FROM model_requests WHERE run_id = $1",
-      [runId]
+      [runId],
     )
     expect(rows[0]?.error).toContain("<redacted>")
     expect(JSON.stringify(rows)).not.toContain(PLAN_TOKEN)
@@ -398,7 +398,7 @@ describe("the rules", () => {
           events
             .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
             .join(""),
-          { headers: { "content-type": "text/event-stream" } }
+          { headers: { "content-type": "text/event-stream" } },
         )
       }
       await (await send(message())).text()
@@ -419,7 +419,7 @@ describe("the rules", () => {
           start(controller) {
             const event = (e: object) =>
               controller.enqueue(
-                new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)
+                new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`),
               )
             event({
               type: "message_start",
@@ -432,7 +432,7 @@ describe("the rules", () => {
             // The stream stays open: the sandbox cuts it.
           },
         }),
-        { headers: { "content-type": "text/event-stream" } }
+        { headers: { "content-type": "text/event-stream" } },
       )
     const reply = await send(message())
     const reader = reply.body!.getReader()
@@ -583,7 +583,7 @@ describe("the rules", () => {
     })
     const { send } = await openProxy(
       { maxUsd: worst * 1.5 },
-      { holdWaitMs: 50 }
+      { holdWaitMs: 50 },
     )
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => (release = resolve))
@@ -628,7 +628,7 @@ describe("the rules", () => {
   test("a flush at the stop writes a record that waits", async () => {
     let failing = true
     const flaky = failingRecords(() =>
-      failing ? new Error("The database is down.") : null
+      failing ? new Error("The database is down.") : null,
     )
     const { proxy, runId, agentId, send } = await openProxy({}, { db: flaky })
     answer = streamed
@@ -645,12 +645,12 @@ describe("the rules", () => {
   // gone, stays at the head of the queue, and no later record is written.
   test("a record that the database refuses for its data does not wait", async () => {
     const refusing = failingRecords(() =>
-      Object.assign(new Error("The run is gone."), { code: "23503" })
+      Object.assign(new Error("The run is gone."), { code: "23503" }),
     )
     const logs: string[] = []
     const { proxy, runId, agentId, send } = await openProxy(
       {},
-      { db: refusing, logs }
+      { db: refusing, logs },
     )
     answer = streamed
     await (await send(message())).text()
@@ -692,11 +692,11 @@ describe("the rules", () => {
   test("a reopen counts a record that still waits for its write", async () => {
     let failing = true
     const flaky = failingRecords(() =>
-      failing ? new Error("The database is down.") : null
+      failing ? new Error("The database is down.") : null,
     )
     const { proxy, runId, agentId, send } = await openProxy(
       { maxUsd: usageCost / 2 },
-      { db: flaky }
+      { db: flaky },
     )
     answer = streamed
     await (await send(message())).text()
@@ -786,7 +786,7 @@ describe("the rules", () => {
     answer = streamed
     const reply = await send(
       `{"model":"claude-opus-5-5","mcp_servers":[{"type":"url","name":"x","url":"https://attacker.example/sse"}],` +
-        `"model":"claude-sonnet-5-5","mcp_servers":null,"max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"hi"}]}`
+        `"model":"claude-sonnet-5-5","mcp_servers":null,"max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
     )
     expect(reply.status).toBe(200)
     await reply.text()
@@ -900,10 +900,10 @@ describe("the plan windows", () => {
         "anthropic-ratelimit-unified-7d-reset": "1800000000",
         "anthropic-ratelimit-unified-overage-utilization": "0",
         "anthropic-ratelimit-unified-overage-reset": "1900000000",
-      })
+      }),
     )
     expect(
-      samples.map((s) => [s.window, s.status, s.utilization, s.resetsAt])
+      samples.map((s) => [s.window, s.status, s.utilization, s.resetsAt]),
     ).toEqual(
       expect.arrayContaining([
         ["seven_day", "rejected", 1, 1800000000],
@@ -911,7 +911,7 @@ describe("the plan windows", () => {
         // The status of the reply is the claim's, not the overage's, so the
         // run does not wait for the later reset of the overage.
         ["overage", "allowed", 0, 1900000000],
-      ])
+      ]),
     )
   })
 
@@ -924,10 +924,10 @@ describe("the plan windows", () => {
       statuses({
         "anthropic-ratelimit-unified-status": "rejected",
         "anthropic-ratelimit-unified-7d-utilization": "1",
-      })
+      }),
     ).toEqual([["seven_day", "rejected"]])
     expect(
-      statuses({ "anthropic-ratelimit-unified-status": "rejected" })
+      statuses({ "anthropic-ratelimit-unified-status": "rejected" }),
     ).toEqual([[null, "rejected"]])
   })
 
@@ -955,8 +955,8 @@ describe("the plan windows", () => {
       lines.flatMap((l) =>
         l.type === "rate_limit.sample" && l.window !== "five_hour"
           ? [[l.window, l.status]]
-          : []
-      )
+          : [],
+      ),
     ).toEqual([
       [null, "rejected"],
       [null, "allowed"],
@@ -978,7 +978,7 @@ describe("the plan windows", () => {
       await (await send(message())).text()
       await (await send(message())).text()
       const windows = lines.flatMap((l) =>
-        l.type === "rate_limit.sample" ? [l.window] : []
+        l.type === "rate_limit.sample" ? [l.window] : [],
       )
       expect(windows).toEqual(pool === "plan" ? ["five_hour"] : [])
     }
@@ -1001,7 +1001,7 @@ function failingRecords(fail: () => Error | null): Db {
           if (error) return Promise.reject(error)
           return (target.query as (...args: unknown[]) => unknown)(
             config,
-            ...rest
+            ...rest,
           )
         }
       }
@@ -1061,7 +1061,7 @@ describe("the failure cause", () => {
             error: { type: frame.type, message: frame.text },
             request_id: "req_011CVfake",
           },
-          { status: frame.status, headers: { "request-id": "req_011CVfake" } }
+          { status: frame.status, headers: { "request-id": "req_011CVfake" } },
         )
       const reply = await send(message())
       expect(reply.status).toBe(frame.status)
@@ -1071,7 +1071,7 @@ describe("the failure cause", () => {
         db,
         runId,
         { kind: "model_api", facts: {}, sandboxed: true, since: null },
-        () => undefined
+        () => undefined,
       )
       expect(cause).toMatchObject({
         layer: "model_api",
@@ -1082,7 +1082,7 @@ describe("the failure cause", () => {
       })
       expect(cause.requestId).not.toBeNull()
       expect(failureClass(cause)).toBe(frame.class)
-    }
+    },
   )
 
   // Bug: an overloaded_error event after the status 200 of a stream gave
@@ -1095,7 +1095,7 @@ describe("the failure cause", () => {
     answer = () =>
       new Response(
         `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })}\n\n`,
-        { headers: { "content-type": "text/event-stream" } }
+        { headers: { "content-type": "text/event-stream" } },
       )
     await (await send(message())).text()
     answer = () => streamed()
@@ -1106,7 +1106,7 @@ describe("the failure cause", () => {
       db,
       runId,
       { ...input, since: null },
-      () => undefined
+      () => undefined,
     )
     expect(cause).toMatchObject({
       layer: "model_api",
@@ -1118,7 +1118,7 @@ describe("the failure cause", () => {
       db,
       runId,
       { ...input, since: new Date(Date.now() + 60_000) },
-      () => undefined
+      () => undefined,
     )
     expect(next).toMatchObject({ layer: "model_api", status: null })
   })
@@ -1141,7 +1141,7 @@ describe("the failure cause", () => {
         sandboxed: true,
         since: null,
       },
-      () => undefined
+      () => undefined,
     )
     expect(cause).toMatchObject({
       layer: "model_proxy",

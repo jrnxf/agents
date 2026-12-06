@@ -6,11 +6,12 @@
 import { expect, test } from "bun:test"
 
 import { tickets } from "../define/triggers"
-import type { Db } from "../db/pool"
-import type { Agent } from "../define"
 import { fakeGraphQL, mergedCloser, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
 import { proposeTicketList } from "./propose"
+
+import type { Db } from "../db/pool"
+import type { Agent } from "../define"
 
 const github: Record<number, FakeIssue> = {
   1: {}, // the spec issue
@@ -83,7 +84,7 @@ function propose(repository: string, issues: number[]) {
       registry: { agents: () => [agent] },
       reader: createGitHubTicketReader(fakeGraphQL(github)),
     },
-    { repository, specIssue: 1, issues }
+    { repository, specIssue: 1, issues },
   )
 }
 
@@ -95,7 +96,7 @@ function refused(reasons: string[]): number[] {
 test("propose refuses each issue that must not run, and lets the rest through", async () => {
   const result = await propose(
     "acme/shop",
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
   )
   expect(result.proposed).toBe(false)
   if (result.proposed) return

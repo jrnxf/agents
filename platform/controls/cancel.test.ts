@@ -1,15 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import { loadConfig } from "@/platform/config"
-import type { Agent } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
-import slowTool from "@/tests/fixtures/agents/slow-tool"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -19,14 +9,24 @@ import {
   readEventLog,
   readEventsAfter,
 } from "../db/runs"
-import { startServer, type HttpServer } from "../http/server"
-import type { ApiError, CancelRunResponse } from "../http/api-types"
-import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
 import { moveRun } from "../db/runs"
-import type { PlatformEvent } from "../runtime/events"
+import { startServer, type HttpServer } from "../http/server"
+import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { CancelError, createCanceller, type Canceller } from "./cancel"
+import { loadConfig } from "@/platform/config"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import echo from "@/tests/fixtures/agents/echo"
+import slowTool from "@/tests/fixtures/agents/slow-tool"
+
+import type { ApiError, CancelRunResponse } from "../http/api-types"
+import type { Registry } from "../registry"
+import type { PlatformEvent } from "../runtime/events"
+import type { Agent } from "@/platform/define"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -72,7 +72,7 @@ function setup(
     liveRunLimit?: number
     delayMs?: number
     deltaDelayMs?: number
-  } = {}
+  } = {},
 ): Setup {
   const executor = createExecutor({
     db,
@@ -112,7 +112,7 @@ const manual = { kind: "manual" } as const
 async function waitFor(
   check: () => boolean,
   what: string,
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
 ): Promise<void> {
   const start = Date.now()
   while (!check()) {
@@ -137,7 +137,7 @@ describe("cancel of a live run", () => {
     await waitFor(
       () =>
         events.some((event) => event.type === "text.delta" && "text" in event),
-      "a text delta"
+      "a text delta",
     )
     const started = performance.now()
     const cancelled = await canceller.cancel(run.id)
@@ -152,22 +152,22 @@ describe("cancel of a live run", () => {
     expect(read?.steps.every((step) => step.status !== "running")).toBe(true)
     const stored = await storedEvents(run.id)
     const stopped = stored.find(
-      (event) => event.type === "step.end" && event.status === "stopped"
+      (event) => event.type === "step.end" && event.status === "stopped",
     )
     expect(stopped?.type === "step.end" ? (stopped.text ?? "") : "").not.toBe(
-      ""
+      "",
     )
     const markers = stored.filter((event) => event.type === "run.cancel")
     expect(markers).toHaveLength(1)
     expect(stored.at(-1)).toMatchObject({ type: "run.cancel", from: "running" })
     // A listener sees the marker, and then the end state.
     expect(
-      events.findLast((event) => event.type === "run.cancel")
+      events.findLast((event) => event.type === "run.cancel"),
     ).toBeDefined()
     expect(states.at(-1)).toBe(`${run.id}:cancelled`)
     // The seq goes on without a gap.
     expect(stored.map((event) => event.seq)).toEqual(
-      stored.map((_, index) => index + 1)
+      stored.map((_, index) => index + 1),
     )
     await executor.close()
   })
@@ -178,9 +178,9 @@ describe("cancel of a live run", () => {
     await waitFor(
       () =>
         events.some(
-          (event) => event.type === "step.start" && event.kind === "tool"
+          (event) => event.type === "step.start" && event.kind === "tool",
         ) && !events.some((event) => event.type === "tool.result"),
-      "an open tool call"
+      "an open tool call",
     )
     const started = performance.now()
     const cancelled = await canceller.cancel(run.id)
@@ -212,7 +212,7 @@ describe("cancel of a live run", () => {
     expect(first).toBe(second)
     expect(first.state).toBe("cancelled")
     const markers = (await storedEvents(run.id)).filter(
-      (event) => event.type === "run.cancel"
+      (event) => event.type === "run.cancel",
     )
     expect(markers).toHaveLength(1)
     await executor.close()
@@ -226,8 +226,8 @@ describe("cancel of a live run", () => {
     expect(cancelled.state).toBe("cancelled")
     expect(
       (await storedEvents(run.id)).filter(
-        (event) => event.type === "run.cancel"
-      )
+        (event) => event.type === "run.cancel",
+      ),
     ).toHaveLength(1)
     await executor.close()
   })
@@ -412,8 +412,8 @@ describe("cancel of runs that cannot be cancelled", () => {
     expect((again as CancelError).reason).toBe("already_ended")
     expect(
       (await storedEvents(second.id)).filter(
-        (event) => event.type === "run.cancel"
-      )
+        (event) => event.type === "run.cancel",
+      ),
     ).toHaveLength(1)
     await slow.executor.close()
   })
@@ -482,7 +482,7 @@ describe("POST /api/runs/:id/cancel", () => {
     expect(text).toContain("event: run.cancel")
     expect(text).toContain('"type":"end","state":"cancelled"')
     expect(text.indexOf("event: run.cancel")).toBeLessThan(
-      text.indexOf("event: end")
+      text.indexOf("event: end"),
     )
   })
 
@@ -494,7 +494,7 @@ describe("POST /api/runs/:id/cancel", () => {
     expect(((await again.json()) as ApiError).error.code).toBe("conflict")
     expect(
       (await post("/api/runs/00000000-0000-4000-8000-000000000000/cancel"))
-        .status
+        .status,
     ).toBe(404)
     expect((await post("/api/runs/not-an-id/cancel")).status).toBe(404)
   })

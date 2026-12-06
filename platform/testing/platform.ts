@@ -3,23 +3,20 @@
 // executor, the ledger and the store in Postgres. Only the model is fake: the
 // script calls the tools of the agent and gives the final answer.
 
+import { Ajv, type ValidateFunction } from "ajv"
 import { AsyncLocalStorage } from "node:async_hooks"
 
-import { Ajv, type ValidateFunction } from "ajv"
-
+import { migrate } from "../db/migrate"
+import { createDb } from "../db/pool"
+import { getRun, type RunRecord } from "../db/runs"
+import { createAgentStore, listStore } from "../db/store"
 import {
   resultJsonSchema,
   type Agent,
   type StoreEntry,
   type ToolStore,
 } from "../define"
-import { createDb } from "../db/pool"
-import { migrate } from "../db/migrate"
-import { getRun, type RunRecord } from "../db/runs"
-import { createAgentStore, listStore } from "../db/store"
-import type { Registry } from "../registry"
 import { createExecutor } from "../runs/executor"
-import type { Json, ResultEvent } from "../runtime/events"
 import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
 import { initialMapperState } from "../runtime/map-events"
 import {
@@ -33,6 +30,9 @@ import {
 } from "../runtime/runner"
 import { manualInput } from "../triggers/manual"
 import { handleSlot, type SlotOutcome } from "../triggers/schedule"
+
+import type { Registry } from "../registry"
+import type { Json, ResultEvent } from "../runtime/events"
 import type { TestPostgres } from "./postgres"
 
 // The runs that a test platform runs at once.
@@ -84,7 +84,7 @@ export type TestPlatform = {
   runSlot(
     agentId: string,
     at: Date | string,
-    index?: number
+    index?: number,
   ): Promise<{ outcome: SlotOutcome; run: TestRun | null }>
   /**
    * Starts a run by hand and waits for its end. It throws, as the console
@@ -110,7 +110,7 @@ type StreamPart = Pick<
 function scriptedRunner(
   script: ModelScript,
   timeOf: (runId: string) => Promise<Date>,
-  isClosed: () => boolean
+  isClosed: () => boolean,
 ): Runner {
   // A tool handler that is still going at close must not reach the store or
   // the ledger after it: their pool is gone.
@@ -200,7 +200,7 @@ function scriptedRunner(
         resolve(
           failure === null
             ? { ...end, interrupted: true, lastResult: null }
-            : { ...end, lastResult: null, failure }
+            : { ...end, lastResult: null, failure },
         )
     })
     const answered: Promise<StreamPart> = timeOf(input.run.id)
@@ -223,7 +223,7 @@ function scriptedRunner(
           ...end,
           lastResult: null,
           thrown: String(error),
-        })
+        }),
       )
     const outcome = Promise.race([answered, cut])
       .then((stream) =>
@@ -233,7 +233,7 @@ function scriptedRunner(
           ...stream,
           mapperState: initialMapperState,
           undeliveredSteers: [],
-        })
+        }),
       )
       .finally(() => channel.close())
     return {
@@ -268,7 +268,7 @@ const invalidResult = "error_max_structured_output_retries"
 const jsonChecks = new WeakMap<Agent, ValidateFunction | string>()
 
 function compileResult(
-  schema: Record<string, unknown>
+  schema: Record<string, unknown>,
 ): ValidateFunction | string {
   if (schema.$async) return "$async schemas are not supported"
   const ajv = new Ajv({
@@ -364,7 +364,7 @@ export async function startTestPlatform(options: {
       throw new AggregateError(
         [error, dropError],
         "The migration of the test database failed, and its drop failed too.",
-        { cause: dropError }
+        { cause: dropError },
       )
     }
     throw error
@@ -479,7 +479,7 @@ export async function startTestPlatform(options: {
     const turn = queueTail.then(() => {
       if (fromScript && unended.size >= liveRunLimit) {
         throw new Error(
-          `No run slot is free for a run that a script starts: the test platform runs ${liveRunLimit} at once.`
+          `No run slot is free for a run that a script starts: the test platform runs ${liveRunLimit} at once.`,
         )
       }
       return submit()
@@ -507,15 +507,15 @@ export async function startTestPlatform(options: {
               registry,
               submit: async (input) => {
                 const run = await slotClock.run(new Date(ts), () =>
-                  executor.submit(input)
+                  executor.submit(input),
                 )
                 id = counted(run).id
                 return run
               },
               now: () => new Date(ts),
             },
-            { agentId, index, _cron: { ts, backfilled: false } }
-          )
+            { agentId, index, _cron: { ts, backfilled: false } },
+          ),
         )
         return { outcome, run: id === undefined ? null : await ended(id) }
       }),
@@ -537,9 +537,9 @@ export async function startTestPlatform(options: {
                 agentId,
                 trigger: { kind: "manual" },
                 ...(text === undefined ? {} : { input: text }),
-              })
-            )
-          )
+              }),
+            ),
+          ),
         )
         return ended(run.id)
       }),

@@ -91,7 +91,7 @@ export function addContentRoutes(github: FakeGitHub) {
     if (log === undefined) return notFound()
     return Response.redirect(
       github.download(() => new Response(log)),
-      302
+      302,
     )
   })
 

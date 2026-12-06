@@ -1,11 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-
-import { defineAgent, manual, schedule, type Agent } from "@/platform/define"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
+import { makeWorkerUtils } from "graphile-worker"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -16,9 +10,6 @@ import {
   readHeartbeat,
   writeHeartbeat,
 } from "../db/triggers"
-import type { Registry } from "../registry"
-import { makeWorkerUtils } from "graphile-worker"
-
 import { startTriggers } from "./queue"
 import {
   handleSlot,
@@ -26,6 +17,14 @@ import {
   SCHEDULE_TASK,
   type SubmitSlot,
 } from "./schedule"
+import { defineAgent, manual, schedule, type Agent } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+
+import type { Registry } from "../registry"
 
 const MINUTE = 60_000
 
@@ -100,7 +99,7 @@ function storingSubmit(db: Db): SubmitSlot {
 async function waitFor<T>(
   what: string,
   read: () => Promise<T | null | undefined | false>,
-  timeoutMs: number
+  timeoutMs: number,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
@@ -234,7 +233,7 @@ describe("handleSlot", () => {
         agentId: "autumn",
         index: 1,
         _cron: { ts: "2026-10-25T00:30:00.000Z", backfilled: false },
-      }
+      },
     )
     const second = await handleSlot(
       { ...deps, now: soonAfter("2026-10-25T01:30:00.000Z") },
@@ -242,7 +241,7 @@ describe("handleSlot", () => {
         agentId: "autumn",
         index: 1,
         _cron: { ts: "2026-10-25T01:30:00.000Z", backfilled: false },
-      }
+      },
     )
     expect([first, second]).toEqual(["started", "duplicate"])
     expect(await runsOf(db, "autumn")).toHaveLength(1)
@@ -313,8 +312,8 @@ describe("handleSlot", () => {
           submit: () => Promise.reject(new Error("The executor is closed.")),
           now: soonAfter("2026-06-10T07:00:00.000Z"),
         },
-        payload
-      )
+        payload,
+      ),
     ).rejects.toThrow("The executor is closed.")
     expect(await runsOf(db, "daily")).toHaveLength(0)
     const outcome = await handleSlot(
@@ -324,7 +323,7 @@ describe("handleSlot", () => {
         submit: storingSubmit(db),
         now: soonAfter("2026-06-10T07:00:00.000Z"),
       },
-      payload
+      payload,
     )
     expect(outcome).toBe("started")
   })
@@ -362,7 +361,7 @@ describe("handleSlot", () => {
     expect(await handleSlot(deps, payload)).toBe("duplicate")
     // The claim of a missed slot has no takeover time.
     const [claim] = await db.query<{ taken: boolean }>(
-      "SELECT claimed_at = 'infinity' AS taken FROM schedule_slots"
+      "SELECT claimed_at = 'infinity' AS taken FROM schedule_slots",
     )
     expect(claim?.taken).toBe(true)
     expect(await listMissedSlots(db, "stale")).toHaveLength(1)
@@ -385,7 +384,7 @@ describe("handleSlot", () => {
         agentId: "slow",
         index: 1,
         _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled: false },
-      }
+      },
     )
     await handleSlot(
       { db, registry, submit, now: () => new Date("2026-06-11T07:00:30.000Z") },
@@ -393,7 +392,7 @@ describe("handleSlot", () => {
         agentId: "slow",
         index: 1,
         _cron: { ts: "2026-06-11T07:00:00.000Z", backfilled: false },
-      }
+      },
     )
     const details = (await runsOf(db, "slow"))
       .toSorted((a, b) => a.number - b.number)
@@ -416,11 +415,11 @@ describe("handleSlot", () => {
     await handleSlot({ db, registry, submit: storingSubmit(db), now }, payload)
     await db.query("UPDATE schedule_slots SET run_id = NULL")
     await db.query(
-      "UPDATE schedule_slots SET claimed_at = now() - interval '1 hour'"
+      "UPDATE schedule_slots SET claimed_at = now() - interval '1 hour'",
     )
     const outcome = await handleSlot(
       { db, registry, submit: storingSubmit(db), now },
-      payload
+      payload,
     )
     expect(outcome).toBe("duplicate")
     expect(await runsOf(db, "kept")).toHaveLength(1)
@@ -437,10 +436,10 @@ describe("handleSlot", () => {
     }
     const at = { ts: "2026-06-10T07:00:00.000Z", backfilled: false }
     expect(
-      await handleSlot(deps, { agentId: "gone", index: 1, _cron: at })
+      await handleSlot(deps, { agentId: "gone", index: 1, _cron: at }),
     ).toBe("unknown")
     expect(
-      await handleSlot(deps, { agentId: "daily", index: 0, _cron: at })
+      await handleSlot(deps, { agentId: "daily", index: 0, _cron: at }),
     ).toBe("unknown")
   })
 })
@@ -459,7 +458,7 @@ describe("recordMissedSlots", () => {
     const now = new Date("2026-06-13T05:30:00Z")
     const entries = await recordMissedSlots(
       { db, registry: makeRegistry([agent]) },
-      { lastBeat, now }
+      { lastBeat, now },
     )
     // The slot of 06-13 (05:00Z) is inside the window of 1 h: the queue runs it.
     expect(entries).toHaveLength(1)
@@ -485,14 +484,14 @@ describe("recordMissedSlots", () => {
         agentId: "morning",
         index: 1,
         _cron: { ts: "2026-06-11T05:00:00.000Z", backfilled: false },
-      }
+      },
     )
     const entries = await recordMissedSlots(
       { db, registry },
       {
         lastBeat: new Date("2026-06-10T10:00:00Z"),
         now: new Date("2026-06-13T05:30:00Z"),
-      }
+      },
     )
     expect(entries[0]).toMatchObject({
       slotCount: 1,
@@ -509,7 +508,7 @@ describe("recordMissedSlots", () => {
         utils.addJob(
           "schedule",
           { agentId: "morning", index: 1, _cron: { ts, backfilled: false } },
-          { maxAttempts: 4 }
+          { maxAttempts: 4 },
         )
       // 06-11 waits in the queue. 06-12 failed for good (attempts used up).
       await addJob("2026-06-11T05:00:00.000Z")
@@ -517,14 +516,14 @@ describe("recordMissedSlots", () => {
       await db.query(
         `UPDATE graphile_worker._private_jobs
          SET attempts = max_attempts, last_error = 'failed'
-         WHERE payload->'_cron'->>'ts' = '2026-06-12T05:00:00.000Z'`
+         WHERE payload->'_cron'->>'ts' = '2026-06-12T05:00:00.000Z'`,
       )
       const entries = await recordMissedSlots(
         { db, registry },
         {
           lastBeat: new Date("2026-06-10T10:00:00Z"),
           now: new Date("2026-06-13T05:30:00Z"),
-        }
+        },
       )
       expect(entries).toHaveLength(1)
       expect(entries[0]).toMatchObject({
@@ -544,14 +543,14 @@ describe("recordMissedSlots", () => {
       {
         lastBeat: new Date("2026-06-10T10:00:00Z"),
         now: new Date("2026-06-10T10:05:00Z"),
-      }
+      },
     )
     const inside = await recordMissedSlots(
       { db, registry },
       {
         lastBeat: new Date("2026-06-13T04:50:00Z"),
         now: new Date("2026-06-13T05:30:00Z"),
-      }
+      },
     )
     expect([none, inside]).toEqual([[], []])
     expect(await listMissedSlots(db, "morning")).toEqual([])
@@ -564,7 +563,7 @@ describe("recordMissedSlots", () => {
       {
         lastBeat: new Date("2026-06-11T05:00:00Z"),
         now: new Date("2026-06-11T09:00:00Z"),
-      }
+      },
     )
     expect(entries).toEqual([])
   })
@@ -591,7 +590,7 @@ describe("recordMissedSlots", () => {
       {
         lastBeat: new Date("2026-06-10T06:00:00Z"),
         now: new Date("2026-06-10T12:00:00Z"),
-      }
+      },
     )
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({
@@ -627,7 +626,7 @@ describe("startTriggers on a real queue", () => {
       const run = await waitFor(
         "the cron run",
         async () => (await runsOf(db, "every-minute"))[0],
-        75_000
+        75_000,
       )
       expect(run.createdAt.getTime()).toBeGreaterThanOrEqual(target)
       expect(run.createdAt.getTime() - startedAt).toBeLessThan(70_000)
@@ -637,7 +636,7 @@ describe("startTriggers on a real queue", () => {
       await triggers.stop()
     }
     const connections = await db.query<{ count: string }>(
-      "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'agents-queue%'"
+      "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'agents-queue%'",
     )
     expect(Number(connections[0]?.count)).toBe(0)
     // A second stop is safe.
@@ -659,26 +658,26 @@ describe("startTriggers on a real queue", () => {
       try {
         await db.query(
           `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-           WHERE application_name = 'agents-queue-lock'`
+           WHERE application_name = 'agents-queue-lock'`,
         )
         await waitFor(
           "the stop of the queue",
           async () => {
             const [row] = await db.query<{ count: string }>(
-              "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'agents-queue'"
+              "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'agents-queue'",
             )
             return Number(row?.count) === 0 ? true : undefined
           },
-          20_000
+          20_000,
         )
         expect(lines).toContain(
-          "The queue lock connection ended, so the queue stops."
+          "The queue lock connection ended, so the queue stops.",
         )
       } finally {
         await triggers.stop()
       }
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -701,7 +700,7 @@ describe("startTriggers on a real queue", () => {
       await db.query(
         `UPDATE graphile_worker._private_known_crontabs
        SET known_since = $1, last_execution = $1`,
-        [down]
+        [down],
       )
       await writeHeartbeat(db, down)
 
@@ -716,7 +715,7 @@ describe("startTriggers on a real queue", () => {
         const run = await waitFor(
           "the late run",
           async () => (await runsOf(db, "inside"))[0],
-          20_000
+          20_000,
         )
         expect(run.createdAt.getTime() - startedAt).toBeLessThanOrEqual(60_000)
         expect(run.trigger.detail).toMatchObject({ late: true })
@@ -726,7 +725,7 @@ describe("startTriggers on a real queue", () => {
         await second.stop()
       }
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -752,7 +751,7 @@ describe("startTriggers on a real queue", () => {
       await db.query(
         `UPDATE graphile_worker._private_known_crontabs
        SET known_since = $1, last_execution = $1`,
-        [down]
+        [down],
       )
       await writeHeartbeat(db, down)
 
@@ -771,14 +770,14 @@ describe("startTriggers on a real queue", () => {
         await waitFor(
           "the late run",
           async () => (await runsOf(db, "ordered"))[0],
-          20_000
+          20_000,
         )
         expect(order).toEqual(["recover", "submit"])
       } finally {
         await second.stop()
       }
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -799,7 +798,7 @@ describe("startTriggers on a real queue", () => {
       await db.query(
         `UPDATE graphile_worker._private_known_crontabs
        SET known_since = $1, last_execution = $1`,
-        [down]
+        [down],
       )
       await writeHeartbeat(db, down)
 
@@ -821,7 +820,7 @@ describe("startTriggers on a real queue", () => {
           "an empty queue",
           async () =>
             (await pendingJobPayloads(db, SCHEDULE_TASK)).length === 0,
-          20_000
+          20_000,
         )
         expect(await runsOf(db, "past")).toHaveLength(0)
       } finally {
@@ -838,7 +837,7 @@ describe("startTriggers on a real queue", () => {
       await third.stop()
       expect(await listMissedSlots(db, "past")).toHaveLength(1)
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -870,13 +869,13 @@ describe("startTriggers on a real queue", () => {
             index: 1,
             _cron: { ts, backfilled: false },
           }),
-        ]
+        ],
       )
       await db.query(
         `UPDATE graphile_worker._private_jobs
        SET locked_by = $1, locked_at = now()
        WHERE task_id = (SELECT id FROM graphile_worker._private_tasks WHERE identifier = 'schedule')`,
-        [deadWorker]
+        [deadWorker],
       )
 
       const second = await startTriggers({
@@ -889,14 +888,14 @@ describe("startTriggers on a real queue", () => {
         const run = await waitFor(
           "the run of the unlocked job",
           async () => (await runsOf(db, "locked"))[0],
-          20_000
+          20_000,
         )
         expect(run.trigger.kind).toBe("schedule")
       } finally {
         await second.stop()
       }
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -921,7 +920,7 @@ describe("startTriggers on a real queue", () => {
       await db.query(
         `UPDATE graphile_worker._private_known_crontabs
        SET known_since = $1, last_execution = $1`,
-        [down]
+        [down],
       )
       await writeHeartbeat(db, down)
       await db.query(
@@ -932,12 +931,12 @@ describe("startTriggers on a real queue", () => {
             index: 1,
             _cron: { ts: slot.toISOString(), backfilled: false },
           }),
-        ]
+        ],
       )
       await db.query(
         `UPDATE graphile_worker._private_jobs
        SET locked_by = $1, locked_at = now(), attempts = 1`,
-        [deadWorker]
+        [deadWorker],
       )
 
       const second = await startTriggers({
@@ -952,11 +951,11 @@ describe("startTriggers on a real queue", () => {
           async () => {
             const jobs = await db.query(
               `SELECT 1 FROM graphile_worker._private_jobs
-             WHERE payload->>'agentId' = 'twice-seen'`
+             WHERE payload->>'agentId' = 'twice-seen'`,
             )
             return jobs.length === 0
           },
-          20_000
+          20_000,
         )
         // The scan skipped the slot, because its job was still in the queue.
         expect(second.missed).toEqual([])
@@ -967,7 +966,7 @@ describe("startTriggers on a real queue", () => {
         await second.stop()
       }
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -985,7 +984,7 @@ describe("startTriggers on a real queue", () => {
           triggers: broken.triggers.map((trigger) =>
             trigger.kind === "schedule"
               ? { ...trigger, cron: "not a cron" }
-              : trigger
+              : trigger,
           ),
         },
       ])
@@ -995,11 +994,11 @@ describe("startTriggers on a real queue", () => {
           db,
           registry,
           executor: { submit: storingSubmit(db) },
-        })
+        }),
       ).rejects.toThrow()
       expect((await readHeartbeat(db))?.getTime()).toBe(down.getTime())
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -1021,7 +1020,7 @@ describe("startTriggers on a real queue", () => {
             db,
             registry,
             executor: { submit },
-          })
+          }),
         ).rejects.toThrow(/another service/i)
       } finally {
         await first.stop()
@@ -1035,7 +1034,7 @@ describe("startTriggers on a real queue", () => {
       })
       await again.stop()
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -1058,7 +1057,7 @@ describe("startTriggers on a real queue", () => {
           const beat = await readHeartbeat(db)
           return beat !== null && first !== null && beat > first
         },
-        3_000
+        3_000,
       )
       await triggers.stop()
       // The stop ends the timer, so no later beat comes.
@@ -1077,9 +1076,9 @@ describe("startTriggers on a real queue", () => {
       await writeHeartbeat(db, old)
       await slow.stop()
       expect((await readHeartbeat(db))?.getTime()).toBeGreaterThan(
-        old.getTime()
+        old.getTime(),
       )
     },
-    QUEUE_TEST_TIMEOUT_MS
+    QUEUE_TEST_TIMEOUT_MS,
   )
 })

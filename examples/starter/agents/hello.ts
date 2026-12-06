@@ -1,6 +1,5 @@
-import { z } from "zod"
-
 import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { z } from "zod"
 
 // A tool that greets one person and counts the greetings of that person in
 // the store of the agent. The store keeps its keys from one run to the next.

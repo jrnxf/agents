@@ -91,7 +91,7 @@ export function cutToFit<T>(
     make: (part: string) => T
     size: (made: T) => number
     room?: number
-  }
+  },
 ): T {
   for (;;) {
     const made = make(text)

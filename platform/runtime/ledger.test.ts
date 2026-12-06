@@ -2,6 +2,8 @@
 // over the real MCP server of the SDK, the settle of an interrupted call,
 // and the resume of the executor after the answer of the owner.
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import {
   afterAll,
   afterEach,
@@ -10,21 +12,6 @@ import {
   expect,
   test,
 } from "bun:test"
-import { Client } from "@modelcontextprotocol/sdk/client/index.js"
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
-
-import writeAgent, {
-  hooks,
-  resetWriteTool,
-  savedNotes,
-  toolRuns,
-  type ToolRun,
-} from "@/tests/fixtures/agents/write-tool"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
 
 import { answerApproval, listApprovals } from "../db/approvals"
 import {
@@ -35,7 +22,6 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, moveRun, setRunSession } from "../db/runs"
-import type { Registry } from "../registry"
 import { createExecutor } from "../runs/executor"
 import {
   interruptedCallNotes,
@@ -49,9 +35,23 @@ import {
   forgetRunningCalls,
   type ToolLedger,
 } from "./ledger"
+import { toolUseIdMetaKey, wrapTools, type ToolFailure } from "./wrap-tools"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import writeAgent, {
+  hooks,
+  resetWriteTool,
+  savedNotes,
+  toolRuns,
+  type ToolRun,
+} from "@/tests/fixtures/agents/write-tool"
+
+import type { Registry } from "../registry"
 import type { MapperState } from "./map-events"
 import type { ResumeRunInput, RunHandle, RunOutcome, Runner } from "./runner"
-import { toolUseIdMetaKey, wrapTools, type ToolFailure } from "./wrap-tools"
 
 let postgres: TestPostgres
 let db: Db
@@ -141,7 +141,7 @@ function stream(runId: string) {
   async function call(
     name: string,
     args: Record<string, unknown>,
-    toolUseId: string
+    toolUseId: string,
   ) {
     const [server, tool] = name.split(".") as [string, string]
     const client = await connect(server)
@@ -161,7 +161,7 @@ function stream(runId: string) {
 
 async function recorded(
   runId: string,
-  toolUseId: string
+  toolUseId: string,
 ): Promise<ToolCallRecord> {
   const call = await getToolCall(db, runId, toolUseId)
   if (call === null) throw new Error(`The ledger has no call ${toolUseId}.`)
@@ -179,7 +179,7 @@ async function interruptedCall(
   name: string,
   args: Record<string, unknown>,
   toolUseId: string,
-  inHandler: (run: ToolRun) => void = () => undefined
+  inHandler: (run: ToolRun) => void = () => undefined,
 ): Promise<void> {
   const entered = deferred()
   hooks.enter = async (run) => {
@@ -211,7 +211,7 @@ describe("the wrapper", () => {
     const result = await stream(runId).call(
       "notes.save",
       { title: "trip" },
-      "toolu_01"
+      "toolu_01",
     )
 
     expect(result).toEqual({ isError: false, text: "Saved the note trip." })
@@ -263,7 +263,7 @@ describe("the wrapper", () => {
     await Promise.all(entered.map((one) => one.promise))
     // Both are open in the ledger while the handlers run.
     expect(
-      (await listOpenToolCalls(db, runId)).map((c) => c.toolUseId)
+      (await listOpenToolCalls(db, runId)).map((c) => c.toolUseId),
     ).toEqual(expect.arrayContaining(["toolu_a", "toolu_b"]))
     release.resolve()
     const results = await calls
@@ -281,7 +281,7 @@ describe("the wrapper", () => {
     expect(
       runsOf("mail.send")
         .map((run) => run.toolUseId)
-        .sort()
+        .sort(),
     ).toEqual(["toolu_a", "toolu_b"])
   })
 
@@ -435,7 +435,7 @@ describe("the wrapper", () => {
     const result = await stream(runId).call(
       "notes.read",
       { title: "trip" },
-      "toolu_01"
+      "toolu_01",
     )
 
     expect(result).toEqual({ isError: false, text: "The note trip." })
@@ -466,7 +466,7 @@ describe("an interrupted call", () => {
       "notes.save",
       { title: "trip" },
       "toolu_01",
-      (run) => savedNotes.set(run.toolUseId, "trip")
+      (run) => savedNotes.set(run.toolUseId, "trip"),
     )
 
     const settled = await settleInterruptedCalls(db, writeAgent, runId)
@@ -476,7 +476,7 @@ describe("an interrupted call", () => {
     const replay = await stream(runId).call(
       "notes.save",
       { title: "trip" },
-      "toolu_01"
+      "toolu_01",
     )
 
     expect(settled).toEqual({ next: "resume" })
@@ -503,7 +503,7 @@ describe("an interrupted call", () => {
     const replay = await stream(runId).call(
       "notes.save",
       { title: "trip" },
-      "toolu_01"
+      "toolu_01",
     )
 
     expect(settled).toEqual({ next: "resume" })

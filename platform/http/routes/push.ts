@@ -5,6 +5,9 @@ import {
   countPushSubscriptions,
   removePushSubscription,
 } from "../../db/push"
+import { HttpError, json, type Route } from "../router"
+import { parseBody, readBody } from "./runs"
+
 import type { Db } from "../../db/pool"
 import type {
   PushDevicesResponse,
@@ -12,8 +15,6 @@ import type {
   PushSubscribeResponse,
   PushUnsubscribeResponse,
 } from "../api-types"
-import { HttpError, json, type Route } from "../router"
-import { parseBody, readBody } from "./runs"
 
 // The JSON of `PushSubscription.toJSON()`: an https endpoint and two keys.
 // It has `expirationTime` too, which the service ignores.
@@ -66,12 +67,12 @@ export function pushRoutes(deps: {
           throw new HttpError(
             503,
             "unavailable",
-            "Push is off. Set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT."
+            "Push is off. Set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT.",
           )
         }
         const { endpoint, keys } = parseBody(
           subscribeBody,
-          await readBody(request)
+          await readBody(request),
         )
         await addPushSubscription(deps.db, { endpoint, keys })
         const body: PushSubscribeResponse = { subscribed: true }

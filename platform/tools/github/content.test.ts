@@ -1,6 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 
+import { createGitHubClient } from "../../github/app"
+import {
+  createToolCaller,
+  memoryLedger,
+  prepareCall,
+} from "../../runtime/ledger"
+import {
+  createDiffTool,
+  createJobLogTool,
+  createLogReader,
+  type GitHubContentToolOptions,
+} from "./content"
 import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 import {
   addContentRoutes,
@@ -8,19 +20,7 @@ import {
   fakeCommit,
 } from "@/tests/support/fake-github-content"
 
-import { createGitHubClient } from "../../github/app"
-import {
-  createToolCaller,
-  memoryLedger,
-  prepareCall,
-} from "../../runtime/ledger"
 import type { AnyTool } from "../../define"
-import {
-  createDiffTool,
-  createJobLogTool,
-  createLogReader,
-  type GitHubContentToolOptions,
-} from "./content"
 
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 })
 const app = { appId: 123456, privateKey: keys.privateKey }
@@ -65,7 +65,7 @@ async function resultOf(tool: AnyTool, input: unknown) {
 // The log of a job comes from the other host, as GitHub sends it.
 function serveLog(body: () => Response) {
   github.route("actions/jobs/:id/logs", () =>
-    Response.redirect(github.download(body), 302)
+    Response.redirect(github.download(body), 302),
   )
 }
 
@@ -172,7 +172,7 @@ describe("github.job_log", () => {
         reader.write(`${"x".repeat(before)}${link} and more\nnext\n`)
 
         expect(reader.finish().text).toBe(
-          `${"x".repeat(before)}a link and more\nnext\n`
+          `${"x".repeat(before)}a link and more\nnext\n`,
         )
       }
     }
@@ -314,7 +314,7 @@ describe("github.job_log", () => {
           () =>
             new Response("not gzip", {
               headers: { "content-encoding": "gzip" },
-            })
+            }),
         ),
     ],
     [
@@ -322,7 +322,7 @@ describe("github.job_log", () => {
       "HTTP 403",
       () =>
         github.route("actions/jobs/:id/logs", () =>
-          Response.json({ message: "sig=fake-signature" }, { status: 403 })
+          Response.json({ message: "sig=fake-signature" }, { status: 403 }),
         ),
     ],
   ])(
@@ -340,7 +340,7 @@ describe("github.job_log", () => {
       for (const secret of ["sig=", "127.0.0.1", "fake-installation-token"]) {
         expect(result.text).not.toContain(secret)
       }
-    }
+    },
   )
 })
 
@@ -365,10 +365,10 @@ const readDiff = async (input: { head: string; base?: string }) =>
 function serveCompare(
   commits: ReturnType<typeof fakeCommit>[],
   files: object[],
-  total = commits.length
+  total = commits.length,
 ) {
   github.route("compare/:range", () =>
-    Response.json({ total_commits: total, commits, files })
+    Response.json({ total_commits: total, commits, files }),
   )
 }
 
@@ -407,7 +407,7 @@ describe("github.diff", () => {
       ],
     })
     expect(github.requests.at(-1)!.path).toBe(
-      `/repos/${repo}/commits/${second}`
+      `/repos/${repo}/commits/${second}`,
     )
   })
 
@@ -427,7 +427,7 @@ describe("github.diff", () => {
     // No `per_page` and no `page`: only then is the last commit of a long range
     // the newest one.
     expect(github.requests.at(-1)!.path).toBe(
-      `/repos/${repo}/compare/${first}...${third}`
+      `/repos/${repo}/compare/${first}...${third}`,
     )
   })
 
@@ -436,7 +436,13 @@ describe("github.diff", () => {
   test("gives the old path of a renamed file, and a file with no patch", async () => {
     serveCompare(
       [fakeCommit(second, "Move the logo")],
-      [{ filename: "new.png", status: "renamed", previous_filename: "old.png" }]
+      [
+        {
+          filename: "new.png",
+          status: "renamed",
+          previous_filename: "old.png",
+        },
+      ],
     )
 
     const result = await readDiff({ base: first, head: second })
@@ -453,7 +459,7 @@ describe("github.diff", () => {
     const source = "@@ -1 +1 @@\n-return 0\n+return items.length"
     serveCompare(
       [fakeCommit(second, "Add a package")],
-      [changed("bun.lock", lock), changed("src/cart.ts", source)]
+      [changed("bun.lock", lock), changed("src/cart.ts", source)],
     )
 
     const result = await readDiff({ base: first, head: second })
@@ -472,11 +478,11 @@ describe("github.diff", () => {
     const commits = Array.from({ length: 250 }, (_, at) =>
       fakeCommit(
         String(at).padStart(40, "0"),
-        `Change ${at} ${"x".repeat(2_000)}`
-      )
+        `Change ${at} ${"x".repeat(2_000)}`,
+      ),
     )
     const files = Array.from({ length: 300 }, (_, at) =>
-      changed(`src/a/long/folder/name/file-${at}.ts`, "+x\n".repeat(200))
+      changed(`src/a/long/folder/name/file-${at}.ts`, "+x\n".repeat(200)),
     )
     serveCompare(commits, files, 400)
 
@@ -488,10 +494,10 @@ describe("github.diff", () => {
     // Only the commits that GitHub gave can be left out here. The other note
     // counts the commits that GitHub did not give.
     expect(result.note).toContain(
-      `older commits left out: ${250 - result.commits.length}`
+      `older commits left out: ${250 - result.commits.length}`,
     )
     expect(result.note).toContain(
-      `files left out: ${300 - result.files.length}`
+      `files left out: ${300 - result.files.length}`,
     )
     expect(result.note).toContain("GitHub gave 250 of the 400 commits")
     expect(result.note).toContain("300 files at most")
@@ -518,7 +524,7 @@ describe("github.diff", () => {
     await callAsModel(createDiffTool(options), { repo, head: "feature/cart" })
 
     expect(github.requests.at(-1)!.path).toBe(
-      `/repos/${repo}/commits/feature%2Fcart`
+      `/repos/${repo}/commits/feature%2Fcart`,
     )
   })
 
@@ -554,12 +560,12 @@ describe("the GitHub content tools", () => {
     async (create, input) => {
       const result = await callAsModel(
         create({ client: () => undefined }),
-        input
+        input,
       )
 
       expect(result).toMatchObject({ isError: true, failure: null })
       expect(result.text).toContain("GITHUB_APP_ID")
       expect(result.text).toContain("GITHUB_APP_PRIVATE_KEY")
-    }
+    },
   )
 })

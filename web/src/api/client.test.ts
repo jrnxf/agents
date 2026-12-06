@@ -40,13 +40,13 @@ describe("api client", () => {
     expect(init?.method).toBe("POST")
     expect(init?.credentials).toBe("same-origin")
     expect(new Headers(init?.headers).get("Content-Type")).toBe(
-      "application/json"
+      "application/json",
     )
     expect(init?.body).toBe('{"agentId":"echo","input":"alpha"}')
     // A POST with no body still sends the content type.
     await client.post("/api/runs/x/cancel")
     expect(new Headers(seen[1]?.init?.headers).get("Content-Type")).toBe(
-      "application/json"
+      "application/json",
     )
   })
 
@@ -54,8 +54,8 @@ describe("api client", () => {
     const { fetcher } = fakeFetch(() =>
       jsonResponse(
         { error: { code: "not_found", message: 'No run with id "x".' } },
-        404
-      )
+        404,
+      ),
     )
     const error = await createClient(fetcher)
       .get("/api/runs/x")
@@ -69,7 +69,7 @@ describe("api client", () => {
 
   test("a body that is not the error shape maps to internal", async () => {
     const { fetcher } = fakeFetch(
-      () => new Response("<html>bad gateway</html>", { status: 502 })
+      () => new Response("<html>bad gateway</html>", { status: 502 }),
     )
     const error = (await createClient(fetcher)
       .get("/api/agents")
@@ -79,7 +79,7 @@ describe("api client", () => {
     expect(error.status).toBe(502)
     // A success status with a body that is not JSON is the same error.
     const { fetcher: ok } = fakeFetch(
-      () => new Response("nope", { status: 200 })
+      () => new Response("nope", { status: 200 }),
     )
     const bad = (await createClient(ok)
       .get("/api/agents")

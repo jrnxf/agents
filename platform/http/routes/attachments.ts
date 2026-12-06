@@ -6,17 +6,18 @@
 // nosniff and a sandbox CSP.
 
 import { attachmentLimits } from "../../attachments/limits"
-import type { AttachmentError } from "../../attachments/service"
 import { UploadError, type AttachmentStore } from "../../attachments/store"
 import { getAttachment, type AttachmentRecord } from "../../db/attachments"
+import { HttpError, json, type Route } from "../router"
+import { uuidPattern } from "./runs"
+
+import type { AttachmentError } from "../../attachments/service"
 import type { Db } from "../../db/pool"
 import type {
   ApiAttachment,
   ApiErrorCode,
   UploadAttachmentResponse,
 } from "../api-types"
-import { HttpError, json, type Route } from "../router"
-import { uuidPattern } from "./runs"
 
 export function toApiAttachment(record: AttachmentRecord): ApiAttachment {
   return {
@@ -70,14 +71,14 @@ export function attachmentRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            "The upload needs a name: ?name=<file name>."
+            "The upload needs a name: ?name=<file name>.",
           )
         }
         if ([...name].length > attachmentLimits.nameLength) {
           throw new HttpError(
             400,
             "bad_request",
-            `The name is longer than ${attachmentLimits.nameLength} characters.`
+            `The name is longer than ${attachmentLimits.nameLength} characters.`,
           )
         }
         // The UI shows the name as text, and a line break in it would
@@ -86,7 +87,7 @@ export function attachmentRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            "The name holds a control character."
+            "The name holds a control character.",
           )
         }
         const header = request.headers.get("content-length")
@@ -94,7 +95,7 @@ export function attachmentRoutes(deps: {
           throw new HttpError(
             411,
             "length_required",
-            "The upload needs a Content-Length."
+            "The upload needs a Content-Length.",
           )
         }
         const length = /^\d+$/.test(header) ? Number(header) : Number.NaN
@@ -102,7 +103,7 @@ export function attachmentRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            "The Content-Length is not a number."
+            "The Content-Length is not a number.",
           )
         }
         if (length === 0 || request.body === null) {
@@ -123,7 +124,7 @@ export function attachmentRoutes(deps: {
             throw new HttpError(
               error.status,
               uploadCodes[error.status],
-              error.message
+              error.message,
             )
           }
           throw error
@@ -145,7 +146,7 @@ export function attachmentRoutes(deps: {
           throw new HttpError(
             404,
             "not_found",
-            `No attachment with id "${id}".`
+            `No attachment with id "${id}".`,
           )
         }
         const headers: Record<string, string> =
@@ -171,7 +172,7 @@ function disposition(kind: "inline" | "attachment", name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_")
   const encoded = encodeURIComponent(name).replace(
     /['()*]/g,
-    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   )
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encoded}`
 }

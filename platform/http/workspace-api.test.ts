@@ -3,15 +3,6 @@
 // left of the workspace of a failed run, for its retry.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-
-import { loadConfig } from "@/platform/config"
-import { defineAgent, manual, type Agent } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
 import { z } from "zod"
 
 import { migrate } from "../db/migrate"
@@ -22,10 +13,21 @@ import {
   keepWorkspace,
   markWorkspaceRemoved,
 } from "../db/workspaces"
-import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { createFakeSandbox, sandboxName } from "../sandbox"
+import { createRunExtras } from "./routes/run-extras"
+import { startServer, type HttpServer } from "./server"
+import { loadConfig } from "@/platform/config"
+import { defineAgent, manual, type Agent } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import echo from "@/tests/fixtures/agents/echo"
+
+import type { Registry } from "../registry"
 import type {
   ApiAgent,
   MachineResponse,
@@ -33,8 +35,6 @@ import type {
   RunListResponse,
   WorkspaceToolsResponse,
 } from "./api-types"
-import { createRunExtras } from "./routes/run-extras"
-import { startServer, type HttpServer } from "./server"
 
 const GIB = 1024 ** 3
 const config = loadConfig({
@@ -218,7 +218,7 @@ test("GET /api/agents/:id returns the workspace, and the tools of the image load
     keepDays: 3,
   })
   expect(
-    await get<WorkspaceToolsResponse>("/api/agents/coder/workspace-tools")
+    await get<WorkspaceToolsResponse>("/api/agents/coder/workspace-tools"),
   ).toEqual({ tools: ["git", "ripgrep", "bun"] })
   expect((await get<ApiAgent>("/api/agents/echo")).workspace).toBeNull()
   const none = await fetch(`${base}/api/agents/echo/workspace-tools`)
@@ -331,7 +331,7 @@ test("a failed run says if a retry from its step can copy its workspace", async 
   // A run with no workspace has none.
   const plain = await passedRun([])
   expect(
-    (await get<RunDetailResponse>(`/api/runs/${plain}`)).run.workspace
+    (await get<RunDetailResponse>(`/api/runs/${plain}`)).run.workspace,
   ).toBeNull()
 })
 

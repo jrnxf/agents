@@ -79,7 +79,7 @@ export function startFakeGitHub(
   options: {
     /** The repositories (`owner/name`) where the App is installed. */
     installed?: readonly string[]
-  } = {}
+  } = {},
 ): FakeGitHub {
   const installed = [...(options.installed ?? [])]
   const requests: RecordedRequest[] = []
@@ -114,7 +114,7 @@ export function startFakeGitHub(
       const { url, body } = await record("api", request)
 
       const create = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(
-        url.pathname
+        url.pathname,
       )
       if (create && request.method === "POST") {
         // The id of an installation is the place of its repository plus 1.

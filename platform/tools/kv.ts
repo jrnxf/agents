@@ -6,8 +6,9 @@ import { z } from "zod"
 
 import { storeValueBytes } from "../db/store-checks"
 import { defineTool, type StoreEntry, type ToolStore } from "../define"
-import type { Json } from "../runtime/events"
 import { kvLimits } from "./kv-limits"
+
+import type { Json } from "../runtime/events"
 
 export { kvLimits }
 
@@ -17,7 +18,7 @@ const value = z
   .json()
   .refine(
     (candidate) => storeValueBytes(candidate as Json) <= kvLimits.valueBytes,
-    { message: `The value must fit in ${kvLimits.valueBytes} bytes of JSON.` }
+    { message: `The value must fit in ${kvLimits.valueBytes} bytes of JSON.` },
   )
 
 // z.json() and Json describe the same values. The output type of zod is

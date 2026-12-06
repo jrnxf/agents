@@ -1,3 +1,5 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { afterAll, describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -10,23 +12,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type {
-  HookCallback,
-  HookInput,
-  Options,
-  SessionStore,
-} from "@anthropic-ai/claude-agent-sdk"
-import { Client } from "@modelcontextprotocol/sdk/client/index.js"
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { z } from "zod"
-
-import {
-  defineAgent,
-  defineTool,
-  manual,
-  type AgentDefinition,
-  type ToolContext,
-} from "@/platform/define"
 
 import { MissingCredentialError } from "./env"
 import { memoryLedger } from "./ledger"
@@ -37,8 +23,23 @@ import {
   prepareRunDirs,
   type QueryOptionsInput,
 } from "./options"
-import type { ToolCall } from "./runner"
 import { toolUseIdMetaKey } from "./wrap-tools"
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  type AgentDefinition,
+  type ToolContext,
+} from "@/platform/define"
+
+import type {
+  HookCallback,
+  HookInput,
+  Options,
+  SessionStore,
+} from "@anthropic-ai/claude-agent-sdk"
+
+import type { ToolCall } from "./runner"
 
 const feedRead = defineTool({
   name: "rss.fetch",
@@ -125,7 +126,7 @@ async function decide(
   options: Options,
   toolName: string,
   toolInput: unknown = {},
-  agentId?: string
+  agentId?: string,
 ) {
   const hookInput: HookInput = {
     ...(agentId === undefined ? {} : { agent_id: agentId }),
@@ -188,7 +189,7 @@ describe("buildQueryOptions", () => {
     expect(api.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()
     // A missing credential stops the run before the child starts.
     expect(() =>
-      buildQueryOptions(input({ credentials: { apiKey: "api-key" } }))
+      buildQueryOptions(input({ credentials: { apiKey: "api-key" } })),
     ).toThrow(MissingCredentialError)
   })
 
@@ -214,24 +215,24 @@ describe("buildQueryOptions", () => {
     expect(() => JSON.stringify(options.outputFormat)).not.toThrow()
     const plain = defineAgent({ ...base, result: undefined })
     expect(buildQueryOptions(input({ agent: plain })).outputFormat).toBe(
-      undefined
+      undefined,
     )
   })
 
   test("the default hook allows auto tools and defers ask tools", async () => {
     const options = buildQueryOptions(input())
     expect((await decide(options, "mcp__rss__fetch")).permissionDecision).toBe(
-      "allow"
+      "allow",
     )
     expect((await decide(options, "mcp__mail__send")).permissionDecision).toBe(
-      "defer"
+      "defer",
     )
   })
 
   test("the default hook allows the structured output of the result", async () => {
     const options = buildQueryOptions(input())
     expect((await decide(options, "StructuredOutput")).permissionDecision).toBe(
-      "allow"
+      "allow",
     )
   })
 
@@ -254,7 +255,7 @@ describe("buildQueryOptions", () => {
             return { decision: "allow" }
           },
         }),
-      })
+      }),
     )
     for (const bad of ["text", [1, 2], { a: undefined }, { a: () => 1 }]) {
       const output = await decide(options, "mcp__rss__fetch", bad)
@@ -283,11 +284,11 @@ describe("buildQueryOptions", () => {
     const ask = await decide(options, "mcp__mail__send", {}, sub)
     expect(ask.permissionDecision).toBe("deny")
     expect(
-      (await decide(options, "mcp__rss__fetch", {}, sub)).permissionDecision
+      (await decide(options, "mcp__rss__fetch", {}, sub)).permissionDecision,
     ).toBe("deny")
     // The built-in tools of the subagent still run.
     expect((await decide(options, "Bash", {}, sub)).permissionDecision).toBe(
-      "allow"
+      "allow",
     )
     expect(seen).toEqual([])
   })
@@ -308,7 +309,7 @@ describe("buildQueryOptions", () => {
     const output = await decide(
       buildQueryOptions(input({ hooks })),
       "mcp__mail__send",
-      { subject: "Digest" }
+      { subject: "Digest" },
     )
     expect(output.permissionDecision).toBe("deny")
     expect(output.permissionDecisionReason).toBe("The owner said no.")
@@ -331,10 +332,10 @@ describe("buildQueryOptions", () => {
     })
     const options = buildQueryOptions(input({ hooks }))
     expect((await decide(options, "StructuredOutput")).permissionDecision).toBe(
-      "allow"
+      "allow",
     )
     expect(
-      (await decide(options, "mcp__mail__delete")).permissionDecision
+      (await decide(options, "mcp__mail__delete")).permissionDecision,
     ).toBe("deny")
     expect(seen).toEqual([])
   })

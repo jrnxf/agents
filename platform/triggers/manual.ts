@@ -22,10 +22,10 @@ export class ManualStartError extends Error {
  */
 export function manualInput(
   agent: Agent,
-  input: string | undefined
+  input: string | undefined,
 ): string | undefined {
   const trigger = agent.triggers.find(
-    (item): item is ManualTrigger => item.kind === "manual"
+    (item): item is ManualTrigger => item.kind === "manual",
   )
   if (trigger === undefined) {
     throw new ManualStartError(`The agent "${agent.id}" has no manual trigger.`)
@@ -33,7 +33,7 @@ export function manualInput(
   const text = input?.trim() ?? ""
   if (text.length > maxManualInputLength) {
     throw new ManualStartError(
-      `The input is longer than ${maxManualInputLength} characters.`
+      `The input is longer than ${maxManualInputLength} characters.`,
     )
   }
   if (trigger.input === undefined) {
@@ -44,7 +44,7 @@ export function manualInput(
   }
   if (text === "" && trigger.input.required) {
     throw new ManualStartError(
-      `The input "${trigger.input.label}" is required.`
+      `The input "${trigger.input.label}" is required.`,
     )
   }
   return text === "" ? undefined : text

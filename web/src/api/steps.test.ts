@@ -73,7 +73,7 @@ describe("terminalView", () => {
     const output = `${"a".repeat(25_000)}\n${"b".repeat(25_000)}\n`
     const log = "/work/logs/toolu_1/output"
     const view = terminalView(
-      tool({ output: `Exit code 1 after 9.0 s.\n${cutOutput(output, log)}` })
+      tool({ output: `Exit code 1 after 9.0 s.\n${cutOutput(output, log)}` }),
     )
     expect(view.end).toEqual({ kind: "exit", code: 1 })
     expect(view.head).toBe("a".repeat(10_000))
@@ -101,10 +101,10 @@ describe("terminalView", () => {
     })
     // At the cap the start is gone, and the first line can be a part of one.
     const capped = `half a line\n${"x".repeat(LIVE_OUTPUT_CHARS)}`.slice(
-      -LIVE_OUTPUT_CHARS
+      -LIVE_OUTPUT_CHARS,
     )
     const view = terminalView(
-      tool({ status: "running", liveOutput: capped, liveCut: true })
+      tool({ status: "running", liveOutput: capped, liveCut: true }),
     )
     expect(view.cut).toEqual({ at: "start" })
     expect(view.head.startsWith("x")).toBe(true)
@@ -112,7 +112,7 @@ describe("terminalView", () => {
 
   test("a command of more lines shows its first line on the line of the step", () => {
     expect(commandLine("cat > seed.sh <<'EOF'\nset -eu\nEOF")).toBe(
-      "cat > seed.sh <<'EOF' …"
+      "cat > seed.sh <<'EOF' …",
     )
     expect(commandLine("bun test")).toBe("bun test")
   })
@@ -145,8 +145,8 @@ describe("diffView", () => {
     })
     expect(
       view?.lines.map((line) =>
-        "line" in line ? `${line.kind} ${line.line}` : line.kind
-      )
+        "line" in line ? `${line.kind} ${line.line}` : line.kind,
+      ),
     ).toEqual([
       "same 1",
       "removed null",
@@ -167,7 +167,7 @@ describe("diffView", () => {
     const rows = Array.from({ length: 4_000 }, (_, n) => `+line ${n}`)
     const patch = `--- /dev/null\n+++ /work/repo/big.txt\n@@ -0,0 +1,4000 @@\n${rows.join("\n")}\n`
     const view = diffView(
-      tool({ format: "diff", output: cutOutput(patch, "/work/logs/x/diff") })
+      tool({ format: "diff", output: cutOutput(patch, "/work/logs/x/diff") }),
     )
     const cut = view?.lines.findIndex((line) => line.kind === "cut") ?? -1
     expect(cut).toBeGreaterThan(0)

@@ -85,7 +85,7 @@ function mapped(name: string, state?: MapperState): PlatformEvent[] {
 // Reads every event, and calls `onEvent` on each one as it comes.
 async function drain(
   handle: RunHandle,
-  onEvent: (event: PlatformEvent) => void = () => {}
+  onEvent: (event: PlatformEvent) => void = () => {},
 ): Promise<{ events: PlatformEvent[]; outcome: RunOutcome }> {
   const events: PlatformEvent[] = []
   for await (const event of handle.events) {
@@ -99,7 +99,7 @@ function lastResult(events: PlatformEvent[]): ResultEvent & { seq: number } {
   const last = events
     .filter(
       (event): event is ResultEvent & { seq: number } =>
-        isStored(event) && event.type === "result"
+        isStored(event) && event.type === "result",
     )
     .at(-1)
   if (!last) throw new Error("no result event")
@@ -171,7 +171,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
 
       // The state goes through JSON, as the service stores it with the run.
       const saved = JSON.parse(
-        JSON.stringify(first.outcome.mapperState)
+        JSON.stringify(first.outcome.mapperState),
       ) as MapperState
       const second = await drain(
         runner.resume({
@@ -179,7 +179,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
           sessionId: first.outcome.sessionId ?? "",
           mapperState: saved,
           decide: () => ({ decision: "allow" }),
-        })
+        }),
       )
       // The seq and step numbers of the resume start where the saved state
       // stopped.
@@ -209,7 +209,7 @@ export function runnerContract(name: string, driver: RunnerDriver): void {
       ])
       const types = events.map((event) => event.type)
       expect(types.indexOf("steer")).toBeGreaterThan(
-        types.indexOf("tool.input")
+        types.indexOf("tool.input"),
       )
       // The tool call ends first, and the model call that follows has the
       // steer.

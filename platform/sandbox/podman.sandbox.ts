@@ -89,13 +89,13 @@ beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
   if (found.exitCode !== 0) {
     throw new Error(
-      `The image ${image} is not on this machine. Build it with: agents sandbox ensure`
+      `The image ${image} is not on this machine. Build it with: agents sandbox ensure`,
     )
   }
   const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
   if (envoy.exitCode !== 0) {
     throw new Error(
-      `The image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`
+      `The image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`,
     )
   }
 })
@@ -111,20 +111,20 @@ test(
       .create(runId, { ...spec, image: "agents-sandbox:absent" })
       .then(
         () => undefined,
-        (caught: unknown) => caught
+        (caught: unknown) => caught,
       )
     try {
       expect(error).toBeInstanceOf(SandboxError)
       expect(error).toMatchObject({ code: "no_image" })
       expect((error as SandboxError).message).toContain("agents sandbox ensure")
       expect(
-        (await sandbox.list()).filter((entry) => entry.runId === runId)
+        (await sandbox.list()).filter((entry) => entry.runId === runId),
       ).toEqual([])
     } finally {
       await sandbox.remove(runId)
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 // The Workspace card and the Sandboxes card read these (M4 8, E3 and E5).
@@ -143,7 +143,7 @@ test(
     expect(storage.totalBytes).toBeGreaterThan(storage.freeBytes)
     expect(storage.freeBytes).toBeGreaterThan(0)
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 // A tool can write a file with writeFile. The bugs: "a write of a script
@@ -161,21 +161,21 @@ test(
       await runToEnd(
         sandbox,
         runId,
-        "cd /work/repo && chmod 755 run.sh && ln -s AGENTS.md CLAUDE.md && ln -s /tmp/out out"
+        "cd /work/repo && chmod 755 run.sh && ln -s AGENTS.md CLAUDE.md && ln -s /tmp/out out",
       )
 
       await sandbox.writeFile(runId, "repo/run.sh", text("echo two\n"))
       await sandbox.writeFile(runId, "repo/CLAUDE.md", text("two\n"))
       await expect(
-        sandbox.writeFile(runId, "repo/out", text("x"))
+        sandbox.writeFile(runId, "repo/out", text("x")),
       ).rejects.toMatchObject({ code: "bad_path" })
 
       expect(
         await runToEnd(
           sandbox,
           runId,
-          "cd /work/repo && ./run.sh && stat -c %a run.sh && readlink CLAUDE.md && cat AGENTS.md && test ! -e /tmp/out && ls -A"
-        )
+          "cd /work/repo && ./run.sh && stat -c %a run.sh && readlink CLAUDE.md && cat AGENTS.md && test ! -e /tmp/out && ls -A",
+        ),
       ).toMatchObject({
         exitCode: 0,
         output: "two\n755\nAGENTS.md\ntwo\nAGENTS.md\nCLAUDE.md\nout\nrun.sh\n",
@@ -184,7 +184,7 @@ test(
       await sandbox.remove(runId)
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 // An attached file of the owner goes to /work/attachments (interactive
@@ -200,55 +200,55 @@ test(
     try {
       await sandbox.create(runId, spec)
       expect(
-        await sandbox.writeNewFile(runId, dir, "a.txt", text("one\n"))
+        await sandbox.writeNewFile(runId, dir, "a.txt", text("one\n")),
       ).toBe(true)
       expect(
-        await sandbox.writeNewFile(runId, dir, "a.txt", text("two\n"))
+        await sandbox.writeNewFile(runId, dir, "a.txt", text("two\n")),
       ).toBe(false)
 
       // A link with the name, to a file or to nothing, is a clash.
       await runToEnd(
         sandbox,
         runId,
-        "mkdir -p /work/repo/files && echo keep > /work/repo/CLAUDE.md && cd /work/attachments && ln -s /work/repo/CLAUDE.md b.txt && ln -s /work/repo/gone c.txt"
+        "mkdir -p /work/repo/files && echo keep > /work/repo/CLAUDE.md && cd /work/attachments && ln -s /work/repo/CLAUDE.md b.txt && ln -s /work/repo/gone c.txt",
       )
       expect(await sandbox.writeNewFile(runId, dir, "b.txt", text("x"))).toBe(
-        false
+        false,
       )
       expect(await sandbox.writeNewFile(runId, dir, "c.txt", text("x"))).toBe(
-        false
+        false,
       )
 
       // The folder is a link, to a folder or to nothing.
       await runToEnd(
         sandbox,
         runId,
-        "mv /work/attachments /work/old && ln -s /work/repo/files /work/attachments"
+        "mv /work/attachments /work/old && ln -s /work/repo/files /work/attachments",
       )
       await expect(
-        sandbox.writeNewFile(runId, dir, "d.txt", text("x"))
+        sandbox.writeNewFile(runId, dir, "d.txt", text("x")),
       ).rejects.toMatchObject({ code: "bad_path" })
       await runToEnd(
         sandbox,
         runId,
-        "rm /work/attachments && ln -s /work/repo/new /work/attachments"
+        "rm /work/attachments && ln -s /work/repo/new /work/attachments",
       )
       await expect(
-        sandbox.writeNewFile(runId, dir, "e.txt", text("x"))
+        sandbox.writeNewFile(runId, dir, "e.txt", text("x")),
       ).rejects.toMatchObject({ code: "bad_path" })
 
       expect(
         await runToEnd(
           sandbox,
           runId,
-          "cat /work/old/a.txt /work/repo/CLAUDE.md && stat -c %u:%g /work/old/a.txt && ls -A /work/repo/files && test ! -e /work/repo/gone && test ! -e /work/repo/new"
-        )
+          "cat /work/old/a.txt /work/repo/CLAUDE.md && stat -c %u:%g /work/old/a.txt && ls -A /work/repo/files && test ! -e /work/repo/gone && test ! -e /work/repo/new",
+        ),
       ).toMatchObject({ exitCode: 0, output: "one\nkeep\n1000:1000\n" })
     } finally {
       await sandbox.remove(runId)
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 // The file of a steer that the owner took back leaves the sandbox
@@ -266,13 +266,13 @@ test(
       expect(await sandbox.removeFile(runId, dir, "a.txt")).toBe(true)
       expect(await sandbox.removeFile(runId, dir, "a.txt")).toBe(false)
       expect(
-        await runToEnd(sandbox, runId, "test ! -e /work/attachments/a.txt")
+        await runToEnd(sandbox, runId, "test ! -e /work/attachments/a.txt"),
       ).toMatchObject({ exitCode: 0 })
     } finally {
       await sandbox.remove(runId)
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 // A retry can run on another image than the run it copies, and the old image
@@ -313,7 +313,7 @@ test(
       for (const runId of [from, to, copy]) await sandbox.remove(runId)
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 // The container of a failed run is gone (M4 6.6), so its volume label is the
@@ -331,7 +331,7 @@ test(
       await sandbox.writeFile(
         from,
         "repo/kept.txt",
-        new TextEncoder().encode("kept")
+        new TextEncoder().encode("kept"),
       )
       await sandbox.removeContainer(from)
       expect(Bun.spawnSync(["podman", "untag", image, old]).exitCode).toBe(0)
@@ -339,7 +339,7 @@ test(
       await sandbox.copyVolume(from, to, image)
       await sandbox.create(to, spec)
       expect(
-        new TextDecoder().decode(await sandbox.readFile(to, "repo/kept.txt"))
+        new TextDecoder().decode(await sandbox.readFile(to, "repo/kept.txt")),
       ).toBe("kept")
       // The copy names its own image, so a status with no container works.
       await sandbox.removeContainer(to)
@@ -349,7 +349,7 @@ test(
       for (const runId of [from, to]) await sandbox.remove(runId)
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 describe("the Podman sandbox seen from inside", () => {
@@ -395,7 +395,7 @@ describe("the Podman sandbox seen from inside", () => {
       const status = await runToEnd(
         sandbox,
         runId,
-        "env; cat /proc/[0-9]*/environ 2> /dev/null | tr '\\0' '\\n'"
+        "env; cat /proc/[0-9]*/environ 2> /dev/null | tr '\\0' '\\n'",
       )
       expect(status.state).toBe("ended")
       if (status.state !== "ended") return
@@ -405,7 +405,7 @@ describe("the Podman sandbox seen from inside", () => {
         expect(status.output).not.toMatch(new RegExp(`^${name}=`, "m"))
       }
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   test(
@@ -418,7 +418,7 @@ describe("the Podman sandbox seen from inside", () => {
         runId,
         `a='${canary.slice(0, half)}'; b='${canary.slice(half)}'
 n=$(grep -rlsF --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev "$a$b" / | wc -l)
-echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
+echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       )
       expect(status.state).toBe("ended")
       if (status.state !== "ended") return
@@ -428,7 +428,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       expect(status.output).toContain("No such file or directory")
       expect(status.output).toContain("user=1000")
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   test(
@@ -443,7 +443,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       const big = await runToEnd(
         sandbox,
         runId,
-        'x=$(head -c 400m /dev/zero | tr "\\0" a); echo "kept=${#x}"'
+        'x=$(head -c 400m /dev/zero | tr "\\0" a); echo "kept=${#x}"',
       )
       expect(big.state).toBe("ended")
       if (big.state !== "ended") return
@@ -454,14 +454,14 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       const small = await runToEnd(
         sandbox,
         runId,
-        'x=$(head -c 40m /dev/zero | tr "\\0" a); echo "kept=${#x}"'
+        'x=$(head -c 40m /dev/zero | tr "\\0" a); echo "kept=${#x}"',
       )
       expect(small).toMatchObject({ state: "ended", exitCode: 0 })
       if (small.state === "ended")
         expect(small.output).toContain("kept=41943040")
       await expect(stat(stray)).rejects.toThrow()
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   test(
@@ -473,7 +473,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
         // At the limit a fork fails and the shell exits. The trap then ends
         // the whole process group with the kill built into the shell, else
         // the sleeps stay and no later command can fork.
-        "trap 'kill -s TERM 0' EXIT; i=0; while [ $i -lt 200 ]; do sleep 300 & i=$((i+1)); done"
+        "trap 'kill -s TERM 0' EXIT; i=0; while [ $i -lt 200 ]; do sleep 300 & i=$((i+1)); done",
       )
       expect(loop.state).toBe("ended")
       if (loop.state !== "ended") return
@@ -484,7 +484,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
       const after = await runToEnd(
         sandbox,
         runId,
-        "i=0; while [ $i -lt 20 ]; do sleep 0.2 & i=$((i+1)); done; wait; echo alive"
+        "i=0; while [ $i -lt 20 ]; do sleep 0.2 & i=$((i+1)); done; wait; echo alive",
       )
       expect(after).toMatchObject({
         state: "ended",
@@ -492,7 +492,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`
         output: "alive\n",
       })
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   test(
@@ -510,7 +510,7 @@ for p in git ripgrep build-essential; do
   echo "$p $(dpkg-query -W -f='\${Version}' "$p")"
 done
 echo "bun $(bun --version)"
-echo "node $(node --version | tr -d v)"`
+echo "node $(node --version | tr -d v)"`,
       )
       expect(status).toMatchObject({ state: "ended", exitCode: 0 })
       if (status.state !== "ended") return
@@ -526,10 +526,10 @@ echo "node $(node --version | tr -d v)"`
         image,
       ])
       expect(JSON.parse(label.stdout.toString())).toEqual(
-        Object.fromEntries(versions.map((line) => line.split(" ")))
+        Object.fromEntries(versions.map((line) => line.split(" "))),
       )
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // The home folder is in /tmp, which counts against the memory limit. An
@@ -541,7 +541,7 @@ echo "node $(node --version | tr -d v)"`
         sandbox,
         runId,
         `cd /work && echo '{"name":"probe"}' > package.json &&
-bun pm cache && echo && npm config get cache`
+bun pm cache && echo && npm config get cache`,
       )
       expect(status).toMatchObject({ state: "ended", exitCode: 0 })
       if (status.state !== "ended") return
@@ -549,7 +549,7 @@ bun pm cache && echo && npm config get cache`
       expect(paths).toHaveLength(2)
       for (const path of paths) expect(path).toStartWith("/work/")
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 })
 
@@ -634,7 +634,7 @@ describe("the egress of the Podman sandbox seen from inside (30)", () => {
         runId,
         `for to in 127.0.0.1:${port} 10.0.0.1:443 192.0.2.1:443; do
   if socat -u /dev/null "TCP:$to,connect-timeout=3" 2> /dev/null; then echo "open $to"; else echo "closed $to"; fi
-done`
+done`,
       )
       expect(status).toMatchObject({
         state: "ended",
@@ -643,7 +643,7 @@ done`
       })
       expect(hits).toBe(0)
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   test(
@@ -660,12 +660,12 @@ done`
       await sandbox.writeFile(
         runId,
         "probe.ts",
-        new TextEncoder().encode(EGRESS_PROBE)
+        new TextEncoder().encode(EGRESS_PROBE),
       )
       const status = await runToEnd(
         sandbox,
         runId,
-        `bun /work/probe.ts ${tries.join(" ")}`
+        `bun /work/probe.ts ${tries.join(" ")}`,
       )
       expect(status).toMatchObject({
         state: "ended",
@@ -692,7 +692,7 @@ done`
           line.authority,
           line.code,
           line.details,
-        ])
+        ]),
       ).toEqual([
         ["CONNECT", "example.com:443", 404, "route_not_found"],
         ["CONNECT", "registry.npmjs.org:8443", 404, "route_not_found"],
@@ -704,10 +704,10 @@ done`
       for (const line of lines.slice(0, -1)) expect(line.upstream).toBeNull()
       const upstream = lines.at(-1)!.upstream!
       expect(
-        isBlockedAddress(upstream.slice(0, upstream.lastIndexOf(":")))
+        isBlockedAddress(upstream.slice(0, upstream.lastIndexOf(":"))),
       ).toBe(false)
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 })
 
@@ -737,7 +737,7 @@ test(
       await rm(dir, { recursive: true, force: true })
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 // The bug: "the sweeper of one service removes the sandboxes of another
@@ -748,7 +748,7 @@ test(
 const postgresPrograms = hasPostgresPrograms()
 if (!postgresPrograms) {
   console.warn(
-    "The sweeper test is skipped: initdb is not on PATH. Set PG_BIN to a Postgres 17 install to run it."
+    "The sweeper test is skipped: initdb is not on PATH. Set PG_BIN to a Postgres 17 install to run it.",
   )
 }
 test.skipIf(!postgresPrograms)(
@@ -795,7 +795,7 @@ test.skipIf(!postgresPrograms)(
       expect(await ownEgress.list()).toEqual([])
       expect(await stat(way!.socketDir).catch(() => undefined)).toBeUndefined()
       expect(
-        (await other.list()).map((entry) => `${entry.kind} ${entry.runId}`)
+        (await other.list()).map((entry) => `${entry.kind} ${entry.runId}`),
       ).toEqual([`container ${otherId}`, `volume ${otherId}`])
       const proxy = Bun.spawnSync([
         "podman",
@@ -815,7 +815,7 @@ test.skipIf(!postgresPrograms)(
       await postgres.stop()
     }
   },
-  POSTGRES_START_TIMEOUT_MS + TIMEOUT_MS
+  POSTGRES_START_TIMEOUT_MS + TIMEOUT_MS,
 )
 
 /** The probe sleeps that run in a sandbox: each `sleep 3NN`, sorted. */
@@ -823,7 +823,7 @@ async function sleeps(runId: string): Promise<string[]> {
   const status = await runToEnd(
     sandbox,
     runId,
-    "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f; echo; done 2> /dev/null"
+    "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f; echo; done 2> /dev/null",
   )
   if (status.state !== "ended") throw new Error(`The list is ${status.state}.`)
   return status.output
@@ -871,7 +871,7 @@ for (;;) {
   await Bun.sleep(50)
 }`,
         ],
-        { stdin: "ignore", stdout: "pipe", stderr: "inherit", detached: true }
+        { stdin: "ignore", stdout: "pipe", stderr: "inherit", detached: true },
       )
       try {
         const said = await starter.stdout.getReader().read()
@@ -897,7 +897,7 @@ for (;;) {
         output: "done\n",
       })
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   test(
@@ -908,8 +908,8 @@ for (;;) {
           sandbox,
           runId,
           "timeout 100 sleep 311 & echo started; sleep 312",
-          1
-        )
+          1,
+        ),
       ).toMatchObject({
         state: "ended",
         timedOut: true,
@@ -917,7 +917,7 @@ for (;;) {
       })
       expect(await sleeps(runId)).toEqual([])
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   test(
@@ -928,10 +928,10 @@ for (;;) {
         runId,
         "call_kill",
         "timeout 100 sleep 313 & setsid sleep 314 & sleep 315; echo went on",
-        { timeoutSeconds: 600 }
+        { timeoutSeconds: 600 },
       )
       await until("3 sleeps", async () =>
-        (await sleeps(runId)).length === 3 ? true : null
+        (await sleeps(runId)).length === 3 ? true : null,
       )
       await sandbox.kill(runId, "call_kill")
       expect(await sandbox.status(runId, "call_kill")).toMatchObject({
@@ -944,7 +944,7 @@ for (;;) {
       await sandbox.kill(runId)
       expect(await sleeps(runId)).toEqual([])
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // At the limit no exec starts, so a status or a cancel must find another way.
@@ -963,8 +963,8 @@ for (;;) {
       expect(
         await sandbox.writeFile(runId, "full.txt", new Uint8Array()).then(
           () => "written",
-          () => "no process"
-        )
+          () => "no process",
+        ),
       ).toBe("no process")
       expect(await sandbox.status(runId, "call_full")).toEqual({
         state: "running",
@@ -978,7 +978,7 @@ for (;;) {
       })
       expect(await sleeps(runId)).toEqual([])
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // The service keeps a status in memory, so a log of any size must not fill it.
@@ -989,7 +989,7 @@ for (;;) {
         runId,
         "call_flood",
         "echo first; head -c 5000000 /dev/zero | tr '\\0' a; echo; echo last",
-        { timeoutSeconds: 60 }
+        { timeoutSeconds: 60 },
       )
       const status = await waitForEnd(sandbox, runId, "call_flood")
       if (status.state !== "ended") throw new Error(`It is ${status.state}.`)
@@ -1001,12 +1001,12 @@ for (;;) {
       expect(status.log?.from).toBe(5_000_012 - 262_144)
       expect(status.log?.bytes.length).toBe(262_144)
       expect(new TextDecoder().decode(status.log?.bytes)).toEndWith(
-        "aaa\nlast\n"
+        "aaa\nlast\n",
       )
       const log = await sandbox.readFile(runId, "logs/call_flood/output")
       expect(log?.length).toBe(5_000_012)
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 })
 
@@ -1078,8 +1078,8 @@ test(
             'test -e "$(git remote get-url origin)" || echo "no origin"',
             "git -c user.name=Agent -c user.email=agent@example.com commit --quiet --allow-empty -m work",
             'for args in push "push origin HEAD" fetch; do git $args > /dev/null 2>&1 || echo "failed: $args"; done',
-          ].join("\n")
-        )
+          ].join("\n"),
+        ),
       ).toMatchObject({
         state: "ended",
         exitCode: 0,
@@ -1099,7 +1099,7 @@ test(
       await rm(root, { recursive: true, force: true })
     }
   },
-  TIMEOUT_MS
+  TIMEOUT_MS,
 )
 
 /** The text of an attached process up to its exit, and how it exited. */
@@ -1111,7 +1111,7 @@ async function attachedEnd(child: AttachedProcess) {
   >((resolve) =>
     child.exitCode !== null || child.signalCode
       ? resolve([child.exitCode, child.signalCode ?? null])
-      : child.once("exit", (code, signal) => resolve([code, signal]))
+      : child.once("exit", (code, signal) => resolve([code, signal])),
   )
   return { text, code, signal }
 }
@@ -1126,7 +1126,7 @@ function firstLine(child: AttachedProcess): Promise<string> {
       if (end >= 0) resolve(text.slice(0, end))
     })
     child.once("exit", (code) =>
-      reject(new Error(`The process exited with ${code}: ${text}`))
+      reject(new Error(`The process exited with ${code}: ${text}`)),
     )
   })
 }
@@ -1171,10 +1171,10 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
     "the claude of the image has the version of the SDK, in its label",
     async () => {
       expect((await sandbox.imageLabels(runId)).claude).toBe(
-        bundledCliVersion()
+        bundledCliVersion(),
       )
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // The bug: "a run whose container was made before the model proxy fails
@@ -1188,10 +1188,10 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       expect(await sandbox.fits(runId, withModel)).toBe(true)
       expect(await sandbox.fits(runId, spec)).toBe(false)
       expect(
-        await sandbox.fits(runId, { ...withModel, egress: { socketDir } })
+        await sandbox.fits(runId, { ...withModel, egress: { socketDir } }),
       ).toBe(false)
       expect(
-        await sandbox.fits(runId, { ...withModel, model: { socketDir: dir } })
+        await sandbox.fits(runId, { ...withModel, model: { socketDir: dir } }),
       ).toBe(false)
       const before = testRunId()
       try {
@@ -1203,7 +1203,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       }
       expect(await sandbox.fits(before, spec)).toBe(false)
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // The bug: "claude cannot reach the model", also in a run with no egress
@@ -1218,7 +1218,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
           "-e",
           `fetch("http://127.0.0.1:${MODEL_PORT}/v1/messages").then((r) => r.text()).then((t) => console.log(t, process.env.MARK, process.env.HOME, Object.keys(process.env).sort().join(",")))`,
         ],
-        { env: { MARK: "set", HOME: "/work/.home" }, cwd: "/work" }
+        { env: { MARK: "set", HOME: "/work/.home" }, cwd: "/work" },
       )
       child.stdin.end()
       const { text, code } = await attachedEnd(child)
@@ -1237,7 +1237,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
         "npm_config_cache",
       ])
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // The bug: "an orphan claude goes on and calls the model after a cancel or
@@ -1254,7 +1254,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
           "-c",
           "sleep 310 & setsid sleep 311 & (sleep 312 &); setsid sh -c 'sleep 314 &'; sleep 0.2; echo up; exec sleep 313",
         ],
-        { env: {}, cwd: "/work" }
+        { env: {}, cwd: "/work" },
       )
       expect(await firstLine(child)).toBe("up")
       expect(await sleeps(runId)).toEqual([
@@ -1274,7 +1274,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       const after = await runToEnd(sandbox, runId, "echo alive")
       expect(after).toMatchObject({ state: "ended", output: "alive\n" })
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // The bug: "a second kill of the run kills the first", as a cancel during
@@ -1287,7 +1287,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       const child = sandbox.attach(
         runId,
         ["sh", "-c", "sleep 320 & echo up; exec sleep 321"],
-        { env: {}, cwd: "/work" }
+        { env: {}, cwd: "/work" },
       )
       expect(await firstLine(child)).toBe("up")
       const end = attachedEnd(child)
@@ -1301,7 +1301,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       expect((await end).code).not.toBe(0)
       expect(await sleeps(runId)).toEqual([])
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 
   // The bug: "claude cannot start at the process limit, or takes the slots
@@ -1312,7 +1312,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       await runToEnd(
         sandbox,
         runId,
-        "mkdir -p /work/.home /work/.claude-config /work/repo"
+        "mkdir -p /work/.home /work/.claude-config /work/repo",
       )
       // A start with no user message: claude waits on its input, and calls
       // no model.
@@ -1337,7 +1337,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           },
           cwd: "/work/repo",
-        }
+        },
       )
       const end = attachedEnd(child)
       try {
@@ -1348,19 +1348,19 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
             const status = await runToEnd(
               sandbox,
               runId,
-              "cat /sys/fs/cgroup/pids.current"
+              "cat /sys/fs/cgroup/pids.current",
             )
             return status.state === "ended" && Number(status.output) > 10
               ? true
               : null
           },
-          20_000
+          20_000,
         )
         await Bun.sleep(2_000)
         const status = await runToEnd(
           sandbox,
           runId,
-          "cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.max"
+          "cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.max",
         )
         const [current, max] =
           status.state === "ended" ? status.output.trim().split("\n") : []
@@ -1373,6 +1373,6 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
         await end
       }
     },
-    TIMEOUT_MS
+    TIMEOUT_MS,
   )
 })

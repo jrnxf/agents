@@ -9,34 +9,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { z } from "zod"
 
-import { loadConfig } from "@/platform/config"
-import {
-  defineAgent,
-  defineTool,
-  manual,
-  type Agent,
-  type ToolContext,
-} from "@/platform/define"
-import { writeHungPodman } from "@/tests/support/hung-podman"
-import { hookedDb } from "@/tests/support/faulty-db"
-import { fakeMirrors } from "@/tests/support/mirrors"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { createApprovals } from "../controls/approvals"
 import { createCanceller } from "../controls/cancel"
 import { listApprovals } from "../db/approvals"
+import { endRun } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { endRun } from "../db/approvals"
 import { createRun, getRun, moveRun } from "../db/runs"
 import { getWorkspace, insertWorkspace, keepWorkspace } from "../db/workspaces"
-import type { AllRunsResponse } from "../http/api-types"
 import { startServer } from "../http/server"
-import type { Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
 import {
   createFakeSandbox,
@@ -45,6 +26,25 @@ import {
 } from "../sandbox"
 import { freeDisk } from "../sandbox/sweeper"
 import { createExecutor, type Executor, type ExecutorDeps } from "./executor"
+import { loadConfig } from "@/platform/config"
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  type Agent,
+  type ToolContext,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { hookedDb } from "@/tests/support/faulty-db"
+import { writeHungPodman } from "@/tests/support/hung-podman"
+import { fakeMirrors } from "@/tests/support/mirrors"
+
+import type { AllRunsResponse } from "../http/api-types"
+import type { Registry } from "../registry"
 import type { RunState } from "./lifecycle"
 
 let postgres: TestPostgres
@@ -146,7 +146,7 @@ type Limits = NonNullable<ExecutorDeps["sandboxLimits"]>
 function setup(
   limits: Limits = {},
   executorDb: Db = db,
-  extra: Partial<ExecutorDeps> = {}
+  extra: Partial<ExecutorDeps> = {},
 ) {
   // The open command of each run.
   const open = new Map<string, string>()
@@ -212,7 +212,7 @@ const waitForState = (runId: string, state: RunState) =>
 const waitForHold = (executor: Executor, runId: string) =>
   waitFor(
     async () => executor.holdReason(runId) !== undefined,
-    "the hold of the run"
+    "the hold of the run",
   )
 
 describe("the memory total of all sandboxes", () => {
@@ -240,11 +240,11 @@ describe("the memory total of all sandboxes", () => {
       expect(await stateOf(second)).toBe("queued")
       expect(s.created).toEqual([first])
       const response = await fetch(
-        `http://127.0.0.1:${server.port}/api/runs?filter=queued`
+        `http://127.0.0.1:${server.port}/api/runs?filter=queued`,
       )
       const feed = ((await response.json()) as AllRunsResponse).feed
       const entry = feed.find(
-        (item) => item.kind === "queued" && item.run.id === second
+        (item) => item.kind === "queued" && item.run.id === second,
       )
       // Criterion 46: the reason is the memory, with the setting to change.
       expect(entry).toMatchObject({
@@ -561,7 +561,7 @@ describe("the disk limit of a workspace", () => {
 
       expect((await getRun(db, run))?.failureMessage).toContain("disk")
       expect(await s.fake.status(run, s.open.get(run) as string)).toMatchObject(
-        { state: "ended", exitCode: 137 }
+        { state: "ended", exitCode: 137 },
       )
       expect(s.fake.state(run)).toBe("removed")
       expect((await getWorkspace(db, run))?.state).toBe("kept")

@@ -20,9 +20,9 @@ import { join } from "node:path"
 
 import { loadConfig } from "../platform/config"
 import { listApprovals } from "../platform/db/approvals"
+import { migrate } from "../platform/db/migrate"
 import { createDb, type Db } from "../platform/db/pool"
 import { listenTicketChanges } from "../platform/db/ticket-changes"
-import { migrate } from "../platform/db/migrate"
 import { startServer } from "../platform/http/server"
 import { loadRegistry } from "../platform/registry"
 import { createExecutor } from "../platform/runs/executor"
@@ -36,10 +36,9 @@ import {
   type RunHandle,
   type Runner,
 } from "../platform/runtime/runner"
+import { startPostgres } from "../platform/testing/postgres"
 import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
-
-import { startPostgres } from "../platform/testing/postgres"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
@@ -109,7 +108,7 @@ const noResult = "no-result"
 async function writeNoResult(dir: string): Promise<void> {
   const [init] = await recordedLines(dir, "notes-plan")
   const text = (await recordedLines(dir, "text")).map(
-    (line) => JSON.parse(line) as Record<string, unknown>
+    (line) => JSON.parse(line) as Record<string, unknown>,
   )
   const isDelta = (m: Record<string, unknown>) =>
     m.type === "stream_event" &&
@@ -176,17 +175,17 @@ async function writePrAgent(dir: string): Promise<void> {
   read = swap(
     read,
     /name(\\?")(: ?)(\\?")groceries/g,
-    "title$1$2$3Add the packing list"
+    "title$1$2$3Add the packing list",
   )
   read = swap(
     read,
     "Note groceries: eggs, milk, bread.",
-    "Opened https://github.com/example/repo/pull/7"
+    "Opened https://github.com/example/repo/pull/7",
   )
   read = swap(
     read,
     "The note says: eggs, milk, bread.",
-    "I opened the pull request."
+    "I opened the pull request.",
   )
   read = swap(read, "The note says", "I opened")
   read = swap(read, ": eggs, milk,", " the pull")
@@ -194,11 +193,11 @@ async function writePrAgent(dir: string): Promise<void> {
   await writeFile(join(dir, `${prOpen}.jsonl`), read)
   const [init] = read.split("\n")
   const text = (await recordedLines(dir, "text")).filter(
-    (line) => !line.includes('"subtype":"init"')
+    (line) => !line.includes('"subtype":"init"'),
   )
   await writeFile(
     join(dir, `${prFollowUp}.jsonl`),
-    `${[init, ...text].join("\n")}\n`
+    `${[init, ...text].join("\n")}\n`,
   )
 }
 
@@ -229,12 +228,12 @@ function lateHandle(runId: string, ready: Promise<RunHandle>): RunHandle {
 function fixtureRunner(
   db: Db,
   base: Omit<FakeRunnerDeps, "recordings" | "runTools">,
-  recording: string
+  recording: string,
 ): Runner {
   const play = (
     start: string,
     resumes: string[] = [],
-    runTools = false
+    runTools = false,
   ): Runner =>
     createFakeRunner({ ...base, recordings: { start, resumes }, runTools })
   const fallback = play(recording)
@@ -269,11 +268,11 @@ function fixtureRunner(
         (approvals) => approvals.some((a) => a.state === "denied"),
         // The stream of an approval also ends the run, so a failed read
         // leaves no run open.
-        () => false
+        () => false,
       )
       return lateHandle(
         input.run.id,
-        denied.then((yes) => (yes ? askDenied : askApproved).resume(input))
+        denied.then((yes) => (yes ? askDenied : askApproved).resume(input)),
       )
     },
   }
@@ -290,7 +289,7 @@ async function startApp(
   databaseUrl: string,
   port: number,
   fixtureDir: string,
-  options: FakeServiceOptions
+  options: FakeServiceOptions,
 ): Promise<App> {
   let db: ReturnType<typeof createDb> | undefined
   let server: ReturnType<typeof startServer> | undefined
@@ -307,7 +306,7 @@ async function startApp(
     })
     await migrate(config.databaseUrl)
     const registry = await loadRegistry(
-      join(import.meta.dir, "../tests/fixtures/agents")
+      join(import.meta.dir, "../tests/fixtures/agents"),
     )
     db = createDb(config.databaseUrl)
     executor = createExecutor({
@@ -320,7 +319,7 @@ async function startApp(
           delayMs: options.delayMs,
           deltaDelayMs: options.deltaDelayMs,
         },
-        options.recording
+        options.recording,
       ),
       liveRunLimit: config.liveRunLimit,
     })
@@ -361,7 +360,7 @@ async function startApp(
 }
 
 export async function startFakeService(
-  options: FakeServiceOptions
+  options: FakeServiceOptions,
 ): Promise<FakeService> {
   const port = options.port ?? (await freePort())
   // The recordings, plus the streams that this file writes next to them.

@@ -9,18 +9,19 @@
 // approved call runs one time. The approve note reaches the model in the
 // first message of the resume, and the deny note in the tool result.
 
-import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import {
   query,
   type Options,
   type SessionStore,
   type SessionStoreEntry,
 } from "@anthropic-ai/claude-agent-sdk"
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { z } from "zod"
 
+import { removeClaudeProject } from "./support"
 import { createApprovals } from "@/platform/controls/approvals"
 import { listApprovals } from "@/platform/db/approvals"
 import { migrate } from "@/platform/db/migrate"
@@ -33,17 +34,17 @@ import {
   type Agent,
   type AgentDefinition,
 } from "@/platform/define"
-import type { Registry } from "@/platform/registry"
 import { createExecutor, type Executor } from "@/platform/runs/executor"
 import { configDirVariable, type Credentials } from "@/platform/runtime/env"
-import type { StoredEvent } from "@/platform/runtime/events"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import { removeClaudeProject } from "./support"
+
+import type { Registry } from "@/platform/registry"
+import type { StoredEvent } from "@/platform/runtime/events"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
@@ -219,7 +220,7 @@ const word = () => `Camp${Math.floor(Math.random() * 9000 + 1000)}`
 // Starts a run and waits for its approval. Then answers it.
 async function askAndAnswer(
   decision: "approve" | "deny",
-  note: string
+  note: string,
 ): Promise<{ run: RunRecord; events: StoredEvent[] }> {
   saved.length = 0
   const approvals = createApprovals({ db, executor })
@@ -250,7 +251,7 @@ test("an approved call runs one time, and the model sees the note", async () => 
   const code = word()
   const { run, events } = await askAndAnswer(
     "approve",
-    `The tent is at ${code}.`
+    `The tent is at ${code}.`,
   )
   report("approve", run)
   expect(run.state).toBe("succeeded")
@@ -267,13 +268,13 @@ test("a denied call does not run, and the model sees the note", async () => {
   const code = word()
   const { run, events } = await askAndAnswer(
     "deny",
-    `Not now. The trip moved to ${code}.`
+    `Not now. The trip moved to ${code}.`,
   )
   report("deny", run)
   expect(run.state).toBe("succeeded")
   expect(saved).toEqual([])
   const denied = events.find(
-    (event) => event.type === "tool.result" && event.isError
+    (event) => event.type === "tool.result" && event.isError,
   )
   expect(denied?.type === "tool.result" ? denied.output : "").toContain(code)
   expect(lastResultText(events)).toContain(code)

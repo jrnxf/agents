@@ -33,7 +33,7 @@ export function HandoffDialogProvider({
       open: (offer) => setState((last) => ({ offer, opened: last.opened + 1 })),
       close: () => setState((last) => ({ ...last, offer: null })),
     }),
-    [state]
+    [state],
   )
   return (
     <HandoffDialogContext.Provider value={api}>

@@ -30,7 +30,7 @@ function labeled(over: {
 
 function select(
   body: unknown,
-  options: { event?: string; ownerLogin?: string | null } = {}
+  options: { event?: string; ownerLogin?: string | null } = {},
 ) {
   return trigger.select?.({
     event: options.event ?? "issues",
@@ -45,13 +45,13 @@ describe("issueLabel", () => {
   // whole event as its task and cannot close the issue.
   test("the owner's label on an open issue of the repository gives the issue text, the issue and its group key", () => {
     expect(
-      select(labeled({ label: "Ready-For-Builder", sender: "Owner" }))
+      select(labeled({ label: "Ready-For-Builder", sender: "Owner" })),
     ).toEqual(
       expect.objectContaining({
         input: "Fix the cart total\n\nIt adds the tax two times.",
         groupKey: "issue:acme/shop#7",
         issue: 7,
-      })
+      }),
     )
   })
 

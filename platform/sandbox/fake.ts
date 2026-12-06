@@ -125,7 +125,7 @@ export type FakeSandbox = Sandbox & {
     callId: string,
     exitCode: number,
     output?: string,
-    end?: FakeEnd
+    end?: FakeEnd,
   ): void
   /** Marks a command lost, as when the host stopped during it. */
   lose(runId: string, callId: string): void
@@ -155,7 +155,7 @@ const endAtOnce: FakeScript = () => ({ exitCode: 0 })
 function ended(
   exitCode: number,
   output: string,
-  { timedOut = false, durationMs = 0 }: FakeEnd = {}
+  { timedOut = false, durationMs = 0 }: FakeEnd = {},
 ): CommandStatus {
   return { state: "ended", exitCode, timedOut, durationMs, output }
 }
@@ -170,7 +170,7 @@ export function createFakeSandbox(
     claudeVersion?: string | null
     /** The tools of each image that has the tools label. */
     imageTools?: Record<string, string[]>
-  } = {}
+  } = {},
 ): FakeSandbox {
   const script = options.script ?? endAtOnce
   let claudeVersion = options.claudeVersion ?? null
@@ -199,7 +199,7 @@ export function createFakeSandbox(
     if (run.container === "stopped") {
       throw new SandboxError(
         "stopped",
-        `The sandbox of run ${runId} is stopped.`
+        `The sandbox of run ${runId} is stopped.`,
       )
     }
     return run

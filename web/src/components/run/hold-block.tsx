@@ -1,5 +1,4 @@
-import type { ApiRun } from "@platform/http/api-types"
-
+import { FailedCallStep, FixStep } from "./failure-view"
 import { causeView, nearTime } from "@/api/failure-cause"
 import {
   ChainOfThought,
@@ -9,7 +8,8 @@ import {
 } from "@/components/ai/chain-of-thought"
 import { Message } from "@/components/ai/message"
 import { useNow } from "@/hooks/use-now"
-import { FailedCallStep, FixStep } from "./failure-view"
+
+import type { ApiRun } from "@platform/http/api-types"
 
 /**
  * Custom: a queued run that a limit holds. The held limit is a row of the

@@ -2,14 +2,9 @@
 
 import { chmodSync, mkdirSync, realpathSync } from "node:fs"
 import { join, resolve } from "node:path"
-import type {
-  HookCallback,
-  Options,
-  SessionStore,
-  SpawnedProcess,
-} from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
+import { resolveModel } from "../budget/prices"
 import {
   resultJsonSchema,
   type Agent,
@@ -17,12 +12,8 @@ import {
   type ToolSandbox,
   type ToolStore,
 } from "../define"
-import { resolveModel } from "../budget/prices"
 import { buildChildEnv, type Credentials } from "./env"
-import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
-import type { StreamRun, ToolCall, ToolDecider } from "./runner"
-import type { CallApprovals, ToolLedger } from "./ledger"
 import {
   BUILTIN_TOOLS,
   CLAUDE_PATH,
@@ -35,6 +26,17 @@ import {
   type RunContainer,
 } from "./sandboxed"
 import { wrapTools, type ToolFailure } from "./wrap-tools"
+
+import type {
+  HookCallback,
+  Options,
+  SessionStore,
+  SpawnedProcess,
+} from "@anthropic-ai/claude-agent-sdk"
+
+import type { JsonObject } from "./events"
+import type { CallApprovals, ToolLedger } from "./ledger"
+import type { StreamRun, ToolCall, ToolDecider } from "./runner"
 
 export type RunDirs = {
   /** The config dir of the service, shared by all agents. */
@@ -86,7 +88,7 @@ export type QueryOptionsInput = {
 
 function decision(
   permissionDecision: "allow" | "deny" | "defer",
-  permissionDecisionReason?: string
+  permissionDecisionReason?: string,
 ) {
   return {
     hookSpecificOutput: {
@@ -121,7 +123,7 @@ const toolInput = z.record(z.string(), z.json())
 // A tool that the agent does not define never runs.
 export function policyHooks(
   agent: Agent,
-  control: PolicyControl = {}
+  control: PolicyControl = {},
 ): NonNullable<Options["hooks"]> {
   const decide =
     control.decide ?? ((call: ToolCall) => policyDecision(agent, call.toolName))
@@ -144,14 +146,14 @@ export function policyHooks(
     if (typeof input.agent_id === "string" && input.agent_id !== "") {
       return decision(
         "deny",
-        `${input.tool_name} is a tool of the main agent. A subagent cannot call it.`
+        `${input.tool_name} is a tool of the main agent. A subagent cannot call it.`,
       )
     }
     const toolName = agentToolName(agent, input.tool_name)
     if (toolName === null) {
       return decision(
         "deny",
-        `${input.tool_name} is not a tool of the agent ${agent.id}.`
+        `${input.tool_name} is not a tool of the agent ${agent.id}.`,
       )
     }
     const parsed = toolInput.safeParse(input.tool_input ?? {})
@@ -160,7 +162,7 @@ export function policyHooks(
     if (!parsed.success) {
       return decision(
         "deny",
-        `The input of ${input.tool_name} is not a JSON object.`
+        `The input of ${input.tool_name} is not a JSON object.`,
       )
     }
     const verdict = await decide({
@@ -258,7 +260,7 @@ export type SandboxQueryOptionsInput = Omit<
  * it has no session store (D21).
  */
 export function buildSandboxQueryOptions(
-  input: SandboxQueryOptionsInput
+  input: SandboxQueryOptionsInput,
 ): Options {
   const { agent, container } = input
   const workspace = agent.workspace
@@ -301,7 +303,7 @@ export function buildSandboxQueryOptions(
         agent,
         container.branch,
         input.interactive,
-        container.pullRequest ?? null
+        container.pullRequest ?? null,
       ),
     },
     title: agent.title(input.context),
@@ -335,7 +337,7 @@ export function buildSandboxQueryOptions(
 function attachClaude(
   container: RunContainer,
   command: string[],
-  options: { env: Record<string, string>; signal: AbortSignal }
+  options: { env: Record<string, string>; signal: AbortSignal },
 ): SpawnedProcess {
   const child = container.attach(command, { env: options.env, cwd: REPO_DIR })
   const end = () => child.kill("SIGKILL")

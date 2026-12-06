@@ -3,12 +3,14 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { loadConfig } from "@/platform/config"
-import { loadRegistry, type Registry } from "@/platform/registry"
-
 import { createDb, type Db } from "../db/pool"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
+import { json } from "./router"
+import { folderLabel } from "./routes/agents"
+import { startServer, type HttpServer } from "./server"
+import { loadConfig } from "@/platform/config"
+import { loadRegistry, type Registry } from "@/platform/registry"
 
 import type {
   AgentSourceResponse,
@@ -16,9 +18,6 @@ import type {
   ApiError,
   ApiPlaceholder,
 } from "./api-types"
-import { folderLabel } from "./routes/agents"
-import { json } from "./router"
-import { startServer, type HttpServer } from "./server"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -52,7 +51,7 @@ beforeAll(async () => {
   await writeFile(join(staticDir, "assets", "app-abc.js"), "console.log(1)")
   await writeFile(join(root, "secret.txt"), "secret")
   registry = await loadRegistry(
-    join(import.meta.dir, "../../tests/fixtures/agents")
+    join(import.meta.dir, "../../tests/fixtures/agents"),
   )
   // The pool connects on its first query, and these tests run none.
   db = createDb(config.databaseUrl)
@@ -117,10 +116,10 @@ describe("agent routes", () => {
   // A folder outside it gives null, so no full server path reaches a browser.
   test("the agents folder shows relative to the working folder only when it is inside it", () => {
     expect(folderLabel("/home/user/project/agents", "/home/user/project")).toBe(
-      "agents/"
+      "agents/",
     )
     expect(
-      folderLabel("/home/user/project/..agents", "/home/user/project")
+      folderLabel("/home/user/project/..agents", "/home/user/project"),
     ).toBe("..agents/")
     expect(folderLabel("/home/user/project", "/home/user/project")).toBe("./")
     expect(folderLabel("/srv/agents", "/home/user/project")).toBeNull()
@@ -167,8 +166,8 @@ describe("agent routes", () => {
     expect(body.language).toBe("typescript")
     expect(body.text).toBe(
       await Bun.file(
-        join(import.meta.dir, "../../tests/fixtures/agents/fixture-agent.ts")
-      ).text()
+        join(import.meta.dir, "../../tests/fixtures/agents/fixture-agent.ts"),
+      ).text(),
     )
   })
 
@@ -317,7 +316,7 @@ describe("guards", () => {
       })
       expect(response.status).toBe(415)
       expect((await errorOf(response)).error.code).toBe(
-        "unsupported_media_type"
+        "unsupported_media_type",
       )
     }
   })

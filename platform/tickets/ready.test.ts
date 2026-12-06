@@ -6,11 +6,12 @@
 
 import { expect, test } from "bun:test"
 
-import type { TicketItem } from "../db/tickets"
 import { fakeGraphQL, mergedCloser, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
 import { ticketStatus, type TicketStatus } from "./ready"
 import { ticketRevision } from "./revision"
+
+import type { TicketItem } from "../db/tickets"
 
 type Case = {
   name: string
@@ -160,7 +161,7 @@ function pinnedItem(blockers: number[]): TicketItem {
 for (const testCase of cases) {
   test(`ticket status: ${testCase.name} is ${testCase.status}`, async () => {
     const reader = createGitHubTicketReader(
-      fakeGraphQL(testCase.live ? { 2: testCase.live } : {})
+      fakeGraphQL(testCase.live ? { 2: testCase.live } : {}),
     )
     const issue = (await reader.readIssues("acme/shop", [2])).get(2) ?? null
     const pinned =

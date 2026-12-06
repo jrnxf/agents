@@ -12,7 +12,6 @@ import {
   getTicketList,
   insertTicketList,
 } from "../db/tickets"
-import type { Agent } from "../define"
 import { tickets } from "../define/triggers"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -22,6 +21,8 @@ import {
 import { dispatchTickets, type DispatchDeps } from "./dispatch"
 import { fakeGraphQL, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
+
+import type { Agent } from "../define"
 
 let postgres: TestPostgres
 let db: Db
@@ -92,7 +93,7 @@ test("a ticket that changed since approval stops for good, and the next ready ti
 
   expect(first.claimed?.issueNumber).toBe(3)
   const runs = await db.query<{ id: string; input: unknown }>(
-    "SELECT id, input FROM runs WHERE agent_id = 'coder'"
+    "SELECT id, input FROM runs WHERE agent_id = 'coder'",
   )
   expect(runs).toEqual([
     {
@@ -112,7 +113,7 @@ test("a ticket that changed since approval stops for good, and the next ready ti
   const stopped = stored?.items.find((item) => item.issueNumber === 2)
   expect(stopped?.stoppedAt).not.toBeNull()
   expect(stopped?.stopReason).toBe(
-    "The title or the body changed since approval."
+    "The title or the body changed since approval.",
   )
 
   // Ticket 3 is done, and the title of ticket 2 goes back. Ticket 2 still
@@ -120,14 +121,14 @@ test("a ticket that changed since approval stops for good, and the next ready ti
   await db.query(
     `UPDATE ticket_claims SET state = 'done',
        pr_url = 'https://github.com/acme/shop/pull/9' WHERE run_id = $1`,
-    [first.claimed?.runId]
+    [first.claimed?.runId],
   )
   github[2] = {}
   const second = await tick(github)
   expect(second.claimed).toBeNull()
   expect(second.closed).toEqual([])
   const [count] = await db.query<{ runs: number }>(
-    "SELECT count(*)::int AS runs FROM runs WHERE agent_id = 'coder'"
+    "SELECT count(*)::int AS runs FROM runs WHERE agent_id = 'coder'",
   )
   expect(count?.runs).toBe(1)
 
@@ -135,7 +136,7 @@ test("a ticket that changed since approval stops for good, and the next ready ti
   await db.query(
     `UPDATE ticket_list_items SET cancelled_at = now()
      WHERE list_id = $1 AND issue_number = 2`,
-    [list.id]
+    [list.id],
   )
   const third = await tick(github)
   expect(third.closed).toEqual([list.id])

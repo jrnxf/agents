@@ -16,7 +16,7 @@ export const fetchLimits = {
 /** The fetch function. The default is the global fetch. */
 export type FetchFunction = (
   url: string,
-  init: { signal: AbortSignal; redirect?: "manual" }
+  init: { signal: AbortSignal; redirect?: "manual" },
 ) => Promise<Response>
 
 export type FetchToolOptions = {
@@ -40,7 +40,7 @@ const url = z
 // Reads at most `maxBytes` of the body, then cancels the rest of the stream.
 export async function readBody(
   response: Response,
-  maxBytes: number
+  maxBytes: number,
 ): Promise<{ body: string; truncated: boolean }> {
   if (response.body === null) return { body: "", truncated: false }
   const reader = response.body.getReader()
@@ -101,7 +101,7 @@ export function createFetchTool(options: FetchToolOptions = {}) {
         if (signal.aborted) {
           throw new Error(
             `${input.url} did not answer within ${timeoutMs} ms.`,
-            { cause: error }
+            { cause: error },
           )
         }
         throw error

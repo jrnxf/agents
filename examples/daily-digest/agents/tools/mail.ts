@@ -4,10 +4,6 @@
 // the items as data, and agents/mail/digest.tsx renders the HTML part and the
 // text part, so every digest has the same look.
 
-import { createTransport } from "nodemailer"
-import { createElement } from "react"
-import { z } from "zod"
-
 import { defineTool } from "@jrnxf/agents/define"
 import {
   mailConfig,
@@ -16,6 +12,9 @@ import {
   runLink,
   type MailConfig,
 } from "@jrnxf/agents/mail"
+import { createTransport } from "nodemailer"
+import { createElement } from "react"
+import { z } from "zod"
 
 import { DigestMail, digestBodyText, digestMailText } from "../mail/digest"
 
@@ -56,7 +55,7 @@ function safe(part: string): string {
 export function mailMessageId(
   runId: string,
   toolCallId: string,
-  from: string
+  from: string,
 ): string {
   return `<${safe(runId)}.${safe(toolCallId)}@${domainOf(from)}>`
 }
@@ -83,7 +82,7 @@ const sources = z
   .max(10)
   .optional()
   .describe(
-    "The links of the same story in other feeds. Give the story once, and put the other links here."
+    "The links of the same story in other feeds. Give the story once, and put the other links here.",
   )
 
 const input = z.object({
@@ -95,7 +94,7 @@ const input = z.object({
         link,
         why: line(500).describe("Why the item matters, in one sentence."),
         sources,
-      })
+      }),
     )
     .min(1)
     .max(3)
@@ -108,14 +107,14 @@ const input = z.object({
         summary: line(500)
           .optional()
           .describe(
-            "A short summary on one line. Leave it out when it would only repeat the title."
+            "A short summary on one line. Leave it out when it would only repeat the title.",
           ),
         sources,
-      })
+      }),
     )
     .max(200)
     .describe(
-      "Every other new item, in feed order, newest first. The platform groups releases of one project into one row."
+      "Every other new item, in feed order, newest first. The platform groups releases of one project into one row.",
     ),
 })
 
@@ -145,7 +144,7 @@ export function createMailSendTool(options: MailSendToolOptions = {}) {
       const config = getConfig()
       if (config === undefined) {
         throw new Error(
-          "Mail is not set up. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM and MAIL_TO."
+          "Mail is not set up. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM and MAIL_TO.",
         )
       }
       const origin = getOrigin()

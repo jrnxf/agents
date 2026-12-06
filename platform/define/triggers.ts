@@ -1,7 +1,8 @@
 import { z } from "zod"
 
-import type { Json } from "../runtime/events"
 import { agentIdPattern } from "./ids"
+
+import type { Json } from "../runtime/events"
 
 export type ScheduleOptions = {
   // Five fields: minute, hour, day of month, month, day of week.
@@ -46,7 +47,7 @@ const maxGroupKeyLength = 500
  */
 export function withGroupKey(
   input: Exclude<Json, null>,
-  groupKey: string
+  groupKey: string,
 ): GroupedInput {
   if (
     groupKey === "" ||
@@ -55,7 +56,7 @@ export function withGroupKey(
     groupKey.includes("\0")
   ) {
     throw new Error(
-      `A group key must hold 1 to ${maxGroupKeyLength} characters and no NUL.`
+      `A group key must hold 1 to ${maxGroupKeyLength} characters and no NUL.`,
     )
   }
   return Object.freeze({ [groupedMark]: true as const, input, groupKey })
@@ -143,7 +144,10 @@ export type TicketsTrigger = Readonly<{
 }>
 
 export type Trigger =
-  ScheduleTrigger | WebhookTrigger | ManualTrigger | TicketsTrigger
+  | ScheduleTrigger
+  | WebhookTrigger
+  | ManualTrigger
+  | TicketsTrigger
 
 const durationUnits: Record<string, number> = {
   m: 60_000,
@@ -231,7 +235,7 @@ export function schedule(options: ScheduleOptions): ScheduleTrigger {
     throw invalid(
       "schedule",
       "timeZone",
-      `"${options.timeZone}" is not an IANA time zone`
+      `"${options.timeZone}" is not an IANA time zone`,
     )
   }
   const catchUpMs = parseDuration(options.catchUp)
@@ -239,7 +243,7 @@ export function schedule(options: ScheduleOptions): ScheduleTrigger {
     throw invalid(
       "schedule",
       "catchUp",
-      `"${options.catchUp}" must be a positive number and m, h or d, like "30m"`
+      `"${options.catchUp}" must be a positive number and m, h or d, like "30m"`,
     )
   }
   return Object.freeze({
@@ -258,7 +262,7 @@ export function webhook(options: WebhookOptions = {}): WebhookTrigger {
     throw invalid(
       "webhook",
       "source",
-      `"${options.source}" must be kebab-case, as an agent id`
+      `"${options.source}" must be kebab-case, as an agent id`,
     )
   }
   const signatureHeader = options.signatureHeader ?? "x-signature-256"
@@ -292,7 +296,7 @@ export function tickets(options: TicketsOptions): TicketsTrigger {
       throw invalid(
         "tickets",
         "repositories",
-        `${JSON.stringify(repository)} is not "owner/name"`
+        `${JSON.stringify(repository)} is not "owner/name"`,
       )
     }
     // GitHub names are not case-sensitive.
@@ -333,7 +337,7 @@ const issueEvent = z.looseObject({
  */
 function selectIssueLabel(
   options: Readonly<IssueLabelOptions>,
-  delivery: Parameters<WebhookSelect>[0]
+  delivery: Parameters<WebhookSelect>[0],
 ): GroupedInput | null {
   const { event, body, ownerLogin } = delivery
   // Without the owner login no label counts, so a stranger's label never
@@ -355,7 +359,7 @@ function selectIssueLabel(
     .join("\n\n")
   const grouped = withGroupKey(
     text,
-    `issue:${options.repository.toLowerCase()}#${issue.number}`
+    `issue:${options.repository.toLowerCase()}#${issue.number}`,
   )
   return Object.freeze({ ...grouped, issue: issue.number })
 }
@@ -376,7 +380,7 @@ export function issueLabel(options: IssueLabelOptions): WebhookTrigger {
     throw invalid(
       "issueLabel",
       "repository",
-      `${JSON.stringify(repository)} is not "owner/name"`
+      `${JSON.stringify(repository)} is not "owner/name"`,
     )
   }
   const resolved = Object.freeze({ label, repository })
@@ -394,18 +398,18 @@ export function issueLabel(options: IssueLabelOptions): WebhookTrigger {
 
 /** The issue label triggers of an agent. */
 export function issueLabelTriggers(
-  triggers: readonly Trigger[]
+  triggers: readonly Trigger[],
 ): Readonly<IssueLabelOptions>[] {
   return triggers.flatMap((trigger) =>
     trigger.kind === "webhook" && trigger.issueLabel !== undefined
       ? [trigger.issueLabel]
-      : []
+      : [],
   )
 }
 
 /** The repositories of the tickets triggers of an agent, as written. */
 export function ticketRepositories(triggers: readonly Trigger[]): string[] {
   return triggers.flatMap((trigger) =>
-    trigger.kind === "tickets" ? [...trigger.repositories] : []
+    trigger.kind === "tickets" ? [...trigger.repositories] : [],
   )
 }

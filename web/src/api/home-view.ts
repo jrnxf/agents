@@ -1,13 +1,3 @@
-// What the Home screen shows, from GET /api/agents, GET /api/schedule, the
-// newest runs of each agent and the live runs of GET /api/events.
-import type {
-  ApiAgentEntry,
-  ApiLiveRun,
-  ApiRun,
-  ApiRunState,
-  ApiSchedule,
-} from "@platform/http/api-types"
-
 import {
   addDays,
   averageCost,
@@ -22,6 +12,16 @@ import {
   type Run,
   type StripState,
 } from "./view"
+
+// What the Home screen shows, from GET /api/agents, GET /api/schedule, the
+// newest runs of each agent and the live runs of GET /api/events.
+import type {
+  ApiAgentEntry,
+  ApiLiveRun,
+  ApiRun,
+  ApiRunState,
+  ApiSchedule,
+} from "@platform/http/api-types"
 
 const FINISHED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
@@ -76,11 +76,11 @@ export function aboutDuration(secs: number): string {
 export function averageSeconds(runs: ApiRun[]): number | null {
   const lengths = runs
     .filter(
-      (r) => FINISHED.includes(r.state) && r.startedAt !== null && r.endedAt
+      (r) => FINISHED.includes(r.state) && r.startedAt !== null && r.endedAt,
     )
     .map(
       (r) =>
-        (Date.parse(r.endedAt ?? "") - Date.parse(r.startedAt ?? "")) / 1000
+        (Date.parse(r.endedAt ?? "") - Date.parse(r.startedAt ?? "")) / 1000,
     )
   if (lengths.length === 0) return null
   return lengths.reduce((sum, s) => sum + s, 0) / lengths.length
@@ -146,7 +146,7 @@ export function homeAgentRow(
     runs: ApiRun[]
     live: ApiLiveRun[]
     nowMs: number
-  }
+  },
 ): HomeAgentRow {
   if (entry.kind === "placeholder") {
     return {
@@ -214,7 +214,7 @@ export function homeAgentRow(
 
   const strip = stripOf(
     entry.id,
-    input.runs.map((r) => toViewRun(r, nowMs))
+    input.runs.map((r) => toViewRun(r, nowMs)),
   )
   const seconds = averageSeconds(input.runs)
   const pool = entry.pool === "plan" ? "plan limits" : "API credits"
@@ -249,7 +249,7 @@ export function upcomingRows(
   schedules: ApiSchedule[],
   runsByAgent: Map<string, ApiRun[]>,
   nowMs: number,
-  count = 3
+  count = 3,
 ): UpcomingRow[] {
   return schedules
     .flatMap((s) => (s.nextRun ? [{ schedule: s, at: s.nextRun }] : []))
@@ -265,7 +265,7 @@ export function upcomingRows(
         when: startedLabel(
           day,
           localTime(new Date(atMs)),
-          localDay(new Date(nowMs))
+          localDay(new Date(nowMs)),
         ),
         detail: `${schedule.words}, ${inWords(atMs, nowMs)}`,
         estimate:
@@ -283,14 +283,14 @@ export function newestRuns(
   runs: ApiRun[],
   count: number,
   only: "finished" | "all",
-  nowMs: number
+  nowMs: number,
 ): Run[] {
   return runs
     .filter((r) => only === "all" || FINISHED.includes(r.state))
     .sort(
       (a, b) =>
         Date.parse(b.startedAt ?? b.createdAt) -
-        Date.parse(a.startedAt ?? a.createdAt)
+        Date.parse(a.startedAt ?? a.createdAt),
     )
     .slice(0, count)
     .map((r) => toViewRun(r, nowMs))

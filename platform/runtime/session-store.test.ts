@@ -1,3 +1,10 @@
+import {
+  query,
+  renameSession,
+  type SessionKey,
+  type SessionStore,
+  type SessionStoreEntry,
+} from "@anthropic-ai/claude-agent-sdk"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import {
@@ -15,20 +22,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
-  query,
-  renameSession,
-  type SessionKey,
-  type SessionStore,
-  type SessionStoreEntry,
-} from "@anthropic-ai/claude-agent-sdk"
-
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "../../platform/testing/postgres"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
 import { PostgresSessionStore } from "./session-store"
 
 const entry = (type: string, extra: Record<string, unknown> = {}) =>
@@ -219,11 +218,11 @@ describe("PostgresSessionStore", () => {
       await store.append({ projectKey, sessionId: "s2" }, [entry("b")])
       await store.append(
         { projectKey: `other-${randomUUID()}`, sessionId: "s3" },
-        [entry("c")]
+        [entry("c")],
       )
       await store.append(
         { projectKey, sessionId: "s4", subpath: "subagents/x" },
-        [entry("sub")]
+        [entry("sub")],
       )
 
       const sessions = await store.listSessions(projectKey)
@@ -240,7 +239,7 @@ describe("PostgresSessionStore", () => {
       await Bun.sleep(5)
       await store.append({ projectKey, sessionId: "s1" }, [entry("a2")])
       const later = (await store.listSessions(projectKey)).find(
-        (s) => s.sessionId === "s1"
+        (s) => s.sessionId === "s1",
       )!
       expect(later.mtime).toBeGreaterThan(first.mtime)
     })
@@ -288,7 +287,7 @@ describe("PostgresSessionStore", () => {
       await store.append({ ...key, subpath: "subagents/a" }, [entry("sa2")])
       await store.append(
         { ...key, sessionId: randomUUID(), subpath: "subagents/c" },
-        [entry("sc")]
+        [entry("sc")],
       )
       expect((await store.listSubkeys(key)).sort()).toEqual([
         "subagents/a",
@@ -308,7 +307,7 @@ describe("PostgresSessionStore", () => {
       const { store: spy, calls } = recording(store)
       await renameSession(randomUUID(), "t", { dir: link, sessionStore: spy })
       expect((calls[0]!.key as SessionKey).projectKey).toBe(
-        dir.replace(/[^a-zA-Z0-9]/g, "-")
+        dir.replace(/[^a-zA-Z0-9]/g, "-"),
       )
     })
 
@@ -326,7 +325,7 @@ describe("PostgresSessionStore", () => {
             'cp "$CLAUDE_CONFIG_DIR"/projects/*/*/subagents/*.jsonl "$OUT/subagents/" 2>/dev/null',
             "exit 3",
             "",
-          ].join("\n")
+          ].join("\n"),
         )
         chmodSync(path, 0o755)
         return path
@@ -335,7 +334,7 @@ describe("PostgresSessionStore", () => {
       async function resume(
         sessionStore: SessionStore,
         cwd: string,
-        id: string
+        id: string,
       ) {
         const out = mkdtempSync(join(base, "out-"))
         const run = async () => {

@@ -6,6 +6,9 @@
 // starts a new query() in a new one. state() gives a JSON value to store at
 // the end of a stream. A mapper made from it continues the numbers.
 
+import { costWeight } from "../budget/prices"
+import { toJsonObject } from "./policy"
+
 import type {
   SDKAssistantMessage,
   SDKMessage,
@@ -31,8 +34,6 @@ import type {
   TokenCounts,
   ToolOutputEvent,
 } from "./events"
-import { costWeight } from "../budget/prices"
-import { toJsonObject } from "./policy"
 
 export type MapperState = {
   nextSeq: number
@@ -79,7 +80,7 @@ export type EventMapper = {
       | SteerReadEvent
       | SteerRemoveEvent
       | SteerNowEvent
-      | ServiceLineEvent
+      | ServiceLineEvent,
   ): StoredEvent
   state(): MapperState
   /**
@@ -96,7 +97,7 @@ export type EventMapper = {
   toolOutput(
     toolUseId: string,
     text: string,
-    cut?: boolean
+    cut?: boolean,
   ): ToolOutputEvent | null
   /**
    * Stops the open calls of the background subagents that still run, at the
@@ -171,7 +172,7 @@ export function createEventMapper(options: {
     saved.waitingTools.map((tool) => [
       tool.toolUseId,
       { ...tool, kind: "tool", startedAt: now(), text: "", size: 1 },
-    ])
+    ]),
   )
 
   // A waiting tool of a resume gets its result before the first model call
@@ -218,7 +219,7 @@ export function createEventMapper(options: {
     kind: StepKind,
     toolName = "",
     toolUseId = "",
-    parentToolUseId?: string
+    parentToolUseId?: string,
   ): Step {
     const step: Step = {
       step: nextStep++,
@@ -374,7 +375,7 @@ export function createEventMapper(options: {
   // also ends its step here.
   function onSubagentAssistant(
     message: SDKAssistantMessage,
-    parentToolUseId: string
+    parentToolUseId: string,
   ): void {
     if (sealed) return
     // A message that comes again, as in a replay, maps to no second step.
@@ -499,7 +500,7 @@ export function createEventMapper(options: {
       0
     const oneHour = Math.min(
       cacheCreation,
-      start.cache_creation?.ephemeral_1h_input_tokens ?? 0
+      start.cache_creation?.ephemeral_1h_input_tokens ?? 0,
     )
     const output = final.output_tokens
     const thinking =
@@ -747,7 +748,7 @@ export function createEventMapper(options: {
       | SteerReadEvent
       | SteerRemoveEvent
       | SteerNowEvent
-      | ServiceLineEvent
+      | ServiceLineEvent,
   ): StoredEvent {
     return { ...body, seq: nextSeq++ }
   }
@@ -773,7 +774,7 @@ export function createEventMapper(options: {
 
   function state(): MapperState {
     const mainBackgroundAgents = [...backgroundAgents].filter(
-      (id) => !parentOf.has(id)
+      (id) => !parentOf.has(id),
     )
     return {
       nextSeq,
@@ -796,7 +797,7 @@ export function createEventMapper(options: {
   function toolOutput(
     toolUseId: string,
     text: string,
-    cut = false
+    cut = false,
   ): ToolOutputEvent | null {
     const step = tools.get(toolUseId)
     if (step === undefined || text === "") return null

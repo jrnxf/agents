@@ -1,16 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
+import { listMachineSamples } from "../db/machine"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun } from "../db/runs"
-import { listMachineSamples } from "../db/machine"
-import type { ApiRelay } from "../http/api-types"
 import {
   readMachine,
   startMachineSampler,
@@ -18,6 +11,13 @@ import {
   type HostReadings,
   type MachineDeps,
 } from "./health"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+
+import type { ApiRelay } from "../http/api-types"
 
 const GIB = 1024 ** 3
 const MINUTE = 60_000
@@ -108,7 +108,7 @@ describe("readMachine", () => {
     const body = await readMachine(
       deps(db, "2026-06-10T12:00:00.000Z", {
         readings: readings({ disk: async () => null }),
-      })
+      }),
     )
     expect(body.disk).toBeNull()
   })
@@ -117,7 +117,7 @@ describe("readMachine", () => {
     const db = await fresh()
     const broken = await closedDb()
     const body = await readMachine(
-      deps(db, "2026-06-10T12:00:00.000Z", { db: broken })
+      deps(db, "2026-06-10T12:00:00.000Z", { db: broken }),
     )
     expect(body.postgres).toEqual({
       up: false,
@@ -154,7 +154,7 @@ describe("readMachine", () => {
     }
     const broken = await closedDb()
     const body = await readMachine(
-      deps(db, "2026-06-10T12:00:00.000Z", { db: broken, relay: () => state })
+      deps(db, "2026-06-10T12:00:00.000Z", { db: broken, relay: () => state }),
     )
     expect(body.postgres.up).toBe(false)
     expect(body.relay).toEqual(state)
@@ -176,7 +176,7 @@ describe("samples", () => {
           loadAverage: () => [2.5, 1, 1],
           disk: async () => null,
         }),
-      })
+      }),
     )
     const rows = await listMachineSamples(db, new Date(0))
     // The first sample is 25 h older than the second, so the second take

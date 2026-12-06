@@ -6,6 +6,7 @@
 import { z } from "zod"
 
 import { defineTool } from "../../define"
+import { GitHubError } from "../../github/error"
 import {
   configClient,
   requiredBy,
@@ -16,7 +17,6 @@ import {
   withoutControlCodes,
   type GitHubReader,
 } from "./shared"
-import { GitHubError } from "../../github/error"
 
 // The limits of one call. They live here and nowhere else.
 export const contentLimits = {
@@ -46,7 +46,7 @@ function clientOf(options: GitHubContentToolOptions): () => GitHubReader {
     const client = given()
     if (client === undefined) {
       throw new Error(
-        "The GitHub App is not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY."
+        "The GitHub App is not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.",
       )
     }
     return client
@@ -57,7 +57,7 @@ function clientOf(options: GitHubContentToolOptions): () => GitHubReader {
 function refusal(status: number, what: string): Error {
   return new GitHubError(
     status,
-    `GitHub answered HTTP ${status} to the read of ${what}.`
+    `GitHub answered HTTP ${status} to the read of ${what}.`,
   )
 }
 
@@ -182,7 +182,7 @@ function createSearch(find: string, add: (text: string) => void) {
     held: () =>
       before.reduce(
         (sum, text) => sum + text.length,
-        carry.length + open.held()
+        carry.length + open.held(),
       ),
     found: () => found,
   }
@@ -273,7 +273,7 @@ export function createJobLogTool(options: GitHubContentToolOptions = {}) {
         .max(200)
         .optional()
         .describe(
-          "A text to search for. The match is exact, also in upper and lower case."
+          "A text to search for. The match is exact, also in upper and lower case.",
         ),
     }),
     // Errors go back to the model, which can go on without the log.
@@ -282,7 +282,7 @@ export function createJobLogTool(options: GitHubContentToolOptions = {}) {
       const response = await getClient().request(
         repo,
         `actions/jobs/${encodeURIComponent(jobId)}/logs`,
-        { permission: "actions" }
+        { permission: "actions" },
       )
       if (!response.ok) {
         await response.body?.cancel()
@@ -313,7 +313,7 @@ export function createJobLogTool(options: GitHubContentToolOptions = {}) {
       return fitLog(
         text,
         cut,
-        find === undefined ? "the log" : "the lines that match"
+        find === undefined ? "the log" : "the lines that match",
       )
     },
   })

@@ -10,6 +10,14 @@
 import { z } from "zod"
 
 import {
+  beginToolCall,
+  finishToolCall,
+  restartReadCall,
+  type NewToolCall,
+  type ToolCallEnd,
+  type ToolCallRecord,
+} from "../db/ledger"
+import {
   ToolError,
   type Agent,
   type AnyTool,
@@ -19,18 +27,11 @@ import {
   type ToolStore,
 } from "../define"
 import { memoryStore } from "../tools/kv"
-import {
-  beginToolCall,
-  finishToolCall,
-  restartReadCall,
-  type NewToolCall,
-  type ToolCallEnd,
-  type ToolCallRecord,
-} from "../db/ledger"
-import type { Db } from "../db/pool"
-import type { JsonObject } from "./events"
 import { toJsonObject } from "./policy"
 import { toolFailureFacts, type ToolFailureFacts } from "./tool-failure"
+
+import type { Db } from "../db/pool"
+import type { JsonObject } from "./events"
 
 /** The store of the ledger. The service keeps it in Postgres. */
 export type ToolLedger = {
@@ -43,14 +44,14 @@ export type ToolLedger = {
   restartRead(
     runId: string,
     toolUseId: string,
-    attempt: number
+    attempt: number,
   ): Promise<ToolCallRecord | null>
   /** Writes the result of an attempt. Null when the attempt is not open. */
   finish(
     runId: string,
     toolUseId: string,
     attempt: number,
-    end: ToolCallEnd
+    end: ToolCallEnd,
   ): Promise<ToolCallRecord | null>
 }
 
@@ -162,7 +163,7 @@ export type ToolResult = {
  */
 export function recordedText(
   call: ToolCallRecord,
-  tool: AnyTool
+  tool: AnyTool,
 ): ToolResult | null {
   switch (call.state) {
     case "done":
@@ -200,7 +201,7 @@ export function recordedText(
 /** The failure that a recorded failed call gives, null for a tool that returns errors. */
 export function replayFailure(
   call: ToolCallRecord,
-  tool: AnyTool
+  tool: AnyTool,
 ): string | null {
   if (call.state !== "failed" || tool.returnErrors) return null
   return call.error ?? failedText
@@ -216,13 +217,13 @@ export function abandonedText(note: string | null): string {
 export async function runHandler(
   tool: AnyTool,
   input: unknown,
-  context: ToolContext
+  context: ToolContext,
 ): Promise<ToolCallEnd> {
   // AnyTool takes `never` so that tools of every schema fit in one list. The
   // caller parses the input with `tool.input` first.
   const handler = tool.handler as (
     input: unknown,
-    context: ToolContext
+    context: ToolContext,
   ) => unknown
   try {
     const value = await handler(input, context)
@@ -340,7 +341,7 @@ export function prepareCall(
   agent: Pick<Agent, "policy">,
   tool: AnyTool,
   toolUseId: string,
-  args: unknown
+  args: unknown,
 ): { call: ToolCallInput } | { error: string } {
   const values: Record<string, unknown> =
     typeof args === "object" && args !== null && !Array.isArray(args)
@@ -397,7 +398,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
   async function attempt(
     call: ToolCallInput,
     attemptNumber: number,
-    restart = false
+    restart = false,
   ): Promise<ToolResult> {
     let approvedCall: ApprovedCall | undefined
     // The check of the service, after the start record (M4 6.4 step 4).
@@ -448,7 +449,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
   async function finishWith(
     call: ToolCallInput,
     attemptNumber: number,
-    end: ToolCallEnd
+    end: ToolCallEnd,
   ): Promise<ToolResult> {
     let finished: ToolCallRecord | null
     try {
@@ -457,12 +458,12 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       // The handler ran, but its result is not recorded. The call stays
       // open, so recovery treats its result as not known.
       return failed(
-        `The result of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
+        `The result of ${call.tool.name} could not be recorded: ${shortMessage(error)}`,
       )
     }
     if (finished === null) {
       return failed(
-        `The ledger did not take the result of ${call.tool.name}, as the call is not open any more.`
+        `The ledger did not take the result of ${call.tool.name}, as the call is not open any more.`,
       )
     }
     return endResult(call.tool, end)
@@ -481,7 +482,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     } catch (error) {
       // No start record, so the handler must not run.
       return failed(
-        `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
+        `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`,
       )
     }
     if (begun.begun) return attempt(call, begun.call.attempt)
@@ -495,17 +496,17 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
         restarted = await ledger.restartRead(
           run.id,
           call.toolUseId,
-          known.attempt
+          known.attempt,
         )
       } catch (error) {
         return failed(
-          `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`
+          `The start of ${call.tool.name} could not be recorded: ${shortMessage(error)}`,
         )
       }
       if (restarted !== null) return attempt(call, restarted.attempt, true)
     }
     return failed(
-      `The call ${call.toolUseId} of ${call.tool.name} has a start record and no result, so it does not run again.`
+      `The call ${call.toolUseId} of ${call.tool.name} has a start record and no result, so it does not run again.`,
     )
   }
 

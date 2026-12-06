@@ -11,6 +11,27 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { createApprovals } from "../controls/approvals"
+import { listApprovals, openApprovals } from "../db/approvals"
+import { migrate } from "../db/migrate"
+import { insertModelRequest } from "../db/model-requests"
+import { createDb, type Db } from "../db/pool"
+import {
+  appendEvents,
+  createRun,
+  getRun,
+  moveRun,
+  readEventsAfter,
+  setRunUsage,
+} from "../db/runs"
+import {
+  createExecutor,
+  type Executor,
+  type ExecutorNotice,
+} from "../runs/executor"
+import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
+import { createEnforcer, createMeter, type EnforcerDeps } from "./enforce"
+import { monthPeriod } from "./samples"
 import {
   defineAgent,
   definePlaceholder,
@@ -24,30 +45,11 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-
-import { listApprovals, openApprovals } from "../db/approvals"
-import { migrate } from "../db/migrate"
-import { insertModelRequest } from "../db/model-requests"
-import { createDb, type Db } from "../db/pool"
-import {
-  appendEvents,
-  createRun,
-  getRun,
-  moveRun,
-  readEventsAfter,
-  setRunUsage,
-} from "../db/runs"
 import { hookedDb } from "@/tests/support/faulty-db"
 import { listRunSamples } from "@/tests/support/samples"
+
 import type { Registry } from "../registry"
-import { createApprovals } from "../controls/approvals"
-import {
-  createExecutor,
-  type Executor,
-  type ExecutorNotice,
-} from "../runs/executor"
 import type { StoredEvent } from "../runtime/events"
-import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
 import type {
   ResumeRunInput,
   RunOutcome,
@@ -55,8 +57,6 @@ import type {
   StartRunInput,
   ToolDecider,
 } from "../runtime/runner"
-import { createEnforcer, createMeter, type EnforcerDeps } from "./enforce"
-import { monthPeriod } from "./samples"
 
 let postgres: TestPostgres
 
@@ -176,7 +176,7 @@ type Spy = {
 // of each stream.
 function spy(
   inner: Runner,
-  wrap: (decide: ToolDecider, runId: string) => ToolDecider = (d) => d
+  wrap: (decide: ToolDecider, runId: string) => ToolDecider = (d) => d,
 ): Spy {
   const starts: string[] = []
   const resumes: ResumeRunInput[] = []
@@ -221,7 +221,7 @@ function makeExecutor(
     planCeiling?: number
     agentPlanUsdPerWeek?: number
     apiCreditMonthlyUsd?: number
-  } = {}
+  } = {},
 ): Executor {
   const executor = createExecutor({
     db,
@@ -257,7 +257,7 @@ function budgetNotices(executor: Executor): BudgetNoticeOf[] {
 async function recordedWindowReset(recording: string): Promise<Date> {
   const text = await readFile(
     join(defaultFixtureDir, `${recording}.jsonl`),
-    "utf8"
+    "utf8",
   )
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue
@@ -308,12 +308,12 @@ async function seedSpendAt(
   db: Db,
   agent: Agent,
   costUsd: number,
-  createdAt: Date
+  createdAt: Date,
 ) {
   const run = await seedSpend(db, agent, costUsd)
   await db.query(
     "UPDATE runs SET created_at = $2, ended_at = $2 WHERE id = $1",
-    [run.id, createdAt]
+    [run.id, createdAt],
   )
   return run
 }
@@ -321,7 +321,7 @@ async function seedSpendAt(
 // A plan sample, as a rate_limit_event of an earlier run stores it.
 async function seedSample(
   db: Db,
-  sample: { utilization: number; resetsAt: Date }
+  sample: { utilization: number; resetsAt: Date },
 ) {
   const run = await seedSpend(db, planText, 0)
   await appendEvents(db, run.id, [
@@ -343,7 +343,7 @@ async function stateOf(db: Db, runId: string) {
 async function waitFor(
   check: () => Promise<boolean>,
   what: string,
-  timeoutMs = 5_000
+  timeoutMs = 5_000,
 ): Promise<void> {
   const end = Date.now() + timeoutMs
   while (Date.now() < end) {
@@ -537,7 +537,7 @@ describe("an agent at its budget", () => {
     })
 
     expect((await executor.overrideBudget(first.id, "owner")).kind).toBe(
-      "overridden"
+      "overridden",
     )
     await waitForState(db, first.id, "succeeded")
     await executor.idle()
@@ -545,7 +545,7 @@ describe("an agent at its budget", () => {
     expect(watched.starts).toEqual([first.id])
     // A run that no longer waits takes no override.
     expect((await executor.overrideBudget(first.id, "owner")).kind).toBe(
-      "not_held"
+      "not_held",
     )
   })
 
@@ -596,7 +596,7 @@ describe("an agent at its budget", () => {
     })
     await waitForState(db, run.id, "succeeded")
     expect(watched.resumes[0]?.prompt).toBe(
-      "The owner let the run go on past its budget. Note from the owner: Finish this one."
+      "The owner let the run go on past its budget. Note from the owner: Finish this one.",
     )
     // The answer covers the rest of the run, so the end keeps it.
     const [ended] = await listApprovals(db, run.id)
@@ -646,7 +646,7 @@ describe("the global ceiling", () => {
     const db = await freshDb()
     // In whole seconds, as the event stores it.
     const resetsAt = new Date(
-      Math.floor(Date.now() / 1000) * 1000 + 2 * 60 * 60 * 1000
+      Math.floor(Date.now() / 1000) * 1000 + 2 * 60 * 60 * 1000,
     )
     await seedSample(db, { utilization: 0.9, resetsAt })
     const watched = spy(fakeRunner())
@@ -689,7 +689,7 @@ describe("the global ceiling", () => {
     const watched = spy(fakeRunner(), (decide, runId) => async (call) => {
       await waitFor(
         async () => (await listRunSamples(db, runId)).length > 0,
-        "the sample of the run"
+        "the sample of the run",
       )
       return decide(call)
     })
@@ -816,7 +816,7 @@ describe("the agent share of the plan", () => {
   test("the safety stop and the share are separate reasons", async () => {
     const db = await freshDb()
     const resetsAt = new Date(
-      Math.floor(Date.now() / 1000) * 1000 + 2 * 60 * 60 * 1000
+      Math.floor(Date.now() / 1000) * 1000 + 2 * 60 * 60 * 1000,
     )
     await seedSample(db, { utilization: 0.95, resetsAt })
     await seedSpend(db, planAsk, 6)
@@ -987,7 +987,7 @@ async function rejectionFixtures(resetsAt: number): Promise<string> {
   })
   await writeFile(
     join(dir, "rejected.jsonl"),
-    rejected.map((line) => JSON.stringify(line)).join("\n")
+    rejected.map((line) => JSON.stringify(line)).join("\n"),
   )
   await writeFile(join(dir, "text.jsonl"), text)
   return dir
@@ -1042,7 +1042,7 @@ describe("a rejection by the plan", () => {
     const [resume] = watched.resumes
     expect(resume?.sessionId).toBe("00000000-0000-4000-8000-000000000001")
     expect(resume?.prompt).toBe(
-      "The usage limit of the plan stopped the run before it finished. The limit has reset. Go on with the task."
+      "The usage limit of the plan stopped the run before it finished. The limit has reset. Go on with the task.",
     )
     const [answered] = await listApprovals(db, run.id)
     expect(answered?.state).toBe("approved")
@@ -1068,7 +1068,7 @@ describe("a rejection by the plan", () => {
     const db = await freshDb()
     const executor = makeExecutor(
       db,
-      rejectionRunner(await rejectionFixtures(soon()))
+      rejectionRunner(await rejectionFixtures(soon())),
     )
     const run = await executor.submit({
       agentId: apiText.id,
@@ -1186,7 +1186,7 @@ function shaky(
   hooks: {
     query?: (text: string) => Promise<void> | void
     connectFails?: () => boolean
-  }
+  },
 ): Db {
   const hooked = hookedDb(db, (text) => hooks.query?.(text))
   return {
@@ -1304,7 +1304,7 @@ describe("the end of a pause that fails", () => {
     const other = await pausedRun(db)
     await db.query(
       "UPDATE approvals SET state = 'approved', answered_at = now() WHERE id = $1",
-      [approval.id]
+      [approval.id],
     )
     await db.query("UPDATE runs SET state = 'running' WHERE id = $1", [run.id])
     let tries = 0
@@ -1539,7 +1539,7 @@ describe("review findings of the budget", () => {
     const sample = (
       window: string,
       status: string,
-      resetsAt: number
+      resetsAt: number,
     ): StoredEvent => ({
       type: "rate_limit.sample",
       seq: 1,
@@ -1587,7 +1587,7 @@ describe("review findings of the budget", () => {
     const stream = enforcer.openStream(
       await liveRun(db, planAsk),
       planAsk,
-      allow
+      allow,
     )
     stream.observe(costEvent(2))
     expect(enforcer.liveSpend.agent(planAsk.id)).toBeCloseTo(2, 6)

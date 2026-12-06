@@ -19,10 +19,11 @@ import {
   type Received,
   type ToolRepository,
 } from "../define"
-import type { GitHubWrite } from "../db/github-writes"
 import { githubErrorBody, type GitHubClient } from "../github/app"
-import type { Mirrors } from "./mirror"
 import { GitHubError } from "../github/error"
+
+import type { GitHubWrite } from "../db/github-writes"
+import type { Mirrors } from "./mirror"
 
 /**
  * The records of the workspace row of the run and of its GitHub writes. The
@@ -43,7 +44,7 @@ export type GitHubRecords = {
    */
   landed(
     write: GitHubWrite,
-    options?: { keepPushedCommit: boolean }
+    options?: { keepPushedCommit: boolean },
   ): Promise<void>
   /** Records the number of the pull request of the chat in the row. */
   pullRequest(number: number): Promise<void>
@@ -86,11 +87,11 @@ async function refusal(response: Response, what: string): Promise<Error> {
       ? errors.map((error: unknown) =>
           typeof error === "string"
             ? error
-            : (error as { message?: unknown } | null)?.message
+            : (error as { message?: unknown } | null)?.message,
         )
       : []),
   ].filter(
-    (value): value is string => typeof value === "string" && value !== ""
+    (value): value is string => typeof value === "string" && value !== "",
   )
   const detail = details.length > 0 ? `: ${details.join(". ")}` : ""
   const text = `GitHub answered ${response.status} to ${what}${detail}.`
@@ -102,7 +103,7 @@ async function refusal(response: Response, what: string): Promise<Error> {
 async function created<T>(
   response: Response,
   what: string,
-  pick: (body: Record<string, unknown>) => T | undefined
+  pick: (body: Record<string, unknown>) => T | undefined,
 ): Promise<T> {
   if (response.status !== 201) throw await refusal(response, what)
   const value = pick((await response.json()) as Record<string, unknown>)
@@ -117,7 +118,7 @@ const stringField = (name: string) => (body: Record<string, unknown>) =>
 
 // The number and the URL of a pull request in an answer of GitHub.
 function pullOf(
-  body: Record<string, unknown> | undefined
+  body: Record<string, unknown> | undefined,
 ): { number: number; url: string } | undefined {
   const number = body?.number
   const url = body?.html_url
@@ -144,7 +145,7 @@ export function updateMessage(text: PullRequestText): string {
 }
 
 export function createRunRepository(
-  options: RunRepositoryOptions
+  options: RunRepositoryOptions,
 ): ToolRepository {
   const { github, mirrors, records, name, runId, branch, baseCommit, ticket } =
     options
@@ -159,7 +160,7 @@ export function createRunRepository(
   // The pull request from the branch, or null. `open` asks only for an open
   // one: GitHub refuses a second open pull request of one branch.
   async function findPullRequest(
-    state: "open" | "all"
+    state: "open" | "all",
   ): Promise<{ number: number; url: string } | null> {
     const owner = name.split("/")[0]!
     const query = new URLSearchParams({
@@ -177,7 +178,7 @@ export function createRunRepository(
     // Not "no pull request": the chat would open a second one.
     if (pull === undefined) {
       throw new Error(
-        `The answer of GitHub to the list of pull requests of ${branch} has no number or no URL.`
+        `The answer of GitHub to the list of pull requests of ${branch} has no number or no URL.`,
       )
     }
     return pull
@@ -201,7 +202,7 @@ export function createRunRepository(
       typeof body.head?.ref !== "string"
     ) {
       throw new Error(
-        `The answer of GitHub to the pull request #${number} has no URL or no head.`
+        `The answer of GitHub to the pull request #${number} has no URL or no head.`,
       )
     }
     return {
@@ -226,7 +227,7 @@ export function createRunRepository(
     work: Received,
     message: string,
     parent: string,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<string> {
     const entries = []
     for (const file of work.files) {
@@ -247,11 +248,11 @@ export function createRunRepository(
           encoding: "base64",
         }),
         `the blob of ${file.path}`,
-        stringField("sha")
+        stringField("sha"),
       )
       if (sha !== file.blob) {
         throw new Error(
-          `GitHub stored ${file.path} as ${sha}, not as ${file.blob}.`
+          `GitHub stored ${file.path} as ${sha}, not as ${file.blob}.`,
         )
       }
       entries.push({ path: file.path, mode: file.mode, type: "blob", sha })
@@ -268,13 +269,13 @@ export function createRunRepository(
               tree: entries,
             }),
             "the tree",
-            stringField("sha")
+            stringField("sha"),
           )
     // The same tree as the head of the workspace, or the commit is not the
     // work that the owner approved.
     if (tree !== work.headTree) {
       throw new Error(
-        `The tree on GitHub (${tree}) is not the tree of the work (${work.headTree}).`
+        `The tree on GitHub (${tree}) is not the tree of the work (${work.headTree}).`,
       )
     }
     // No author and no committer: GitHub writes the bot user of the App for
@@ -289,7 +290,7 @@ export function createRunRepository(
         parents: [parent],
       }),
       "the commit",
-      stringField("sha")
+      stringField("sha"),
     )
   }
 
@@ -306,7 +307,7 @@ export function createRunRepository(
     const sha = ref.object?.sha
     if (typeof sha !== "string") {
       throw new Error(
-        `The answer of GitHub to the read of ${branch} has no commit id.`
+        `The answer of GitHub to the read of ${branch} has no commit id.`,
       )
     }
     return sha
@@ -352,7 +353,7 @@ export function createRunRepository(
         })
         .then(
           () => true,
-          () => false
+          () => false,
         )
       if (!pinned) {
         await records.landed(write, { keepPushedCommit: true })
@@ -367,18 +368,18 @@ export function createRunRepository(
   // commit that this chat did not make.
   async function unexpected(
     head: string | null,
-    foreign: string
+    foreign: string,
   ): Promise<never> {
     if (head === null) {
       throw new ToolError(
-        `The branch ${branch} is not on GitHub any more. Tell the owner.`
+        `The branch ${branch} is not on GitHub any more. Tell the owner.`,
       )
     }
     const late = await records.late(head)
     if (late !== null) {
       await land(late)
       throw new ToolError(
-        "An earlier update of this chat landed late. Call pr.open again."
+        "An earlier update of this chat landed late. Call pr.open again.",
       )
     }
     throw new ToolError(foreign)
@@ -390,12 +391,12 @@ export function createRunRepository(
     const found = await pullRequest(number)
     if (found.state !== "open") {
       throw new ToolError(
-        `The pull request #${found.number} is ${found.state}. Start a new run for more changes.`
+        `The pull request #${found.number} is ${found.state}. Start a new run for more changes.`,
       )
     }
     if (found.head !== branch) {
       throw new ToolError(
-        `The pull request #${found.number} is not from the branch ${branch}. Tell the owner.`
+        `The pull request #${found.number} is not from the branch ${branch}. Tell the owner.`,
       )
     }
     return found
@@ -418,7 +419,7 @@ export function createRunRepository(
   // private address (ticket loop spec 5.7). An answer of 422 means that an
   // earlier try opened it already.
   async function openFromBranch(
-    text: PullRequestText
+    text: PullRequestText,
   ): Promise<{ number: number; url: string }> {
     const response = await github.create(name, "pulls", {
       title: text.title,
@@ -445,7 +446,7 @@ export function createRunRepository(
   // time of the request, so the head must still be `head` after it.
   async function openOnHead(
     text: PullRequestText,
-    head: string
+    head: string,
   ): Promise<PullRequestResult> {
     const opened = await openFromBranch(text)
     await records.pullRequest(opened.number)
@@ -453,7 +454,7 @@ export function createRunRepository(
     if (now !== head) {
       await unexpected(
         now,
-        `The pull request #${opened.number} opened, but the branch has a commit that this chat did not make. Tell the owner.`
+        `The pull request #${opened.number} opened, but the branch has a commit that this chat did not make. Tell the owner.`,
       )
     }
     return { url: opened.url }
@@ -465,11 +466,11 @@ export function createRunRepository(
     work: Received,
     text: PullRequestText,
     call: CallAttempt,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<PullRequestResult> {
     if (work.files.length === 0) {
       throw new ToolError(
-        "The commits of the workspace change no file, so there is nothing to open a pull request for."
+        "The commits of the workspace change no file, so there is nothing to open a pull request for.",
       )
     }
     const commit = await commitOf(work, text.title, work.base, signal)
@@ -499,7 +500,7 @@ export function createRunRepository(
     if (response.status !== 201) {
       const error = await refusal(
         response,
-        `the creation of the branch ${branch}`
+        `the creation of the branch ${branch}`,
       )
       if (response.status !== 422) throw error
       const head = await branchHead()
@@ -511,7 +512,7 @@ export function createRunRepository(
         throw new ToolError(
           options.inherited
             ? "The pull request of this chat opened before the service could update it. Start a new run for more changes."
-            : `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`
+            : `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`,
         )
       }
       if (own === null) {
@@ -523,7 +524,7 @@ export function createRunRepository(
       if (own !== null && own !== write && own.importCommit !== work.head) {
         await land(own)
         throw new ToolError(
-          "An earlier pr.open of this chat landed late. Call pr.open again."
+          "An earlier pr.open of this chat landed late. Call pr.open again.",
         )
       }
     }
@@ -541,7 +542,7 @@ export function createRunRepository(
     text: PullRequestText,
     call: CallAttempt,
     target: PullRequestTarget,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<PullRequestResult> {
     const before = target.branchHead
     if (before === null) {
@@ -551,13 +552,13 @@ export function createRunRepository(
     const head = await branchHead()
     if (head === null) {
       throw new ToolError(
-        `The branch ${branch} is not on GitHub any more, so nothing was written. Tell the owner.`
+        `The branch ${branch} is not on GitHub any more, so nothing was written. Tell the owner.`,
       )
     }
     if (head !== before) {
       await unexpected(
         head,
-        "The branch has a commit that this chat did not make. Tell the owner."
+        "The branch has a commit that this chat did not make. Tell the owner.",
       )
     }
     // Step 5. A row with no number can come from a cut after the pull
@@ -611,13 +612,13 @@ export function createRunRepository(
         throw new ToolError(
           "refused" in moved
             ? `GitHub refused to move the branch ${branch}, so it did not change: ${moved.refused}`
-            : `The answer of GitHub to the move of the branch ${branch} was lost, and the branch did not move. Call pr.open again.`
+            : `The answer of GitHub to the move of the branch ${branch} was lost, and the branch did not move. Call pr.open again.`,
         )
       }
       if (now !== commit) {
         await unexpected(
           now,
-          `The branch ${branch} now holds a commit that this chat did not make, so the update did not land. Tell the owner.`
+          `The branch ${branch} now holds a commit that this chat did not make, so the update did not land. Tell the owner.`,
         )
       }
     }
@@ -672,7 +673,7 @@ export function createRunRepository(
   // the branch. It compares exact commits, so it never takes a commit that
   // the service did not write.
   async function reconcile(
-    call: CallAttempt
+    call: CallAttempt,
   ): Promise<PullRequestResult | null> {
     const write = await records.write(call)
     if (write === null) {
@@ -697,14 +698,14 @@ export function createRunRepository(
       // apart, so the owner decides on a rerun (M4 6.5).
       if (head === null) return null
       throw new Error(
-        `The branch ${branch} holds the commit ${head}, which this call did not write.`
+        `The branch ${branch} holds the commit ${head}, which this call did not write.`,
       )
     }
     if (head === write.beforeOid) {
       throw new Error(`The branch ${branch} did not move.`)
     }
     throw new ReconcileError(
-      `The branch ${branch} holds the commit ${head ?? "of no branch"}, which this call did not write. Tell the owner.`
+      `The branch ${branch} holds the commit ${head ?? "of no branch"}, which this call did not write. Tell the owner.`,
     )
   }
 
@@ -725,7 +726,7 @@ export function createRunRepository(
       const tree = (await readCommit(commit)).tree?.sha
       if (typeof tree !== "string") {
         throw new Error(
-          `The answer of GitHub to the read of ${commit} has no tree.`
+          `The answer of GitHub to the read of ${commit} has no tree.`,
         )
       }
       return { commit, tree }

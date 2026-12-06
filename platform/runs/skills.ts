@@ -4,19 +4,24 @@
 // service keeps the list of a live run in memory, for the slash rule of each
 // steer.
 
-import type { Agent } from "../define"
-import type { Registry } from "../registry"
-import type { Db } from "../db/pool"
 import { getRun } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
 import { remember } from "../remember"
 import { MissingCommitError, type Mirrors } from "../repo/mirror"
+
+import type { Db } from "../db/pool"
+import type { Agent } from "../define"
+import type { Registry } from "../registry"
 import type { Skill } from "../repo/skills"
 
 export type SkillList = { commit: string; skills: Skill[] }
 
 export type SkillListFailure =
-  "not_found" | "no_repository" | "no_commit" | "gone" | "unavailable"
+  | "not_found"
+  | "no_repository"
+  | "no_commit"
+  | "gone"
+  | "unavailable"
 
 export class SkillListError extends Error {
   readonly reason: SkillListFailure
@@ -88,14 +93,14 @@ export function createSkillLists(deps: {
   async function readRun(
     runId: string,
     repository: string,
-    ms: number
+    ms: number,
   ): Promise<SkillList> {
     const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
     if (commit === null) throw new Error("The run has no base commit.")
     const skills = await within(
       atCommit(`${repository}@${commit}`),
       ms,
-      "The repository mirror did not answer in time."
+      "The repository mirror did not answer in time.",
     )
     return { commit, skills }
   }
@@ -124,7 +129,7 @@ export function createSkillLists(deps: {
     if (repository === undefined) {
       throw new SkillListError(
         "no_repository",
-        `The agent "${id}" has no repository.`
+        `The agent "${id}" has no repository.`,
       )
     }
     return repository
@@ -140,17 +145,17 @@ export function createSkillLists(deps: {
         if (error instanceof MissingCommitError) {
           throw new SkillListError(
             "gone",
-            "The mirror no longer holds the base commit of the run."
+            "The mirror no longer holds the base commit of the run.",
           )
         }
         log(`A skill list failed: ${describe(error)}`)
         throw new SkillListError(
           "unavailable",
-          "The skills of the repository could not be read."
+          "The skills of the repository could not be read.",
         )
       }),
       ROUTE_WAIT_MS,
-      "The repository mirror did not answer in time. Try again soon."
+      "The repository mirror did not answer in time. Try again soon.",
     )
   }
 
@@ -172,7 +177,7 @@ export function createSkillLists(deps: {
       }
       const repository = repositoryOf(
         registry.getAgent(run.agentId),
-        run.agentId
+        run.agentId,
       )
       const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
       if (commit === null) {
@@ -198,7 +203,7 @@ export function createSkillLists(deps: {
         return namesOf(list)
       } catch (error) {
         log(
-          `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`
+          `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`,
         )
         unread.set(runId, repository)
         return null
@@ -214,7 +219,7 @@ export function createSkillLists(deps: {
         keepLate(
           runId,
           repository,
-          await readRun(runId, repository, STEER_WAIT_MS)
+          await readRun(runId, repository, STEER_WAIT_MS),
         )
       } catch {
         // The open logged the first failure of this list.
@@ -234,12 +239,12 @@ export function createSkillLists(deps: {
 async function within<T>(
   read: Promise<T>,
   ms: number,
-  message: string
+  message: string,
 ): Promise<T> {
   const timer = Promise.withResolvers<never>()
   const handle = setTimeout(
     () => timer.reject(new SkillListError("unavailable", message)),
-    ms
+    ms,
   )
   try {
     return await Promise.race([read, timer.promise])

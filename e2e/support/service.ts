@@ -33,7 +33,7 @@ async function newestMtime(path: string): Promise<number> {
 async function ensureBuild(): Promise<void> {
   const built = await stat(join(dist, "index.html")).then(
     (info) => info.mtimeMs,
-    () => 0
+    () => 0,
   )
   const sources = await Promise.all([
     newestMtime(join(root, "web/src")),

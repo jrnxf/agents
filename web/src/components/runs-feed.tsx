@@ -1,12 +1,4 @@
-// The run feed (spec 7): the counts that filter it, then the entries by day.
-// The service builds the entries. This file only draws them, so the agent
-// page and a screen of all agents can share it.
-import * as React from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
-import type {
-  InfiniteData,
-  UseSuspenseInfiniteQueryResult,
-} from "@tanstack/react-query"
 import {
   ChevronDownIcon,
   ExternalLinkIcon,
@@ -15,14 +7,12 @@ import {
   SkipForwardIcon,
   WrenchIcon,
 } from "lucide-react"
-import type {
-  ApiFeedCounts,
-  ApiFeedEntry,
-  ApiFeedFilter,
-  ApiRun,
-} from "@platform/http/api-types"
+// The run feed (spec 7): the counts that filter it, then the entries by day.
+// The service builds the entries. This file only draws them, so the agent
+// page and a screen of all agents can share it.
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
+import { failureView } from "@/api/failure"
 import {
   feedChips,
   feedDays,
@@ -30,8 +20,6 @@ import {
   toFeedItems,
   type FeedItem,
 } from "@/api/feed-view"
-import { failureView } from "@/api/failure"
-import { CodeSpans } from "@/components/run/code-spans"
 import { useRetryRun } from "@/api/queries"
 import {
   liveDur,
@@ -41,12 +29,25 @@ import {
   type RunStatus,
 } from "@/api/view"
 import { useOptionalHandoffDialog } from "@/app/handoff-dialog-state"
+import { CodeSpans } from "@/components/run/code-spans"
 import { levelLabel, ResultIcon, StatusIcon } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
+import { cn } from "@/lib/utils"
+
+import type {
+  ApiFeedCounts,
+  ApiFeedEntry,
+  ApiFeedFilter,
+  ApiRun,
+} from "@platform/http/api-types"
+import type {
+  InfiniteData,
+  UseSuspenseInfiniteQueryResult,
+} from "@tanstack/react-query"
 
 export type RunsFeedProps = {
   /** The entries under the filter, newest first. */
@@ -144,7 +145,7 @@ function Counts({
               }
               className={cn(
                 "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-muted/60 hover:text-foreground aria-pressed:border-foreground/40 aria-pressed:bg-selected aria-pressed:text-foreground",
-                focusRing
+                focusRing,
               )}
             >
               {status && <StatusIcon status={status} className="size-3.5" />}
@@ -266,7 +267,7 @@ function Tag({
       data-feed-tag
       className={cn(
         "mt-px shrink-0 rounded-md border px-1.5 text-[0.6875rem] leading-[1.125rem] whitespace-nowrap text-muted-foreground",
-        status && tagTone[status]
+        status && tagTone[status],
       )}
     >
       {children}
@@ -343,7 +344,7 @@ function EntryText({
         <span
           className={cn(
             "min-w-0 truncate @max-lg/feed:line-clamp-3 @max-lg/feed:wrap-anywhere @max-lg/feed:whitespace-normal",
-            tone
+            tone,
           )}
         >
           {text}
@@ -393,7 +394,7 @@ function ResultChip({ link }: { link: ResultLink }) {
       data-result-link
       className={cn(
         "relative z-10 inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted @max-lg/feed:-my-0.5 @max-lg/feed:size-6 @max-lg/feed:justify-center @max-lg/feed:rounded-md @max-lg/feed:border-0 @max-lg/feed:bg-transparent @max-lg/feed:px-0",
-        focusRing
+        focusRing,
       )}
     >
       <span className="@max-lg/feed:sr-only">{link.chip}</span>
@@ -426,7 +427,7 @@ function HandoffChip({ run }: { run: Run }) {
       }
       className={cn(
         "relative z-10 inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted @max-lg/feed:-my-0.5 @max-lg/feed:size-6 @max-lg/feed:justify-center @max-lg/feed:rounded-md @max-lg/feed:border-0 @max-lg/feed:bg-transparent @max-lg/feed:px-0",
-        focusRing
+        focusRing,
       )}
     >
       <WrenchIcon
@@ -540,7 +541,7 @@ function FailedBox({ run }: { run: Run }) {
       data-feed-open="failed"
       className={cn(
         underIndent,
-        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-5"
+        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-5",
       )}
     >
       <span className="min-w-0 flex-1 basis-56 text-muted-foreground">
@@ -559,7 +560,7 @@ function FailedBox({ run }: { run: Run }) {
                   to: "/runs/$runId",
                   params: { runId: next.id },
                 }),
-            }
+            },
           )
         }
       >
@@ -581,7 +582,7 @@ function WaitingBox({ run }: { run: Run }) {
       data-feed-open="waiting"
       className={cn(
         underIndent,
-        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-5"
+        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-5",
       )}
     >
       <span className="min-w-0 flex-1 basis-56 text-muted-foreground">
@@ -685,7 +686,7 @@ export function RunsFeed({
       data-slot="runs-feed"
       className={cn(
         "@container/feed flex max-h-full min-h-0 flex-col",
-        className
+        className,
       )}
     >
       <div className="shrink-0">
@@ -713,7 +714,7 @@ export function RunsFeed({
           <div
             className={cn(
               "flex flex-col gap-4 transition-opacity",
-              pending && "opacity-60"
+              pending && "opacity-60",
             )}
           >
             {days.map((day) => (
@@ -760,7 +761,7 @@ export function FeedPanel<Page extends FeedPage>({
   ...props
 }: {
   useFeed: (
-    filter: ApiFeedFilter
+    filter: ApiFeedFilter,
   ) => UseSuspenseInfiniteQueryResult<InfiniteData<Page>>
   /** True while the parent holds a change that the feed has not caught up. */
   pending?: boolean
@@ -772,7 +773,7 @@ export function FeedPanel<Page extends FeedPage>({
   const { pages } = feed.data
   const items = React.useMemo(
     () => toFeedItems(pages.flatMap((page) => page.feed)),
-    [pages]
+    [pages],
   )
   const runs = React.useMemo(() => pages.flatMap((page) => page.runs), [pages])
   // Every page has the counts of all runs. The first page is the newest.
@@ -852,7 +853,7 @@ export function RunsFeedSkeleton({
       aria-hidden
       className={cn(
         "@container/feed flex max-h-full min-h-0 flex-col",
-        className
+        className,
       )}
     >
       <div className={cn(countsRowOf(controls), "shrink-0")}>
@@ -865,7 +866,7 @@ export function RunsFeedSkeleton({
         <span
           className={cn(
             "flex h-5 items-center justify-end",
-            controls ? summaryUnder : summaryBeside
+            controls ? summaryUnder : summaryBeside,
           )}
         >
           <Skeleton className="h-3 w-44" />

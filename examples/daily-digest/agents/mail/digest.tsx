@@ -2,8 +2,6 @@
 // of `@jrnxf/agents/mail`. The model gives the items as data. This file turns
 // them into the HTML part and the text part, so every digest has the same look.
 
-import { Column, Link, Row, Section, Text } from "@react-email/components"
-
 import {
   AgentMail,
   MailHeading,
@@ -12,6 +10,7 @@ import {
   monoFont,
   type AgentMailFrame,
 } from "@jrnxf/agents/mail"
+import { Column, Link, Row, Section, Text } from "@react-email/components"
 
 import { digestSentence } from "../digest-prompt"
 import {
@@ -47,7 +46,7 @@ function hostsOf(link: string, sources: readonly string[] = []): string[] {
 
 function frameOf(
   props: DigestMailProps,
-  digest: CondensedDigest
+  digest: CondensedDigest,
 ): AgentMailFrame {
   const iso = props.sentAt.toISOString()
   return {

@@ -1,16 +1,22 @@
-import * as React from "react"
 import {
   CircleXIcon,
   HistoryIcon,
   LoaderCircleIcon,
   RotateCcwIcon,
 } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { ApprovalCardState } from "@/api/transcript"
-import { formatStepDuration } from "@/api/transcript"
-import type { CallGroup, Turn } from "@/api/turns"
+import { ApprovalCard, AnswerError } from "./approval-card"
+import { opensInSheet } from "./call-sheet"
+import { ChatTool, groupIcon } from "./chat-tool"
+import { CodeSpans } from "./code-spans"
+import { CopyAction } from "./copy-action"
+import { CauseSteps, ToolCause, toolIsFailedCall } from "./failure-view"
+import { useAnchorRef } from "./pinned-bar"
+import { RetryCard, type FailureContext } from "./retry-card"
+import { showsError } from "./steps"
 import { failureView } from "@/api/failure"
+import { formatStepDuration } from "@/api/transcript"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -31,15 +37,10 @@ import {
 } from "@/components/ai/reasoning"
 import { Shimmer } from "@/components/ai/shimmer"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
-import { ApprovalCard, AnswerError } from "./approval-card"
-import { opensInSheet } from "./call-sheet"
-import { ChatTool, groupIcon } from "./chat-tool"
-import { CodeSpans } from "./code-spans"
-import { CopyAction } from "./copy-action"
-import { useAnchorRef } from "./pinned-bar"
-import { CauseSteps, ToolCause, toolIsFailedCall } from "./failure-view"
-import { RetryCard, type FailureContext } from "./retry-card"
-import { showsError } from "./steps"
+import { cn } from "@/lib/utils"
+
+import type { ApprovalCardState } from "@/api/transcript"
+import type { CallGroup, Turn } from "@/api/turns"
 
 /** Receives the buttons of one card, by a key of its own, for the pinned bar. */
 type RegisterAnchor = (key: string, el: HTMLElement | null) => void
@@ -114,7 +115,7 @@ function CallStep({
   const single = group.steps.length === 1 ? step : undefined
   const anchorRef = useAnchorRef(
     registerAnchor,
-    `${turn.id}#${single?.step ?? "calls"}`
+    `${turn.id}#${single?.step ?? "calls"}`,
   )
   if (step === undefined) return null
   const failed = single !== undefined && single.step === failedStep
@@ -193,7 +194,7 @@ function TimelineTurn({
   const { turn, failedStep } = item
   const reused = turn.steps.length > 0 && turn.steps.every((s) => s.reused)
   const thinks = turn.steps.some(
-    (s) => s.kind === "thinking" && s.status === "running"
+    (s) => s.kind === "thinking" && s.status === "running",
   )
   const empty = turn.text === "" && turn.calls.length === 0
   const failedAt =
@@ -299,7 +300,7 @@ function workedFor(turns: readonly ReplyTurn[]): string {
 function callCount(turns: readonly ReplyTurn[]): string | null {
   const count = turns.reduce(
     (sum, t) => sum + t.turn.calls.reduce((n, g) => n + g.steps.length, 0),
-    0
+    0,
   )
   if (count === 0) return null
   return count === 1 ? "1 call" : `${count} calls`
@@ -336,7 +337,7 @@ export function AgentMessage({
   const failed = turns.some((t) => t.failedStep !== null)
   const live = thinking || turns.some((t) => t.turn.live)
   const holdsCard = work.some((t) =>
-    t.turn.steps.some((s) => cards.get(s.step) === "open")
+    t.turn.steps.some((s) => cards.get(s.step) === "open"),
   )
   const [toggled, setToggled] = React.useState<boolean>()
   const open = toggled ?? (active || live || holdsCard || failed)

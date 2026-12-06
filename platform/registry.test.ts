@@ -33,13 +33,13 @@ describe("loadRegistry", () => {
       registry
         .list()
         .map((entry) => entry.id)
-        .filter((id) => known.includes(id))
+        .filter((id) => known.includes(id)),
     ).toEqual(known)
     expect(
       registry
         .agents()
         .map((agent) => agent.id)
-        .filter((id) => known.includes(id))
+        .filter((id) => known.includes(id)),
     ).toEqual(["echo", "fixture-agent"])
 
     expect(registry.get("fixture-agent")?.kind).toBe("agent")
@@ -54,10 +54,10 @@ describe("loadRegistry", () => {
     const source = registry.source("fixture-agent")
     expect(source?.path).toBe("agents/fixture-agent.ts")
     expect(source?.text).toBe(
-      await Bun.file(join(fixtures, "fixture-agent.ts")).text()
+      await Bun.file(join(fixtures, "fixture-agent.ts")).text(),
     )
     expect(registry.source("fixture-early")?.path).toBe(
-      "agents/fixture-placeholder-early.ts"
+      "agents/fixture-placeholder-early.ts",
     )
     expect(registry.source("missing")).toBeUndefined()
   })
@@ -84,7 +84,7 @@ describe("loadRegistry", () => {
     }
 
     const withDeclaration = await loadRegistry(
-      join(import.meta.dir, "../tests/fixtures/registry-dts")
+      join(import.meta.dir, "../tests/fixtures/registry-dts"),
     )
     expect(withDeclaration.list().map((entry) => entry.id)).toEqual(["keep"])
   })

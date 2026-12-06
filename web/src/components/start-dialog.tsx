@@ -1,8 +1,7 @@
-import * as React from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { PlayIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/api/client"
 import { useAgents, useStartRun } from "@/api/queries"
 import { startableAgents, toViewAgent } from "@/api/view"
@@ -19,6 +18,7 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { cn } from "@/lib/utils"
 
 /** Start a run by hand (spec 7). Only agents with a manual trigger show. */
 export function StartDialog() {
@@ -27,7 +27,7 @@ export function StartDialog() {
   const apiAgents = useAgents().data
   const agents = React.useMemo(
     () => startableAgents(apiAgents ?? []).map(toViewAgent),
-    [apiAgents]
+    [apiAgents],
   )
   // A broken agent and a placeholder show after the agents, as disabled rows.
   const disabled = (apiAgents ?? []).flatMap((entry) => {
@@ -69,8 +69,8 @@ export function StartDialog() {
       entry.kind === "agent" &&
       entry.id === agent?.id &&
       entry.triggers.some(
-        (trigger) => trigger.kind === "manual" && trigger.input !== null
-      )
+        (trigger) => trigger.kind === "manual" && trigger.input !== null,
+      ),
   )
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
   if (!agent) return null
@@ -93,7 +93,7 @@ export function StartDialog() {
           close()
           void navigate({ to: "/runs/$runId", params: { runId: run.id } })
         },
-      }
+      },
     )
   }
   return (
@@ -153,7 +153,7 @@ export function StartDialog() {
                 setAgentId(agents[to]!.id)
                 start.reset()
                 const radios = e.currentTarget.querySelectorAll<HTMLElement>(
-                  "[role=radio]:not(:disabled)"
+                  "[role=radio]:not(:disabled)",
                 )
                 radios[to]?.focus()
               }}
@@ -173,7 +173,7 @@ export function StartDialog() {
                     "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-[0.8125rem] leading-5 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
                     a.id === agent.id
                       ? "border-foreground/40 bg-selected"
-                      : "hover:bg-muted/60"
+                      : "hover:bg-muted/60",
                   )}
                 >
                   <span
@@ -181,7 +181,7 @@ export function StartDialog() {
                       "flex size-3.5 shrink-0 items-center justify-center rounded-full border",
                       a.id === agent.id
                         ? "border-primary bg-primary"
-                        : "border-foreground/30"
+                        : "border-foreground/30",
                     )}
                   >
                     {a.id === agent.id && (

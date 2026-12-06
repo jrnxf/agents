@@ -1,3 +1,6 @@
+import { inWords } from "./home-view"
+import { localDay, localTime, startedLabel } from "./view"
+
 // What the Schedule screen shows, from GET /api/schedule: the coming slots
 // with their wait, and the slots that the service missed in the last 7 days.
 import type {
@@ -5,9 +8,6 @@ import type {
   ApiSchedule,
   ApiUnscheduled,
 } from "@platform/http/api-types"
-
-import { inWords } from "./home-view"
-import { localDay, localTime, startedLabel } from "./view"
 
 export type ScheduleRow = {
   id: string
@@ -38,7 +38,7 @@ const labelOf = (iso: string, nowMs: number) => {
 /** The schedules, soonest run first. A paused schedule has no run, so last. */
 export function scheduleRows(
   schedules: ApiSchedule[],
-  nowMs: number
+  nowMs: number,
 ): ScheduleRow[] {
   const at = (s: ApiSchedule) =>
     s.nextRun === null ? Infinity : Date.parse(s.nextRun.at)
@@ -98,7 +98,7 @@ function lateWords(ms: number): string {
 /** The missed slots of the last 7 days, newest first as the service sends. */
 export function missedRows(
   missed: ApiMissedSlot[],
-  nowMs: number
+  nowMs: number,
 ): MissedRow[] {
   return missed.map((entry) => {
     if (entry.kind === "skipped") {

@@ -7,22 +7,23 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type {
-  SDKMessage,
-  SDKUserMessage,
-  SessionStore,
-} from "@anthropic-ai/claude-agent-sdk"
 
-import { defineAgent, manual } from "@/platform/define"
-import { until } from "@/tests/support/service-process"
-
-import type { PlatformEvent, StoredEvent } from "./events"
 import {
   createEventChannel,
   type RunOutcome,
   type SteerMessage,
 } from "./runner"
 import { createSdkRunner, type SdkRunnerDeps } from "./sdk-runner"
+import { defineAgent, manual } from "@/platform/define"
+import { until } from "@/tests/support/service-process"
+
+import type {
+  SDKMessage,
+  SDKUserMessage,
+  SessionStore,
+} from "@anthropic-ai/claude-agent-sdk"
+
+import type { PlatformEvent, StoredEvent } from "./events"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 const root = realpathSync(mkdtempSync(join(tmpdir(), "send-now-test-")))
@@ -101,7 +102,7 @@ function sendNowRun(options: Options = {}) {
   let inputClosed = false
   const query: NonNullable<SdkRunnerDeps["query"]> = (args) => {
     args.options?.abortController?.signal.addEventListener("abort", () =>
-      messages.close()
+      messages.close(),
     )
     void (async () => {
       for await (const message of args.prompt as AsyncIterable<SDKUserMessage>) {
@@ -142,7 +143,7 @@ function sendNowRun(options: Options = {}) {
   })()
   const stored = (type: string) =>
     events.filter(
-      (event): event is StoredEvent => "seq" in event && event.type === type
+      (event): event is StoredEvent => "seq" in event && event.type === type,
     )
   return {
     handle,
@@ -158,14 +159,14 @@ function sendNowRun(options: Options = {}) {
       until(
         `${count} ${type} events`,
         () => (stored(type).length >= count ? true : null),
-        5_000
+        5_000,
       ),
     /** Resolves when the query got `count` user messages. */
     pushes: (count: number) =>
       until(
         `${count} user messages`,
         () => (pushed.length >= count ? pushed : null),
-        5_000
+        5_000,
       ),
     pushed,
     cancels,
@@ -238,7 +239,7 @@ describe("Send now", () => {
       expect(outcome.status).toBe("interrupted")
       expect(run.stored("steer.now")).toEqual([])
       expect(outcome.undeliveredSteers).toEqual([{ id, text: "Use the map." }])
-    }
+    },
   )
 
   // Bug: a Send now at the end of a turn cancels a healthy run. `claude`
@@ -294,7 +295,7 @@ describe("Send now on a turn that started with steers", () => {
   async function cutSteerTurn(
     reason: "aborted_streaming" | "aborted_tools",
     firstMessage?: SteerMessage,
-    firstText = "Use the map."
+    firstText = "Use the map.",
   ) {
     const run = sendNowRun()
     run.send(...init, ...turnStart)
@@ -336,7 +337,7 @@ describe("Send now on a turn that started with steers", () => {
       frame(again ?? "", "started"),
       frame(againSecond ?? "", "started"),
       ...turn,
-      success
+      success,
     )
     await run.logged("steer.read", 5)
     run.end()
@@ -389,7 +390,7 @@ describe("Send now on a turn that started with steers", () => {
     const { run } = await cutSteerTurn(
       "aborted_streaming",
       { id: crypto.randomUUID(), refs: [], images: [image], lines: [] },
-      ""
+      "",
     )
     const pushed = await run.pushes(6)
     expect(pushed[4]?.message.content).toEqual([image])
@@ -563,7 +564,7 @@ describe("Send now on a turn that started with steers", () => {
     expect(await run.handle.sendNow?.(id, held)).toBe("sending")
     const pushed = await run.pushes(2)
     expect(textOf(pushed[1])).toBe(
-      "Use the map.\n\nAttached: /work/attachments/notes.txt"
+      "Use the map.\n\nAttached: /work/attachments/notes.txt",
     )
     expect(pushed[1]?.priority).toBe("next")
     expect(run.interrupts()).toBe(0)

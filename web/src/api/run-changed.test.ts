@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test"
 import { QueryClient, type QueryKey } from "@tanstack/react-query"
+import { describe, expect, test } from "bun:test"
 
 import { keys } from "./keys"
 import { runChanged, type RunChange } from "./run-changed"
@@ -30,7 +30,7 @@ function freshAfter(change: RunChange): Cached[] {
   for (const name of all) client.setQueryData(cached[name], {})
   runChanged(client, change)
   return all.filter(
-    (name) => client.getQueryState(cached[name])?.isInvalidated !== true
+    (name) => client.getQueryState(cached[name])?.isInvalidated !== true,
   )
 }
 

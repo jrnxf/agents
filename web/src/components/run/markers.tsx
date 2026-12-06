@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router"
 
-import type { RunLink } from "@/api/transcript"
 import { Marker, MarkerContent } from "@/components/ui/marker"
+
+import type { RunLink } from "@/api/transcript"
 
 /**
  * AI Elements: Marker. A line that says where the run started or ended. A

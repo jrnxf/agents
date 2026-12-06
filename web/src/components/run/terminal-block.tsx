@@ -1,7 +1,8 @@
-import * as React from "react"
 import { ChevronDownIcon, TimerIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
+import { Meter } from "./status"
+import { WrapToggle } from "./wrap-toggle"
 import { formatLimit, type TerminalEnd, type TerminalView } from "@/api/steps"
 import { formatCount, formatStepDuration } from "@/api/transcript"
 import { Button } from "@/components/ui/button"
@@ -16,8 +17,7 @@ import {
   CodeBlockTitle,
 } from "@/components/ui/code-block"
 import { useElapsedMs } from "@/hooks/use-elapsed-ms"
-import { Meter } from "./status"
-import { WrapToggle } from "./wrap-toggle"
+import { cn } from "@/lib/utils"
 
 const pill =
   "inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-[0.6875rem] font-medium whitespace-nowrap"
@@ -40,7 +40,7 @@ function EndPill({ end }: { end: TerminalEnd }) {
             "border font-mono",
             end.code === 0
               ? "text-muted-foreground"
-              : "border-destructive/30 text-destructive"
+              : "border-destructive/30 text-destructive",
           )}
         >
           exit {end.code}
@@ -113,7 +113,7 @@ export function TerminalEndNote({ end }: { end: TerminalEnd }) {
  */
 function useOverflows(
   ref: React.RefObject<HTMLElement | null>,
-  text: string
+  text: string,
 ): boolean {
   const [overflows, setOverflows] = React.useState(false)
   React.useLayoutEffect(() => {
@@ -137,7 +137,7 @@ function useOverflows(
 function useFollowEnd(
   ref: React.RefObject<HTMLElement | null>,
   text: string,
-  live: boolean
+  live: boolean,
 ): React.UIEventHandler<HTMLElement> {
   const atEnd = React.useRef(true)
   React.useLayoutEffect(() => {
@@ -169,7 +169,7 @@ function CutLine({
     <CodeBlockLine
       className={cn(
         "border-y border-dashed bg-subtle py-1 font-sans text-muted-foreground",
-        className
+        className,
       )}
     >
       <span className="sticky left-0 inline-block w-[calc(100cqw-1.25rem)] text-center">
@@ -247,7 +247,7 @@ export function TerminalBlock({
           ref={title}
           className={cn(
             "flex-1 font-mono leading-6",
-            open && "wrap-break-word whitespace-pre-wrap"
+            open && "wrap-break-word whitespace-pre-wrap",
           )}
         >
           <span className="text-muted-foreground select-none">$ </span>

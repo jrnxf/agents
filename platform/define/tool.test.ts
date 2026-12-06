@@ -30,7 +30,7 @@ describe("defineTool", () => {
     ]
     for (const name of bad) {
       expect(() => defineTool({ ...base, name })).toThrow(
-        `Invalid tool name "${name}"`
+        `Invalid tool name "${name}"`,
       )
     }
   })
@@ -45,7 +45,7 @@ describe("defineTool", () => {
         effect: "read",
         input: z.object({}),
         handler: () => null,
-      })
+      }),
     ).not.toThrow()
   })
 })

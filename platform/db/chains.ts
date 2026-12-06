@@ -4,13 +4,15 @@
 // transaction that creates it to its checkpoint.
 
 import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
-import type { PoolClient } from "pg"
 
-import type { RunState } from "../runs/lifecycle"
 import { run, type Db, type Orm } from "./pool"
 import { ormOf, type TriggerKind } from "./runs"
 import { runEvents, runs, workspaces } from "./schema"
 import { toWorkspace, type RunWorkspace } from "./workspaces"
+
+import type { PoolClient } from "pg"
+
+import type { RunState } from "../runs/lifecycle"
 
 const ended = ["succeeded", "failed", "cancelled"]
 
@@ -38,12 +40,12 @@ async function tipOf(orm: Orm, chain: string): Promise<string | null> {
       .where(
         and(
           eq(runs.chain, chain),
-          sql`NOT (${runs.id} <> ${runs.chain} AND ${inArray(runs.state, ended)} AND NOT ${ownStep})`
-        )
+          sql`NOT (${runs.id} <> ${runs.chain} AND ${inArray(runs.state, ended)} AND NOT ${ownStep})`,
+        ),
       )
       // The number breaks a tie of the clock: one agent counts the runs.
       .orderBy(desc(runs.createdAt), desc(runs.number))
-      .limit(1)
+      .limit(1),
   )
   return row?.id ?? null
 }
@@ -54,7 +56,7 @@ async function tipOf(orm: Orm, chain: string): Promise<string | null> {
  */
 export function chainTipIn(
   client: PoolClient,
-  chain: string
+  chain: string,
 ): Promise<string | null> {
   return tipOf(ormOf(client), chain)
 }
@@ -88,7 +90,7 @@ export async function listChain(db: Db, chain: string): Promise<ChainRun[]> {
       })
       .from(runs)
       .where(eq(runs.chain, chain))
-      .orderBy(runs.createdAt, runs.number)
+      .orderBy(runs.createdAt, runs.number),
   )
   return rows.map((row) => ({
     ...row,
@@ -104,7 +106,7 @@ export async function listChain(db: Db, chain: string): Promise<ChainRun[]> {
  */
 export async function passedCheckpoint(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<boolean> {
   const started = db.orm
     .select({ seq: sql`min(${runEvents.seq})` })
@@ -119,10 +121,10 @@ export async function passedCheckpoint(
           eq(runEvents.runId, runId),
           eq(runEvents.type, "step.start"),
           sql`(${runEvents.event} ->> 'reused') IS NULL`,
-          sql`${runEvents.seq} > (${started})`
-        )
+          sql`${runEvents.seq} > (${started})`,
+        ),
       )
-      .limit(1)
+      .limit(1),
   )
   return row !== undefined
 }
@@ -133,14 +135,14 @@ export async function passedCheckpoint(
  */
 export async function lockWorkspaceIn(
   client: PoolClient,
-  runId: string
+  runId: string,
 ): Promise<RunWorkspace | null> {
   const [row] = await run(
     ormOf(client)
       .select()
       .from(workspaces)
       .where(eq(workspaces.runId, runId))
-      .for("update")
+      .for("update"),
   )
   return row === undefined ? null : toWorkspace(row)
 }
@@ -154,13 +156,15 @@ export async function lockWorkspaceIn(
 export async function holdWorkspaceIn(
   client: PoolClient,
   source: string,
-  holder: string
+  holder: string,
 ): Promise<void> {
   await run(
     ormOf(client)
       .update(workspaces)
       .set({ heldBy: holder })
-      .where(and(eq(workspaces.runId, source), ne(workspaces.state, "removed")))
+      .where(
+        and(eq(workspaces.runId, source), ne(workspaces.state, "removed")),
+      ),
   )
 }
 
@@ -171,7 +175,7 @@ export async function holdWorkspaceIn(
 export async function releaseLease(
   db: Db,
   holder: string,
-  keepUntil?: Date
+  keepUntil?: Date,
 ): Promise<string[]> {
   const rows = await run(
     db.orm
@@ -185,7 +189,7 @@ export async function releaseLease(
             }),
       })
       .where(eq(workspaces.heldBy, holder))
-      .returning({ runId: workspaces.runId })
+      .returning({ runId: workspaces.runId }),
   )
   return rows.map((row) => row.runId)
 }
@@ -198,29 +202,29 @@ export async function releaseLease(
  */
 export async function claimFollowUpRemoval(
   db: Db,
-  holder: string
+  holder: string,
 ): Promise<string | null> {
   const [row] = await run(
     db.orm
       .update(workspaces)
       .set({ state: "removed", removedReason: "follow_up", heldBy: null })
       .where(and(eq(workspaces.heldBy, holder), eq(workspaces.state, "kept")))
-      .returning({ runId: workspaces.runId })
+      .returning({ runId: workspaces.runId }),
   )
   return row?.runId ?? null
 }
 
 /** Each held workspace, with the run that holds it. */
 export async function listLeases(
-  db: Db
+  db: Db,
 ): Promise<{ source: string; holder: string }[]> {
   const rows = await run(
     db.orm
       .select({ source: workspaces.runId, holder: workspaces.heldBy })
       .from(workspaces)
-      .where(isNotNull(workspaces.heldBy))
+      .where(isNotNull(workspaces.heldBy)),
   )
   return rows.flatMap((row) =>
-    row.holder === null ? [] : [{ source: row.source, holder: row.holder }]
+    row.holder === null ? [] : [{ source: row.source, holder: row.holder }],
   )
 }

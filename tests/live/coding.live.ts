@@ -31,6 +31,12 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import {
+  MODEL,
+  mirrorTree,
+  planToken,
+  startGitHubHarness,
+} from "./sandbox-harness"
 import { createApprovals } from "@/platform/controls/approvals"
 import { listApprovals } from "@/platform/db/approvals"
 import { migrate } from "@/platform/db/migrate"
@@ -38,7 +44,6 @@ import { readModelSpend } from "@/platform/db/model-requests"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, type RunRecord } from "@/platform/db/runs"
 import { defineAgent, manual } from "@/platform/define"
-import type { GitHubApp } from "@/platform/github/app"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -47,12 +52,8 @@ import {
 import { prOpen } from "@/platform/tools"
 import { testInstance } from "@/tests/support/sandbox"
 import { until } from "@/tests/support/service-process"
-import {
-  MODEL,
-  mirrorTree,
-  planToken,
-  startGitHubHarness,
-} from "./sandbox-harness"
+
+import type { GitHubApp } from "@/platform/github/app"
 
 const repository = process.env.AGENTS_LIVE_REPOSITORY ?? ""
 const app = readApp()
@@ -151,13 +152,13 @@ async function settled(runId: string, states: string[]): Promise<RunRecord> {
       const run = await getRun(db, runId)
       return run !== null && states.includes(run.state) ? run : null
     },
-    480_000
+    480_000,
   )
 }
 
 async function read<T>(
   path: string,
-  permission: "contents" | "pull_requests" = "contents"
+  permission: "contents" | "pull_requests" = "contents",
 ): Promise<T> {
   const response = await harness.client.request(repository, path, {
     permission,
@@ -182,7 +183,7 @@ async function cleanGitHub() {
   const base = `https://api.github.com/repos/${repository}`
   const pulls = await read<{ number: number; head: { ref: string } }[]>(
     "pulls?state=open&per_page=100",
-    "pull_requests"
+    "pull_requests",
   )
   for (const pull of pulls.filter((one) => one.head.ref.startsWith(prefix))) {
     const closed = await fetch(`${base}/pulls/${pull.number}`, {
@@ -193,7 +194,7 @@ async function cleanGitHub() {
     console.log(`cleanup: close #${pull.number} ${closed.status}`)
   }
   const refs = await read<{ ref: string }[]>(
-    `git/matching-refs/heads/${prefix}`
+    `git/matching-refs/heads/${prefix}`,
   )
   for (const { ref } of refs) {
     const deleted = await fetch(`${base}/git/${ref}`, {
@@ -222,19 +223,19 @@ live("a coding task to a real pull request, live", () => {
 
     await createApprovals({ db, executor: harness.executor }).answer(
       approval?.id ?? "",
-      { decision: "approve" }
+      { decision: "approve" },
     )
     const run = await settled(id, ["succeeded", "failed"])
     const spend = await readModelSpend(db, id)
     console.log(
-      `coding: ${spend.usd.toFixed(4)} USD in ${spend.requests} requests, result ${run.resultUrl ?? "none"}`
+      `coding: ${spend.usd.toFixed(4)} USD in ${spend.requests} requests, result ${run.resultUrl ?? "none"}`,
     )
     expect(run.failureMessage ?? null).toBeNull()
     expect(run.state).toBe("succeeded")
 
     // The url of the result is the pull request that pr.open opened.
     const match = new RegExp(
-      `^https://github\\.com/${repository.replaceAll(".", "\\.")}/pull/(\\d+)$`
+      `^https://github\\.com/${repository.replaceAll(".", "\\.")}/pull/(\\d+)$`,
     ).exec(run.resultUrl ?? "")
     expect(match).not.toBeNull()
     const number = Number(match?.[1])
@@ -253,11 +254,11 @@ live("a coding task to a real pull request, live", () => {
     // pr.open made one new commit on GitHub with the tree of the approved
     // commit, which is in the mirror of the service.
     const head = await read<{ tree: { sha: string } }>(
-      `git/commits/${pull.head.sha}`
+      `git/commits/${pull.head.sha}`,
     )
     expect(head.tree.sha).toBe(mirrorTree(dataDir ?? "", commit))
     const file = await read<{ path: string }>(
-      `contents/${notePath}?ref=${pull.head.sha}`
+      `contents/${notePath}?ref=${pull.head.sha}`,
     )
     expect(file.path).toBe(notePath)
   }, 600_000)

@@ -10,17 +10,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
-import { defineAgent, defineTool, manual, type Agent } from "@/platform/define"
-import { fakeMirrors } from "@/tests/support/mirrors"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
+import { createApprovals } from "../controls/approvals"
+import { createCanceller } from "../controls/cancel"
 import { listApprovals } from "../db/approvals"
-import { insertModelRequest } from "../db/model-requests"
 import { migrate } from "../db/migrate"
+import { insertModelRequest } from "../db/model-requests"
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
@@ -31,17 +25,13 @@ import {
   readEventsAfter,
 } from "../db/runs"
 import { getWorkspace, setWorkspaceSession } from "../db/workspaces"
-import { createApprovals } from "../controls/approvals"
-import { createCanceller } from "../controls/cancel"
-import type { Registry } from "../registry"
+import { createRunExtras } from "../http/routes/run-extras"
+import {
+  createFakeModelProxy,
+  type FakeModelProxy as ModelProxy,
+} from "../model-proxy/fake"
 import { bundledCliVersion } from "../runtime/child-detail"
 import { createFakeRunner } from "../runtime/fake-runner"
-import type {
-  ResumeRunInput,
-  RunHandle,
-  RunOutcome,
-  Runner,
-} from "../runtime/runner"
 import {
   BUILTIN_INIT_NAMES,
   CLAUDE_HOME,
@@ -56,13 +46,23 @@ import {
   type AttachOptions,
   type Sandbox,
 } from "../sandbox"
-import {
-  createFakeModelProxy,
-  type FakeModelProxy as ModelProxy,
-} from "../model-proxy/fake"
-import { createRunExtras } from "../http/routes/run-extras"
 import { createExecutor } from "./executor"
 import { createWorkspaces } from "./workspace"
+import { defineAgent, defineTool, manual, type Agent } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { fakeMirrors } from "@/tests/support/mirrors"
+
+import type { Registry } from "../registry"
+import type {
+  ResumeRunInput,
+  RunHandle,
+  RunOutcome,
+  Runner,
+} from "../runtime/runner"
 
 let postgres: TestPostgres
 let db: Db
@@ -101,7 +101,7 @@ beforeAll(async () => {
     })
     await writeFile(
       join(fixtureDir, "defer-allow.refused.jsonl"),
-      refused.join("\n")
+      refused.join("\n"),
     )
   }
 }, POSTGRES_START_TIMEOUT_MS)
@@ -275,7 +275,7 @@ describe("a run whose claude runs in its sandbox", () => {
     })
     await waitFor(
       async () => (await getRun(db, runId))?.state === "succeeded",
-      "the resumed run to succeed"
+      "the resumed run to succeed",
     )
     await executor.idle()
 
@@ -324,17 +324,19 @@ describe("a run whose claude runs in its sandbox", () => {
     })
     await waitFor(
       async () => (await getRun(db, runId))?.state === "succeeded",
-      "the resumed run to succeed"
+      "the resumed run to succeed",
     )
     await executor.idle()
 
     const events = await readEventsAfter(db, runId, 0)
     expect(
-      events.flatMap((event) => (event.type === "sandbox" ? [event.state] : []))
+      events.flatMap((event) =>
+        event.type === "sandbox" ? [event.state] : [],
+      ),
     ).toEqual(["starting", "running", "stopped", "starting", "running"])
     expect(events.filter((event) => event.type === "run.start")).toHaveLength(2)
     expect(events.map((event) => event.seq)).toEqual(
-      events.map((_, index) => index + 1)
+      events.map((_, index) => index + 1),
     )
     // The end removed the container.
     expect(await container()).toBeNull()
@@ -377,14 +379,14 @@ describe("a run whose claude runs in its sandbox", () => {
       })
       await waitFor(
         async () => (await getRun(db, submitted.id))?.state === "failed",
-        "the resumed run to fail"
+        "the resumed run to fail",
       )
       await executor.idle()
 
       const run = await getRun(db, submitted.id)
       if (capRefused) {
         expect(run?.failureMessage).toBe(
-          "The run reached its model spend limit of 5 USD."
+          "The run reached its model spend limit of 5 USD.",
         )
       } else {
         expect(run?.failureMessage).not.toContain("spend limit")
@@ -410,7 +412,7 @@ describe("a run whose claude runs in its sandbox", () => {
     })
     await waitFor(
       async () => (await getRun(db, submitted.id))?.state === "succeeded",
-      "the resumed run to succeed"
+      "the resumed run to succeed",
     )
     await executor.idle()
 
@@ -473,17 +475,17 @@ describe("a run whose claude runs in its sandbox", () => {
     })
     await waitFor(
       async () => (await getRun(db, submitted.id))?.state === "failed",
-      "the resumed run to fail"
+      "the resumed run to fail",
     )
     await executor.idle()
 
     const run = await getRun(db, submitted.id)
     expect(run?.failureMessage).toBe(
-      "The run reached its model spend limit of 5 USD."
+      "The run reached its model spend limit of 5 USD.",
     )
     const approvals = await listApprovals(db, submitted.id)
     expect(approvals.some((one) => one.toolUseId === "budget:rejected")).toBe(
-      false
+      false,
     )
     const events = await readEventsAfter(db, submitted.id, 0)
     expect(events.some((e) => e.type === "rate_limit.sample")).toBe(true)
@@ -526,11 +528,11 @@ describe("a run whose claude runs in its sandbox", () => {
     const submitted = await executor.submit({ agentId: coder.id, trigger })
     await waitFor(
       async () => attaches(submitted.id).length === 1,
-      "claude to start"
+      "claude to start",
     )
     await waitFor(
       async () => (await readEventsAfter(db, submitted.id, 0)).length > 0,
-      "the stream to start"
+      "the stream to start",
     )
     // Bug: a refused request leaves no trace in the transcript, or its line
     // takes the seq of a stream event, and the stream event is lost.
@@ -543,15 +545,15 @@ describe("a run whose claude runs in its sandbox", () => {
     await waitFor(
       async () =>
         (await readEventsAfter(db, submitted.id, 0)).some(
-          (event) => event.type === "model.refusal"
+          (event) => event.type === "model.refusal",
         ),
-      "the refusal line"
+      "the refusal line",
     )
     // Bug: a run with no result shows the cost that the sandbox gave.
     await insertModelRequest(db, proxyRecord(submitted.id, 0.7))
 
     const cancelled = await createCanceller({ db, executor }).cancel(
-      submitted.id
+      submitted.id,
     )
 
     expect(cancelled.state).toBe("cancelled")
@@ -645,7 +647,7 @@ describe("a run whose claude runs in its sandbox", () => {
       const { run, old: oldClaude } = await crashedRun(
         sandbox,
         proxy,
-        old === "host" ? { modelProxy: false } : { claudeVersion: "0.0.1" }
+        old === "host" ? { modelProxy: false } : { claudeVersion: "0.0.1" },
       )
       // The build of the image for the SDK of the service.
       fake.setClaudeVersion(bundledCliVersion())
@@ -656,7 +658,7 @@ describe("a run whose claude runs in its sandbox", () => {
         fake,
         sandbox,
         proxy,
-        run.id
+        run.id,
       )
       await executor.recover()
       await executor.idle()
@@ -670,7 +672,7 @@ describe("a run whose claude runs in its sandbox", () => {
         model: true,
         claude: bundledCliVersion(),
       })
-    }
+    },
   )
 
   // Bug: the image is built for the next SDK before its deploy, as
@@ -719,7 +721,7 @@ test("a service started with an older SDK than the image says to restart", async
   })
   try {
     await expect(workspaces.open(run, coder)).rejects.toThrow(
-      "Restart the service"
+      "Restart the service",
     )
   } finally {
     // A later recovery in this file must not pick up this run, even when
@@ -736,7 +738,7 @@ function recoverer(
   fake: FakeSandbox,
   sandbox: Sandbox,
   proxy: ModelProxy,
-  runId: string
+  runId: string,
 ) {
   const resumes: ResumeRunInput[] = []
   const runner = resumeOnly(resumes)
@@ -777,7 +779,7 @@ function recoverer(
 async function crashedRun(
   sandbox: Sandbox,
   proxy: ModelProxy,
-  options: { modelProxy?: boolean; claudeVersion?: string } = {}
+  options: { modelProxy?: boolean; claudeVersion?: string } = {},
 ) {
   const run = await createRun(db, {
     agentId: coder.id,

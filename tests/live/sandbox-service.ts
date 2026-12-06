@@ -9,9 +9,9 @@
 // command lines in the container just before the kill.
 import { appendFileSync } from "node:fs"
 
-import { createDb } from "@/platform/db/pool"
 import { sleeperAgent } from "./sandbox-agents"
 import { processesOf, startHarness } from "./sandbox-harness"
+import { createDb } from "@/platform/db/pool"
 
 const need = (name: string): string => {
   const value = process.env[name]
@@ -30,7 +30,7 @@ const harness = startHarness({
   before: async (step, runId) => {
     if (step !== "kill") return
     const lines = processesOf(runId).filter((line) =>
-      /claude|sleep|Bun/.test(line)
+      /claude|sleep|Bun/.test(line),
     )
     appendFileSync(orderFile, `before-kill ${JSON.stringify(lines)}\n`)
   },

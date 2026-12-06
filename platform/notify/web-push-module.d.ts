@@ -24,7 +24,7 @@ declare module "web-push" {
   export function sendNotification(
     subscription: PushSubscription,
     payload?: string | Buffer | null,
-    options?: SendOptions
+    options?: SendOptions,
   ): Promise<{
     statusCode: number
     body: string

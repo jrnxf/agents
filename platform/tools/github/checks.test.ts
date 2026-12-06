@@ -1,14 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 
-import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
-import {
-  addCheckRoutes,
-  buildsCheckName,
-  checkRepo,
-  sha,
-} from "@/tests/support/fake-github-checks"
-
 import { createGitHubClient } from "../../github/app"
 import {
   createToolCaller,
@@ -16,6 +8,13 @@ import {
   prepareCall,
 } from "../../runtime/ledger"
 import { createCheckTools, type CheckTools } from "./checks"
+import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
+import {
+  addCheckRoutes,
+  buildsCheckName,
+  checkRepo,
+  sha,
+} from "@/tests/support/fake-github-checks"
 
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 })
 const app = { appId: 123456, privateKey: keys.privateKey }
@@ -39,7 +38,7 @@ function tools(): CheckTools {
 async function callAsModel(
   name: keyof CheckTools,
   input: unknown,
-  set: CheckTools = tools()
+  set: CheckTools = tools(),
 ) {
   const prepared = prepareCall({ policy: {} }, set[name], "call-1", input)
   if ("error" in prepared) {
@@ -67,7 +66,7 @@ describe("github.suite", () => {
     addCheckRoutes(github)
 
     expect(
-      await resultOf("suite", { repo: checkRepo, suiteId: 900000001 })
+      await resultOf("suite", { repo: checkRepo, suiteId: 900000001 }),
     ).toEqual({
       app: "github-actions",
       branch: "main",
@@ -112,14 +111,14 @@ describe("github.suite", () => {
           name: buildsCheckName,
           title: "Build failed",
           summary: expect.stringContaining(
-            "00000000-0000-4000-8000-000000000002"
+            "00000000-0000-4000-8000-000000000002",
           ),
         },
       ],
     })
     expect(result).not.toHaveProperty("workflowRun")
     expect(github.requests.map((one) => one.path).join(" ")).not.toContain(
-      "/actions/"
+      "/actions/",
     )
   })
 
@@ -146,7 +145,7 @@ describe("github.suite", () => {
           ...Array.from({ length: 99 }, (_, at) => run(at + 1, "success")),
           run(100, "timed_out"),
         ],
-      })
+      }),
     )
 
     const { text } = await callAsModel("suite", {
@@ -156,7 +155,7 @@ describe("github.suite", () => {
 
     expect(text.length).toBeLessThanOrEqual(30_000)
     expect(text.split("\n").at(-1)).toBe(
-      "Cut: the result is longer than 30000 characters. Its end is not here."
+      "Cut: the result is longer than 30000 characters. Its end is not here.",
     )
     expect(text).toContain("100 of 130 check runs")
     expect(text).toContain('"failedSteps":["Run bun test"]')
@@ -191,10 +190,10 @@ describe("github.suite", () => {
       steps: [{ name: `step of ${conclusion}`, conclusion }],
     }))
     github.route("check-suites/:id/check-runs", () =>
-      Response.json({ total_count: jobs.length, check_runs: jobs })
+      Response.json({ total_count: jobs.length, check_runs: jobs }),
     )
     github.route("actions/runs/:id/jobs", () =>
-      Response.json({ total_count: jobs.length, jobs })
+      Response.json({ total_count: jobs.length, jobs }),
     )
 
     const result = (await resultOf("suite", {
@@ -211,7 +210,7 @@ describe("github.suite", () => {
       "success",
     ])
     expect(result.workflowRun.failedJobs).toMatchObject(
-      order.map((name) => ({ name, failedSteps: [`step of ${name}`] }))
+      order.map((name) => ({ name, failedSteps: [`step of ${name}`] })),
     )
   })
 })
@@ -237,7 +236,7 @@ describe("github.history of a workflow", () => {
         repo: checkRepo,
         branch: "main",
         workflowId: 800000001,
-      })
+      }),
     ).toEqual({
       results: [
         {
@@ -274,7 +273,7 @@ describe("github.history of a workflow", () => {
           ...Array.from({ length: 9 }, (_, at) => listedRun(at + 2, "failure")),
           listedRun(11, "success"),
         ],
-      })
+      }),
     )
 
     const result = (await resultOf("history", {
@@ -284,7 +283,7 @@ describe("github.history of a workflow", () => {
     })) as { results: { commit: string }[] }
 
     expect(result.results.map((one) => one.commit)).toEqual(
-      Array.from({ length: 10 }, (_, at) => `commit-${at + 1}`)
+      Array.from({ length: 10 }, (_, at) => `commit-${at + 1}`),
     )
     expect(result).toMatchObject({
       lastGreen: null,
@@ -324,7 +323,7 @@ describe("github.history of a check of another app", () => {
         branch: "main",
         app: "cloudflare-workers-and-pages",
         checkName: buildsCheckName,
-      })
+      }),
     ).toEqual({
       results: [
         {
@@ -362,7 +361,7 @@ describe("github.history of a check of another app", () => {
           .map(([id, ...parents]) => ({
             sha: id,
             parents: parents.map((parent) => ({ sha: parent })),
-          }))
+          })),
       )
     })
   }
@@ -387,8 +386,10 @@ describe("github.history of a check of another app", () => {
   function branchOf(count: number, checksOf: (at: number) => Check[]) {
     serveCommits(
       Array.from({ length: count }, (_, at) =>
-        at + 1 < count ? [`commit-${at}`, `commit-${at + 1}`] : [`commit-${at}`]
-      )
+        at + 1 < count
+          ? [`commit-${at}`, `commit-${at + 1}`]
+          : [`commit-${at}`],
+      ),
     )
     serveChecks((commit) => checksOf(Number(commit.replace("commit-", ""))))
   }
@@ -422,16 +423,16 @@ describe("github.history of a check of another app", () => {
     }
 
     expect(result.results.map((one) => one.commit)).toEqual(
-      Array.from({ length: 10 }, (_, at) => `commit-${(at + 1) * 2}`)
+      Array.from({ length: 10 }, (_, at) => `commit-${(at + 1) * 2}`),
     )
     expect(result).toMatchObject({ lastGreen: "commit-18" })
     // It stops at the 10th result, and sends the check name as one value.
     const calls = github.requests.filter((one) =>
-      one.path.includes("/check-runs")
+      one.path.includes("/check-runs"),
     )
     expect(calls).toHaveLength(21)
     expect(
-      new URL(calls[0]!.path, github.url).searchParams.get("check_name")
+      new URL(calls[0]!.path, github.url).searchParams.get("check_name"),
     ).toBe(input.checkName)
   })
 
@@ -446,7 +447,7 @@ describe("github.history of a check of another app", () => {
       note: "None of these 0 results is green. The tool looked at the last 30 commits of the branch.",
     })
     expect(
-      github.requests.filter((one) => one.path.includes("/check-runs"))
+      github.requests.filter((one) => one.path.includes("/check-runs")),
     ).toHaveLength(30)
   })
 
@@ -520,7 +521,7 @@ describe("github.history of a check of another app", () => {
       expect({ isError, failure }).toEqual({ isError: true, failure: null })
       expect(text).toBe("Give workflowId, or app with checkName.")
       expect(github.requests).toEqual([])
-    }
+    },
   )
 })
 
@@ -546,7 +547,7 @@ describe("the check tools after a refusal", () => {
       "a read that GitHub refuses",
       () =>
         github.route("check-suites/:id", () =>
-          Response.json({ message: "no" }, { status: 403 })
+          Response.json({ message: "no" }, { status: 403 }),
         ),
       suiteCall,
       `GitHub refused to read check-suites/900000001 of ${checkRepo} (HTTP 403). The App lacks a permission, or a rate limit is reached.`,

@@ -1,11 +1,9 @@
-import * as React from "react"
-import { ChartNoAxesColumnIcon } from "lucide-react"
 import { Link } from "@tanstack/react-router"
-import type { UsageResponse } from "@platform/http/api-types"
 import { cn } from "cn"
+import { ChartNoAxesColumnIcon } from "lucide-react"
+import * as React from "react"
 
 import { useUsage } from "@/api/queries"
-import { formatCost } from "@/api/view"
 import {
   resetLabel,
   ringOf,
@@ -13,6 +11,7 @@ import {
   wholePercent,
   type RingState,
 } from "@/api/usage-view"
+import { formatCost } from "@/api/view"
 import { Meter } from "@/components/run/status"
 import {
   HoverCard,
@@ -20,6 +19,8 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
 import { Skeleton } from "@/components/ui/skeleton"
+
+import type { UsageResponse } from "@platform/http/api-types"
 
 const circumference = 2 * Math.PI * 5
 
@@ -38,7 +39,7 @@ export function UsageRing({
       viewBox="0 0 14 14"
       className={cn(
         "size-3.5 shrink-0 -rotate-90 fill-none stroke-[2.5]",
-        className
+        className,
       )}
     >
       <circle cx="7" cy="7" r="5" className="stroke-foreground/12" />

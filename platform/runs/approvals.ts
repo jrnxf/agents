@@ -6,6 +6,16 @@
 import { z } from "zod"
 
 import {
+  listApprovals,
+  takeAnswer,
+  takenAnswer,
+  type ApprovalRecord,
+  type NewApproval,
+} from "../db/approvals"
+import { getToolCall } from "../db/ledger"
+import { readPendingNotes } from "../db/runs"
+import { createAgentStore } from "../db/store"
+import {
   KnownResult,
   type Agent,
   type ApprovalView,
@@ -14,27 +24,18 @@ import {
   type ToolName,
   type ToolSandbox,
 } from "../define"
-import {
-  listApprovals,
-  takeAnswer,
-  takenAnswer,
-  type ApprovalRecord,
-  type NewApproval,
-} from "../db/approvals"
-import { getToolCall } from "../db/ledger"
-import type { Db } from "../db/pool"
-import { readPendingNotes } from "../db/runs"
-import { createAgentStore } from "../db/store"
-import type { Json, JsonObject } from "../runtime/events"
 import { shortMessage, type CallApprovals } from "../runtime/ledger"
-import type { MapperState } from "../runtime/map-events"
 import { policyDecision } from "../runtime/policy"
+
+import type { Db } from "../db/pool"
+import type { Json, JsonObject } from "../runtime/events"
+import type { MapperState } from "../runtime/map-events"
 import type { ToolCall, ToolDecider } from "../runtime/runner"
 
 /** The input without the `reason` that the platform adds to `ask` tools. */
 export function withoutReason(input: JsonObject): JsonObject {
   return Object.fromEntries(
-    Object.entries(input).filter(([key]) => key !== "reason")
+    Object.entries(input).filter(([key]) => key !== "reason"),
   )
 }
 
@@ -81,7 +82,7 @@ export function callContext(
   db: Db,
   agent: Agent,
   call: { runId: string; toolUseId: string; attempt?: number },
-  scope: CallScope
+  scope: CallScope,
 ): ToolContext {
   return {
     run: { id: call.runId, number: scope.runNumber },
@@ -119,7 +120,7 @@ function plainView(agent: Agent, call: ToolCall): ApprovalView {
 export async function approvalView(
   agent: Agent,
   call: ToolCall,
-  context: ToolContext
+  context: ToolContext,
 ): Promise<ApprovalView> {
   const tool = agent.tools.find((candidate) => candidate.name === call.toolName)
   if (tool?.approval === undefined) return plainView(agent, call)
@@ -144,7 +145,7 @@ export async function approvalView(
  */
 export function newApprovals(
   calls: ToolCall[],
-  views: ReadonlyMap<string, ApprovalView>
+  views: ReadonlyMap<string, ApprovalView>,
 ): NewApproval[] {
   const byKey = new Map<string, NewApproval>()
   for (const call of calls) {
@@ -204,7 +205,7 @@ export function approvalDecider(
   runId: string,
   scope: CallScope = {},
   views: Map<string, ApprovalView> = new Map(),
-  approvedCalls = new Map<string, ApprovedCall>()
+  approvedCalls = new Map<string, ApprovedCall>(),
 ): ToolDecider {
   return async (call) => {
     const policy = policyDecision(agent, call.toolName)
@@ -228,7 +229,7 @@ export function approvalDecider(
       db,
       agent,
       { runId, toolUseId: call.toolUseId },
-      scope
+      scope,
     )
     try {
       views.set(call.toolUseId, await approvalView(agent, call, context))
@@ -271,7 +272,7 @@ export function callApprovals(
   db: Db,
   agent: Agent,
   runId: string,
-  approvedCalls: ReadonlyMap<string, ApprovedCall>
+  approvedCalls: ReadonlyMap<string, ApprovedCall>,
 ): CallApprovals {
   return async (call) => {
     if (policyDecision(agent, call.toolName as ToolName).decision === "allow") {
@@ -348,7 +349,7 @@ function budgetLine(approval: ApprovalRecord): string | null {
  */
 export function resumePrompt(
   answered: readonly ApprovalRecord[],
-  lateNotes: readonly string[]
+  lateNotes: readonly string[],
 ): string {
   const lines = [
     ...answered
@@ -358,16 +359,16 @@ export function resumePrompt(
         (approval) =>
           approval.kind === "call" &&
           approval.state === "approved" &&
-          approval.note
+          approval.note,
       )
       .map(
         (approval) =>
-          `The owner approved ${approval.toolName}. Note from the owner: ${approval.note}`
+          `The owner approved ${approval.toolName}. Note from the owner: ${approval.note}`,
       ),
     ...answered
       .filter(
         (approval) =>
-          approval.kind === "budget" && approval.state === "approved"
+          approval.kind === "budget" && approval.state === "approved",
       )
       .map(budgetLine)
       .filter((line) => line !== null),
@@ -391,7 +392,7 @@ export async function answeredPrompt(db: Db, runId: string): Promise<string> {
   const notes = await readPendingNotes(db, runId)
   return resumePrompt(
     approvals.filter((approval) => approval.wait === lastWait),
-    notes.map((note) => note.text)
+    notes.map((note) => note.text),
   )
 }
 
@@ -416,7 +417,7 @@ export function stoppedSubagentsPrompt(state: MapperState): string {
   const lines = named.map((id) =>
     sure
       ? `The run stopped the background subagent of your Agent call ${id}. It sent no report, and it will send none.`
-      : `The run stopped the background subagent of your Agent call ${id} if it still ran. If you got no report from it, none will come.`
+      : `The run stopped the background subagent of your Agent call ${id} if it still ran. If you got no report from it, none will come.`,
   )
   if (unnamed > 0) {
     const count =
@@ -426,11 +427,11 @@ export function stoppedSubagentsPrompt(state: MapperState): string {
     lines.push(
       sure
         ? `The run stopped ${count}. ${unnamed === 1 ? "It" : "They"} sent no report.`
-        : `The run stopped ${count} if ${unnamed === 1 ? "it" : "they"} still ran.`
+        : `The run stopped ${count} if ${unnamed === 1 ? "it" : "they"} still ran.`,
     )
   }
   lines.push(
-    "Do not wait for a report from a stopped subagent. If you still need its work, start it again."
+    "Do not wait for a report from a stopped subagent. If you still need its work, start it again.",
   )
   return lines.join("\n")
 }
@@ -456,7 +457,7 @@ const mapperStateSchema = z.object({
       toolName: z.string(),
       toolUseId: z.string(),
       parentToolUseId: z.string().optional(),
-    })
+    }),
   ),
   backgroundAgents: z.array(z.string()).optional(),
   backgroundAgentsUnsure: z.boolean().optional(),

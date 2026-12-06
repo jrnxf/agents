@@ -134,7 +134,7 @@ function fakeContext() {
           published: Received,
           _text: unknown,
           _call: unknown,
-          signal?: AbortSignal
+          signal?: AbortSignal,
         ) => {
           // The real one stops only before the branch is made.
           signal?.throwIfAborted()
@@ -163,13 +163,13 @@ describe("the approval check of the pr.open handler", () => {
     const { context, state } = fakeContext()
     const tool = createPrOpenTool()
     await expect(tool.handler(text, context)).rejects.toThrow(
-      "has no approval of the owner"
+      "has no approval of the owner",
     )
     await expect(
       tool.handler(text, {
         ...context,
         approvedCall: { toolUseId: "original", input: text, commit: null },
-      })
+      }),
     ).rejects.toThrow("names no imported commit")
     expect(state.received).toBe(0)
     expect(state.published).toEqual([])
@@ -194,7 +194,7 @@ describe("the approval check of the pr.open handler", () => {
             commit: card.commit!,
             target: card.target!,
           },
-        })
+        }),
       ).rejects.toThrow("differs from the approved card")
     }
     expect(state.published).toEqual([])
@@ -293,9 +293,9 @@ describe("the approval check of the pr.open handler", () => {
           commit: card.commit!,
           target: card.target!,
         },
-      })
+      }),
     ).rejects.toThrow(
-      "The pull request of this chat changed after the approval. Call pr.open again."
+      "The pull request of this chat changed after the approval. Call pr.open again.",
     )
     expect(state.published).toEqual([])
   })
@@ -338,12 +338,12 @@ describe("the approval check of the pr.open handler", () => {
     // the work: the diff came from an older pushed commit.
     live = recorded
     expect((await tool.approval!(text, context)).question).toBe(
-      "Update pull request #7?"
+      "Update pull request #7?",
     )
 
     tree = "3".repeat(40)
     await expect(tool.approval!(text, context)).rejects.toBeInstanceOf(
-      KnownResult
+      KnownResult,
     )
   })
 })

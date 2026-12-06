@@ -1,8 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 
-import type { Config } from "../config"
-
 import { changesState, HttpError, type Route } from "./router"
+
+import type { Config } from "../config"
 
 export type GuardPolicy = {
   // Lowercase `host[:port]` values that a Host header may carry.
@@ -82,7 +82,7 @@ export function checkRequest(
   route: Pick<
     Route,
     "exemptOrigin" | "acceptsTicketToken" | "acceptsBytes"
-  > | null
+  > | null,
 ): HttpError | null {
   const host = request.headers.get("host")?.toLowerCase()
   if (host === undefined || !policy.hosts.has(host)) {
@@ -108,7 +108,7 @@ export function checkRequest(
       return new HttpError(
         403,
         "forbidden",
-        "This route does not take the ticket API token."
+        "This route does not take the ticket API token.",
       )
     }
   }
@@ -127,7 +127,7 @@ export function checkRequest(
     return new HttpError(
       413,
       "payload_too_large",
-      `The body is larger than ${MAX_OTHER_BODY_BYTES} bytes.`
+      `The body is larger than ${MAX_OTHER_BODY_BYTES} bytes.`,
     )
   }
   // A body of any other type is how a cross-site form would arrive. A request
@@ -142,7 +142,7 @@ export function checkRequest(
     return new HttpError(
       415,
       "unsupported_media_type",
-      "The body must be application/json."
+      "The body must be application/json.",
     )
   }
   return null

@@ -9,7 +9,7 @@ import { missedSlots, runs, scheduleControls, scheduleSkips } from "./schema"
 function controlOf(key: ScheduleKey) {
   return and(
     eq(scheduleControls.agentId, key.agentId),
-    eq(scheduleControls.scheduleIndex, key.index)
+    eq(scheduleControls.scheduleIndex, key.index),
   )
 }
 
@@ -17,7 +17,7 @@ function skipOf(key: ScheduleKey, slotKey: string) {
   return and(
     eq(scheduleSkips.agentId, key.agentId),
     eq(scheduleSkips.scheduleIndex, key.index),
-    eq(scheduleSkips.slotKey, slotKey)
+    eq(scheduleSkips.slotKey, slotKey),
   )
 }
 
@@ -25,13 +25,13 @@ export type ScheduleKey = { agentId: string; index: number }
 
 export async function isSchedulePaused(
   db: Db,
-  key: ScheduleKey
+  key: ScheduleKey,
 ): Promise<boolean> {
   const rows = await run(
     db.orm
       .select({ paused: scheduleControls.paused })
       .from(scheduleControls)
-      .where(controlOf(key))
+      .where(controlOf(key)),
   )
   return rows[0]?.paused ?? false
 }
@@ -45,14 +45,14 @@ export async function listPausedSchedules(db: Db): Promise<ScheduleKey[]> {
         index: scheduleControls.scheduleIndex,
       })
       .from(scheduleControls)
-      .where(eq(scheduleControls.paused, true))
+      .where(eq(scheduleControls.paused, true)),
   )
 }
 
 export async function setSchedulePaused(
   db: Db,
   key: ScheduleKey,
-  paused: boolean
+  paused: boolean,
 ): Promise<void> {
   await run(
     db.orm
@@ -61,7 +61,7 @@ export async function setSchedulePaused(
       .onConflictDoUpdate({
         target: [scheduleControls.agentId, scheduleControls.scheduleIndex],
         set: { paused: sql`excluded.paused`, updatedAt: sql`now()` },
-      })
+      }),
   )
 }
 
@@ -69,19 +69,19 @@ export async function setSchedulePaused(
 export async function addScheduleSkip(
   db: Db,
   key: ScheduleKey,
-  slotKey: string
+  slotKey: string,
 ): Promise<void> {
   await run(
     db.orm
       .insert(scheduleSkips)
       .values({ agentId: key.agentId, scheduleIndex: key.index, slotKey })
-      .onConflictDoNothing()
+      .onConflictDoNothing(),
   )
 }
 
 /** The skipped slot keys of the schedules, as `agentId`, `index` and key. */
 export async function listScheduleSkips(
-  db: Db
+  db: Db,
 ): Promise<(ScheduleKey & { slotKey: string })[]> {
   return run(
     db.orm
@@ -90,7 +90,7 @@ export async function listScheduleSkips(
         index: scheduleSkips.scheduleIndex,
         slotKey: scheduleSkips.slotKey,
       })
-      .from(scheduleSkips)
+      .from(scheduleSkips),
   )
 }
 
@@ -103,7 +103,7 @@ export async function listScheduleSkips(
 export async function takeScheduleSkip(
   db: Db,
   key: ScheduleKey,
-  slot: { key: string; at: Date }
+  slot: { key: string; at: Date },
 ): Promise<boolean> {
   // A data-modifying CTE, so the statement is SQL.
   const { rows } = await run(
@@ -117,8 +117,8 @@ export async function takeScheduleSkip(
         (agent_id, from_at, to_at, slot_count, first_slot, last_slot, cause)
       SELECT ${key.agentId}, created_at, ${slot.at.toISOString()}::timestamptz,
         1, ${slot.key}, ${slot.key}, 'skipped' FROM taken
-      RETURNING id`
-    )
+      RETURNING id`,
+    ),
   )
   return rows.length > 0
 }
@@ -130,13 +130,13 @@ export async function takeScheduleSkip(
 export async function removeScheduleSkip(
   db: Db,
   key: ScheduleKey,
-  slotKey: string
+  slotKey: string,
 ): Promise<boolean> {
   const rows = await run(
     db.orm
       .delete(scheduleSkips)
       .where(skipOf(key, slotKey))
-      .returning({ slotKey: scheduleSkips.slotKey })
+      .returning({ slotKey: scheduleSkips.slotKey }),
   )
   return rows.length > 0
 }
@@ -158,7 +158,7 @@ export type LateScheduleRun = {
  */
 export async function listLateScheduleRuns(
   db: Db,
-  since: Date
+  since: Date,
 ): Promise<LateScheduleRun[]> {
   const detail = (field: string) =>
     sql<string>`${runs.triggerDetail}->>${field}`
@@ -180,10 +180,10 @@ export async function listLateScheduleRuns(
           sql`${detail("late")} = 'true'`,
           isNotNull(detail("slot")),
           isNotNull(detail("slotAt")),
-          gte(runs.createdAt, since)
-        )
+          gte(runs.createdAt, since),
+        ),
       )
-      .orderBy(desc(runs.createdAt), runs.id)
+      .orderBy(desc(runs.createdAt), runs.id),
   )
   return rows.map((row) => ({
     runId: row.id,

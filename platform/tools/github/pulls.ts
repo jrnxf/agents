@@ -6,6 +6,7 @@
 import { z } from "zod"
 
 import { defineTool } from "../../define"
+import { GitHubError } from "../../github/error"
 import {
   configClient,
   cutToFit,
@@ -14,7 +15,6 @@ import {
   startOf,
   type GitHubReader,
 } from "./shared"
-import { GitHubError } from "../../github/error"
 
 export type PullRequestToolOptions = {
   /**
@@ -59,7 +59,7 @@ export function createPullRequestTool(options: PullRequestToolOptions = {}) {
       const client = getClient()
       if (!client) {
         throw new Error(
-          "The GitHub App is not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY."
+          "The GitHub App is not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.",
         )
       }
       const what = `pull request ${number} of ${repo}`
@@ -73,15 +73,15 @@ export function createPullRequestTool(options: PullRequestToolOptions = {}) {
           response.status,
           response.status === 403
             ? `GitHub refused to read ${what} (HTTP 403). The App lacks Pull requests: read, or a rate limit is reached.`
-            : `GitHub answered HTTP ${response.status} to the read of ${what}.`
+            : `GitHub answered HTTP ${response.status} to the read of ${what}.`,
         )
       }
       const answer = pullAnswer.safeParse(
-        await response.json().catch(() => null)
+        await response.json().catch(() => null),
       )
       if (!answer.success) {
         throw new Error(
-          `GitHub gave an answer that the tool cannot read: ${what}.`
+          `GitHub gave an answer that the tool cannot read: ${what}.`,
         )
       }
       const pull = answer.data
@@ -109,7 +109,7 @@ export function createPullRequestTool(options: PullRequestToolOptions = {}) {
           keep: startOf,
           make: result,
           size: (made) => JSON.stringify(made).length,
-        })
+        }),
       )
     },
   })

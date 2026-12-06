@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
 import { definePlaceholder } from "../define"
-import type { Registry } from "../registry"
 import { kvLimits } from "../tools/kv"
 import {
   checkStoreKey,
@@ -9,6 +8,8 @@ import {
   parseStoreValue,
   storeValueBytes,
 } from "./store-checks"
+
+import type { Registry } from "../registry"
 
 const placeholder = definePlaceholder({
   id: "digest",
@@ -26,7 +27,7 @@ const registry: Registry = {
 describe("the store write checks", () => {
   test("an unknown agent fails first", () => {
     expect(
-      checkStoreWrite(registry, { agentId: "nope", key: "", value: [] })
+      checkStoreWrite(registry, { agentId: "nope", key: "", value: [] }),
     ).toMatchObject({ kind: "agent" })
   })
 
@@ -40,14 +41,18 @@ describe("the store write checks", () => {
     expect(storeValueBytes(["a", "é"])).toBe('["a","é"]'.length + 1)
     const atLimit = "x".repeat(kvLimits.valueBytes - 2)
     expect(
-      checkStoreWrite(registry, { agentId: "digest", key: "k", value: atLimit })
+      checkStoreWrite(registry, {
+        agentId: "digest",
+        key: "k",
+        value: atLimit,
+      }),
     ).toBeNull()
     expect(
       checkStoreWrite(registry, {
         agentId: "digest",
         key: "k",
         value: `${atLimit}x`,
-      })?.kind
+      })?.kind,
     ).toBe("value")
   })
 

@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 
-import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
-
 import { createGitHubClient } from "../../github/app"
 import {
   createToolCaller,
@@ -10,6 +8,7 @@ import {
   prepareCall,
 } from "../../runtime/ledger"
 import { createPullRequestTool } from "./pulls"
+import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 })
 const app = { appId: 123456, privateKey: keys.privateKey }
@@ -41,7 +40,7 @@ test("reads a pull request with a Pull requests: read token, and cuts a long bod
           base: { ref: "main", sha: "b".repeat(40) },
           changed_files: 2,
         })
-      : new Response(null, { status: 403 })
+      : new Response(null, { status: 403 }),
   )
   const client = createGitHubClient(app, { apiUrl: github.url })
   const tool = createPullRequestTool({ client: () => client })
