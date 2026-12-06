@@ -281,19 +281,12 @@ function Detail({
   return <CallDetail step={step} />
 }
 
-/** True when a running call has something to show as it comes. */
-function showsLive(step: StreamStep): boolean {
-  if (step.status !== "running") return false
-  return (
-    step.toolName === "Agent" || inTerminal(step) || step.liveOutput !== null
-  )
-}
-
 /**
  * One call, or the calls of one tool in a turn, as a quiet line that opens
- * in place. A running call is open, so its output shows as it comes, and a
- * failed call is open on its error. On a phone, a call that the sheet holds
- * opens there.
+ * in place. A call stays closed while it runs and after it ends, so the
+ * timeline does not grow and shrink under the reader. It opens only on a
+ * click, or on the error of the call where the run failed. On a phone, a
+ * call that the sheet holds opens there.
  */
 export function ChatTool({
   group,
@@ -315,8 +308,7 @@ export function ChatTool({
   const phone = useIsPhone()
   const openSheet = useOpenCall()
   const [open, setOpen] = React.useState<boolean>()
-  const auto =
-    only !== undefined && !many && (state === "output-error" || showsLive(only))
+  const auto = only !== undefined && !many && failureMessage !== null
   if (only === undefined) return null
   const sheet = inSheet && !many && phone
   const verb = many ? undefined : VERB[state]
