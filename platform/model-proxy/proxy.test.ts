@@ -533,6 +533,43 @@ describe("the rules", () => {
     expect(proxy.pending.agent(agentId)).toBe(0)
   })
 
+  // Bug: two requests that wait wake on the end of one reply, and both pass
+  // the cap check before either holds its worst cost.
+  test("two requests that wait for one reply go one at a time", async () => {
+    const big = { ...message(), max_tokens: 64_000 }
+    const worst = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 0,
+      outputTokens: 64_000,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    const { send } = await openProxy({ maxUsd: worst * 1.5 })
+    const gates: (() => void)[] = []
+    answer = async () => {
+      await new Promise<void>((resolve) => gates.push(resolve))
+      return streamed()
+    }
+    const first = send(big)
+    while (seen.length === 0) await Bun.sleep(5)
+    const second = send(big)
+    const third = send(big)
+    await Bun.sleep(100)
+    expect(seen).toHaveLength(1)
+    gates[0]!()
+    await (await first).text()
+    await Bun.sleep(100)
+    // One of the two goes, and the other waits for it.
+    expect(seen).toHaveLength(2)
+    gates[1]!()
+    while (gates.length < 3) await Bun.sleep(5)
+    expect(seen).toHaveLength(3)
+    gates[2]!()
+    const replies = await Promise.all([second, third])
+    expect(replies.map((reply) => reply.status)).toEqual([200, 200])
+    await Promise.all(replies.map((reply) => reply.text()))
+  })
+
   // Bug: a request that waits for room under the cap never gets an answer,
   // so `claude` hangs until its own 10m timeout.
   test("a request that waits past the hold wait gets 429", async () => {
