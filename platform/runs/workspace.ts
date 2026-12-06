@@ -200,6 +200,7 @@ export type Workspaces = {
       "id" | "number" | "trigger" | "retryOf" | "continues"
     > & {
       ticket?: RunTicket | null
+      issue?: number | null
       model?: string | null
     },
     agent: Agent,
@@ -597,6 +598,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           branch: row.branch,
           baseCommit,
           ticket: run.ticket ?? null,
+          issue: run.issue ?? null,
           inherited: row.branch !== workspaceBranch(agent.id, run),
         })
       }

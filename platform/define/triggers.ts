@@ -1,4 +1,4 @@
-import type { z } from "zod"
+import { z } from "zod"
 
 import type { Json } from "../runtime/events"
 import { agentIdPattern } from "./ids"
@@ -29,6 +29,11 @@ export type GroupedInput = Readonly<{
   [groupedMark]: true
   input: Json
   groupKey: string
+  /**
+   * The issue that the pull request of the run closes. Only the issue label
+   * trigger sets it (M4 6.13), so no tool and no model can choose it.
+   */
+  issue?: number
 }>
 
 const maxGroupKeyLength = 500
@@ -71,6 +76,8 @@ export type WebhookSelect = (delivery: {
   event: string | null
   body: unknown
   receivedAt: Date
+  /** `GITHUB_OWNER_LOGIN`, or null when it is not set. */
+  ownerLogin?: string | null
 }) => Json | GroupedInput
 
 export type WebhookOptions = {
@@ -99,7 +106,20 @@ export type WebhookTrigger = Readonly<{
   deliveryIdHeader: string
   eventHeader?: string
   select?: WebhookSelect
+  /** Set when `issueLabel` made the trigger. */
+  issueLabel?: Readonly<IssueLabelOptions>
 }>
+
+/**
+ * A label on an issue starts a run (M4 6.13). Only a label that
+ * `GITHUB_OWNER_LOGIN` adds counts.
+ */
+export type IssueLabelOptions = {
+  /** The name of the label, such as "ready-for-builder". Case does not count. */
+  label: string
+  /** The repository of the issues, as "owner/name": the one of the workspace. */
+  repository: string
+}
 
 export type ManualInput = { label: string; required: boolean }
 
@@ -286,6 +306,101 @@ export function tickets(options: TicketsOptions): TicketsTrigger {
     kind: "tickets",
     repositories: Object.freeze([...repositories]),
   })
+}
+
+// Only the fields that the issue label trigger reads. Every event of the
+// GitHub App must pass, as other agents of the source read it too.
+const issueEvent = z.looseObject({
+  action: z.string().optional(),
+  label: z.looseObject({ name: z.string() }).optional(),
+  issue: z
+    .looseObject({
+      number: z.number().int().positive(),
+      title: z.string(),
+      body: z.string().nullable().optional(),
+      state: z.string(),
+    })
+    .optional(),
+  repository: z.looseObject({ full_name: z.string() }).optional(),
+  sender: z.looseObject({ login: z.string() }).optional(),
+})
+
+/**
+ * The input of the run for a label event of the trigger, else null (M4 6.13).
+ * The input is the text of the issue at the time of the label, in the shape
+ * of the text of a manual start. The issue number goes with it for the
+ * `Closes` line of the pull request.
+ */
+function selectIssueLabel(
+  options: Readonly<IssueLabelOptions>,
+  delivery: Parameters<WebhookSelect>[0]
+): GroupedInput | null {
+  const { event, body, ownerLogin } = delivery
+  // Without the owner login no label counts, so a stranger's label never
+  // starts a run.
+  if (event !== "issues" || !ownerLogin) return null
+  const parsed = issueEvent.safeParse(body)
+  if (!parsed.success) return null
+  const { action, label, issue, repository, sender } = parsed.data
+  if (action !== "labeled" || !label || !issue || !repository || !sender) {
+    return null
+  }
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+  if (!same(label.name, options.label)) return null
+  if (!same(repository.full_name, options.repository)) return null
+  if (!same(sender.login, ownerLogin)) return null
+  if (issue.state !== "open") return null
+  const text = [issue.title.trim(), issue.body?.trim() ?? ""]
+    .filter((part) => part !== "")
+    .join("\n\n")
+  const grouped = withGroupKey(
+    text,
+    `issue:${options.repository.toLowerCase()}#${issue.number}`
+  )
+  return Object.freeze({ ...grouped, issue: issue.number })
+}
+
+/**
+ * A label on an open issue starts a run, with the title and the body of the
+ * issue as its input (M4 6.13). The trigger reads the shared webhook of the
+ * GitHub App (source "github"), so its secret is WEBHOOK_SECRET_GITHUB. Only
+ * a label from `GITHUB_OWNER_LOGIN` counts, and only on `repository`, which
+ * must be the repository of the workspace. The pull request of the run
+ * closes the issue.
+ */
+export function issueLabel(options: IssueLabelOptions): WebhookTrigger {
+  const label = typeof options.label === "string" ? options.label.trim() : ""
+  if (label === "") throw invalid("issueLabel", "label", "it must not be empty")
+  const { repository } = options
+  if (typeof repository !== "string" || !repositoryPattern.test(repository)) {
+    throw invalid(
+      "issueLabel",
+      "repository",
+      `${JSON.stringify(repository)} is not "owner/name"`
+    )
+  }
+  const resolved = Object.freeze({ label, repository })
+  return Object.freeze({
+    ...webhook({
+      source: "github",
+      signatureHeader: "x-hub-signature-256",
+      deliveryIdHeader: "x-github-delivery",
+      eventHeader: "x-github-event",
+      select: (delivery) => selectIssueLabel(resolved, delivery),
+    }),
+    issueLabel: resolved,
+  })
+}
+
+/** The issue label triggers of an agent. */
+export function issueLabelTriggers(
+  triggers: readonly Trigger[]
+): Readonly<IssueLabelOptions>[] {
+  return triggers.flatMap((trigger) =>
+    trigger.kind === "webhook" && trigger.issueLabel !== undefined
+      ? [trigger.issueLabel]
+      : []
+  )
 }
 
 /** The repositories of the tickets triggers of an agent, as written. */

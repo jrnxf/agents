@@ -4,7 +4,8 @@
 
 import { z } from "zod"
 
-import type { AgentResult, ResultLevel } from "../define"
+import type { AgentResult, ResultHandoff, ResultLevel } from "../define"
+import { maxManualInputLength } from "../triggers/manual"
 import type { FailureCause } from "./failure-cause"
 import { safeResultUrl } from "./result-url"
 
@@ -145,6 +146,9 @@ const defaultResultSchema: z.ZodType<AgentResult> = z.object({
   level: z.enum(["ok", "warn", "alert"]).optional(),
   notify: z.boolean().optional(),
   url: z.string().optional(),
+  handoff: z
+    .object({ task: z.string(), repository: z.string().optional() })
+    .optional(),
 })
 
 export type DerivedResult = {
@@ -161,11 +165,45 @@ export type DerivedResult = {
    * 5.3).
    */
   url: string | null
+  /**
+   * What the run gives to the start form of another agent (M4 6.14).
+   * Only a valid structured result has one, with a task that is not empty.
+   */
+  handoff: StoredHandoff | null
   /** Where the sentence came from. The UI can mark a run with no structured output. */
   source: "structured" | "text" | "failure" | "none"
 }
 
 const sentenceLimit = 200
+
+export type StoredHandoff = { task: string; repository: string | null }
+
+const repositoryPattern = /^[\w.-]+\/[\w.-]+$/
+
+/**
+ * The hand-off of a result, as the run stores it. The task is cut to the
+ * longest manual input, so the start form can send it as it is. A repository
+ * that is not "owner/name" is dropped, so it never matches a workspace.
+ */
+function storedHandoff(
+  handoff: ResultHandoff | undefined
+): StoredHandoff | null {
+  if (handoff === undefined) return null
+  // The manual start counts UTF-16 units, so the cut does too, and it never
+  // splits a surrogate pair.
+  let task = ""
+  for (const point of handoff.task.trim()) {
+    if (task.length + point.length > maxManualInputLength) break
+    task += point
+  }
+  task = task.trim()
+  if (task === "") return null
+  const repository = handoff.repository?.trim() ?? ""
+  return {
+    task,
+    repository: repositoryPattern.test(repository) ? repository : null,
+  }
+}
 
 // The limit counts code points, so a cut never splits a surrogate pair.
 function clipSentence(text: string): string {
@@ -211,12 +249,19 @@ export function deriveResult(input: {
         level: parsed.data.level ?? null,
         notify: parsed.data.notify === true,
         url: safeResultUrl(parsed.data.url),
+        handoff: storedHandoff(parsed.data.handoff),
         source: "structured",
       }
     }
   }
   const failure = input.failureMessage?.trim()
-  const fallback = { label: null, level: null, notify: false, url: null }
+  const fallback = {
+    label: null,
+    level: null,
+    notify: false,
+    url: null,
+    handoff: null,
+  }
   if (failure) return { ...fallback, sentence: failure, source: "failure" }
   const line = firstLine(input.text)
   if (line !== null) return { ...fallback, sentence: line, source: "text" }

@@ -295,6 +295,11 @@ export type SubmitInput = {
    */
   ticket?: RunTicket
   /**
+   * The issue that the pull request of the run closes. Only the issue label
+   * trigger, a retry and a follow-up set it (M4 6.13).
+   */
+  issue?: number
+  /**
    * The model of the run, as the route picked it (`pickRunModel`). With
    * none, the run stores no model, and each stream uses the model that its
    * agent has then. The executor checks it again.
@@ -2452,6 +2457,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             retryOf: input.retryOf,
             fork: input.fork,
             ticket: input.ticket,
+            issue: input.issue,
             continues: input.continues,
             chain: input.chain,
           }
