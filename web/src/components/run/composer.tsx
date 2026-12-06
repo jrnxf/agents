@@ -210,11 +210,10 @@ export function Composer({
   const queued = view.steers.filter((s) => s.status === "queued")
   const held = view.steers.filter((s) => s.status === "held")
   const notes = view.notes
-  const error =
-    (live ? steer.error : followUp.error) ??
-    remove.error ??
-    sendNow.error ??
-    null
+  // The queue controls show only on a live run, so their errors go with it.
+  const error = live
+    ? (steer.error ?? remove.error ?? sendNow.error ?? null)
+    : followUp.error
   const tooLarge =
     !live &&
     followUp.error instanceof ApiRequestError &&
