@@ -1,7 +1,11 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { RotateCcwIcon, SquareIcon } from "lucide-react"
-import type { ApiRun, ApiRunState } from "@platform/http/api-types"
+import type {
+  ApiFailedRequest,
+  ApiRun,
+  ApiRunState,
+} from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
 import type { Connection, RunView as RunStream } from "@/api/sse"
@@ -55,10 +59,14 @@ import { ResultIcon } from "./status"
 import type { FailureContext } from "./retry-card"
 import { ResultLinkButton } from "./steps"
 import { Transcript } from "./transcript"
+import { causeOf } from "./failure-view"
+import { HoldBlock } from "./hold-block"
 import { CallSheetProvider } from "./call-sheet"
 
 export type RunViewProps = {
   run: ApiRun
+  /** The failed model request of the typed cause, with its raw error. */
+  failedRequest?: ApiFailedRequest | null
   /** The state of the run, built from its event stream. */
   view: RunStream
   /** The model of the agent, for a run with no `run.start` event yet. */
@@ -353,6 +361,7 @@ const NO_CARDS: ReadonlyMap<number, ApprovalCardState> = new Map()
 
 function RunViewInner({
   run,
+  failedRequest = null,
   view,
   agentModel,
   connection,
@@ -382,6 +391,10 @@ function RunViewInner({
                 s.text.trim() !== ""
             )?.step ?? null,
           agentId: run.agentId,
+          runId: run.id,
+          pool: run.pool,
+          endedAt: run.endedAt,
+          request: failedRequest,
         }
   let pinned: PinnedTarget | null = null
   if (state === "waiting") {
@@ -418,18 +431,23 @@ function RunViewInner({
     ) {
       const n = failed.failedStep
       const fv = failureView({ ...failure.failure, step: n })
+      const cv = causeOf(failure, n, now)
       pinned = {
         kind: "failed",
-        from: fv.fromStep ? "step" : "start",
+        from: cv?.retry?.from ?? (fv.fromStep ? "step" : "start"),
         itemId: failed.id,
         anchorId: `${failed.id}#retry`,
         stepNumber: n,
-        title: fv.fromStep ? `The run failed at step ${n}` : fv.heading,
-        detail: fv.fromStep
-          ? n > 1
-            ? `Steps 1 to ${n - 1} are kept.`
-            : "No step is kept."
-          : fv.short,
+        title:
+          cv?.title ??
+          (fv.fromStep ? `The run failed at step ${n}` : fv.heading),
+        detail:
+          cv?.note ??
+          (fv.fromStep
+            ? n > 1
+              ? `Steps 1 to ${n - 1} are kept.`
+              : "No step is kept."
+            : fv.short),
       }
     } else if (failed?.type === "failure") {
       pinned = {
@@ -438,7 +456,8 @@ function RunViewInner({
         itemId: failed.id,
         anchorId: failed.id,
         stepNumber: null,
-        title: "The run failed",
+        title:
+          (failure && causeOf(failure, null, now)?.title) ?? "The run failed",
         detail: failed.message,
       }
     }
@@ -498,6 +517,7 @@ function RunViewInner({
                 />
               </div>
             }
+            tail={state === "queued" && <HoldBlock run={run} />}
             className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
           />
           {docked && <PhoneDock run={run} start={start} link={link} />}
