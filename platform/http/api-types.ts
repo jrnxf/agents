@@ -236,6 +236,11 @@ export type ApiRun = {
   // or null. A list and a detail of runs give it. The answer of a control
   // has null.
   resultUrl: string | null
+  // The start form of another agent that a passed run offers, filled in
+  // (M4 6.14). Null when the agent has no handoff, the result gave none,
+  // or the target agent cannot take it. A list and a detail of runs give it.
+  // The answer of a control has null.
+  handoff: ApiRunHandoff | null
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
@@ -371,6 +376,18 @@ export type ApiFailedRequest = {
   errorType: string | null
   upstreamRequestId: string | null
   error: string | null
+}
+
+export type ApiRunHandoff = {
+  // The agent whose start form opens. The definition of the run's agent
+  // names it, never the model.
+  agentId: string
+  // The text of the button, such as "Fix it".
+  label: string
+  // The workspace repository of the target agent, or null when it has none.
+  repository: string | null
+  // The task, as the start form gets it. The owner can edit it there.
+  task: string
 }
 
 export type ApiRunWorkspace = {

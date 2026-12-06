@@ -13,6 +13,7 @@ import {
   PowerOffIcon,
   RotateCcwIcon,
   SkipForwardIcon,
+  WrenchIcon,
 } from "lucide-react"
 import type {
   ApiFeedCounts,
@@ -39,6 +40,7 @@ import {
   type Run,
   type RunStatus,
 } from "@/api/view"
+import { useOptionalHandoffDialog } from "@/app/handoff-dialog-state"
 import { levelLabel, ResultIcon, StatusIcon } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -404,6 +406,38 @@ function ResultChip({ link }: { link: ResultLink }) {
   )
 }
 
+/**
+ * The hand-off of a passed run as a small chip, beside the chip of its result
+ * (M4 6.14). It opens the start form of the other agent, filled in.
+ */
+function HandoffChip({ run }: { run: Run }) {
+  const dialog = useOptionalHandoffDialog()
+  if (dialog === null || run.handoff === undefined) return null
+  const { handoff } = run
+  return (
+    <button
+      type="button"
+      data-handoff={handoff.agentId}
+      onClick={() =>
+        dialog.open({
+          from: { runId: run.id, agentId: run.agent, number: run.n },
+          handoff,
+        })
+      }
+      className={cn(
+        "relative z-10 inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted @max-lg/feed:-my-0.5 @max-lg/feed:size-6 @max-lg/feed:justify-center @max-lg/feed:rounded-md @max-lg/feed:border-0 @max-lg/feed:bg-transparent @max-lg/feed:px-0",
+        focusRing
+      )}
+    >
+      <WrenchIcon
+        aria-hidden
+        className="size-3 text-muted-foreground @max-lg/feed:size-3.5"
+      />
+      <span className="@max-lg/feed:sr-only">{handoff.label}</span>
+    </button>
+  )
+}
+
 function RunRow({
   time,
   run,
@@ -455,6 +489,7 @@ function RunRow({
             more={started ? [<Duration run={run} />, run.cost] : []}
           />
         </Link>
+        <HandoffChip run={run} />
         {run.link && <ResultChip link={run.link} />}
       </span>
       <span className={numberCell}>

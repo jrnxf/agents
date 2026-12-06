@@ -763,6 +763,45 @@ It works when:
 - The same label from another login, on a closed issue, on an issue of another repository, or another label, starts nothing.
 - The pull request of the run starts with `Closes #<n>`.
 
+### 6.14 The handoff button
+
+Added on 2026-12-06. The CI triage agent reads a failed check and writes what to fix. The owner then starts the coding agent by hand and copies that text. A handoff button does it in one tap: a passed run of one agent shows a button that opens the start form of another agent, with the task filled in.
+
+```ts
+// The CI triage agent
+handoff: { agent: "builder-agent", label: "Fix it" },
+result: z.object({
+  sentence: z.string(),
+  handoff: z
+    .object({ task: z.string(), repository: z.string().optional() })
+    .optional(),
+}),
+```
+
+Who names what. The definition names the target agent and the label of the button. The model gives only the task and the repository, in `result.handoff`, for each run. So a run cannot start an agent that its file does not name. `defineAgent` refuses a `handoff` that names the agent itself, a label over 24 characters, or a result schema with no `handoff` field.
+
+Where it shows. On the run page (the header on a desktop, the dock on a phone) and as a chip on the row of the run in the run lists. Not on the push notification: Safari on an iPhone has no notification actions, and the notification already opens the run page. The button opens a short form with the title "<label> with <agent id>". The form shows the source run, how the target pays, and the task in a text field that the owner can edit. It starts the run through `POST /api/runs`, as the start form does, so nothing starts without the owner's tap.
+
+When it shows. All of these must hold, when the API reads the run. Else the run has no button.
+
+| Rule | Reason |
+|---|---|
+| The run succeeded and gave a non-empty `handoff.task` | A failed run has no finished task |
+| The agent of the run still has `handoff` | The owner can remove the button from the file |
+| The target agent is loaded and not broken (M2 5.7) | Its start would fail |
+| The target has a manual trigger that takes text | The task goes in that text |
+| The target has no workspace, or `handoff.repository` is its workspace repository, with no regard to case | A coding agent clones one repository (6.13), so a failure of another repository must not start a fix there |
+
+The check runs at read time, not at load. A missing or broken target then hides the button and does not stop the source agent from loading.
+
+The store. The run row keeps the task and the repository (migration 0050, `runs.handoff_task` and `runs.handoff_repository`), so a run list shows the chip with no read of the run events. The task is cut to the length of a manual input. A repository that is not `owner/name` is dropped. The task text is not trusted (section 4): it can quote text from the failed check. The owner reads it in the form before the start.
+
+It works when:
+
+- A passed CI triage run of the repository of the coding agent shows the button, and the form starts a coding run with the task.
+- A passed CI triage run of another repository shows no button.
+- After a rename of the target, the title names the new id, from the file of the CI triage agent.
+
 ## 7. Agent definition
 
 The target shape. The plan phase can change names, not the idea.
