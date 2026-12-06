@@ -528,6 +528,18 @@ class UsageMeter {
   errorType: string | null = null
   /** The searches of the web search server tool that the reply ran. */
   searches = 0
+  /**
+   * The searches that a stream started. A reply that is cut before its
+   * final usage is billed for the searches that ran, so this count stands
+   * in for it. A failed search is free, so it can err high.
+   */
+  searchStarts = 0
+  /**
+   * The bytes of the search results that a stream gave. The model reads
+   * them as input, so a cut reply adds them to its estimate. Their content
+   * is encrypted and longer than its text, so the estimate errs high.
+   */
+  searchResultBytes = 0
 
   /**
    * Adds one usage object. The search count of a stream is a running total
@@ -594,6 +606,7 @@ class UsageMeter {
       message?: { usage?: unknown }
       usage?: unknown
       delta?: Record<string, unknown>
+      content_block?: { type?: unknown; name?: unknown }
       error?: { type?: unknown }
     }
     try {
@@ -614,6 +627,19 @@ class UsageMeter {
       this.take(event.usage)
       this.found = true
       this.ended = true
+    } else if (
+      event.type === "content_block_start" &&
+      event.content_block?.type === "server_tool_use" &&
+      event.content_block.name === "web_search"
+    ) {
+      this.searchStarts += 1
+    } else if (
+      event.type === "content_block_start" &&
+      event.content_block?.type === "web_search_tool_result"
+    ) {
+      this.searchResultBytes += Buffer.byteLength(
+        JSON.stringify(event.content_block),
+      )
     } else if (event.type === "content_block_delta") {
       // The text, the tool input or the thinking that the model wrote.
       // The signature of a thinking block is not output, so it is left out.
@@ -632,8 +658,8 @@ class UsageMeter {
 
 // Tool types that `claude` runs itself, in the sandbox. Every other typed
 // tool runs on the model API (web fetch, web search, code execution, an MCP
-// toolset): it reaches the network past the egress proxy of the run, and
-// its fee is not in the price table. M4 6.10 turns the web tools off.
+// toolset): it reaches the network past the egress proxy of the run. The
+// proxy refuses them all, except web search on a run at `full` (M4 6.11).
 const CLIENT_TOOL_TYPE = /^(custom|(bash|text_editor|computer|memory)_\d{8})$/
 
 // The one server tool that a run at `full` may send (M4 6.11, D28): the
@@ -641,6 +667,37 @@ const CLIENT_TOOL_TYPE = /^(custom|(bash|text_editor|computer|memory)_\d{8})$/
 // later versions run code execution on the model API to filter results,
 // and code execution stays off, so they are refused.
 const WEB_SEARCH_TOOL_TYPE = "web_search_20250305"
+
+// The most searches that one request may allow: the `max_uses` of
+// `claude` 2.1.332. The worst cost of a request holds the fee of each one,
+// so a larger value from a crafted request could hold the cap of the run,
+// and the budget of its pool, for nothing.
+const MAX_SEARCH_USES = 8
+
+// The keys of a web search tool that the proxy passes. The fee of another
+// key, such as `search_profile`, is not known.
+const WEB_SEARCH_KEYS = new Set([
+  "type",
+  "name",
+  "max_uses",
+  "allowed_domains",
+  "blocked_domains",
+  "user_location",
+  "cache_control",
+])
+
+/** True for a web search tool that a run at `full` may send. */
+function allowedSearch(tool: object): boolean {
+  const { type, max_uses } = tool as { type?: unknown; max_uses?: unknown }
+  return (
+    type === WEB_SEARCH_TOOL_TYPE &&
+    typeof max_uses === "number" &&
+    Number.isInteger(max_uses) &&
+    max_uses >= 1 &&
+    max_uses <= MAX_SEARCH_USES &&
+    Object.keys(tool).every((key) => WEB_SEARCH_KEYS.has(key))
+  )
+}
 
 /**
  * The most searches that the web search tools of a request allow, from
@@ -699,13 +756,9 @@ function blockedFeature(
   if (Array.isArray(body.tools)) {
     for (const tool of body.tools as unknown[]) {
       if (typeof tool !== "object" || tool === null) continue
-      const { type, max_uses } = tool as { type?: unknown; max_uses?: unknown }
+      const type = (tool as { type?: unknown }).type
       if (type === undefined || type === null) continue
-      // The worst cost of a request holds the fee of each search it allows,
-      // so a search with no bound is refused.
-      if (search && type === WEB_SEARCH_TOOL_TYPE && count(max_uses) > 0) {
-        continue
-      }
+      if (search && allowedSearch(tool)) continue
       if (typeof type !== "string" || !CLIENT_TOOL_TYPE.test(type)) {
         return `the tool type ${JSON.stringify(type)}`
       }
@@ -1517,6 +1570,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           tokens.outputTokens,
           estimateTokens(meter.outputBytes),
         )
+        // The searches that ran, and the results that the model read.
+        meter.searches = Math.max(meter.searches, meter.searchStarts)
+        tokens.inputTokens += estimateTokens(meter.searchResultBytes)
         if (error === null) {
           log(`A reply of the model API to the run ${run.runId} had no usage.`)
         }

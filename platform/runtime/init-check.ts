@@ -34,7 +34,11 @@ export function checkInitTools(
 ): InitCheck {
   const expected = new Set(expectedSdkTools(agent, builtins))
   const actual = new Set(tools)
-  const missing = [...expected].filter((name) => !actual.has(name)).toSorted()
+  // A child that leaves out WebSearch at `full` only loses search. Its
+  // other tools are still those of the agent (M4 6.11).
+  const missing = [...expected]
+    .filter((name) => !actual.has(name) && name !== "WebSearch")
+    .toSorted()
   const extra = [...actual].filter((name) => !expected.has(name)).toSorted()
   if (missing.length === 0 && extra.length === 0) return { ok: true }
   const parts = [
