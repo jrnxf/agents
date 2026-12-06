@@ -284,11 +284,12 @@ function ApprovalCard({
       <Item size="sm" className="rounded-none border-0 px-3.5 pt-3 pb-2.5">
         <ItemMedia
           variant="icon"
-          className={
+          className={cn(
+            "size-7 rounded-md",
             state === "pending"
               ? "bg-attn-soft text-attn"
               : "bg-muted text-muted-foreground"
-          }
+          )}
         >
           {state === "pending" ? (
             <ShieldQuestionIcon />
