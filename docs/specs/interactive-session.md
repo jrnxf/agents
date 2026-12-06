@@ -1,6 +1,6 @@
 # Spec: the interactive session
 
-Status: draft. Only the Send now task (5.3), the model and effort task, the follow-up run task and the PR update task (5.8) are built. The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
+Status: draft. Only the Send now task (5.3), the model and effort task, the follow-up run task, the sandbox state events task (5.7) and the PR update task (5.8) are built. The spikes of 2026-12-05 answered the SDK questions (3.1). The owner answered the four questions of section 2.2 on 2026-12-05, and the text follows the answers.
 Date: 2026-12-05.
 
 This is a delta spec on [the M4 spec](m4-coding-agent.md). It changes only what it names. Where it is silent, the M4 spec holds. "M4 6.7" means section 6.7 of the M4 spec. Section 13 lists the edits that this spec makes to the M4 spec.
@@ -670,7 +670,7 @@ The system prompt is set on each query, so a follow-up gets the lines of its own
 | Body of a request | 26 MiB for the upload route, which needs a `Content-Length`. 68 KiB for the set route of the agent store, as today. 64 KiB for every other route, the new ones too | `maxRequestBodySize`, and the cap of each route | 25 MiB for a file and a margin for the headers. The store cap holds a 64 KiB value and its JSON (3.3) |
 | Skills of a repository | 100, 64 KiB for each file, 4 KiB of front matter | The mirror | No data. The caps keep a hostile repository from making the host parse a large file |
 
-The composer checks the same limits before an upload and names the limit in its message. The service checks them again. The composer is not the border.
+The composer checks the same limits before an upload and names the limit in its message. It counts a chat limit only over the runs that the screen shows. The service checks every limit again over the whole chat. The composer is not the border. The composer reads the numbers from `platform/attachments/limits.ts`, so the two never disagree.
 
 ## 9. Test plan
 

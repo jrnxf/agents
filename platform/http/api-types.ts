@@ -380,6 +380,11 @@ export type ApiRunWorkspace = {
   // went on in a copy of it. Null for a volume that is there, and for one
   // that went before the service kept the reason.
   removedReason: "keep_time" | "disk" | "follow_up" | null
+  // The container of a `live` workspace, from the last `sandbox` event of
+  // the run (interactive session 5.7). Null for a workspace that is not
+  // live, as the end of a run removes its container, and for a run with no
+  // such event.
+  container: "starting" | "running" | "stopped" | null
   // If a retry from the failed step can copy the volume (M4 6.5). `gone`: no
   // volume is left. `over_limit`: the volume is over the disk limit of the
   // agent, so its copy would fail at once. With both, only a retry from the
@@ -453,8 +458,15 @@ export type RetryRunResponse = { run: ApiRun }
 // with the session and a copy of the workspace of an ended run. `text` is 1
 // to 10 000 characters, as a steer. 201 with the new run, queued. A 409 has
 // the code of the check that refused it. `model` and `effort` default to
-// those of that run, with the 400 and the 409 of a retry.
-export type FollowUpRequest = { text: string; model?: string; effort?: Effort }
+// those of that run, with the 400 and the 409 of a retry. `attachments`
+// names uploads for the first message (spec 5.5). The text can be empty when
+// it names one.
+export type FollowUpRequest = {
+  text: string
+  model?: string
+  effort?: Effort
+  attachments?: string[]
+}
 export type FollowUpResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
@@ -702,6 +714,7 @@ export type UsageResponse = {
 export type {
   ApprovalEvent,
   ApprovalRequestEvent,
+  AttachmentRef,
   ApprovalState,
   ApprovalUpdateEvent,
   CostEvent,

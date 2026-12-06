@@ -40,6 +40,13 @@
 // that does not fit the run now (no mount of the model proxy, or an image
 // with another `claude` than the SDK) goes, and a new one starts on the same
 // volume.
+//
+// The service writes the `sandbox` event of a run here, from the host, when
+// its container changes state (interactive session 5.7): `starting` at each
+// open, `running` when `claude` is attached, and `stopped` when the run
+// waits. Code in the sandbox cannot forge it. An open and a pause write
+// outside a stream, into the log. The attach comes in the stream, so its
+// event takes a seq of the stream (`streamLine`).
 
 import { resolveModel } from "../budget/prices"
 import type { Agent, ToolSandbox } from "../define"
@@ -54,7 +61,7 @@ import {
   setWorkspaceSession,
   type RunWorkspace,
 } from "../db/workspaces"
-import type { RunRecord, RunTicket } from "../db/runs"
+import { appendServiceEvents, type RunRecord, type RunTicket } from "../db/runs"
 import type { GitHubClient } from "../github/app"
 import { hasClone, type Mirrors } from "../repo/mirror"
 import {
@@ -76,6 +83,7 @@ import {
 } from "../sandbox"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { bundledCliVersion, cliVersionOnDisk } from "../runtime/child-detail"
+import type { SandboxEvent, SandboxState, StoredEvent } from "../runtime/events"
 import {
   expectedImage,
   buildFilesHash,
@@ -238,7 +246,20 @@ export type WorkspaceDeps = {
    * the version that ships with the pinned SDK.
    */
   claudeVersion?: string | null
+  /**
+   * Gets each `sandbox` event that the service wrote into the log of a run,
+   * for its live views.
+   */
+  onEvent?: (run: RunRef, event: StoredEvent) => void
+  /**
+   * Puts the `sandbox` event of the attach of `claude` into the live stream
+   * of the run, which gives it its seq. With none, the attach writes no
+   * event.
+   */
+  streamLine?: (runId: string, line: SandboxEvent) => void
 }
+
+type RunRef = { id: string; agentId: string }
 
 function describeError(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
@@ -290,6 +311,22 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     } catch (error) {
       log(`${what} failed: ${describeError(error)}`)
     }
+  }
+
+  // The state of the container of a run, in its log, outside a stream
+  // (interactive session 5.7). The seq comes after every event in the log,
+  // and the next stream starts after it. A failed write changes nothing for
+  // the run: the chip shows an old state.
+  async function writeState(run: RunRef, state: SandboxState) {
+    await quietly(
+      `The ${state} event of the sandbox of the run ${run.id}`,
+      async () => {
+        const events = await appendServiceEvents(db, run.id, [
+          { type: "sandbox", state },
+        ])
+        for (const event of events) deps.onEvent?.(run, event)
+      }
+    )
   }
 
   async function closeModel(runId: string) {
@@ -381,6 +418,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           "The service has no egress proxy, so an agent with an egress list cannot run."
         )
       }
+      await writeState({ id: run.id, agentId: agent.id }, "starting")
       // The proxy first: the container mounts the folder of its socket. An
       // empty list removes a proxy of an earlier start, so the sandbox has
       // no network.
@@ -550,10 +588,28 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           inherited: row.branch !== workspaceBranch(agent.id, run),
         })
       }
-      if (model === undefined) return { sandbox: bound, fresh }
+      if (model === undefined) {
+        // `claude` runs on the host, and the container is ready for the
+        // tools.
+        await writeState({ id: run.id, agentId: agent.id }, "running")
+        return { sandbox: bound, fresh }
+      }
+      // The first attach of an open is `claude`. A later one follows the
+      // output of a command of `claude` (live-output.ts).
+      let attached = false
       const container: RunContainer = {
-        attach: (command, attachOptions) =>
-          sandbox.attach(run.id, [...prepareHome, ...command], attachOptions),
+        attach: (command, attachOptions) => {
+          const child = sandbox.attach(
+            run.id,
+            [...prepareHome, ...command],
+            attachOptions
+          )
+          if (!attached) {
+            attached = true
+            deps.streamLine?.(run.id, { type: "sandbox", state: "running" })
+          }
+          return child
+        },
         proxyEnv: model.env,
         branch: row.branch,
         pullRequest: row.pullRequest,
@@ -573,9 +629,17 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
     async pause(runId, agent) {
       if (sandbox !== undefined && agent.workspace !== undefined) {
-        await quietly(`The stop of the sandbox of the run ${runId}`, () =>
-          sandbox.stop(runId)
+        let stopped = false
+        await quietly(
+          `The stop of the sandbox of the run ${runId}`,
+          async () => {
+            await sandbox.stop(runId)
+            stopped = true
+          }
         )
+        if (stopped) {
+          await writeState({ id: runId, agentId: agent.id }, "stopped")
+        }
         if (egress !== undefined) {
           await quietly(`The stop of the proxy of the run ${runId}`, () =>
             egress.stop(runId)

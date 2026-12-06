@@ -383,9 +383,25 @@ export type ModelSpendEvent = {
   usd: number
 }
 
+/**
+ * The service saw the container of the run change state (interactive
+ * session spec 5.7). `starting`: an open of the workspace began, at the
+ * first stream or at the start after a wait. `running`: `claude` is
+ * attached to the container. `stopped`: the run waits, and its container
+ * stopped. The service writes it from the host (platform/runs/workspace.ts),
+ * never from the stream of `claude`, so code in the sandbox cannot forge it.
+ * After the end of the run, `ApiRun.workspace` gives the state.
+ */
+export type SandboxEvent = {
+  type: "sandbox"
+  state: SandboxState
+}
+
+export type SandboxState = "starting" | "running" | "stopped"
+
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
-  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent
+  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent | SandboxEvent
 
 export type StoredEventBody =
   | RunStartEvent
@@ -411,6 +427,7 @@ export type StoredEventBody =
   | RunCancelEvent
   | ModelRefusalEvent
   | ModelSpendEvent
+  | SandboxEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }

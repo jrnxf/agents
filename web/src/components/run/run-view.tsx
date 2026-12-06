@@ -471,6 +471,15 @@ function RunViewInner({
   const leftView = useLeftView(anchors)
 
   const live = state === "running" || state === "waiting"
+  // A message after the end starts a follow-up in a copy of the workspace
+  // (interactive session spec 5.2). A ticket run never takes one. The route
+  // checks the rest, such as a newer run of the chat.
+  const followUp =
+    (state === "succeeded" || state === "failed" || state === "cancelled") &&
+    view.ended &&
+    run.trigger.kind !== "ticket" &&
+    // An agent with no workspace goes on too. The route refuses the rest.
+    (run.workspace === null || run.workspace.state !== "removed")
   const showBar = pinned !== null && leftView
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.
@@ -527,7 +536,7 @@ function RunViewInner({
           {docked && <PhoneDock run={run} start={start} link={link} />}
         </div>
       </CallSheetProvider>
-      {(showBar || live) && (
+      {(showBar || live || followUp) && (
         <div
           data-slot="composer-area"
           className="@container/composer shrink-0 px-5 pt-1 pb-4"
@@ -555,7 +564,19 @@ function RunViewInner({
                 }}
               />
             )}
-            {live && <Composer runId={run.id} state={state} view={view} />}
+            {(live || followUp) && (
+              <Composer
+                run={run}
+                mode={
+                  state === "running"
+                    ? "steer"
+                    : state === "waiting"
+                      ? "note"
+                      : "follow-up"
+                }
+                view={view}
+              />
+            )}
           </div>
         </div>
       )}
