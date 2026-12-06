@@ -255,7 +255,7 @@ export type EgressOptions = {
   addHosts?: Record<string, string>
 }
 
-export interface Egress {
+export type Egress = {
   /**
    * Starts the proxy of a run, and returns the way out for its sandbox. An
    * empty list stops a proxy of an earlier start, starts nothing and returns

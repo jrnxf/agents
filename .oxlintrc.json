@@ -54,6 +54,7 @@
     "typescript/no-explicit-any": "error",
     "typescript/ban-ts-comment": "error",
     "typescript/prefer-for-of": "error",
+    "typescript/consistent-type-definitions": ["error", "type"],
 
     "unicorn/no-empty-file": "off",
     "unicorn/no-array-for-each": "error",

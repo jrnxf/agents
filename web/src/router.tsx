@@ -325,6 +325,7 @@ export const router = createRouter({
 })
 
 declare module "@tanstack/react-router" {
+  // oxlint-disable-next-line typescript/consistent-type-definitions -- module augmentation needs an interface
   interface Register {
     router: typeof router
   }

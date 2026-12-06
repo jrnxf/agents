@@ -413,7 +413,7 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
   return { ...base, status: "finished", result: lastResult }
 }
 
-export interface Runner {
+export type Runner = {
   start(input: StartRunInput): RunHandle
   resume(input: ResumeRunInput): RunHandle
 }
