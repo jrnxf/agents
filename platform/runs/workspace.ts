@@ -241,7 +241,7 @@ export type WorkspaceDeps = {
   db: Db
   /** With none, an agent with a workspace fails at its start. */
   sandbox?: Sandbox
-  /** With none, an agent whose egress list is not empty fails at its start. */
+  /** With none, a run at a network level other than none fails at its start. */
   egress?: Egress
   /** With none, an agent with a workspace fails at its start. */
   mirrors?: Mirrors
