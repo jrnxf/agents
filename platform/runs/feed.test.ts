@@ -50,6 +50,7 @@ function run(
     resultLevel: null,
     resultUrl: null,
     pullRequest: null,
+    handoff: null,
     workspace: null,
     attachments: [],
     failedStep: null,

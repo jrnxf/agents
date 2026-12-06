@@ -109,6 +109,8 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
         signatureHeader: trigger.signatureHeader,
         deliveryIdHeader: trigger.deliveryIdHeader,
         checksInput: trigger.input !== undefined,
+        issueLabel:
+          trigger.issueLabel === undefined ? null : { ...trigger.issueLabel },
       }
     case "manual":
       return {
