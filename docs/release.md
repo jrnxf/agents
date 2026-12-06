@@ -31,7 +31,8 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 ## After the merge
 
 6. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
-7. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. The deploy must run `agents sandbox ensure` as the account of the service after the install and before the restart (step 5 of "The sandbox" in `docs/host.md`). It builds the sandbox image when the version of the Agent SDK or a file of `sandbox/` changed, and pulls a new proxy image, and does nothing otherwise. A run of an agent with a workspace fails at its start when the image does not fit the service. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+7. When the merge changed `version` in `package.json`, the pass of Check starts the Release workflow. It tags the merge commit and publishes the release, as "Version and tag" shows. Check its run: `gh run list --workflow release.yml --limit 3` lists it with the merge commit, and `gh run watch <run id>` follows it. It must pass, and `git ls-remote --tags origin v<version>` must show the tag on the merge commit.
+8. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. The deploy must run `agents sandbox ensure` as the account of the service after the install and before the restart (step 5 of "The sandbox" in `docs/host.md`). It builds the sandbox image when the version of the Agent SDK or a file of `sandbox/` changed, and pulls a new proxy image, and does nothing otherwise. A run of an agent with a workspace fails at its start when the image does not fit the service. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## A change of the Agent SDK or of Bun
 
@@ -94,24 +95,23 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
+A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the tag, makes the release and publishes it. No person runs a git command for a release: the merge of a version pull request is the release.
 
 1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
-2. Merge it. The tag waits for the owner. Wait for the Check workflow on the merge commit. It must pass.
-3. Tag the merge commit and push the tag:
+2. Merge it. The merge is the owner's word to release.
+3. The Check workflow runs on the merge commit. When it passes, it starts the Release workflow. Its `tag` job reads `version` in `package.json` at the commit that Check tested:
+   - When the tag `v<version>` exists, it does nothing. So a merge that does not change the version releases nothing.
+   - When the version is not above the newest `v*` tag, the run fails. So the revert of a version pull request never tags an old version. Bump the version above the newest tag in a new pull request.
+   - Otherwise it makes the annotated tag `v<version>` on that commit, not on the head of `main`. A second merge can move `main` before the run starts.
 
-   ```sh
-   git tag -a v0.1.0-pre.7 -m 0.1.0-pre.7 <merge commit>
-   git push origin v0.1.0-pre.7
-   ```
-
-4. The push starts the Release workflow. It does these steps, and stops at the first that fails:
+   A tag that a workflow pushes starts no other workflow, so the same run publishes it. If Check fails or GitHub cancels it, no tag is made. The next pass of Check on `main` tags its own commit if the version still has no tag. Watch the run with `gh run list --workflow release.yml --limit 3` and `gh run watch <run id>`, or in the Actions tab.
+4. The `release` job then does these steps, and stops at the first that fails. A tag pushed by hand (`git push origin v0.1.0-pre.7`) also starts it, with the same steps.
    1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
    2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
    3. It makes the GitHub release with the `.tgz` file. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
-   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
+   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version. `latest` only moves up: when npm already has a higher version as `latest`, `latest` stays, and `next` goes back to it. Two quick version merges run side by side, so the older version can finish last.
 
-   The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
+   The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run.
 
 5. Edit the notes of the release to say what changed for a user.
 6. Check npm. `npm view @jrnxf/agents dist-tags` must show the new version for `latest` and `next`.
@@ -121,7 +121,7 @@ Never replace the file of a release. npm never takes a version number twice, and
 
 ### Run a release again
 
-Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file with no provenance, because this run did not build it. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
+Run the workflow by hand for a tag that exists, for example after a failed publish. A failed run after Check can also run again from the Actions tab ("Re-run failed jobs"): it keeps the tag that its `tag` job made. "Re-run all jobs" releases nothing, because its `tag` job then finds the tag. Use the manual run for that case. If the release already has the `.tgz` file, the run publishes that file with no provenance, because this run did not build it. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
 
 ```sh
 gh workflow run release.yml -f tag=v0.1.0-pre.7 -f dry_run=true
@@ -130,7 +130,7 @@ gh workflow run release.yml -f tag=v0.1.0-pre.7
 
 ### The npm trusted publisher
 
-The package settings on npmjs.com name this repository, the workflow file `release.yml` and the environment `npm`. They allow `npm publish` and `npm dist-tag`. The `npm` environment of the repository (Settings, then Environments) lets in only a run from `main` or from a `v*` tag, so a workflow changed on another branch cannot publish. Releases are immutable (Settings, then General, then Releases), so GitHub never lets a release file change. A new trusted publisher expires if it does not publish within 2 days, so add it shortly before a release. If the trusted publisher fails, the owner can publish the file of the release with their own npm login:
+The package settings on npmjs.com name this repository, the workflow file `release.yml` and the environment `npm`. They allow `npm publish` and `npm dist-tag`. The `npm` environment of the repository (Settings, then Environments) lets in only a run from `main` or from a `v*` tag, so a workflow changed on another branch cannot publish. A run that Check starts (the `workflow_run` event) has the ref `main`, so the environment lets it in. The repository has no ruleset on tags, so the `GITHUB_TOKEN` of the run can make a tag. A tag ruleset that blocks it stops the automatic release. Releases are immutable (Settings, then General, then Releases), so GitHub never lets a release file change. A new trusted publisher expires if it does not publish within 2 days, so add it shortly before a release. If the trusted publisher fails, the owner can publish the file of the release with their own npm login:
 
 ```sh
 npm publish https://github.com/jrnxf/agents/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag next
