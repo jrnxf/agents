@@ -163,6 +163,39 @@ cat > "$tmp"
 [ ! -f "$target" ] || chmod --reference="$target" -- "$tmp"
 mv -fT -- "$tmp" "$target"`
 
+// A new file of the owner in the folder $1, with the name $2 (interactive
+// session spec 4.3). Exit 45: the folder is a link, goes through one, or is
+// not a folder. The check runs again after the mkdir, which can make the
+// folder. Exit 46: an entry, a link among them, has the name. `set -C` opens
+// the file with O_EXCL, so the write never replaces an entry, also one that
+// comes after the check. A redirect that fails leaves `created` at 0. A race
+// in the sandbox can still move the folder after the check. It reaches only
+// files that the agent user can change itself.
+const WRITE_NEW_SCRIPT = `set -eu
+[ "$(readlink -m -- "$1")" = "$1" ] || exit 45
+mkdir -p -- "$1" 2>/dev/null || exit 45
+[ "$(readlink -m -- "$1")" = "$1" ] && [ -d "$1" ] || exit 45
+path="$1/$2"
+[ ! -e "$path" ] && [ ! -L "$path" ] || exit 46
+set -C
+created=0
+if { created=1; cat; } > "$path"; then exit 0; fi
+[ "$created" = 1 ] || exit 46
+exit 1`
+
+// Removes the file $2 in the folder $1 that writeNewFile made (interactive
+// session spec 5.5). Exit 45: the folder is a link, goes through one, or is
+// not a folder. Exit 46: the entry is gone, is a link or is not a plain file.
+// `rm` removes the entry itself and never follows a link.
+const REMOVE_SCRIPT = `set -eu
+[ "$(readlink -m -- "$1")" = "$1" ] && [ -d "$1" ] || exit 45
+path="$1/$2"
+[ -f "$path" ] && [ ! -L "$path" ] || exit 46
+rm -f -- "$path"`
+
+// A name of one entry: no slash, and no leading dot.
+const NEW_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+
 type Result = PodmanResult
 
 // The env of an attached `podman exec` on the host side: what rootless
@@ -699,6 +732,30 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       )
       if (result.exitCode === 45) throw badPath(path)
       if (result.exitCode !== 0) fail(runId, "write", result)
+    },
+
+    async writeNewFile(runId, dir, name, bytes) {
+      const path = `${dir}/${name}`
+      if (inVolume(dir) !== dir || !NEW_FILE_NAME.test(name)) {
+        throw badPath(path)
+      }
+      const result = await inside(runId, WRITE_NEW_SCRIPT, [dir, name], bytes)
+      if (result.exitCode === 45) throw badPath(path)
+      if (result.exitCode === 46) return false
+      if (result.exitCode !== 0) fail(runId, "write", result)
+      return true
+    },
+
+    async removeFile(runId, dir, name) {
+      const path = `${dir}/${name}`
+      if (inVolume(dir) !== dir || !NEW_FILE_NAME.test(name)) {
+        throw badPath(path)
+      }
+      const result = await inside(runId, REMOVE_SCRIPT, [dir, name])
+      if (result.exitCode === 45) throw badPath(path)
+      if (result.exitCode === 46) return false
+      if (result.exitCode !== 0) fail(runId, "remove", result)
+      return true
     },
 
     async copyVolume(fromRunId, toRunId, image) {

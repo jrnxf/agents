@@ -219,15 +219,13 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   const { view, transcript } = await openRun(page, run.id)
   await expect(view).toHaveAttribute("data-run-state", "failed")
 
-  const retry = page.locator("[data-slot=retry-actions]")
-  await expect(retry.getByText("Tool failed", { exact: true })).toBeVisible()
-  await expect(retry.getByText("A tool call failed at step 4")).toBeVisible()
+  const fix = page.locator("[data-slot=fix-card]")
+  await expect(fix.getByText("The tool rejected the call")).toBeVisible()
   await expect(
-    retry.getByText(
-      "Steps 1 to 3 are kept. A retry from this step reuses them."
-    )
+    fix.getByText("Tool call failed at step 4. Steps 1 to 3 are kept.")
   ).toBeVisible()
-  await retry.getByRole("button", { name: "Retry from step 4" }).click()
+  await expect(fix.getByText("Retry from step 4.")).toBeVisible()
+  await fix.getByRole("button", { name: "Retry after the fix" }).click()
 
   const retryId = await nextRunId(page, run.id)
   await expect(

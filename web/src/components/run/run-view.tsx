@@ -1,7 +1,11 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { RotateCcwIcon, SquareIcon } from "lucide-react"
-import type { ApiRun, ApiRunState } from "@platform/http/api-types"
+import type {
+  ApiFailedRequest,
+  ApiRun,
+  ApiRunState,
+} from "@platform/http/api-types"
 
 import { cn } from "@/lib/utils"
 import type { Connection, RunView as RunStream } from "@/api/sse"
@@ -55,10 +59,14 @@ import { ResultIcon } from "./status"
 import type { FailureContext } from "./retry-card"
 import { ResultLinkButton } from "./steps"
 import { Transcript } from "./transcript"
+import { causeOf } from "./failure-view"
+import { HoldBlock } from "./hold-block"
 import { CallSheetProvider } from "./call-sheet"
 
 export type RunViewProps = {
   run: ApiRun
+  /** The failed model request of the typed cause, with its raw error. */
+  failedRequest?: ApiFailedRequest | null
   /** The state of the run, built from its event stream. */
   view: RunStream
   /** The model of the agent, for a run with no `run.start` event yet. */
@@ -353,6 +361,7 @@ const NO_CARDS: ReadonlyMap<number, ApprovalCardState> = new Map()
 
 function RunViewInner({
   run,
+  failedRequest = null,
   view,
   agentModel,
   connection,
@@ -382,6 +391,10 @@ function RunViewInner({
                 s.text.trim() !== ""
             )?.step ?? null,
           agentId: run.agentId,
+          runId: run.id,
+          pool: run.pool,
+          endedAt: run.endedAt,
+          request: failedRequest,
         }
   let pinned: PinnedTarget | null = null
   if (state === "waiting") {
@@ -418,27 +431,35 @@ function RunViewInner({
     ) {
       const n = failed.failedStep
       const fv = failureView({ ...failure.failure, step: n })
+      const cv = causeOf(failure, n, now)
       pinned = {
         kind: "failed",
-        from: fv.fromStep ? "step" : "start",
+        from: cv?.retry?.from ?? (fv.fromStep ? "step" : "start"),
         itemId: failed.id,
         anchorId: `${failed.id}#retry`,
         stepNumber: n,
-        title: fv.fromStep ? `The run failed at step ${n}` : fv.heading,
-        detail: fv.fromStep
-          ? n > 1
-            ? `Steps 1 to ${n - 1} are kept.`
-            : "No step is kept."
-          : fv.short,
+        title:
+          cv?.title ??
+          (fv.fromStep ? `The run failed at step ${n}` : fv.heading),
+        detail:
+          cv?.note ??
+          (fv.fromStep
+            ? n > 1
+              ? `Steps 1 to ${n - 1} are kept.`
+              : "No step is kept."
+            : fv.short),
       }
     } else if (failed?.type === "failure") {
+      // The failed step can be one that no turn shows, such as a step of a
+      // subagent: the fix card then offers the retry from it.
+      const cv = failure && causeOf(failure, failure.failure.step, now)
       pinned = {
         kind: "failed",
-        from: "start",
+        from: cv?.retry?.from ?? "start",
         itemId: failed.id,
         anchorId: failed.id,
-        stepNumber: null,
-        title: "The run failed",
+        stepNumber: failure?.failure.step ?? null,
+        title: cv?.title ?? "The run failed",
         detail: failed.message,
       }
     }
@@ -450,6 +471,15 @@ function RunViewInner({
   const leftView = useLeftView(anchors)
 
   const live = state === "running" || state === "waiting"
+  // A message after the end starts a follow-up in a copy of the workspace
+  // (interactive session spec 5.2). A ticket run never takes one. The route
+  // checks the rest, such as a newer run of the chat.
+  const followUp =
+    (state === "succeeded" || state === "failed" || state === "cancelled") &&
+    view.ended &&
+    run.trigger.kind !== "ticket" &&
+    // An agent with no workspace goes on too. The route refuses the rest.
+    (run.workspace === null || run.workspace.state !== "removed")
   const showBar = pinned !== null && leftView
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.
@@ -498,12 +528,15 @@ function RunViewInner({
                 />
               </div>
             }
+            tail={
+              state === "queued" && run.hold !== null && <HoldBlock run={run} />
+            }
             className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
           />
           {docked && <PhoneDock run={run} start={start} link={link} />}
         </div>
       </CallSheetProvider>
-      {(showBar || live) && (
+      {(showBar || live || followUp) && (
         <div
           data-slot="composer-area"
           className="@container/composer shrink-0 px-5 pt-1 pb-4"
@@ -531,7 +564,19 @@ function RunViewInner({
                 }}
               />
             )}
-            {live && <Composer runId={run.id} state={state} view={view} />}
+            {(live || followUp) && (
+              <Composer
+                run={run}
+                mode={
+                  state === "running"
+                    ? "steer"
+                    : state === "waiting"
+                      ? "note"
+                      : "follow-up"
+                }
+                view={view}
+              />
+            )}
           </div>
         </div>
       )}

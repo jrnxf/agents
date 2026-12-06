@@ -479,6 +479,7 @@ export function PhoneApproval({ runId }: { runId: string }) {
         <Screen>
           <RunView
             run={row}
+            failedRequest={run.data.failedRequest}
             view={view}
             agentModel={agent?.kind === "agent" ? agent.model : null}
             connection={connection}
