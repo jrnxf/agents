@@ -371,7 +371,11 @@ export function resumePrompt(
       )
       .map(budgetLine)
       .filter((line) => line !== null),
-    ...lateNotes.map((note) => `Note from the owner: ${note}`),
+    // A note with attachments only has no text. Its `Attached:` lines and
+    // images come with the message (interactive session spec 5.5).
+    ...lateNotes
+      .filter((note) => note !== "")
+      .map((note) => `Note from the owner: ${note}`),
   ]
   return lines.join("\n\n")
 }

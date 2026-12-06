@@ -649,6 +649,45 @@ describe("steers that the model never read", () => {
       nextSeq: (stored.at(-1)?.seq ?? 0) + 1,
     })
   })
+
+  // Bug: a steer that Send now pushed again drops at the end of the run and
+  // frees its upload, while the session holds its image.
+  test("a steer that the model read before and Send now pushed again keeps its upload when it drops", async () => {
+    const steerId = crypto.randomUUID()
+    const ref = { id: "", name: "a.png", kind: "image" as const, bytes: 3 }
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>()
+    const runner = stubRunner(() => ({
+      events: (async function* () {
+        yield { seq: 1, type: "steer", id: steerId, text: "Look." } as const
+        yield { seq: 2, type: "steer.read", id: steerId } as const
+      })(),
+      outcome: gate.then(() => ({
+        ...emptyOutcome(),
+        undeliveredSteers: [{ id: steerId, text: "Look.", attachments: [ref] }],
+      })),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const executor = makeExecutor(runner)
+    const run = await executor.submit({
+      agentId: "echo",
+      trigger: manualTrigger,
+    })
+    const [row] = await db.query<{ id: string }>(
+      `INSERT INTO attachments (run_id, steer_id, name, kind, media_type,
+         width, height, bytes, sha256)
+       VALUES ($1, $2, 'a.png', 'image', 'image/png', 1, 1, 3, 'x')
+       RETURNING id`,
+      [run.id, steerId]
+    )
+    open()
+    await executor.idle()
+
+    expect(
+      await db.query("SELECT run_id FROM attachments WHERE id = $1", [row?.id])
+    ).toEqual([{ run_id: run.id }])
+  })
 })
 
 describe("the live run limit", () => {
@@ -907,12 +946,16 @@ describe("an agent whose tool needs a credential that is not set", () => {
 // spec 9). The first message and each steer go through the slash rule.
 describe("the slash rule of a run", () => {
   // A runner that records the first message and each steer of one run.
-  async function slashRun(open: ReadonlySet<string> | null, input: string) {
+  async function slashRun(
+    open: ReadonlySet<string> | null,
+    input: string,
+    names: () => Promise<ReadonlySet<string>> = async () => open ?? new Set()
+  ) {
     const skills: SkillLists = {
       ofAgent: () => Promise.reject(new Error("Not in this test.")),
       ofRun: () => Promise.reject(new Error("Not in this test.")),
       open: async () => open,
-      names: () => open ?? new Set(),
+      names,
       close: () => undefined,
     }
     const prompts: string[] = []
@@ -964,6 +1007,20 @@ describe("the slash rule of a run", () => {
     expect(await run.stored()).toBe(" /clear")
     expect(run.prompts).toEqual([" /clear"])
     expect(run.steers).toEqual([" /compact", "/marker go"])
+  })
+
+  test("keeps the order of the steers while a / steer reads the skill list again", async () => {
+    // Bug: a plain steer reached the model before a /marker steer that waited
+    // for a slow read of the skill list.
+    const read = Promise.withResolvers<ReadonlySet<string>>()
+    const run = await slashRun(null, "start", () => read.promise)
+    const first = run.executor.steer(run.runId, "/marker go")
+    const second = run.executor.steer(run.runId, "and check the tests")
+    read.resolve(new Set(["marker"]))
+    await Promise.all([first, second])
+    await run.stored()
+
+    expect(run.steers).toEqual(["/marker go", "and check the tests"])
   })
 
   test("keeps the input of the owner when the skill list cannot be read", async () => {

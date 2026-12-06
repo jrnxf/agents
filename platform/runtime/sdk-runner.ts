@@ -34,10 +34,11 @@ import {
 } from "@anthropic-ai/claude-agent-sdk"
 
 import type { Credentials } from "./env"
-import type { PlatformEvent, ResultEvent } from "./events"
+import type { AttachmentRef, PlatformEvent, ResultEvent } from "./events"
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
 import { createLiveOutputFollower } from "./live-output"
+import { messageContent, type UserContent } from "./message"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
 import {
@@ -52,6 +53,7 @@ import { policyDecision } from "./policy"
 import { abortReason, cutTurn, type AbortReason } from "./send-now"
 import {
   createEventChannel,
+  type ImageBlock,
   RunNotLiveError,
   type ResumeRunInput,
   type RunFailure,
@@ -134,7 +136,21 @@ type SteerState =
  * `uuid` is the uuid of the last push. A push again gets a new one, so a
  * late frame of the cut turn does not change the steer.
  */
-type Steer = { id: string; text: string; state: SteerState; uuid: string }
+type Steer = {
+  id: string
+  text: string
+  state: SteerState
+  uuid: string
+  /** The files of the steer. */
+  attachments?: AttachmentRef[]
+  /** The `Attached:` lines of its files in the sandbox. */
+  lines?: string[]
+  /**
+   * The image blocks of a steer with no text and no files. A push again
+   * sends them, because the model API refuses an empty message.
+   */
+  images?: ImageBlock[]
+}
 
 // The steers that the CLI may still take into a model call.
 const openStates: ReadonlySet<SteerState> = new Set([
@@ -199,12 +215,12 @@ function backgroundAgentTasks(message: object): Set<string> {
 }
 
 function userMessage(
-  text: string,
+  content: UserContent,
   extra: Partial<SDKUserMessage> = {}
 ): SDKUserMessage {
   return {
     type: "user",
-    message: { role: "user", content: [{ type: "text", text }] },
+    message: { role: "user", content },
     parent_tool_use_id: null,
     ...extra,
   }
@@ -414,7 +430,11 @@ function launch(
           steer.state !== "removed" &&
           steer.state !== "held"
       )
-      .map(({ id, text }) => ({ id, text }))
+      .map(({ id, text, attachments }) => ({
+        id,
+        text,
+        ...(attachments === undefined ? {} : { attachments }),
+      }))
 
   const outcomeBase = () => ({
     sessionId,
@@ -500,7 +520,12 @@ function launch(
     // A resume sends what a string prompt of "" sends, as in the
     // recordings of scripts/record-sdk.ts.
     prompt.push(
-      userMessage(resume ? (resume.prompt ?? "") : agent.prompt(input.context))
+      userMessage(
+        messageContent(
+          resume ? (resume.prompt ?? "") : agent.prompt(input.context),
+          input.attachments
+        )
+      )
     )
     run = (deps.query ?? query)({ prompt: prompt.iterable, options })
   } catch (error) {
@@ -759,16 +784,52 @@ function launch(
       if (ended) return
       channel.push(mapper.record(body))
     },
-    steer(text) {
+    steer(text, message) {
       if (!inputOpen) throw new RunNotLiveError(input.run.id)
-      const id = randomUUID()
+      const id = message?.id ?? randomUUID()
       // "next" lets the current tool calls end, and the message starts the
       // next model call (spec 5.8).
-      prompt.push(userMessage(text, { priority: "next", uuid: id }))
-      const steer: Steer = { id, text, state: "sent", uuid: id }
+      prompt.push(
+        userMessage(messageContent(text, message), {
+          priority: "next",
+          uuid: id,
+        })
+      )
+      // The event keeps the references of the files, never their bytes.
+      const attachments =
+        message !== undefined && message.refs.length > 0
+          ? { attachments: message.refs }
+          : {}
+      const lines =
+        message !== undefined && message.lines.length > 0
+          ? { lines: message.lines }
+          : {}
+      const images =
+        message !== undefined && text === "" && message.lines.length === 0
+          ? { images: message.images }
+          : {}
+      const steer: Steer = {
+        id,
+        text,
+        state: "sent",
+        uuid: id,
+        ...attachments,
+        ...lines,
+        ...images,
+      }
       steers.set(id, steer)
       byUuid.set(id, steer)
-      channel.push(mapper.record({ type: "steer", id, text }))
+      channel.push(
+        mapper.record({
+          type: "steer",
+          id,
+          text,
+          ...(attachments.attachments === undefined
+            ? {}
+            : { attachments: attachments.attachments }),
+          ...lines,
+        })
+      )
       // A steer that reaches the CLI after it wrote its last result, and
       // before the pump reads that result, would start an extra turn. The
       // pump takes it back at that result (withdrawOpen), so it ends as
@@ -786,7 +847,14 @@ function launch(
       // A held steer of an earlier stream is in the session history, as
       // one of this stream.
       if (!steers.has(id) && held !== undefined && inputOpen) {
-        const steer: Steer = { id, text: held.text, state: "held", uuid: id }
+        const steer: Steer = {
+          id,
+          text: held.text,
+          state: "held",
+          uuid: id,
+          ...(held.lines.length > 0 ? { lines: held.lines } : {}),
+          ...(held.images.length > 0 ? { images: held.images } : {}),
+        }
         steers.set(id, steer)
         byUuid.set(id, steer)
       }
@@ -892,13 +960,22 @@ function launch(
 
   // Pushes the text of the steer again, with a new uuid. The session holds
   // the user message of the cut turn already, with its image blocks, so the
-  // push carries the text only (spec 5.3).
+  // push carries the text and its `Attached:` lines only. A steer with images
+  // only has neither, so its push carries its image blocks (spec 5.3, 5.5).
   function pushAgain(steer: Steer) {
     const uuid = randomUUID()
     steer.uuid = uuid
     steer.state = "sent"
     byUuid.set(uuid, steer)
-    prompt.push(userMessage(steer.text, { priority: "next", uuid }))
+    prompt.push(
+      userMessage(
+        messageContent(steer.text, {
+          images: steer.images ?? [],
+          lines: steer.lines ?? [],
+        }),
+        { priority: "next", uuid }
+      )
+    )
   }
 
   // The interrupt result of a Send now came. The steers that the cut turn
