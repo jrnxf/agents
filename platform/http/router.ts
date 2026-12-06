@@ -21,6 +21,10 @@ export type Route = {
   // Takes the ticket API token in place of the Origin check (ticket loop spec
   // 8). A route with no such mark refuses the token.
   acceptsTicketToken?: boolean
+  // Takes a body of any content type, for the upload of a file (interactive
+  // session spec 4.3). Only the JSON rule of the guard skips it: the Host and
+  // Origin checks stay, and the route reads the body with its own cap.
+  acceptsBytes?: boolean
   handler: (context: RouteContext) => Response | Promise<Response>
 }
 

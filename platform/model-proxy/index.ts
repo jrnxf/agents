@@ -7,6 +7,7 @@ export {
   MODEL_SOCKET,
   modelProxyRun,
   planSamples,
+  TOO_LARGE_MESSAGE,
   type ModelProxy,
   type ModelProxyEnd,
   type ModelProxyOptions,
