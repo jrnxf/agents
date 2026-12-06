@@ -517,6 +517,43 @@ describe("a run that does not succeed", () => {
     expect(run.failureDetail).toBeNull()
   })
 
+  // Bug: a run whose child died during a Bash call showed that call as
+  // running, with a live time bar, after the run failed.
+  test("stops the call that the death of the child cut off", async () => {
+    const runner = stubRunner(() => ({
+      events: (async function* () {
+        yield {
+          seq: 1,
+          type: "step.start",
+          step: 1,
+          kind: "tool",
+          toolName: "Bash",
+          toolUseId: "toolu_cut",
+        } as const
+      })(),
+      outcome: Promise.resolve({
+        ...emptyOutcome(),
+        status: "failed",
+        failure: {
+          kind: "process",
+          message: "The child failed: Claude Code process exited with code 1",
+          detail: null,
+        },
+        result: null,
+      }),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    }))
+    const { run, steps } = await finished(makeExecutor(runner), "plain")
+    expect(run.state).toBe("failed")
+    expect(steps.map((s) => [s.step, s.status])).toEqual([[1, "stopped"]])
+    const log = await readEventsAfter(db, run.id, 0)
+    expect(
+      log.filter((e) => e.type === "step.end").map((e) => [e.step, e.status])
+    ).toEqual([[1, "stopped"]])
+  })
+
   test("turns a failing event stream into a failed run", async () => {
     const runner = stubRunner(() => ({
       events: (async function* () {
@@ -908,12 +945,16 @@ describe("an agent whose tool needs a credential that is not set", () => {
 // spec 9). The first message and each steer go through the slash rule.
 describe("the slash rule of a run", () => {
   // A runner that records the first message and each steer of one run.
-  async function slashRun(open: ReadonlySet<string> | null, input: string) {
+  async function slashRun(
+    open: ReadonlySet<string> | null,
+    input: string,
+    names: () => Promise<ReadonlySet<string>> = async () => open ?? new Set()
+  ) {
     const skills: SkillLists = {
       ofAgent: () => Promise.reject(new Error("Not in this test.")),
       ofRun: () => Promise.reject(new Error("Not in this test.")),
       open: async () => open,
-      names: () => open ?? new Set(),
+      names,
       close: () => undefined,
     }
     const prompts: string[] = []
@@ -965,6 +1006,20 @@ describe("the slash rule of a run", () => {
     expect(await run.stored()).toBe(" /clear")
     expect(run.prompts).toEqual([" /clear"])
     expect(run.steers).toEqual([" /compact", "/marker go"])
+  })
+
+  test("keeps the order of the steers while a / steer reads the skill list again", async () => {
+    // Bug: a plain steer reached the model before a /marker steer that waited
+    // for a slow read of the skill list.
+    const read = Promise.withResolvers<ReadonlySet<string>>()
+    const run = await slashRun(null, "start", () => read.promise)
+    const first = run.executor.steer(run.runId, "/marker go")
+    const second = run.executor.steer(run.runId, "and check the tests")
+    read.resolve(new Set(["marker"]))
+    await Promise.all([first, second])
+    await run.stored()
+
+    expect(run.steers).toEqual(["/marker go", "and check the tests"])
   })
 
   test("keeps the input of the owner when the skill list cannot be read", async () => {

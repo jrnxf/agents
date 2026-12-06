@@ -255,7 +255,7 @@ How the platform assigns a share of a plan window to one run (risk R7). Check C2
 
 Every `query()` call sets:
 
-- `strictMcpConfig: true`, `settingSources: []` and `tools: []`. The agent gets only the tools in its definition.
+- `strictMcpConfig: true` and `settingSources: []`. An agent with a workspace runs `claude` in the sandbox with `settingSources: ["project"]` instead, so `claude` reads the `CLAUDE.md` and the `.claude` folder of the repository, and no setting of a user or of the host. An agent with no workspace has `tools: []` and gets only the tools in its definition.
 - `mcpServers` with the defined tools (in-process, through `createSdkMcpServer`) and the MCP servers of the agent.
 - An `env` that the service builds from an allowlist. It holds exactly one credential: `CLAUDE_CODE_OAUTH_TOKEN` for the plan pool or `ANTHROPIC_API_KEY` for the API pool. No other `CLAUDE*` or `ANTHROPIC*` variable passes through.
 - A config directory that belongs to the service, so that the child reads no personal Claude Code settings or login.
@@ -586,7 +586,7 @@ Always:
 - Run `bun run check` before each commit.
 - Write the test first for logic and for bug fixes.
 - Pin the Agent SDK to an exact version. Run the live tests before a change of that version.
-- Set `strictMcpConfig: true`, `settingSources: []` and the built `env` on every `query()` call.
+- Set `strictMcpConfig: true` and the built `env` on every `query()` call. Set `settingSources: []` for an agent with no workspace, and `settingSources: ["project"]` for an agent with a workspace.
 - Keep the repository safe to publish: no hostnames, no machine names, no local paths, no private addresses, no secrets.
 - Update this spec first when a decision changes.
 
