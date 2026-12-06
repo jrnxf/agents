@@ -307,7 +307,7 @@ function callGroup(
   else if (steps.length === 1) durationMs = steps[0]?.durationMs ?? null
   const sorted = steps
     .filter((s) => s.inputAt !== null)
-    .sort((a, b) => (a.inputAt ?? 0) - (b.inputAt ?? 0))
+    .toSorted((a, b) => (a.inputAt ?? 0) - (b.inputAt ?? 0))
   let parallel = false
   let reach = -Infinity
   for (const s of sorted) {

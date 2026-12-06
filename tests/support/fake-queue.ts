@@ -193,7 +193,7 @@ export function startFakeQueue(options: {
     const now = clock.now()
     const ready = stored
       .filter((m) => !m.acked && !m.dropped && m.visibleAt <= now)
-      .sort((a, b) => a.visibleAt - b.visibleAt)
+      .toSorted((a, b) => a.visibleAt - b.visibleAt)
       .slice(0, batchSize)
     const messages = ready.map((message) => {
       message.attempts += 1

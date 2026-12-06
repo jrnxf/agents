@@ -830,7 +830,7 @@ async function sleeps(runId: string): Promise<string[]> {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => /^sleep 3\d\d$/.test(line))
-    .sort()
+    .toSorted()
 }
 
 // Fills the process limit and holds it. Each subshell exits at the first fork

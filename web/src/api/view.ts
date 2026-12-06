@@ -190,7 +190,7 @@ const toStrip: Record<Exclude<RunStatus, "scheduled">, StripState> = {
  */
 export function stripOf(agent: string, runs: Run[], count = 11): StripState[] {
   const bars: StripState[] = []
-  for (const run of [...runs].sort((a, b) => b.n - a.n)) {
+  for (const run of [...runs].toSorted((a, b) => b.n - a.n)) {
     if (run.agent !== agent || run.status === "scheduled") continue
     bars.push(toStrip[run.status])
     if (bars.length === count) break

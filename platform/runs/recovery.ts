@@ -253,7 +253,7 @@ export function rebuildStream(
   }
   const stepEnds: CutStep[] = []
   const waitingTools: MapperState["waitingTools"] = []
-  for (const step of [...open.values()].sort((a, b) => a.step - b.step)) {
+  for (const step of [...open.values()].toSorted((a, b) => a.step - b.step)) {
     // The subagent of a call that a stop cut is gone, and no result comes
     // for its calls. The Agent call above it waits as a call of the model.
     if (step.kind !== "tool" || (step.sub && step.result === undefined)) {

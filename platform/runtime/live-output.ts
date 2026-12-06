@@ -206,7 +206,7 @@ export function matchCall(
   const oldest = (match: (call: OpenCall) => boolean) =>
     calls
       .filter((call) => call.command !== "" && match(call))
-      .sort((a, b) => a.at - b.at)[0]
+      .toSorted((a, b) => a.at - b.at)[0]
   const found =
     oldest((call) => forms.includes(call.command)) ??
     (mode === "exact"
@@ -402,7 +402,7 @@ export function createLiveOutputFollower(deps: {
     const pending = [...files].filter(
       ([, file]) => file.toolUseId === undefined,
     )
-    for (const [id, file] of pending.sort(([a], [b]) => (a < b ? -1 : 1))) {
+    for (const [id, file] of pending.toSorted(([a], [b]) => (a < b ? -1 : 1))) {
       const open = [...calls.values()].filter(
         (call) =>
           call.file === undefined && file.startedMs >= call.at - EARLY_MS,

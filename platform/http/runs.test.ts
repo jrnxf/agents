@@ -320,7 +320,7 @@ describe("GET /api/agents/:id/runs", () => {
     const first = await fetch(`${base}/api/agents/echo/runs?limit=3`)
     const page = (await first.json()) as RunListResponse
     const numbers = page.runs.map((run) => run.number)
-    expect(numbers).toEqual([...numbers].sort((a, b) => b - a))
+    expect(numbers).toEqual([...numbers].toSorted((a, b) => b - a))
     expect(page.runs).toHaveLength(3)
     expect(page.nextCursor).toBe(numbers.at(-1) ?? null)
 
@@ -356,7 +356,7 @@ describe("GET /api/agents/:id/runs", () => {
       new Set(["echo", "no-input"]),
     )
     const times = all.runs.map((run) => Date.parse(run.createdAt))
-    expect(times).toEqual([...times].sort((a, b) => b - a))
+    expect(times).toEqual([...times].toSorted((a, b) => b - a))
     // The counts cover all runs of all agents. The feed holds them too.
     expect(all.counts.all).toBe(all.runs.length)
     expect(all.nextCursor).toBeNull()

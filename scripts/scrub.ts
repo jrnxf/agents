@@ -140,7 +140,7 @@ export function createScrubber(options: {
     { real: encodePath(local.temp), invented: "-home-user-tmp" },
   ]
     .filter((rule) => rule.real.length > 1)
-    .sort((a, b) => b.real.length - a.real.length)
+    .toSorted((a, b) => b.real.length - a.real.length)
 
   const mapUuid = (real: string): string => {
     if (inventedUuidPattern.test(real)) return real

@@ -153,7 +153,7 @@ function setup() {
 describe("wrapTools", () => {
   test("one in-process server for each name prefix, with the SDK names of toSdkName", async () => {
     const { servers, connect } = setup()
-    expect(Object.keys(servers).sort()).toEqual(["kv", "mail", "rss"])
+    expect(Object.keys(servers).toSorted()).toEqual(["kv", "mail", "rss"])
     const names: string[] = []
     for (const [server, config] of Object.entries(servers)) {
       expect(config.type).toBe("sdk")
@@ -165,8 +165,8 @@ describe("wrapTools", () => {
         expect(tool._meta?.["anthropic/alwaysLoad"]).toBe(true)
       }
     }
-    expect(names.sort()).toEqual(
-      agent.tools.map((tool) => toSdkName(tool.name)).sort(),
+    expect(names.toSorted()).toEqual(
+      agent.tools.map((tool) => toSdkName(tool.name)).toSorted(),
     )
   })
 

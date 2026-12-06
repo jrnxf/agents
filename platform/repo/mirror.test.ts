@@ -156,7 +156,10 @@ describe("the clone of a run", () => {
     expect(await Bun.file(join(late.repo, "notes.txt")).text()).toBe("two")
     expect(git(late.repo, "status", "--porcelain")).toBe("")
     // The bundle went away after the clone.
-    expect((await readdir(late.dir)).sort()).toEqual([".repo-cloned", "repo"])
+    expect((await readdir(late.dir)).toSorted()).toEqual([
+      ".repo-cloned",
+      "repo",
+    ])
 
     const origin = git(late.repo, "remote", "get-url", "origin")
     expect(existsSync(origin)).toBe(false)
@@ -238,7 +241,10 @@ describe("the clone of a run", () => {
     const checkout = await localMirrors().prepare(run("1"))
     expect(await checkout.clone(host.sandbox)).toBe(true)
     expect(await hasClone(host.sandbox)).toBe(true)
-    expect((await readdir(host.dir)).sort()).toEqual([".repo-cloned", "repo"])
+    expect((await readdir(host.dir)).toSorted()).toEqual([
+      ".repo-cloned",
+      "repo",
+    ])
 
     await Bun.write(join(host.repo, "notes.txt"), "agent work")
     expect(await checkout.clone(host.sandbox)).toBe(false)
@@ -620,7 +626,7 @@ describe("the refs of a run", () => {
     const asked: string[][] = []
 
     const removed = await mirrors.forget(async (runIds) => {
-      asked.push([...runIds].sort())
+      asked.push([...runIds].toSorted())
       return new Set(["kept"])
     })
 
@@ -630,7 +636,7 @@ describe("the refs of a run", () => {
     expect(
       git(root, `--git-dir=${mirror}`, "for-each-ref", "--format=%(refname)")
         .split("\n")
-        .sort(),
+        .toSorted(),
     ).toEqual([
       "refs/calls/kept/call-1",
       `refs/imports/kept/${imports.get("kept")}`,

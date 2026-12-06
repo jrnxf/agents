@@ -104,7 +104,7 @@ export function buildFeed(input: FeedInput): Feed {
         reason: missedReason(entry),
       } as ApiFeedEntry,
     })),
-  ].sort((a, b) => b.at - a.at || b.number - a.number)
+  ].toSorted((a, b) => b.at - a.at || b.number - a.number)
 
   const entries = timed
     .map((item) => item.entry)

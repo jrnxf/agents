@@ -57,7 +57,7 @@ export function toFeedItems(
 ): FeedItem[] {
   return entries
     .flatMap((entry) => toFeedItem(entry, nowMs))
-    .sort((a, b) => b.at - a.at)
+    .toSorted((a, b) => b.at - a.at)
 }
 
 /**
@@ -232,7 +232,7 @@ export function feedSummary(
         ? [(Date.parse(run.endedAt) - Date.parse(run.startedAt)) / 1000]
         : [],
     )
-    .sort((a, b) => a - b)
+    .toSorted((a, b) => a - b)
   const median = lengths[Math.floor(lengths.length / 2)]
   const cost = formatCost(done.reduce((sum, run) => sum + run.costUsd, 0))
   return [

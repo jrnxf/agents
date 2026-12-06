@@ -616,7 +616,7 @@ export function causeView(input: CauseInput): CauseView {
   if (others.length > 0) facts.push(["Also held", others.join(", ")])
 
   const meters = [...cause.limits]
-    .sort((a, b) => Number(b.held) - Number(a.held))
+    .toSorted((a, b) => Number(b.held) - Number(a.held))
     .map((record) => meterOf(record, now))
 
   return {

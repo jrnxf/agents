@@ -250,7 +250,7 @@ describe("the sweeper", () => {
       expect(left(sandbox, runId)).toBe("container+volume")
       expect((await getWorkspace(db, runId))?.state).toBe("live")
     }
-    expect([...proxies.left].sort()).toEqual([...runIds].sort())
+    expect([...proxies.left].toSorted()).toEqual([...runIds].toSorted())
   })
 
   // The service stops between the end of a run and the removal of its sandbox.
@@ -328,7 +328,7 @@ describe("the sweeper", () => {
 
     await sweep(deps)
 
-    expect(kept.sort()).toEqual([waiting, failed].sort())
+    expect(kept.toSorted()).toEqual([waiting, failed].toSorted())
   })
 
   // One volume that Podman cannot remove keeps every other volume on the disk.

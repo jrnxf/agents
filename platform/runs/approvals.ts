@@ -46,7 +46,7 @@ function reasonOf(input: JsonObject): string | null {
 function canonical(value: Json): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
   if (value !== null && typeof value === "object") {
-    const keys = Object.keys(value).sort()
+    const keys = Object.keys(value).toSorted()
     return `{${keys
       .map((key) => `${JSON.stringify(key)}:${canonical(value[key] ?? null)}`)
       .join(",")}}`

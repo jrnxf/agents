@@ -281,7 +281,7 @@ describe("the wrapper", () => {
     expect(
       runsOf("mail.send")
         .map((run) => run.toolUseId)
-        .sort(),
+        .toSorted(),
     ).toEqual(["toolu_a", "toolu_b"])
   })
 

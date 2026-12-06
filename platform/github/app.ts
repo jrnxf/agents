@@ -583,7 +583,7 @@ export function createGitHubGraphQL(
     signal: AbortSignal,
   ) {
     const key = `${repo.toLowerCase()} ${JSON.stringify(
-      Object.entries(permissions).sort(([a], [b]) => a.localeCompare(b)),
+      Object.entries(permissions).toSorted(([a], [b]) => a.localeCompare(b)),
     )}`
     const time = now()
     const kept = tokens.get(key)

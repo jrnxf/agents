@@ -482,7 +482,7 @@ export function sandboxContract(target: ContractTarget) {
         const mine = (await sandbox.list()).filter(
           (entry) => entry.runId === runId,
         )
-        expect(mine.map((entry) => entry.kind).sort()).toEqual([
+        expect(mine.map((entry) => entry.kind).toSorted()).toEqual([
           "container",
           "volume",
         ])

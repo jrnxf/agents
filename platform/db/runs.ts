@@ -1061,7 +1061,7 @@ async function appendEventsWith(
   events: readonly StoredEvent[],
 ): Promise<Map<number, Date>> {
   if (events.length === 0) return new Map()
-  const sorted = [...events].sort((a, b) => a.seq - b.seq)
+  const sorted = [...events].toSorted((a, b) => a.seq - b.seq)
   for (const [index, event] of sorted.entries()) {
     if (!Number.isInteger(event.seq) || event.seq < 1) {
       throw new Error(`An event needs a seq of 1 or more. Got ${event.seq}.`)

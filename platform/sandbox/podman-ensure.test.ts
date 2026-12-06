@@ -116,7 +116,10 @@ describe("agents sandbox ensure", () => {
       },
     })
     expect(await run(podman.deps)).toBe(0)
-    expect([...podman.tags.keys()].sort()).toEqual([SANDBOX, tag("4242.7-aa")])
+    expect([...podman.tags.keys()].toSorted()).toEqual([
+      SANDBOX,
+      tag("4242.7-aa"),
+    ])
   })
 
   // Bug: "each deploy rebuilds the image", which takes minutes and a

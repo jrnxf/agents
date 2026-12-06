@@ -362,7 +362,7 @@ test("starts from scripts take the free slots one by one, and a run that ended f
     const parents = await Promise.all(
       Array.from({ length: 3 }, () => platform.start(parent.id)),
     )
-    const sentences = parents.map((run) => run.resultSentence ?? "").sort()
+    const sentences = parents.map((run) => run.resultSentence ?? "").toSorted()
     expect(sentences).toHaveLength(3)
     expect(sentences.filter((s) => s === "succeeded")).toHaveLength(1)
     expect(

@@ -858,7 +858,7 @@ function share(total: number, steps: Step[]): number[] {
   let left = total - parts.reduce((sum, n) => sum + n, 0)
   const order = exact
     .map((value, i) => ({ i, rest: value - Math.floor(value) }))
-    .sort((a, b) => b.rest - a.rest || a.i - b.i)
+    .toSorted((a, b) => b.rest - a.rest || a.i - b.i)
   for (const { i } of order) {
     if (left <= 0) break
     parts[i] = (parts[i] ?? 0) + 1

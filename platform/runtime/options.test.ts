@@ -160,7 +160,7 @@ describe("buildQueryOptions", () => {
     expect(options.permissionMode).toBe("default")
     // The tools become in-process servers, one for each name prefix.
     const servers = options.mcpServers ?? {}
-    expect(Object.keys(servers).sort()).toEqual(["mail", "rss"])
+    expect(Object.keys(servers).toSorted()).toEqual(["mail", "rss"])
   })
 
   test("the run saves its session in the store, and a cancel reaches the child", () => {

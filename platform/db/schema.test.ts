@@ -68,7 +68,7 @@ test.each(tables.map((table) => [getTableConfig(table).name, table]))(
         not_null: column.notNull,
         primary: column.primary || keyed.has(column.name),
       }))
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .toSorted((a, b) => a.name.localeCompare(b.name))
     expect(declared).toEqual(
       rows.map((row) => ({ ...row, type: row.type.replaceAll(" ", "") })),
     )

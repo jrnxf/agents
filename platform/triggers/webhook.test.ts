@@ -764,7 +764,7 @@ describe("POST /hooks/:agent", () => {
       hook(good, { delivery: "d-race" }),
       hook(good, { delivery: "d-race" }),
     ])
-    const statuses = responses.map((r) => r.status).sort()
+    const statuses = responses.map((r) => r.status).toSorted()
     // The loser sees the winner's run (200), or its claim before the run is
     // set (409, retry later). Never a second run.
     expect(statuses.filter((s) => s === 202)).toHaveLength(1)
