@@ -504,8 +504,9 @@ export type StartRunRequest = {
   // "owner/name" for an agent with no fixed repository (M4 6.15). An agent
   // with a fixed repository ignores it.
   repository?: string
-  // The run whose handoff button opened the form (M4 6.16). A 400 when that
-  // run offers no handoff to this agent. The new run keeps it.
+  // The run whose handoff button opened the form (M4 6.16). A 409 when that
+  // run offers no handoff to this agent, or offers it for another repository.
+  // The new run keeps it.
   handoffFrom?: string
 }
 export type RunResponse = { run: ApiRun }
