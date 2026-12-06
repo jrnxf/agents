@@ -105,6 +105,11 @@ export type FakeRunnerDeps = {
     number: number
   }) => Promise<void>
   /**
+   * Runs before the last result of a run plays, after its last model call,
+   * and the replay waits for it. A steer in that wait drops at the end.
+   */
+  beforeLastResult?: (call: { agentId: string; runId: string }) => Promise<void>
+  /**
    * Runs the handler of each allowed agent tool call, at the tool_use of
    * the recording. A handler that throws fails the run as in the SDK runner,
    * unless the tool returns its errors: then the recorded result plays. Off
@@ -439,7 +444,13 @@ function play(
           flushSteers()
         }
         // The input of the SDK runner closes at the last result.
-        if (index === lastResultAt) live = false
+        if (index === lastResultAt) {
+          await deps.beforeLastResult?.({
+            agentId: agent.id,
+            runId: input.run.id,
+          })
+          live = false
+        }
         push(mapper.map(message))
         if (message.type === "system" && message.subtype === "init") {
           initSeen = true

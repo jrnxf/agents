@@ -114,8 +114,8 @@ export type Attachments = {
   ): Promise<SteerMessage>
   /**
    * Removes the files that forSteer wrote for a steer that the owner took
-   * back, or that no stream took (spec 5.5). A failed removal goes to the
-   * log, and this never throws.
+   * back, that no stream took, or that dropped (spec 5.5). A failed removal
+   * goes to the log, and this never throws.
    */
   removeSteerFiles(runId: string, steerId: string): Promise<void>
   /** Forgets the files of a steer that ended and keeps them. */
