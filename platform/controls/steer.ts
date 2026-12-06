@@ -106,18 +106,15 @@ export function createSteerer(deps: {
 }): Steerer {
   const { db, executor } = deps
 
-  // A steer that the model read, that dropped or that became a note keeps
-  // its files in the sandbox (spec 5.5).
+  // A steer that the model read or that became a note keeps its files in
+  // the sandbox. The executor deletes the files of a steer that drops (spec
+  // 5.5), so this keeps its names for that.
   const service = deps.attachments
   if (service !== undefined) {
     executor.subscribeAll((notice) => {
       if (notice.type !== "event") return
       const { event } = notice
-      if (
-        event.type === "steer.read" ||
-        event.type === "steer.drop" ||
-        event.type === "note"
-      ) {
+      if (event.type === "steer.read" || event.type === "note") {
         service.forgetSteerFiles(event.id)
       }
     })

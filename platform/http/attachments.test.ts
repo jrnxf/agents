@@ -117,6 +117,8 @@ const resumes = new Map<string, ResumeRunInput>()
 const steers = new Map<string, (SteerMessage | undefined)[]>()
 // The model calls after the first wait for these, by agent id.
 const holds = new Map<string, Promise<void>>()
+// The last result of a run waits for this, by run id, and tells `reached`.
+const endHolds = new Map<string, { hold: Promise<void>; reached: () => void }>()
 const events: { runId: string; event: PlatformEvent }[] = []
 
 function recording(inner: Runner): Runner {
@@ -177,6 +179,11 @@ beforeAll(async () => {
         deltaDelayMs: 20,
         beforeModelCall: async ({ agentId, number }) => {
           if (number > 1) await holds.get(agentId)
+        },
+        beforeLastResult: async ({ runId }) => {
+          const end = endHolds.get(runId)
+          end?.reached()
+          await end?.hold
         },
       })
     ),
@@ -564,6 +571,72 @@ describe("the file of a steer", () => {
       letGo()
     }
     await reachState(run.id, "succeeded")
+  }, 20_000)
+
+  test("leaves the sandbox when the steer drops, and the upload can go again", async () => {
+    // Bug: the run ends before the model reads a steer, and its file stays in
+    // /work/attachments, where a follow-up on a copy of the volume reads it.
+    const started = await postJson("/api/runs", {
+      agentId: filer.id,
+      input: "plan",
+    })
+    expect(started.status).toBe(201)
+    const { run } = (await started.json()) as RunResponse
+    // The run waits after its last model call, so no model call reads the
+    // steer.
+    const end = Promise.withResolvers<void>()
+    const reached = Promise.withResolvers<void>()
+    endHolds.set(run.id, { hold: end.promise, reached: reached.resolve })
+    await sandbox.create(run.id, {
+      image: "agents-sandbox:test",
+      limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    })
+    await reached.promise
+    const file = await upload(new TextEncoder().encode("private\n"), "b.txt")
+    const path = "/work/attachments/b.txt"
+    let id: string
+    try {
+      const steered = await steer(run.id, "Read this.", [file.id])
+      expect(steered.status).toBe(200)
+      id = ((await steered.json()) as SteerRunResponse).id
+      expect(await sandbox.readFile(run.id, path)).toBeDefined()
+    } finally {
+      end.resolve()
+    }
+
+    await reachState(run.id, "succeeded")
+    const stored = await readEventsAfter(db, run.id, 0)
+    expect(stored.at(-1)).toMatchObject({ type: "steer.drop", id })
+    expect(await sandbox.readFile(run.id, path)).toBeUndefined()
+    expect((await getAttachment(db, file.id))?.runId).toBeNull()
+
+    // The upload is unsent again, so a steer of another run writes it again.
+    const other = await postJson("/api/runs", {
+      agentId: filer.id,
+      input: "plan",
+    })
+    const next = ((await other.json()) as RunResponse).run
+    const nextEnd = Promise.withResolvers<void>()
+    const nextReached = Promise.withResolvers<void>()
+    endHolds.set(next.id, {
+      hold: nextEnd.promise,
+      reached: nextReached.resolve,
+    })
+    await sandbox.create(next.id, {
+      image: "agents-sandbox:test",
+      limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    })
+    await nextReached.promise
+    try {
+      expect((await steer(next.id, "Read this.", [file.id])).status).toBe(200)
+      expect((await getAttachment(db, file.id))?.runId).toBe(next.id)
+      expect(await sandbox.readFile(next.id, path)).toEqual(
+        new TextEncoder().encode("private\n")
+      )
+    } finally {
+      nextEnd.resolve()
+    }
+    await reachState(next.id, "succeeded")
   }, 20_000)
 })
 
