@@ -341,22 +341,6 @@ export function headLine(input: {
   return { lead: leadWords(state, view.cancelledAtStep), parts }
 }
 
-/** The short line under the result on a phone: "Fri 07:00 · schedule · Haiku". */
-export function metaLine(input: {
-  run: ApiRun
-  model: string | null
-  now: number
-}): string[] {
-  const { run, model, now } = input
-  const slot = scheduleSlot(run)
-  const parts = [
-    timeLabel(slot?.slotAt ?? run.startedAt ?? run.createdAt, now),
-    TRIGGER_NAMES[run.trigger.kind],
-  ]
-  if (model !== null) parts.push(modelName(model))
-  return parts
-}
-
 export type TranscriptInput = {
   run: ApiRun
   view: RunView
