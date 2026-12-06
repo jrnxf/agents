@@ -13,11 +13,12 @@
 // - a skill call with an image, as the first message and as a steer, runs
 //   the skill, and the model gets the image too
 //
-// What `claude` 2.1.332 does (2026-12-06): it takes a message as a skill
-// call only when its last block is text that starts with `/`. With the
-// image block after the `/` text, the model got the text as plain text and
-// no SKILL.md. With the image block first, the skill ran and the model got
-// the image. So messageContent puts the text last.
+// What `claude` 2.1.332 does (a one-off run, 2026-12-06): it takes a
+// message as a skill call only when its last block is text that starts with
+// `/`. With the image block after the `/` text, the model got the text as
+// plain text and no SKILL.md. With the image block first, the skill ran and
+// the model got the image. So messageContent puts the text last, and this
+// file checks only that order.
 //
 // Run: bun run test:live skills
 
