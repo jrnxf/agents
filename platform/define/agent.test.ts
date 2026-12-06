@@ -167,7 +167,7 @@ describe("defineAgent", () => {
   // another, and its pull request closes an issue of that other one.
   test("an issueLabel trigger names only the repository of the workspace", () => {
     const triggers = [
-      issueLabel({ label: "coding-agent", repository: "Example/Project" }),
+      issueLabel({ label: "ready-for-builder", repository: "Example/Project" }),
     ]
     expect(
       defineAgent({

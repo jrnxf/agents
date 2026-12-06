@@ -115,7 +115,7 @@ export type WebhookTrigger = Readonly<{
  * `GITHUB_OWNER_LOGIN` adds counts.
  */
 export type IssueLabelOptions = {
-  /** The name of the label, such as "coding-agent". Case does not count. */
+  /** The name of the label, such as "ready-for-builder". Case does not count. */
   label: string
   /** The repository of the issues, as "owner/name": the one of the workspace. */
   repository: string
