@@ -3,6 +3,8 @@
 // file imports no SDK type. The SDK runner in sdk-runner.ts is the one that
 // talks to the Agent SDK.
 
+import type { UUID } from "node:crypto"
+
 import type {
   Agent,
   Effort,
@@ -12,6 +14,7 @@ import type {
   ToolStore,
 } from "../define"
 import type {
+  AttachmentRef,
   JsonObject,
   ServiceLineEvent,
   PlatformEvent,
@@ -43,6 +46,39 @@ export type ToolDecision =
 export type ToolDecider = (
   call: ToolCall
 ) => ToolDecision | Promise<ToolDecision>
+
+/**
+ * An image of the owner, as a base64 block of the Messages API (interactive
+ * session spec 5.5). The block goes before the text block of its message.
+ */
+export type ImageBlock = {
+  type: "image"
+  source: {
+    type: "base64"
+    media_type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    data: string
+  }
+}
+
+/**
+ * What a message of the owner sends besides its text: its images, and one
+ * `Attached:` line for each file that the service wrote into the sandbox.
+ */
+export type MessageAttachments = { images: ImageBlock[]; lines: string[] }
+
+/**
+ * A held steer of an earlier stream, as the log keeps it (spec 5.3). `lines`
+ * are the `Attached:` lines of its files in the sandbox. `images` are the
+ * image blocks of a steer with no text and no files: its push again sends
+ * them (5.5).
+ */
+export type HeldSteer = { text: string; lines: string[]; images: ImageBlock[] }
+
+/** A steer with its attachments. The service claimed them under `id`. */
+export type SteerMessage = MessageAttachments & {
+  id: UUID
+  refs: AttachmentRef[]
+}
 
 /**
  * The run of a stream. `model` and `effort` are the stored ones of the run
@@ -81,6 +117,11 @@ export type StartRunInput = {
    * With it, the child runs there with its built-in tools.
    */
   container?: RunContainer
+  /**
+   * The attachments of the first user message of the stream: of the first
+   * message of the run, or of the notes that a resume carries.
+   */
+  attachments?: MessageAttachments
   /**
    * True for a run that a person started, or a follow-up or a retry of one
    * (interactive session 5.1). Its system prompt says that a person reads it.
@@ -157,7 +198,11 @@ export type RunFailure =
   | { kind: "process"; message: string; detail?: string | null }
 
 /** A steer that got an id and never entered the context of the model. */
-export type UndeliveredSteer = { id: string; text: string }
+export type UndeliveredSteer = {
+  id: string
+  text: string
+  attachments?: AttachmentRef[]
+}
 
 /**
  * The answer of removeSteer. "removed": the CLI dropped it from its queue,
@@ -226,9 +271,10 @@ export type RunHandle = {
    * RunNotLiveError when the run takes no more input. The steer event comes
    * at once, and steer.read comes when the model gets the message, before
    * the step.start of that call. A steer that the model never reads is in
-   * the undeliveredSteers of the outcome.
+   * the undeliveredSteers of the outcome. A steer with attachments has the
+   * id under which the service claimed them.
    */
-  steer(text: string): { id: string }
+  steer(text: string, message?: SteerMessage): { id: string }
   /**
    * Takes a steer back before the model reads it. A removed steer gets a
    * steer.remove event.
@@ -243,7 +289,7 @@ export type RunHandle = {
    * runner with no turns of its own, as a test double, may leave it out,
    * and the executor then answers not_live.
    */
-  sendNow?(id: string, held?: { text: string }): Promise<SendNowAnswer>
+  sendNow?(id: string, held?: HeldSteer): Promise<SendNowAnswer>
   /**
    * Stops the run. The outcome is interrupted. With `now`, the stop for a
    * deploy: the child dies at once, with no SDK interrupt, so the CLI writes

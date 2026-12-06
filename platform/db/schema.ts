@@ -448,3 +448,24 @@ export const toolCalls = pgTable(
   },
   (table) => [primaryKey({ columns: [table.runId, table.toolUseId] })]
 )
+
+export const attachments = pgTable("attachments", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  runId: uuid("run_id"),
+  steerId: text("steer_id"),
+  name: text("name").notNull(),
+  kind: text("kind").notNull(),
+  mediaType: text("media_type"),
+  bytes: integer("bytes").notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  sha256: text("sha256").notNull(),
+  position: integer("position"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  unsentSince: timestamp("unsent_since", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
+})

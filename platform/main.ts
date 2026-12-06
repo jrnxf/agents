@@ -17,6 +17,12 @@ import { join, resolve } from "node:path"
 import type { query } from "@anthropic-ai/claude-agent-sdk"
 
 import { loadConfig, type Env } from "./config"
+import { createAttachments } from "./attachments/service"
+import { createAttachmentStore } from "./attachments/store"
+import {
+  startAttachmentSweeper,
+  type AttachmentSweeper,
+} from "./attachments/sweep"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
 import {
@@ -120,6 +126,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let notifier: Notifier | undefined
   let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
+  let attachmentSweeper: AttachmentSweeper | undefined
   let ticketChanges: TicketChangeListener | undefined
   let modelProxy: ModelProxy | undefined
   try {
@@ -165,6 +172,19 @@ export async function startService(options: ServiceOptions): Promise<Service> {
           }),
       log,
     })
+    // One store for the service, so its count of the bytes in flight sees
+    // every upload (interactive session spec 4.3).
+    const attachments = createAttachments({
+      db,
+      registry,
+      sandbox,
+      log,
+      store: createAttachmentStore({
+        db,
+        dataDir: resolve(config.dataDir),
+        minFreeDiskGb: config.sandbox.minFreeDiskGb,
+      }),
+    })
     // The routes and the executor share the lists of the live runs.
     const skills = createSkillLists({ db, registry, mirrors, log })
     executor = createExecutor({
@@ -176,6 +196,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       egress,
       modelProxy,
       mirrors,
+      attachments,
       skills,
       ...(github === undefined ? {} : { github }),
       sandboxLimits: config.sandbox,
@@ -266,6 +287,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         registry.agents().some((agent) => agent.workspace !== undefined),
       log,
     })
+    // After the recovery too: a recovered run may still read its files.
+    attachmentSweeper = startAttachmentSweeper({
+      db,
+      store: attachments.store,
+      keepDays: config.sandbox.keepDays,
+      log,
+    })
     // After the recovery, as a slot: a message must not take the live slot
     // of a recovered run. With no relay settings the service works as V1.
     if (config.relay !== undefined) {
@@ -305,6 +333,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         log,
         ticketReader,
         channel,
+        attachments,
         skills,
       },
       staticDir: options.staticDir,
@@ -325,6 +354,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       notifier,
       relay,
       sweeper,
+      attachmentSweeper,
       ticketChanges,
       modelProxy,
       recovered: report.recovered,
@@ -334,6 +364,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     await relay?.stop().catch(() => undefined)
     notifier?.stop()
     await sweeper?.stop().catch(() => undefined)
+    await attachmentSweeper?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
@@ -373,6 +404,7 @@ export function serviceOf(parts: {
   notifier?: Pick<Notifier, "stop">
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
+  attachmentSweeper?: Pick<AttachmentSweeper, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
   modelProxy?: Pick<ModelProxy, "flush">
   recovered: string[]
@@ -386,6 +418,7 @@ export function serviceOf(parts: {
     notifier,
     relay,
     sweeper,
+    attachmentSweeper,
     ticketChanges,
     modelProxy,
   } = parts
@@ -423,6 +456,7 @@ export function serviceOf(parts: {
         // A sweep that is in flight reads the pool, so the pool closes after
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
+        await attempt(async () => attachmentSweeper?.stop())
         // The cost records that wait in memory get one last write.
         await attempt(async () => modelProxy?.flush())
         await attempt(() => db.close())
