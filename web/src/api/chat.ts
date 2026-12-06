@@ -25,6 +25,16 @@ export type ChatPart = {
 const pullUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)$/
 const pullUrlIn = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/
 
+/**
+ * The result link of a run when it names a pull request that the run made.
+ * A run with no workspace makes no pull request: its link may name one that
+ * it only read.
+ */
+function resultPull(run: ApiRun): string | null {
+  if (run.workspace === null || run.resultUrl === null) return null
+  return pullUrl.test(run.resultUrl) ? run.resultUrl : null
+}
+
 function linkOf(run: ApiRun): RunLink {
   return { runId: run.id, number: run.number }
 }
@@ -32,7 +42,10 @@ function linkOf(run: ApiRun): RunLink {
 /** The `pr.open` calls that ended well, with the URL that each one gave. */
 function prCalls(steps: readonly StreamStep[]) {
   return steps.flatMap((step) => {
-    if (step.toolName !== "pr.open" || step.status !== "done") return []
+    // A retry copies the steps before its start. A copy changed nothing.
+    if (step.toolName !== "pr.open" || step.status !== "done" || step.reused) {
+      return []
+    }
     const url = step.output === null ? undefined : pullUrlIn.exec(step.output)
     const input = step.input
     const title =
@@ -63,7 +76,8 @@ export function chatPullRequest(
       continue
     }
     const url =
-      prCalls(steps).findLast((call) => call.url !== null)?.url ?? run.resultUrl
+      prCalls(steps).findLast((call) => call.url !== null)?.url ??
+      resultPull(run)
     const number = url === null ? undefined : pullUrl.exec(url)?.[1]
     if (url !== null && number !== undefined) {
       found = { number: Number(number), url, branch: found?.branch ?? null }
@@ -76,7 +90,7 @@ export function chatPullRequest(
     ({ run, steps }) =>
       prCalls(steps).length > 0 ||
       run.pullRequest !== null ||
-      (run.resultUrl !== null && pullUrl.test(run.resultUrl))
+      resultPull(run) !== null
   )
   if (opener === undefined) return null
   const title =
@@ -146,11 +160,13 @@ function pastItems(part: ChatPart, retriedAbove: boolean): TranscriptItem[] {
  */
 export function chatTranscript(input: {
   chain: readonly ApiChainRun[]
+  /** The run that takes the next follow-up, from the API. */
+  tip: string | null
   runId: string
   parts: ReadonlyMap<string, ChatPart>
   now: number
 }): TranscriptItem[] {
-  const { chain, runId, parts, now } = input
+  const { chain, tip, runId, parts, now } = input
   const current = parts.get(runId)
   if (current === undefined) return []
   const at = chain.findIndex((entry) => entry.id === runId)
@@ -201,13 +217,16 @@ export function chatTranscript(input: {
       items.push({ type: "pr", id: own ? "pr" : `${run.id}:pr`, pr })
     }
   })
-  const tip = chain.at(-1)
-  if (tip !== undefined && tip.id !== runId) {
+  // The chat goes on in a later run. A run after the tip that ended with no
+  // step of its own does not count.
+  const next = chain.findIndex((entry) => entry.id === tip)
+  const goesOn = chain[next]
+  if (next > at && goesOn !== undefined) {
     items.push({
       type: "marker",
       id: "chat-goes-on",
-      text: `The chat goes on in run #${tip.number}`,
-      link: { runId: tip.id, number: tip.number },
+      text: `The chat goes on in run #${goesOn.number}`,
+      link: { runId: goesOn.id, number: goesOn.number },
     })
   }
   return items

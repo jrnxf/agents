@@ -81,6 +81,8 @@ export type RunViewProps = {
    */
   chat?: {
     chain: readonly ApiChainRun[]
+    /** The run that takes the next follow-up, from the API. */
+    tip: string | null
     earlier: ReadonlyMap<string, { run: ApiRun; view: RunStream }>
   }
   className?: string
@@ -151,6 +153,7 @@ function RunHeader({
   now,
   continues,
   followUp,
+  docked,
 }: {
   run: ApiRun
   state: ApiRunState
@@ -160,6 +163,8 @@ function RunHeader({
   /** The number of the run that this follow-up continues. */
   continues: number | null
   followUp: boolean
+  /** The phone dock shows the hand-off and the result link instead. */
+  docked: boolean
 }) {
   const context = contextTokens(view.steps)
   const cancel = useCancelRun(run.id)
@@ -225,7 +230,10 @@ function RunHeader({
             </Button>
           )}
           {offer !== null && (
-            <HandoffButton offer={offer} className="h-6 px-2 text-xs" />
+            <HandoffButton
+              offer={offer}
+              className={cn("h-6 px-2 text-xs", docked && "max-md:hidden")}
+            />
           )}
           {link !== null && (
             // A narrow header keeps the icon alone, so a phone keeps the
@@ -237,7 +245,8 @@ function RunHeader({
               data-result-link
               className={cn(
                 buttonVariants({ variant: "outline", size: "xs" }),
-                "@max-lg/header:size-6 @max-lg/header:px-0"
+                "@max-lg/header:size-6 @max-lg/header:px-0",
+                docked && "max-md:hidden"
               )}
             >
               <span className="@max-lg/header:sr-only">{link.open}</span>
@@ -323,6 +332,7 @@ function RunViewInner({
       ? own
       : chatTranscript({
           chain,
+          tip: chat.tip,
           runId: run.id,
           parts: chatParts(
             chat.earlier,
@@ -335,8 +345,12 @@ function RunViewInner({
     run.continues === null
       ? null
       : (chain.find((entry) => entry.id === run.continues)?.number ?? null)
-  // Only the newest run of a chat takes a follow-up (interactive session 5.2).
-  const tip = chain.length === 0 || chain.at(-1)?.id === run.id
+  // Only the tip of a chat takes a follow-up (interactive session 5.2). The
+  // API names it: a later run that ended with no step of its own is not it.
+  const tip =
+    chat?.tip == null
+      ? chain.length === 0 || chain.at(-1)?.id === run.id
+      : chat.tip === run.id
 
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
   // The stream can say the run failed before the run row does.
@@ -478,6 +492,7 @@ function RunViewInner({
         now={now}
         continues={continues}
         followUp={followUp}
+        docked={docked}
       />
       <CallSheetProvider turns={turns}>
         <div className="relative flex min-h-0 flex-1 flex-col">
