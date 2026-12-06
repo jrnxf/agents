@@ -57,6 +57,7 @@ function RunPageBody({ runId }: { runId: string }) {
     <div data-screen="run" className="h-full min-h-0">
       <RunView
         run={row}
+        failedRequest={run.data.failedRequest}
         view={view}
         agentModel={agent?.kind === "agent" ? agent.model : null}
         connection={connection}
