@@ -4,7 +4,12 @@
 export const sandboxDefaults = {
   /** The memory of all sandboxes that run: 4 at the default limit. */
   memoryTotalMb: 8192,
-  /** The days that the volume of a failed or cancelled run stays. */
+  /**
+   * The days that the volume of an ended run stays, whatever its result: a
+   * succeeded run keeps it too, for a follow-up run (interactive session 5.2).
+   * A held volume stays past it. Early removal at low disk, when on, can
+   * remove a volume sooner.
+   */
   keepDays: 7,
   /**
    * The free disk that a new run with a workspace needs. The default disk
