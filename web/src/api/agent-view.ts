@@ -333,10 +333,14 @@ export type WorkspaceLimit = {
 }
 
 export type WorkspaceCard = {
-  repository: string
+  /** Null: each run gets its repository at its start. */
+  repository: string | null
   branch: string
   /** The rule of the call that opens the PR of a run. Null: the agent opens none. */
   pullRequest: "auto" | "ask" | null
+  /** The highest network level of a run of the agent. */
+  maxNetwork: "none" | "limited" | "full"
+  /** The hosts that the agent file adds to level `limited`. */
   hosts: string[]
   limits: WorkspaceLimit[]
   /** "7 days" */
@@ -365,6 +369,7 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
     repository: workspace.repository,
     branch: workspace.branch,
     pullRequest: workspace.pullRequest,
+    maxNetwork: workspace.maxNetwork,
     // A host that the agent file names twice shows once.
     hosts: [...new Set(workspace.egress)],
     limits: [

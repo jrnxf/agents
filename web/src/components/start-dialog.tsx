@@ -6,6 +6,10 @@ import { ApiRequestError } from "@/api/client"
 import { useAgents, useStartRun } from "@/api/queries"
 import { startableAgents, toViewAgent } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
+import {
+  RepositoryField,
+  useRepositoryPick,
+} from "@/components/repository-field"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -50,6 +54,21 @@ export function StartDialog() {
     state.agent !== null && agents.some((a) => a.id === state.agent)
   const [agentId, setAgentId] = React.useState(state.agent ?? first)
   const [input, setInput] = React.useState("")
+  // True after a start with no repository picked.
+  const [noRepository, setNoRepository] = React.useState(false)
+  const agent = agents.find((a) => a.id === agentId) ?? agents[0]
+  const agentEntry = apiAgents?.find(
+    (entry) => entry.kind === "agent" && entry.id === agent?.id,
+  )
+  // An agent with a workspace and no fixed repository gets its repository
+  // here, at each start (M4 6.15).
+  const workspace = agentEntry?.kind === "agent" ? agentEntry.workspace : null
+  const needsRepository = workspace !== null && workspace.repository === null
+  // The list loads only while the form is open, for an agent that needs it.
+  const repositoryPick = useRepositoryPick(
+    needsRepository && state.open ? agent?.id : undefined,
+  )
+  const repositoryRef = React.useRef<HTMLInputElement>(null)
   // Reset the form when the dialog opens, or its agent changes while open.
   const openFor = state.open ? (wanted ? state.agent : first) : null
   const [seenOpenFor, setSeenOpenFor] = React.useState(openFor)
@@ -58,10 +77,11 @@ export function StartDialog() {
     if (openFor !== null) {
       setAgentId(openFor)
       setInput("")
+      setNoRepository(false)
+      repositoryPick.reset()
       start.reset()
     }
   }
-  const agent = agents.find((a) => a.id === agentId) ?? agents[0]
   // A manual trigger with no input declared takes no text, and the service
   // refuses text for it.
   const takesInput = apiAgents?.some(
@@ -75,19 +95,40 @@ export function StartDialog() {
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
   if (!agent) return null
 
-  // A refusal of the input shows at the field. Other failures show below,
-  // and so does a refusal of an agent that has no field to show it at.
-  const refused =
-    start.error instanceof ApiRequestError && start.error.status === 400
+  // A refusal of the repository shows at the picker, and a refusal of the
+  // input at its field. Other failures show below, and so does a refusal of
+  // an agent that has no field to show it at.
+  const repository = needsRepository ? repositoryPick.value : null
+  const failure = start.error instanceof ApiRequestError ? start.error : null
+  const atPicker =
+    needsRepository &&
+    failure !== null &&
+    ((failure.status === 400 && /repositor/i.test(failure.message)) ||
+      (repository !== null && failure.message.includes(repository)))
+  const refused = failure !== null && failure.status === 400 && !atPicker
   const atField = refused && takesInput
   const fieldError = atField ? start.error?.message : undefined
-  const otherError = atField ? undefined : start.error?.message
+  const repositoryError = noRepository
+    ? "Pick a repository."
+    : atPicker
+      ? failure.message
+      : undefined
+  const otherError = atField || atPicker ? undefined : start.error?.message
 
   const submit = () => {
     if (start.isPending) return
+    if (needsRepository && repository === null) {
+      setNoRepository(true)
+      repositoryRef.current?.focus()
+      return
+    }
     const text = takesInput ? input.trim() : ""
     start.mutate(
-      { agentId: agent.id, ...(text ? { input: text } : {}) },
+      {
+        agentId: agent.id,
+        ...(text ? { input: text } : {}),
+        ...(repository === null ? {} : { repository }),
+      },
       {
         onSuccess: ({ run }) => {
           close()
@@ -152,6 +193,7 @@ export function StartDialog() {
                 if (to === undefined) return
                 e.preventDefault()
                 setAgentId(agents[to]!.id)
+                setNoRepository(false)
                 start.reset()
                 const radios = e.currentTarget.querySelectorAll<HTMLElement>(
                   "[role=radio]:not(:disabled)",
@@ -168,6 +210,7 @@ export function StartDialog() {
                   tabIndex={a.id === agent.id ? 0 : -1}
                   onClick={() => {
                     setAgentId(a.id)
+                    setNoRepository(false)
                     start.reset()
                   }}
                   className={cn(
@@ -225,6 +268,18 @@ export function StartDialog() {
                 </button>
               ))}
             </div>
+            {needsRepository && workspace !== null && (
+              <RepositoryField
+                pick={repositoryPick}
+                cap={workspace.maxNetwork}
+                error={repositoryError}
+                inputRef={repositoryRef}
+                onPick={() => {
+                  setNoRepository(false)
+                  if (start.isError) start.reset()
+                }}
+              />
+            )}
             {takesInput && (
               <div className="grid gap-1.5">
                 <Label htmlFor="start-input" className="text-[0.8125rem]">
