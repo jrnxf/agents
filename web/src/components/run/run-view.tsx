@@ -213,7 +213,13 @@ function RunHeader({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {sandbox !== null && (
-            <SandboxChip sandbox={sandbox} now={now} followUp={followUp} />
+            <SandboxChip
+              sandbox={sandbox}
+              now={now}
+              followUp={followUp}
+              repository={run.workspace?.repository ?? null}
+              network={run.workspace?.network ?? null}
+            />
           )}
           {context !== null && (
             <span className="hidden @2xl/header:contents">

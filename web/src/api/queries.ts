@@ -32,9 +32,12 @@ import type {
   FollowUpRequest,
   FollowUpResponse,
   SendNowResponse,
+  SetRepositoryNetworkRequest,
+  SetRepositoryNetworkResponse,
   AgentResponse,
   WorkspaceToolsResponse,
   RemoveSteerResponse,
+  RepositoriesResponse,
   RetryRunRequest,
   RetryRunResponse,
   RunDetailResponse,
@@ -452,6 +455,55 @@ export function useStartRun() {
     // refreshes too. With no answer, any run of any agent may have changed.
     onSettled: (data) =>
       runChanged(client, { runId: data?.run.id, agentId: data?.run.agentId }),
+  })
+}
+
+// The service keeps the list for 1m, so a read in that time gets the same
+// list. A 503 says that the GitHub App is not set up or that GitHub did not
+// answer, so it takes the usual retries.
+export const repositoriesQuery = queryOptions({
+  queryKey: keys.repositories,
+  queryFn: ({ signal }) =>
+    api.get<RepositoriesResponse>("/api/repositories", signal),
+  select: (data) => data.repositories,
+  staleTime: 60_000,
+})
+
+/**
+ * The repositories for the picker of the start form (M4 6.15). It loads only
+ * when the picked agent has a workspace with no fixed repository.
+ */
+export function useRepositories(enabled: boolean) {
+  return useQuery({ ...repositoriesQuery, enabled })
+}
+
+/** The newest runs of one agent, with no Suspense. It rests with no id. */
+export function useRecentAgentRuns(agentId: string | undefined) {
+  return useQuery({
+    ...recentQuery(agentId ?? ""),
+    enabled: agentId !== undefined,
+  })
+}
+
+/**
+ * Sets the network level of one repository. Only the owner does it, from the
+ * start form. The list loads again after any answer, so the picker shows the
+ * level that the service holds.
+ */
+export function useSetRepositoryNetwork() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      repository,
+      ...request
+    }: SetRepositoryNetworkRequest & { repository: string }) => {
+      const [owner = "", name = ""] = repository.split("/")
+      return api.put<SetRepositoryNetworkResponse>(
+        `/api/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/network`,
+        request,
+      )
+    },
+    onSettled: () => refresh(client, keys.repositories),
   })
 }
 
