@@ -1133,23 +1133,31 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
    * one to its end. A 429 here instead made `claude` back off: after a Send
    * now cut a reply, the next turn waited up to twice as long as the cut
    * reply, and `claude` failed the run when the reply took longer than its
-   * 10 tries (about 3m). "busy" after `holdWaitMs`, or when the sandbox or
-   * the proxy of the run cuts the request.
+   * 10 tries (about 3m). On "room" it calls `take` in the same step as the
+   * check, with no await between, so two requests that wake on the end of
+   * one reply cannot both pass the cap. "busy" after `holdWaitMs`, or when
+   * the proxy of the run closes. "gone" when the sandbox drops the request.
    */
   async function waitForRoom(
     run: Live,
     worstUsd: number,
-    signal: AbortSignal
-  ): Promise<"room" | "cap" | "busy"> {
+    signal: AbortSignal,
+    take: () => void
+  ): Promise<"room" | "cap" | "busy" | "full" | "gone"> {
     const { ledger } = run
     const cut = AbortSignal.any([signal, run.abort.signal])
     const deadline = performance.now() + holdWaitMs
     for (;;) {
+      if (signal.aborted) return "gone"
       if (ledger.spentUsd >= run.maxUsd) return "cap"
       if (
         ledger.holders === 0 ||
         ledger.spentUsd + ledger.heldUsd + worstUsd <= run.maxUsd
       ) {
+        // The memory of the records that wait has a bound. A request that
+        // could add one waits until the database takes them.
+        if (queue.length >= MAX_UNWRITTEN_RECORDS) return "full"
+        take()
         return "room"
       }
       const left = deadline - performance.now()
@@ -1272,8 +1280,14 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         })
       : 0
     const room = messages
-      ? await waitForRoom(run, worstUsd, request.signal)
+      ? await waitForRoom(run, worstUsd, request.signal, () => hold(worstUsd))
       : "room"
+    if (room === "gone") {
+      // The sandbox dropped the request while it waited: nobody reads a
+      // refusal, so none is recorded.
+      release()
+      return new Response(null, { status: 499 })
+    }
     if (room === "cap") {
       return refused(
         { reason: "cap", status: 402, type: "invalid_request_error", model },
@@ -1286,15 +1300,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         "The open model requests of the run may reach its spend limit. Try again when one ends."
       )
     }
-    // The memory of the records that wait has a bound. A request that
-    // could add one waits until the database takes them.
-    if (messages && queue.length >= MAX_UNWRITTEN_RECORDS) {
+    if (room === "full") {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
         "The service cannot store the cost of model requests now. Try again later."
       )
     }
-    if (messages) hold(worstUsd)
 
     if (run.credential.header === "authorization") {
       if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
