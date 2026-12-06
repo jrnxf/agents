@@ -453,6 +453,7 @@ type ApiSkill = { name: string; description: string }
 // RunDetailResponse gains:
 //   chain: { id: string; number: number; state: ApiRunState;
 //            trigger: TriggerKind; createdAt: string }[] // in order
+//   tip: string | null // the run that takes the next follow-up (5.2)
 ```
 
 `TriggerKind` gains `"followup"`, in `platform/db/runs.ts` and in the copy of `platform/http/routes/runs.ts`.

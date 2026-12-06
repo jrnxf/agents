@@ -1,13 +1,17 @@
 import * as React from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
 
-import { useSuspenseAgents, useSuspenseRun } from "@/api/queries"
+import { earlierRuns } from "@/api/chat"
+import { runQuery, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
 import { keys } from "@/api/keys"
 import { refresh } from "@/api/refresh"
-import { useRunStream } from "@/api/sse"
+import { useChainStreams, useRunStream } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
 import { PageHeader } from "@/components/page"
 import { RunView } from "@/components/run/run-view"
+
+/** How long the page waits for the earlier runs of the chat at most. */
+const EARLIER_WAIT_MS = 3_000
 
 /** The run screen. It reads the run row from the API and the steps from the stream. */
 export function RunPage({ runId }: { runId: string }) {
@@ -21,6 +25,20 @@ function RunPageBody({ runId }: { runId: string }) {
   const run = useSuspenseRun(runId)
   const agents = useSuspenseAgents()
   const { view, connection } = useRunStream(runId)
+  // The earlier runs of the chat show above this run (interactive session
+  // 5.1). Each one has ended, so its row does not change. An earlier run that
+  // fails to load is left out: it never holds the page of this run.
+  const earlierIds = earlierRuns(run.data.chain, runId)
+  const earlierRows = useQueries({
+    // No retry: a failed earlier run is left out at once.
+    queries: earlierIds.map((id) => ({ ...runQuery(id), retry: false })),
+  })
+  const streams = useChainStreams(earlierIds)
+  const [waited, setWaited] = React.useState(false)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setWaited(true), EARLIER_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [])
   const ended = view.ended
   React.useEffect(() => {
     // The run row holds the end time, the cost and the failed step. The live
@@ -48,9 +66,32 @@ function RunPageBody({ runId }: { runId: string }) {
   }
   // The steps come from the stream. Until its first frame, the transcript
   // would be empty and then jump, so the skeleton holds the place.
-  if (connection === "connecting" && view.lastSeq === 0) {
+  // An earlier run sends all its events, then `end`. The chat shows once
+  // each of them did, so the runs above do not push this one down. A stream
+  // that keeps failing holds the page for a short time only.
+  const earlierReady = earlierIds.every((id, index) => {
+    const stream = streams.get(id)
+    const query = earlierRows[index]
+    const rowDone = query?.isError === true || query?.data !== undefined
+    const streamDone =
+      stream?.view.ended === true || stream?.connection === "not_found"
+    return rowDone && streamDone
+  })
+  if (
+    (connection === "connecting" && view.lastSeq === 0) ||
+    (!earlierReady && !waited)
+  ) {
     return <RunSkeleton />
   }
+  const earlier = new Map(
+    earlierIds.flatMap((id, index) => {
+      const stream = streams.get(id)
+      const row = earlierRows[index]?.data?.run
+      return stream === undefined || row === undefined || !stream.view.ended
+        ? []
+        : [[id, { run: row, view: stream.view }] as const]
+    })
+  )
   const row = run.data.run
   const agent = agents.data.find((entry) => entry.id === row.agentId)
   return (
@@ -61,6 +102,7 @@ function RunPageBody({ runId }: { runId: string }) {
         view={view}
         agentModel={agent?.kind === "agent" ? agent.model : null}
         connection={connection}
+        chat={{ chain: run.data.chain, tip: run.data.tip, earlier }}
       />
     </div>
   )

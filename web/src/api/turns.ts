@@ -533,29 +533,6 @@ export function buildTurns(input: TurnsInput): Turn[] {
   })
 }
 
-/** The model and tool time of the whole run: the sums of its turns. */
-export function runSplit(turns: readonly Turn[]): {
-  modelMs: number
-  toolMs: number
-  inputTokens: number
-  outputTokens: number
-  calls: number
-} {
-  let modelMs = 0
-  let toolMs = 0
-  let inputTokens = 0
-  let outputTokens = 0
-  let calls = 0
-  for (const t of turns) {
-    modelMs += t.modelMs ?? 0
-    toolMs += t.toolMs ?? 0
-    inputTokens += t.inputTokens
-    outputTokens += t.outputTokens
-    calls += t.calls.reduce((n, c) => n + c.steps.length, 0)
-  }
-  return { modelMs, toolMs, inputTokens, outputTokens, calls }
-}
-
 /**
  * What a call line shows after the tool name. A few calls show their
  * arguments ("last-mail, seen"). More calls show a count ("×13") and how
