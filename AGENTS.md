@@ -5,6 +5,23 @@
 - UI text: write an abbreviated time with no space between the number and the unit (`12s`, `18m`, `2d`).
 - Database: write each query with Drizzle (`db.orm`, awaited through `run()`) in `platform/db/`. A raw `.query()` call fails the `agents/no-raw-sql` lint rule. Keep raw SQL only where Drizzle cannot write the query, with an `oxlint-disable-next-line agents/no-raw-sql -- <reason>` comment. Tests may use raw SQL.
 
+## Pre-commit
+
+Run `bun preflight` before each commit. It runs lint, format check, typecheck and the tests in parallel, then the package check and the browser tests. Do not commit while it fails. Fix the issues first. CI runs the same command (`bun run check`).
+
+## Lint and format
+
+- Format with `bun run format` (oxfmt). Never run prettier: it reflows files into a different style.
+- Lint rules with few findings are errors. The `--max-warnings` cap in the `lint` script covers only the large warning groups. New code must not add warnings. When you remove some, lower the cap.
+- A disable comment names the rule and gives a reason: `// oxlint-disable-next-line <plugin>/<rule> -- <reason>`. A disable comment that no longer matches a finding fails lint.
+- The rules of this repository (`agents/*`) live in `scripts/lint/agents-plugin.ts`.
+
+## TypeScript style
+
+- Use `type`, not `interface`.
+- Never use non-null assertions (`x!`). Narrow, use `??`, or return early.
+- Use `Boolean(value)`, not `!!value`.
+
 ## Add an environment variable
 
 The service reads all config and secrets from its environment, and nothing else.
