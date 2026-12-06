@@ -794,6 +794,7 @@ describe("submit", () => {
         },
         // No run starts, so no tool reaches GitHub.
         create: () => Promise.reject(new Error("Not used.")),
+        moveBranch: () => Promise.reject(new Error("Not used.")),
         request: () => Promise.reject(new Error("Not used.")),
       },
     })

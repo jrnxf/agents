@@ -1,15 +1,22 @@
-// The `pr.open` tool (M4 6.7, ticket loop spec 5.7). The model gives a title
-// and a body. The service takes the commits of the workspace as a bundle,
-// checks them in its mirror, and creates one new branch with one commit and a
-// pull request through the GitHub API. The model chooses no branch and no
-// repository, and the run gives no run number and no run link to GitHub.
+// The `pr.open` tool (M4 6.7, ticket loop spec 5.7, interactive session
+// 5.8). The model gives a title and a body. The service takes the commits of
+// the workspace as a bundle and checks them in its mirror. The first call of
+// a chat creates the branch of the chat with one commit and opens a pull
+// request through the GitHub API (the create mode). A later call adds one
+// commit to that branch while the pull request is open (the update mode). The
+// model chooses no branch and no repository, and the run gives no run number
+// and no run link to GitHub.
 
 import { z } from "zod"
 
 import {
   defineTool,
+  KnownResult,
   ToolError,
   type ChangedFile,
+  type GitHubRecord,
+  type PullRequestMode,
+  type PullRequestTarget,
   type Received,
   type ToolContext,
   type ToolRepository,
@@ -158,15 +165,24 @@ function refuseCall(reason: string): never {
   )
 }
 
+const targetShape = z.object({
+  mode: z.enum(["create", "update"]),
+  repository: z.string(),
+  branch: z.string(),
+  branchHead: z.string().nullable(),
+  pullRequest: z.number().int().positive().nullable(),
+})
+
 /**
- * The commit that the owner approved for this call, with the text of its
- * card. The sandbox can call the tool with no hook before it (M4 6.7, design
- * B), so the handler checks the approval itself and trusts no other input.
+ * The commit and the target that the owner approved for this call, with the
+ * text of its card. The sandbox can call the tool with no hook before it (M4
+ * 6.7, design B), so the handler checks the approval itself and trusts no
+ * other input.
  */
 function approvedWork(
   text: { title: string; body: string },
   context: ToolContext
-): { commit: string } {
+): { commit: string; target: PullRequestTarget } {
   const approval = context.approvedCall
   if (approval === undefined) {
     // Also with the `auto` policy: no rule of the agent can skip the owner.
@@ -176,6 +192,13 @@ function approvedWork(
   }
   if (approval.commit === null) {
     refuseCall("The approval of this call names no imported commit.")
+  }
+  const target = targetShape.safeParse(approval.target)
+  if (!target.success) {
+    // Only a card from before the PR update task has no target.
+    refuseCall(
+      "The approval of this call names no branch and no mode, because the card is from before an update of the service. Call pr.open again."
+    )
   }
   const card = input.safeParse(approval.input)
   if (
@@ -187,34 +210,117 @@ function approvedWork(
       "The title or the body of this call differs from the approved card."
     )
   }
-  return { commit: approval.commit }
+  return { commit: approval.commit, target: target.data }
+}
+
+/**
+ * The mode of a call (5.8). A ticket run always takes the create mode, as
+ * M4 6.7 says. Every other run takes the update mode when the service wrote
+ * the branch of its chat already.
+ */
+function modeOf(
+  repository: ToolRepository,
+  record: GitHubRecord
+): PullRequestMode {
+  return repository.ticket === null && record.branchHead !== null
+    ? "update"
+    : "create"
+}
+
+function targetOf(
+  mode: PullRequestMode,
+  record: GitHubRecord
+): PullRequestTarget {
+  return {
+    mode,
+    repository: record.repository,
+    branch: record.branch,
+    branchHead: record.branchHead,
+    pullRequest: record.pullRequest,
+  }
 }
 
 // The keyword check, then steps 1 to 3. The card of a rerun after a crash
 // has the approval of its call: it reads that commit in the mirror, and
-// never the workspace, so a commit after the first card changes nothing.
+// never the workspace, so a commit after the first card changes nothing. The
+// update mode lists the files that changed since the pushed commit.
 async function prepare(
   text: { title: string; body: string },
   context: ToolContext
-): Promise<{ repository: ToolRepository; work: Received }> {
+): Promise<{
+  repository: ToolRepository
+  target: PullRequestTarget
+  work: Received
+}> {
   const approved =
     context.approvedCall === undefined ? null : approvedWork(text, context)
   const repository = repositoryOf(context)
   refuseClosingKeywords(text)
+  const record = await repository.record()
+  const mode = modeOf(repository, record)
+  const from = mode === "update" ? record.pushedCommit : null
   const work =
     approved === null
       ? await repository.receive(
           context.toolCall.id,
           await bundleOf(context, repository.baseCommit),
+          from,
           context.signal
         )
-      : await repository.imported(approved.commit, context.signal)
-  if (work.files.length === 0) {
+      : await repository.imported(approved.commit, from, context.signal)
+  if (mode === "create" && work.files.length === 0) {
     throw new ToolError(
       "The commits of the workspace change no file, so there is nothing to open a pull request for."
     )
   }
-  return { repository, work }
+  return { repository, target: targetOf(mode, record), work }
+}
+
+// The branch on GitHub against the card: `moved` when its head is not the
+// recorded head, `same` when its tree is the tree of the work (5.8 step 2).
+type LiveBranch = { moved: boolean; same: boolean }
+
+// The question and the effect of the card for each mode (5.8 step 2).
+function cardText(target: PullRequestTarget, live: LiveBranch) {
+  const where = `the branch \`${target.branch}\` of \`${target.repository}\``
+  if (target.mode === "create") {
+    return {
+      question: "Open this pull request?",
+      effect: `Creates 1 new branch in \`${target.repository}\` and opens 1 pull request. Nothing merges.`,
+    }
+  }
+  // The branch is not at the recorded head: the handler checks the branch,
+  // and writes nothing on GitHub (step 4).
+  if (target.pullRequest !== null && live.moved) {
+    return {
+      question: `Check pull request #${target.pullRequest}?`,
+      effect: `The branch \`${target.branch}\` is not at the commit that this chat wrote last. Writes nothing on GitHub.`,
+    }
+  }
+  if (target.pullRequest !== null) {
+    return {
+      question: `Update pull request #${target.pullRequest}?`,
+      effect: `Adds 1 commit to ${where}. Nothing merges.`,
+    }
+  }
+  return {
+    question: `Open a pull request from \`${target.branch}\`?`,
+    effect:
+      live.same && !live.moved
+        ? `Opens 1 pull request from ${where}. Nothing merges.`
+        : `Adds 1 commit to ${where} and opens 1 pull request from it. Nothing merges.`,
+  }
+}
+
+// Step 3: the target of the card must still be the record of the chat.
+function sameTarget(a: PullRequestTarget, b: PullRequestTarget): boolean {
+  return (
+    a.mode === b.mode &&
+    a.repository === b.repository &&
+    a.branch === b.branch &&
+    a.branchHead === b.branchHead &&
+    a.pullRequest === b.pullRequest
+  )
 }
 
 function lineCount(files: readonly ChangedFile[]) {
@@ -238,10 +344,35 @@ function fileList(files: readonly ChangedFile[]): string {
   return shown.join("\n")
 }
 
+// The card of a call (M4 6.4, 6.7).
+function card(
+  text: { title: string; body: string },
+  target: PullRequestTarget,
+  work: Received,
+  live: LiveBranch
+) {
+  return {
+    ...cardText(target, live),
+    fields: [
+      { label: "Repository", value: target.repository },
+      { label: "Branch", value: target.branch },
+      { label: "Title", value: text.title },
+      { label: "Commit", value: work.head.slice(0, 12) },
+      { label: "Files changed", value: String(work.files.length) },
+      { label: "Lines", value: lineCount(work.files) },
+    ],
+    body: `${fileList(work.files)}\n\n${text.body}`,
+    // The approval row keeps them, and the handler publishes only that
+    // commit, only to that target.
+    commit: work.head,
+    target,
+  }
+}
+
 export function createPrOpenTool() {
   return defineTool({
     name: NAME,
-    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone. Commit the work first: changes that are not committed are not in it. The service creates the branch (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
+    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone, or add new commits to the open pull request of this chat. Commit the work first: changes that are not committed are not in it. The first call creates the branch of the chat (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. When the chat has an open pull request, a call adds one commit with the changes since the last call to its branch, with the title and the body as its message, and the pull request text does not change. When that pull request is merged or closed, the call fails, and the person starts a new run. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
     effect: "write",
     needsSandbox: true,
     alwaysAsk: true,
@@ -250,59 +381,82 @@ export function createPrOpenTool() {
     // Steps 1 to 3 run when the card is made, so the card shows the files
     // that the service will commit (M4 6.4, 6.7).
     approval: async (text, context) => {
-      const { repository, work } = await prepare(text, context)
-      return {
-        question: "Open this pull request?",
-        effect: `Creates 1 new branch in \`${repository.name}\` and opens 1 pull request. Nothing merges.`,
-        fields: [
-          { label: "Repository", value: repository.name },
-          { label: "Branch", value: repository.branch },
-          { label: "Title", value: text.title },
-          { label: "Commit", value: work.head.slice(0, 12) },
-          { label: "Files changed", value: String(work.files.length) },
-          { label: "Lines", value: lineCount(work.files) },
-        ],
-        body: `${fileList(work.files)}\n\n${text.body}`,
-        // The approval row keeps it, and the handler publishes only it.
-        commit: work.head,
+      const { target, work } = await prepare(text, context)
+      if (target.mode === "create") {
+        return card(text, target, work, { moved: false, same: false })
       }
-    },
-    // A pull request from the branch means that the call took effect. A
-    // branch with no pull request means that the call stopped after the
-    // branch: the result is not known, so the owner decides on a rerun, and
-    // the rerun takes that branch (M4 6.5). With neither, nothing was
-    // written that anyone sees.
-    reconcile: async (context) => {
+      // Step 2: the branch at the recorded head with the tree of the work
+      // and a pull request writes nothing, so the call needs no card. A
+      // rerun card after a crash has an approval, and its call ends the same
+      // way. A branch that is not at the recorded head gets the card, and the
+      // handler says why (step 4).
       const repository = repositoryOf(context)
-      const found = await repository.findPullRequest()
-      if (found !== null) return found
-      if (await repository.hasBranch()) {
-        throw new Error(
-          `The branch ${repository.branch} exists with no pull request.`
+      const head = await repository.branchHead()
+      const live = {
+        moved: head?.commit !== target.branchHead,
+        same: head?.tree === work.headTree,
+      }
+      if (!live.moved && live.same && target.pullRequest !== null) {
+        const pull = await repository.pullRequest(target.pullRequest)
+        if (pull.state !== "open") {
+          throw new ToolError(
+            `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`
+          )
+        }
+        throw new KnownResult(
+          `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`
         )
       }
-      return null
+      return card(text, target, work, live)
     },
-    // Step 4 and 5 read only the approved commit in the mirror. The
+    // The write record of the call attempt and the head of the branch tell
+    // the result (5.8). A result that is not known asks the owner for a
+    // rerun (M4 6.5).
+    reconcile: async (context) =>
+      repositoryOf(context).reconcile({
+        toolUseId: context.toolCall.id,
+        attempt: context.toolCall.attempt ?? 1,
+      }),
+    // The handler reads only the approved commit in the mirror. The
     // workspace is never read again, so a commit after the card changes
     // nothing (M4 6.7).
     handler: async (text, context) => {
-      const { commit } = approvedWork(text, context)
+      const { commit, target } = approvedWork(text, context)
       const repository = repositoryOf(context)
       refuseClosingKeywords(text)
+      const call = {
+        toolUseId: context.toolCall.id,
+        attempt: context.toolCall.attempt ?? 1,
+      }
       try {
-        const work = await repository.imported(commit, context.signal)
-        return await repository.openPullRequest(work, text, context.signal)
+        // Step 3: the record of the chat must be the one of the card.
+        const record = await repository.record()
+        const now = targetOf(modeOf(repository, record), record)
+        if (!sameTarget(now, target)) {
+          throw new ToolError(
+            `The pull request of this chat changed after the approval. Call ${NAME} again.`
+          )
+        }
+        const from = target.mode === "update" ? record.pushedCommit : null
+        const work = await repository.imported(commit, from, context.signal)
+        return target.mode === "create"
+          ? await repository.openPullRequest(work, text, call, context.signal)
+          : await repository.updatePullRequest(
+              work,
+              text,
+              call,
+              target,
+              context.signal
+            )
       } catch (error) {
-        // The stop itself is thrown only before the branch is made (M4 6.7),
-        // so nothing was written. A stop for a deploy then does not fail the
-        // run. Any other error keeps its own message: after the branch, a
-        // failure of GitHub can leave a branch with no pull request.
+        // The stop itself is thrown only before the first write that anyone
+        // sees (M4 6.7), so nothing was written. A stop for a deploy then
+        // does not fail the run. Any other error keeps its own message.
         if (
           context.signal?.aborted === true &&
           error === context.signal.reason
         ) {
-          refuseCall("The service stopped before it made the branch.")
+          refuseCall("The service stopped before it wrote the branch.")
         }
         throw error
       }
