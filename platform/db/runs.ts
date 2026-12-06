@@ -46,6 +46,7 @@ import type {
   ModelSpendEvent,
   NoteEvent,
   RunCancelEvent,
+  SandboxEvent,
   StepKind,
   StepEndEvent,
   StepStatus,
@@ -996,6 +997,57 @@ export async function appendEvent(
   return row.at
 }
 
+/**
+ * One past the last seq in the log of the run: 1 for a run with no event.
+ * A stream starts there, after the events that the service wrote before it.
+ */
+export async function nextEventSeq(db: Db, runId: string): Promise<number> {
+  const [last] = await run(
+    db.orm
+      .select({ seq: sql<number>`COALESCE(MAX(${runEvents.seq}), 0)` })
+      .from(runEvents)
+      .where(eq(runEvents.runId, runId))
+  )
+  return Number(last?.seq ?? 0) + 1
+}
+
+/**
+ * The state of the last `sandbox` event of each run (interactive session
+ * 5.7). A run with no such event is not in the map. One query per run: the
+ * primary key reads the log back from its end to the last `sandbox` event.
+ * The `running` event comes at the attach, so the read covers about the
+ * current stream, not the whole log. The callers pass the live runs only.
+ */
+export async function lastSandboxStates(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, SandboxEvent["state"]>> {
+  const states = await Promise.all(
+    runIds.map((runId) => lastSandboxState(db, runId))
+  )
+  const found = new Map<string, SandboxEvent["state"]>()
+  runIds.forEach((runId, index) => {
+    const state = states[index]
+    if (state !== undefined) found.set(runId, state)
+  })
+  return found
+}
+
+async function lastSandboxState(
+  db: Db,
+  runId: string
+): Promise<SandboxEvent["state"] | undefined> {
+  const [row] = await run(
+    db.orm
+      .select({ event: runEvents.event })
+      .from(runEvents)
+      .where(and(eq(runEvents.runId, runId), eq(runEvents.type, "sandbox")))
+      .orderBy(desc(runEvents.seq))
+      .limit(1)
+  )
+  return (row?.event as SandboxEvent | undefined)?.state
+}
+
 // The time of each new row by its seq.
 async function appendEventsWith(
   orm: Orm,
@@ -1097,6 +1149,7 @@ export type ServiceEventBody =
   | ApprovalEvent
   | ApprovalUpdateEvent
   | ModelSpendEvent
+  | SandboxEvent
   | StepEndEvent
 
 /**

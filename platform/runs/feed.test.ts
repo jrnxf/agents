@@ -51,6 +51,7 @@ function run(
     resultUrl: null,
     handoff: null,
     workspace: null,
+    attachments: [],
     failedStep: null,
     failureMessage: null,
     failureKind: null,

@@ -10,6 +10,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
+import type { Attachments } from "../attachments/service"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -30,6 +31,7 @@ import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import type { NoteEvent, PlatformEvent } from "../runtime/events"
 import { createFakeRunner } from "../runtime/fake-runner"
+import type { HeldSteer, ImageBlock } from "../runtime/runner"
 import { createCanceller } from "./cancel"
 import { createSteerer, SteerError, type Steerer } from "./steer"
 
@@ -505,7 +507,8 @@ describe("the steer routes", () => {
 
 describe("Send now", () => {
   // The bug: after a defer or a restart, the new stream does not know a
-  // steer that a Send now held, so "Send again" answered 404.
+  // steer that a Send now held, so "Send again" answered 404, or sent it
+  // with no file paths, or sent an empty message for a steer of images.
   test("finds a held steer of an earlier stream in the log, and not after a remove", async () => {
     const run = await createRun(db, {
       agentId: "echo",
@@ -515,37 +518,97 @@ describe("Send now", () => {
     })
     await moveRun(db, run.id, "running")
     const steerId = randomUUID()
+    const lines = ["Attached: /work/attachments/notes.txt (3 B)"]
+    const imageId = randomUUID()
+    const imagesOnly = randomUUID()
     await appendEvent(db, run.id, {
       type: "steer",
       id: steerId,
       text: "Held.",
+      lines,
       seq: 1,
+    })
+    await appendEvent(db, run.id, {
+      type: "steer",
+      id: imagesOnly,
+      text: "",
+      attachments: [{ id: imageId, name: "a.png", kind: "image", bytes: 3 }],
+      seq: 2,
     })
     await appendEvent(db, run.id, {
       type: "steer.now",
       id: steerId,
       cut: "steer",
       resent: [],
-      held: [steerId],
-      seq: 2,
+      held: [steerId, imagesOnly],
+      seq: 3,
     })
     // A stream that does not know the steer answers not_found, unless the
     // steerer gives it the text.
     const calls: unknown[] = []
     const executor = {
-      sendNow: async (_run: string, _id: string, held?: { text: string }) => {
+      sendNow: async (_run: string, _id: string, held?: HeldSteer) => {
         calls.push(held)
         return held === undefined ? "not_found" : "sending"
       },
+      subscribeAll: () => () => undefined,
     } as unknown as Executor
-    const steerer = createSteerer({ db, executor })
+    const image: ImageBlock = {
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: "aGk=" },
+    }
+    const attachments = {
+      images: async (ids: readonly string[]) =>
+        ids.includes(imageId) ? [image] : [],
+    } as unknown as Attachments
+    const steerer = createSteerer({ db, executor, attachments })
 
     await steerer.sendNow(run.id, steerId)
-    expect(calls).toEqual([undefined, { text: "Held." }])
+    await steerer.sendNow(run.id, imagesOnly)
+    expect(calls).toEqual([
+      undefined,
+      { text: "Held.", lines, images: [] },
+      undefined,
+      { text: "", lines: [], images: [image] },
+    ])
 
     // The owner sent it again, and then took it back.
-    await appendEvent(db, run.id, { type: "steer.remove", id: steerId, seq: 3 })
+    await appendEvent(db, run.id, { type: "steer.remove", id: steerId, seq: 4 })
     expect(await reason(steerer.sendNow(run.id, steerId))).toBe("not_found")
+  })
+
+  // Bug: the owner removes a steer that Send now pushed again, and its
+  // uploads go back to unsent while the session holds them.
+  test("a remove of a steer that the model read before keeps its uploads", async () => {
+    const run = await createRun(db, {
+      agentId: "echo",
+      trigger: manual,
+      title: "Resent",
+      pool: "api",
+    })
+    await moveRun(db, run.id, "running")
+    const steerId = randomUUID()
+    await appendEvent(db, run.id, {
+      type: "steer",
+      id: steerId,
+      text: "Look.",
+      seq: 1,
+    })
+    await appendEvent(db, run.id, { type: "steer.read", id: steerId, seq: 2 })
+    const executor = {
+      removeSteer: async () => "removed",
+      subscribeAll: () => () => undefined,
+    } as unknown as Executor
+    const released: unknown[] = []
+    const attachments = {
+      release: async (_run: string, ids: string[]) => released.push(...ids),
+      removeSteerFiles: async () => undefined,
+      forgetSteerFiles: () => undefined,
+    } as unknown as Attachments
+    const steerer = createSteerer({ db, executor, attachments })
+
+    await steerer.remove(run.id, steerId)
+    expect(released).toEqual([])
   })
 
   test("the route answers 409 with the reason, and 404 for no run or no steer", async () => {

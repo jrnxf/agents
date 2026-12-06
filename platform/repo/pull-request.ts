@@ -1,22 +1,59 @@
-// The repository of a run with a workspace, as `pr.open` reaches it (M4 6.7).
-// The service holds the name, the branch and the ticket, so the model chooses
-// none of them. Steps 2 and 3 run in the mirror. Steps 4 and 5 run with the
-// GitHub API: the client can only create, so no step can move a branch that
-// exists, and no step runs `git push`.
+// The repository of a run with a workspace, as `pr.open` reaches it (M4 6.7,
+// interactive session 5.8). The service holds the name, the branch and the
+// ticket, so the model chooses none of them. Steps 2 and 3 run in the mirror.
+// The GitHub writes run with the GitHub API. The create mode creates the
+// branch of the chat. The update mode moves that branch by one commit whose
+// parent is the head that the service last wrote, with `updateRefs` (4.2).
+// A write record comes before each write of the branch, so recovery after a
+// crash compares exact commits. No step runs `git push`.
 
 import {
+  ReconcileError,
   ToolError,
+  type CallAttempt,
+  type GitHubRecord,
+  type PullRequestResult,
+  type PullRequestState,
+  type PullRequestTarget,
   type PullRequestText,
   type Received,
   type ToolRepository,
 } from "../define"
+import type { GitHubWrite } from "../db/github-writes"
 import { githubErrorBody, type GitHubClient } from "../github/app"
 import type { Mirrors } from "./mirror"
 import { GitHubError } from "../github/error"
 
+/**
+ * The records of the workspace row of the run and of its GitHub writes. The
+ * service backs them with the database (platform/db/github-writes.ts).
+ */
+export type GitHubRecords = {
+  /** The GitHub record of the workspace row of the run. */
+  read(): Promise<GitHubRecord>
+  /** Stores a write record before the write of the branch. */
+  writing(write: Omit<GitHubWrite, "done">): Promise<void>
+  /** The write record of one call attempt of the run, or null. */
+  write(call: CallAttempt): Promise<GitHubWrite | null>
+  /** The write record of the branch that is not done, with this head after. */
+  late(afterOid: string): Promise<GitHubWrite | null>
+  /**
+   * Marks a write done and records its head in the row, in one step. With
+   * `keepPushedCommit`, the row keeps its pushed commit.
+   */
+  landed(
+    write: GitHubWrite,
+    options?: { keepPushedCommit: boolean }
+  ): Promise<void>
+  /** Records the number of the pull request of the chat in the row. */
+  pullRequest(number: number): Promise<void>
+}
+
 export type RunRepositoryOptions = {
-  github: Pick<GitHubClient, "create" | "request">
-  mirrors: Pick<Mirrors, "receive" | "imported" | "blob">
+  github: Pick<GitHubClient, "create" | "request" | "moveBranch">
+  mirrors: Pick<Mirrors, "receive" | "imported" | "blob" | "pin">
+  records: GitHubRecords
+  agentId: string
   /** `owner/name` on GitHub. */
   name: string
   runId: string
@@ -25,6 +62,8 @@ export type RunRepositoryOptions = {
   ticket: { issue: number; attempt: number } | null
   /** The issue of a run from an issue label (M4 6.13). */
   issue?: number | null
+  /** True when the run took its branch from an earlier run of its chat. */
+  inherited: boolean
 }
 
 // GitHub keeps a deleted path in a tree entry with no blob. The mode must
@@ -76,6 +115,20 @@ async function created<T>(
 const stringField = (name: string) => (body: Record<string, unknown>) =>
   typeof body[name] === "string" ? body[name] : undefined
 
+// The number and the URL of a pull request in an answer of GitHub.
+function pullOf(
+  body: Record<string, unknown> | undefined
+): { number: number; url: string } | undefined {
+  const number = body?.number
+  const url = body?.html_url
+  // The row takes the number, and its check wants a positive whole number.
+  return Number.isInteger(number) &&
+    (number as number) > 0 &&
+    typeof url === "string"
+    ? { number: number as number, url }
+    : undefined
+}
+
 /**
  * The body of the pull request: `Closes #n` first for a ticket run (ticket
  * loop spec 5.7) and for a run from an issue label (M4 6.13).
@@ -84,40 +137,95 @@ export function pullRequestBody(body: string, issue: number | null): string {
   return issue === null ? body : `Closes #${issue}\n\n${body}`
 }
 
+/** The message of the commit of the update mode: the title, then the body. */
+export function updateMessage(text: PullRequestText): string {
+  const body = text.body.trim()
+  return body === "" ? text.title : `${text.title}\n\n${body}`
+}
+
 export function createRunRepository(
   options: RunRepositoryOptions
 ): ToolRepository {
-  const { github, mirrors, name, runId, branch, baseCommit, ticket } = options
+  const { github, mirrors, records, name, runId, branch, baseCommit, ticket } =
+    options
   const closes = ticket?.issue ?? options.issue ?? null
-  const key = (callId: string) => ({
+  const key = (from: string | null) => ({
     repository: name,
     runId,
-    callId,
     base: baseCommit,
+    ...(from === null ? {} : { from }),
   })
 
-  async function findPullRequest() {
+  // The pull request from the branch, or null. `open` asks only for an open
+  // one: GitHub refuses a second open pull request of one branch.
+  async function findPullRequest(
+    state: "open" | "all"
+  ): Promise<{ number: number; url: string } | null> {
     const owner = name.split("/")[0]!
     const query = new URLSearchParams({
       head: `${owner}:${branch}`,
-      state: "all",
+      state,
       per_page: "1",
     })
     const response = await github.request(name, `pulls?${query}`, {
       permission: "pull_requests",
     })
     if (!response.ok) throw await refusal(response, "the list of pull requests")
-    const [first] = (await response.json()) as { html_url?: unknown }[]
-    return typeof first?.html_url === "string" ? { url: first.html_url } : null
+    const [first] = (await response.json()) as Record<string, unknown>[]
+    if (first === undefined) return null
+    const pull = pullOf(first)
+    // Not "no pull request": the chat would open a second one.
+    if (pull === undefined) {
+      throw new Error(
+        `The answer of GitHub to the list of pull requests of ${branch} has no number or no URL.`
+      )
+    }
+    return pull
   }
 
-  // Step 4: one blob for each changed file, one tree on the base tree, and one
-  // commit whose parent is the base commit.
+  async function pullRequest(number: number): Promise<PullRequestState> {
+    const response = await github.request(name, `pulls/${number}`, {
+      permission: "pull_requests",
+    })
+    if (!response.ok) {
+      throw await refusal(response, `the read of the pull request #${number}`)
+    }
+    const body = (await response.json()) as {
+      html_url?: unknown
+      state?: unknown
+      merged?: unknown
+      head?: { ref?: unknown; sha?: unknown }
+    }
+    if (
+      typeof body.html_url !== "string" ||
+      typeof body.head?.ref !== "string"
+    ) {
+      throw new Error(
+        `The answer of GitHub to the pull request #${number} has no URL or no head.`
+      )
+    }
+    return {
+      number,
+      url: body.html_url,
+      state:
+        body.merged === true
+          ? "merged"
+          : body.state === "open"
+            ? "open"
+            : "closed",
+      head: body.head.ref,
+      headCommit: typeof body.head.sha === "string" ? body.head.sha : null,
+    }
+  }
+
+  // Step 4 of M4 6.7 and step 6 of 5.8: one blob for each changed file, one
+  // tree on the tree of the parent, and one commit with that one parent.
   // Blobs, trees and commits are objects that no ref names, so a stop between
   // them leaves nothing on GitHub that anyone sees (M4 6.7).
   async function commitOf(
     work: Received,
-    title: string,
+    message: string,
+    parent: string,
     signal: AbortSignal | undefined
   ): Promise<string> {
     const entries = []
@@ -149,14 +257,19 @@ export function createRunRepository(
       entries.push({ path: file.path, mode: file.mode, type: "blob", sha })
     }
     signal?.throwIfAborted()
-    const tree = await created(
-      await github.create(name, "git/trees", {
-        base_tree: work.baseTree,
-        tree: entries,
-      }),
-      "the tree",
-      stringField("sha")
-    )
+    // No changed file: the tree is the base tree, and GitHub refuses a tree
+    // with no entries.
+    const tree =
+      entries.length === 0
+        ? work.baseTree
+        : await created(
+            await github.create(name, "git/trees", {
+              base_tree: work.baseTree,
+              tree: entries,
+            }),
+            "the tree",
+            stringField("sha")
+          )
     // The same tree as the head of the workspace, or the commit is not the
     // work that the owner approved.
     if (tree !== work.headTree) {
@@ -167,39 +280,16 @@ export function createRunRepository(
     // No author and no committer: GitHub writes the bot user of the App for
     // both, and signs the commit. The workspace names no one, so an agent
     // cannot put the name of the owner on the commit. GitHub also writes the
-    // date, so a retry makes another commit: `createBranch` takes a branch on
-    // the same tree and parent as its own.
+    // date, so a retry makes another commit.
     signal?.throwIfAborted()
     return created(
       await github.create(name, "git/commits", {
-        message: title,
+        message,
         tree,
-        parents: [work.base],
+        parents: [parent],
       }),
       "the commit",
       stringField("sha")
-    )
-  }
-
-  // Creates the branch. A branch that exists stays as it is: only a branch on
-  // a commit of the same tree with the base as its one parent, from an earlier
-  // try of this call, counts as made.
-  async function createBranch(commit: string, work: Received) {
-    const response = await github.create(name, "git/refs", {
-      ref: `refs/heads/${branch}`,
-      sha: commit,
-    })
-    if (response.status === 201) return "created"
-    const error = await refusal(
-      response,
-      `the creation of the branch ${branch}`
-    )
-    if (response.status !== 422) throw error
-    const existing = await existingBranchMatches(work)
-    if (existing === null) throw error
-    if (existing) return "existing"
-    throw new ToolError(
-      `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`
     )
   }
 
@@ -222,23 +312,93 @@ export function createRunRepository(
     return sha
   }
 
-  // Null when no branch exists. Otherwise checks its tree and parent.
-  async function existingBranchMatches(
-    work: Received
-  ): Promise<boolean | null> {
-    const sha = await branchHead()
-    if (sha === null) return null
+  // The tree and the parents of a commit of the branch on GitHub.
+  async function readCommit(sha: string) {
     const read = await github.request(name, `git/commits/${sha}`)
     if (!read.ok) throw await refusal(read, "the read of the branch commit")
-    const head = (await read.json()) as {
+    return (await read.json()) as {
       tree?: { sha?: unknown }
       parents?: { sha?: unknown }[]
     }
+  }
+
+  // True when the commit has this tree and the base commit as its one parent:
+  // an earlier try of the create mode from before its write record.
+  async function sameWork(sha: string, work: Received): Promise<boolean> {
+    const head = await readCommit(sha)
     return (
       head.tree?.sha === work.headTree &&
       head.parents?.length === 1 &&
       head.parents[0]?.sha === work.base
     )
+  }
+
+  // Step 9: the write is done, and the row records its head. A write of an
+  // earlier run of the chat also gets its imported commit pinned under this
+  // run, so the next call can diff from it. The mirror can have lost that
+  // commit: the sweeper drops the refs of a run with its workspace. Then the
+  // row keeps its pushed commit, which this run pinned at its copy. A diff
+  // from it gives the same tree, and lists the files of the late write again.
+  async function land(write: GitHubWrite) {
+    if (write.runId !== runId) {
+      const pinned = await mirrors
+        .pin({
+          agentId: options.agentId,
+          repository: name,
+          runId,
+          branch,
+          baseCommit,
+          pushedCommit: write.importCommit,
+        })
+        .then(
+          () => true,
+          () => false
+        )
+      if (!pinned) {
+        await records.landed(write, { keepPushedCommit: true })
+        return
+      }
+    }
+    await records.landed(write)
+  }
+
+  // A head of the branch that this call did not expect: a write of an earlier
+  // call of this chat that landed late, which the row now records, or a
+  // commit that this chat did not make.
+  async function unexpected(
+    head: string | null,
+    foreign: string
+  ): Promise<never> {
+    if (head === null) {
+      throw new ToolError(
+        `The branch ${branch} is not on GitHub any more. Tell the owner.`
+      )
+    }
+    const late = await records.late(head)
+    if (late !== null) {
+      await land(late)
+      throw new ToolError(
+        "An earlier update of this chat landed late. Call pr.open again."
+      )
+    }
+    throw new ToolError(foreign)
+  }
+
+  // Step 5: the pull request of the chat, which must be open and from the
+  // branch.
+  async function openOfChat(number: number): Promise<PullRequestState> {
+    const found = await pullRequest(number)
+    if (found.state !== "open") {
+      throw new ToolError(
+        `The pull request #${found.number} is ${found.state}. Start a new run for more changes.`
+      )
+    }
+    if (found.head !== branch) {
+      throw new ToolError(
+        `The pull request #${found.number} is not from the branch ${branch}. Tell the owner.`
+      )
+    }
+    return found
   }
 
   async function defaultBranch(): Promise<string> {
@@ -253,28 +413,13 @@ export function createRunRepository(
     return value
   }
 
-  async function openPullRequest(
-    work: Received,
-    text: PullRequestText,
-    signal: AbortSignal | undefined
-  ) {
-    if (work.files.length === 0) {
-      throw new ToolError(
-        "The commits of the workspace change no file, so there is nothing to open a pull request for."
-      )
-    }
-    const commit = await commitOf(work, text.title, signal)
-    // The last check of the stop. From the branch on, the writes run to
-    // their end, so a stop never leaves a branch with no pull request. Each
-    // request has its own time limit in the GitHub client.
-    signal?.throwIfAborted()
-    const branchState = await createBranch(commit, work)
-    if (branchState === "existing") {
-      const earlier = await findPullRequest()
-      if (earlier !== null) return earlier
-    }
-    // Step 5. No run number and no link to the run: the repository can be
-    // public, and the run URL is a private address (ticket loop spec 5.7).
+  // Step 5 of M4 6.7: the pull request from the branch. No run number and no
+  // link to the run: the repository can be public, and the run URL is a
+  // private address (ticket loop spec 5.7). An answer of 422 means that an
+  // earlier try opened it already.
+  async function openFromBranch(
+    text: PullRequestText
+  ): Promise<{ number: number; url: string }> {
     const response = await github.create(name, "pulls", {
       title: text.title,
       body: pullRequestBody(text.body, closes),
@@ -282,20 +427,285 @@ export function createRunRepository(
       base: await defaultBranch(),
     })
     if (response.status === 201) {
-      const url = stringField("html_url")(
-        (await response.json()) as Record<string, unknown>
-      )
-      if (url !== undefined) return { url }
+      const pull = pullOf((await response.json()) as Record<string, unknown>)
+      if (pull !== undefined) return pull
       throw new Error("The answer of GitHub to the pull request has no URL.")
     }
-    // An earlier try of this call opened it already.
     if (response.status === 422) {
       const error = await refusal(response, "the pull request")
-      const found = await findPullRequest()
+      const found = await findPullRequest("open")
       if (found !== null) return found
       throw error
     }
     throw await refusal(response, "the pull request")
+  }
+
+  // Opens the pull request from the branch and records its number, in the
+  // create mode and in the update mode. GitHub opens it on the head at the
+  // time of the request, so the head must still be `head` after it.
+  async function openOnHead(
+    text: PullRequestText,
+    head: string
+  ): Promise<PullRequestResult> {
+    const opened = await openFromBranch(text)
+    await records.pullRequest(opened.number)
+    const now = await branchHead()
+    if (now !== head) {
+      await unexpected(
+        now,
+        `The pull request #${opened.number} opened, but the branch has a commit that this chat did not make. Tell the owner.`
+      )
+    }
+    return { url: opened.url }
+  }
+
+  // The create mode (M4 6.7, with the write record of 5.8). It never moves a
+  // branch that exists.
+  async function openPullRequest(
+    work: Received,
+    text: PullRequestText,
+    call: CallAttempt,
+    signal: AbortSignal | undefined
+  ): Promise<PullRequestResult> {
+    if (work.files.length === 0) {
+      throw new ToolError(
+        "The commits of the workspace change no file, so there is nothing to open a pull request for."
+      )
+    }
+    const commit = await commitOf(work, text.title, work.base, signal)
+    // The last check of the stop. From the write record on, the writes run
+    // to their end, so a stop never leaves a branch with no pull request.
+    // Each request has its own time limit in the GitHub client.
+    signal?.throwIfAborted()
+    const write: GitHubWrite = {
+      ...call,
+      runId,
+      repository: name,
+      branch,
+      importCommit: work.head,
+      beforeOid: null,
+      afterOid: commit,
+      done: false,
+    }
+    await records.writing(write)
+    const response = await github.create(name, "git/refs", {
+      ref: `refs/heads/${branch}`,
+      sha: commit,
+    })
+    // The write of the service to take for the branch, or null when the
+    // branch is the same work from before the records, which the pull
+    // request takes and the row does not record.
+    let own: GitHubWrite | null = write
+    if (response.status !== 201) {
+      const error = await refusal(
+        response,
+        `the creation of the branch ${branch}`
+      )
+      if (response.status !== 422) throw error
+      const head = await branchHead()
+      if (head === null) throw error
+      // Only the exact commit of a write record counts as a write of the
+      // service: its answer was lost, and it landed (section 13).
+      own = head === commit ? write : await records.late(head)
+      if (own === null && !(await sameWork(head, work))) {
+        throw new ToolError(
+          options.inherited
+            ? "The pull request of this chat opened before the service could update it. Start a new run for more changes."
+            : `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`
+        )
+      }
+      if (own === null) {
+        const earlier = await findPullRequest("all")
+        if (earlier !== null) return { url: earlier.url }
+      }
+      // The late write of another call, with other work: the branch holds
+      // that work, not the work on this card. The next call updates it.
+      if (own !== null && own !== write && own.importCommit !== work.head) {
+        await land(own)
+        throw new ToolError(
+          "An earlier pr.open of this chat landed late. Call pr.open again."
+        )
+      }
+    }
+    // Before the pull request: after a cut here, the next call of the chat
+    // goes on in the update mode and opens it.
+    if (own === null) return { url: (await openFromBranch(text)).url }
+    await land(own)
+    return openOnHead(text, own.afterOid)
+  }
+
+  // The update mode, steps 4 to 10 of 5.8. The card checked the target
+  // against the row (step 3) before this runs.
+  async function updatePullRequest(
+    work: Received,
+    text: PullRequestText,
+    call: CallAttempt,
+    target: PullRequestTarget,
+    signal: AbortSignal | undefined
+  ): Promise<PullRequestResult> {
+    const before = target.branchHead
+    if (before === null) {
+      throw new Error("The update mode needs the recorded head of the branch.")
+    }
+    // Step 4: the branch must be at the head that the service last wrote.
+    const head = await branchHead()
+    if (head === null) {
+      throw new ToolError(
+        `The branch ${branch} is not on GitHub any more, so nothing was written. Tell the owner.`
+      )
+    }
+    if (head !== before) {
+      await unexpected(
+        head,
+        "The branch has a commit that this chat did not make. Tell the owner."
+      )
+    }
+    // Step 5. A row with no number can come from a cut after the pull
+    // request opened and before the row recorded it. The branch is the one
+    // of the chat, so its pull request in any state is the one of the chat.
+    let number = target.pullRequest
+    if (number === null) {
+      number = (await findPullRequest("all"))?.number ?? null
+      if (number !== null) await records.pullRequest(number)
+    }
+    let pull = number === null ? null : await openOfChat(number)
+    // The tree of the branch head, not the diff: after a late write whose
+    // import the mirror lost, the diff is from an older commit (step 9).
+    const same = (await readCommit(before)).tree?.sha === work.headTree
+    // Step 6, before the first write that anyone sees: blobs, a tree and a
+    // commit are objects that no ref names.
+    const commit = same
+      ? null
+      : await commitOf(work, updateMessage(text), before, signal)
+    // The last check of the stop. From here the writes run to their end.
+    signal?.throwIfAborted()
+    // Step 5 again: the pull request can close during step 6, which sends a
+    // request for each file. The move comes right after this read.
+    if (pull !== null && commit !== null) pull = await openOfChat(pull.number)
+    if (commit === null) {
+      // With no pull request: a cut after the branch of the create mode.
+      return pull === null ? openOnHead(text, before) : { url: pull.url }
+    }
+    // Step 7: the write record, before the move.
+    const write: GitHubWrite = {
+      ...call,
+      runId,
+      repository: name,
+      branch,
+      importCommit: work.head,
+      beforeOid: before,
+      afterOid: commit,
+      done: false,
+    }
+    await records.writing(write)
+    // Step 8: GitHub moves the branch only from `before`, as a fast-forward.
+    const moved = await github
+      .moveBranch(name, { branch, before, after: commit })
+      .catch((error: unknown) => ({ lost: error }))
+    if (!("moved" in moved)) {
+      // A lost answer, or an error of GitHub that can come after the move.
+      // The head tells. The record stays not done until the head is the
+      // commit, so a move that lands later is still known (step 4).
+      const now = await branchHead()
+      if (now === before) {
+        throw new ToolError(
+          "refused" in moved
+            ? `GitHub refused to move the branch ${branch}, so it did not change: ${moved.refused}`
+            : `The answer of GitHub to the move of the branch ${branch} was lost, and the branch did not move. Call pr.open again.`
+        )
+      }
+      if (now !== commit) {
+        await unexpected(
+          now,
+          `The branch ${branch} now holds a commit that this chat did not make, so the update did not land. Tell the owner.`
+        )
+      }
+    }
+    // Step 9.
+    await land(write)
+    // The pull request opens after the move, so it opens on the approved
+    // commit, and a branch that changed before the move gets none.
+    if (pull === null) return openOnHead(text, commit)
+    // Step 10: GitHub cannot tie the move to the state of the pull request.
+    // The commit landed, so a failed read does not fail the call.
+    const after = await pullRequest(pull.number).catch(() => null)
+    if (after === null) {
+      return {
+        url: pull.url,
+        note: `The commit is on the branch. The service could not read the state of the pull request #${pull.number} after the move.`,
+      }
+    }
+    if (after.state === "closed") {
+      return {
+        url: pull.url,
+        note: `The commit is on the branch, but the pull request #${pull.number} is closed. Nothing merged.`,
+      }
+    }
+    if (after.state === "merged") {
+      // GitHub keeps the head of a merged pull request at its merge.
+      return {
+        url: pull.url,
+        note:
+          after.headCommit === null
+            ? `The commit is on the branch, but the pull request #${pull.number} is merged. The service cannot tell if the merge holds the commit.`
+            : after.headCommit === commit
+              ? `The pull request #${pull.number} merged with this commit.`
+              : `The commit is on the branch, but the pull request #${pull.number} merged before it, so the merge does not hold it.`,
+      }
+    }
+    return { url: pull.url }
+  }
+
+  // The result of a call whose write landed: the pull request of the chat.
+  // With none, the call stopped before it, and the result is not known.
+  async function landedResult(): Promise<PullRequestResult> {
+    const record = await records.read()
+    if (record.pullRequest !== null) {
+      return { url: (await pullRequest(record.pullRequest)).url }
+    }
+    const found = await findPullRequest("open")
+    if (found !== null) return { url: found.url }
+    throw new Error(`The branch ${branch} moved, and it has no pull request.`)
+  }
+
+  // After a crash (5.8): the write record of the call attempt and the head of
+  // the branch. It compares exact commits, so it never takes a commit that
+  // the service did not write.
+  async function reconcile(
+    call: CallAttempt
+  ): Promise<PullRequestResult | null> {
+    const write = await records.write(call)
+    if (write === null) {
+      // The create mode stores its record before the branch, so no record
+      // means no write. The update mode opens the pull request of a branch
+      // with the same tree and no pull request with no write record, so the
+      // owner decides on a rerun.
+      const record = await records.read()
+      if (ticket !== null || record.branchHead === null) return null
+      throw new Error("The call has no write record.")
+    }
+    if (write.done) return landedResult()
+    const head = await branchHead()
+    if (head === write.afterOid) {
+      await land(write)
+      return landedResult()
+    }
+    if (write.beforeOid === null) {
+      // The create mode, and the branch is not its commit. No branch means
+      // no write. A branch on another commit holds the same work from before
+      // the write records, or other work. Only the handler can tell them
+      // apart, so the owner decides on a rerun (M4 6.5).
+      if (head === null) return null
+      throw new Error(
+        `The branch ${branch} holds the commit ${head}, which this call did not write.`
+      )
+    }
+    if (head === write.beforeOid) {
+      throw new Error(`The branch ${branch} did not move.`)
+    }
+    throw new ReconcileError(
+      `The branch ${branch} holds the commit ${head ?? "of no branch"}, which this call did not write. Tell the owner.`
+    )
   }
 
   return {
@@ -303,17 +713,27 @@ export function createRunRepository(
     branch,
     ticket,
     baseCommit,
-    receive: (callId, bundle, signal) =>
-      mirrors.receive(key(callId), bundle, signal),
-    imported: (commit, signal) =>
-      mirrors.imported(
-        { repository: name, runId, base: baseCommit },
-        commit,
-        signal
-      ),
-    openPullRequest: (work, text, signal) =>
-      openPullRequest(work, text, signal),
-    findPullRequest: () => findPullRequest(),
-    hasBranch: async () => (await branchHead()) !== null,
+    record: () => records.read(),
+    receive: (callId, bundle, from, signal) =>
+      mirrors.receive({ ...key(from), callId }, bundle, signal),
+    imported: (commit, from, signal) =>
+      mirrors.imported(key(from), commit, signal),
+    pullRequest: (number) => pullRequest(number),
+    branchHead: async () => {
+      const commit = await branchHead()
+      if (commit === null) return null
+      const tree = (await readCommit(commit)).tree?.sha
+      if (typeof tree !== "string") {
+        throw new Error(
+          `The answer of GitHub to the read of ${commit} has no tree.`
+        )
+      }
+      return { commit, tree }
+    },
+    openPullRequest: (work, text, call, signal) =>
+      openPullRequest(work, text, call, signal),
+    updatePullRequest: (work, text, call, target, signal) =>
+      updatePullRequest(work, text, call, target, signal),
+    reconcile: (call) => reconcile(call),
   }
 }

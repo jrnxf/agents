@@ -197,7 +197,7 @@ describe("wrapTools", () => {
         context: {
           run: { id: "run-0001" },
           agent: { id: "daily-digest" },
-          toolCall: { id: "toolu_abc" },
+          toolCall: { id: "toolu_abc", attempt: 1 },
           store: expect.anything(),
         },
       },

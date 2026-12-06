@@ -10,6 +10,7 @@
 
 import type { PoolClient } from "pg"
 
+import type { Attachments } from "../attachments/service"
 import {
   chainTip,
   chainTipIn,
@@ -20,6 +21,7 @@ import type { Db } from "../db/pool"
 import { getRun, lockRunIn, type RunRecord } from "../db/runs"
 import type { RunWorkspace } from "../db/workspaces"
 import { pickRunModel, RunModelError, type Effort } from "../define/run-model"
+import { TOO_LARGE_MESSAGE } from "../model-proxy"
 import type { Registry } from "../registry"
 import { followUpFork } from "../runs/chain"
 import {
@@ -46,6 +48,7 @@ export type ChatRefusal =
   | "not_newest"
   | "repository_changed"
   | "no_session"
+  | "too_large"
 
 export class ChatRefusedError extends Error {
   readonly code: ChatRefusal
@@ -163,6 +166,11 @@ export function precheckFollowUp(source: RunRecord): void {
   if (source.trigger.kind === "ticket" || source.ticket !== null) {
     throw ticketRun()
   }
+  // The next request of the session would carry the same history, so it
+  // would pass the cap of the model proxy again (interactive session 5.5).
+  if (source.failureMessage === TOO_LARGE_MESSAGE) {
+    throw new ChatRefusedError("too_large", TOO_LARGE_MESSAGE)
+  }
 }
 
 function ticketRun(): ChatRefusedError {
@@ -228,6 +236,11 @@ export async function checkFollowUpIn(
 export type FollowUpDeps = {
   executor: Executor
   registry: Agents
+  /**
+   * The claim of the uploads that a follow-up names (interactive session
+   * 5.5). With none, a follow-up that names one is refused.
+   */
+  attachments?: Pick<Attachments, "claimIn">
 }
 
 /**
@@ -239,7 +252,8 @@ export type FollowUpDeps = {
 export async function submitFollowUp(
   deps: FollowUpDeps,
   source: RunRecord,
-  run: Pick<SubmitInput, "trigger" | "input" | "retryOf" | "model" | "effort">
+  run: Pick<SubmitInput, "trigger" | "input" | "retryOf" | "model" | "effort">,
+  attachmentIds: readonly string[] = []
 ): Promise<RunRecord> {
   // An ended run keeps its session and its stream state for good, so the
   // fork can come from this read. The transaction checks all again.
@@ -254,6 +268,15 @@ export async function submitFollowUp(
     },
     async after(client, created) {
       if (held !== null) await holdWorkspaceIn(client, held, created.id)
+      // The uploads go with the first message of the new run. A refused
+      // claim rolls the run back.
+      if (attachmentIds.length > 0) {
+        if (deps.attachments === undefined) throw noAttachments()
+        await deps.attachments.claimIn(client, attachmentIds, {
+          run: created,
+          steerId: null,
+        })
+      }
     },
   }
   return deps.executor.submit(
@@ -270,6 +293,10 @@ export async function submitFollowUp(
   )
 }
 
+function noAttachments(): FollowUpError {
+  return new FollowUpError("bad_request", "This service takes no attachments.")
+}
+
 /** The model and the effort that the body of a follow-up names. */
 export type FollowUpChoice = { model?: string; effort?: Effort }
 
@@ -282,7 +309,8 @@ export type FollowUps = {
   followUp(
     runId: string,
     text: string,
-    choice?: FollowUpChoice
+    choice?: FollowUpChoice,
+    attachmentIds?: readonly string[]
   ): Promise<RunRecord>
 }
 
@@ -310,10 +338,14 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
   const { db } = deps
   const copyCheck = createCopyCheck(deps)
   return {
-    async followUp(runId, rawText, choice = {}) {
+    async followUp(runId, rawText, choice = {}, attachmentIds = []) {
       const text = rawText.trim()
-      if (text === "") {
+      // A message with attachments may have no text (spec 5.5).
+      if (text === "" && attachmentIds.length === 0) {
         throw new FollowUpError("bad_request", "The message is empty.")
+      }
+      if (attachmentIds.length > 0 && deps.attachments === undefined) {
+        throw noAttachments()
       }
       if (text.length > maxSteerLength) {
         throw new FollowUpError(
@@ -339,12 +371,17 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
         throw error
       }
       try {
-        return await submitFollowUp(deps, source, {
-          trigger: { kind: "followup", detail: null },
-          input: text,
-          ...(model === null ? {} : { model }),
-          ...(effort === undefined ? {} : { effort }),
-        })
+        return await submitFollowUp(
+          deps,
+          source,
+          {
+            trigger: { kind: "followup", detail: null },
+            input: text,
+            ...(model === null ? {} : { model }),
+            ...(effort === undefined ? {} : { effort }),
+          },
+          attachmentIds
+        )
       } catch (error) {
         // The agent changed after the check of followUpModel.
         if (error instanceof RunModelError) {

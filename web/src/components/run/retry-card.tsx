@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router"
+import type { ApiFailedRequest } from "@platform/http/api-types"
 import {
   ChevronRightIcon,
   CircleXIcon,
@@ -25,6 +26,11 @@ export type FailureContext = {
   /** The step of the last text of the model, or null when it has none. */
   saidAt: number | null
   agentId: string
+  runId: string
+  pool: "plan" | "api"
+  endedAt: string | null
+  /** The failed model request of the typed cause, with its raw error. */
+  request: ApiFailedRequest | null
 }
 
 /** The command to fix the cause, with a copy button. */

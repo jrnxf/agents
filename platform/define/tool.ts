@@ -63,48 +63,148 @@ export type Received = {
 /** The text of a pull request, from the model. */
 export type PullRequestText = { title: string; body: string }
 
+/** The mode of `pr.open` (interactive session 5.8). */
+export type PullRequestMode = "create" | "update"
+
 /**
- * The repository of a run with a workspace, as the service sees it (M4 6.7).
- * The service fixes the repository, the branch and the ticket, so a tool can
- * choose none of them. Nothing here runs a git command in the workspace.
+ * What the service last wrote on GitHub for the chat of a run, from its
+ * workspace row (interactive session 5.8).
+ */
+export type GitHubRecord = {
+  /** The repository of the chat. */
+  repository: string
+  branch: string
+  /** The number of the pull request of the chat, or null. */
+  pullRequest: number | null
+  /** The commit on GitHub that the service last wrote, or null. */
+  branchHead: string | null
+  /** The imported commit of the mirror whose tree `branchHead` holds. */
+  pushedCommit: string | null
+}
+
+/**
+ * What a card of `pr.open` binds to, besides the commit: the mode, and the
+ * GitHub record of the chat when the card was made. The handler refuses the
+ * call when the record changed.
+ */
+export type PullRequestTarget = {
+  mode: PullRequestMode
+  repository: string
+  branch: string
+  branchHead: string | null
+  pullRequest: number | null
+}
+
+/** One run of the handler of a call: the call id and its attempt. */
+export type CallAttempt = { toolUseId: string; attempt: number }
+
+/** The result of `pr.open`. `note` says what the model must know. */
+export type PullRequestResult = { url: string; note?: string }
+
+/** A pull request as `pr.open` checks it. */
+export type PullRequestState = {
+  number: number
+  url: string
+  /** `open`, `closed` or `merged`. */
+  state: "open" | "closed" | "merged"
+  /** The head branch of the pull request. */
+  head: string
+  /**
+   * The head commit of the pull request. GitHub keeps it at the merge of a
+   * merged pull request. Null when the answer has none.
+   */
+  headCommit: string | null
+}
+
+/**
+ * The repository of a run with a workspace, as the service sees it (M4 6.7,
+ * interactive session 5.8). The service fixes the repository, the branch and
+ * the ticket, so a tool can choose none of them. Nothing here runs a git
+ * command in the workspace.
  */
 export type ToolRepository = {
-  /** `owner/name` on GitHub. */
+  /** `owner/name` on GitHub: the repository of the chat. */
   name: string
-  /** The branch that `pr.open` creates. */
+  /** The branch of the chat. */
   branch: string
   /** The ticket of a ticket run, from the claim. */
   ticket: { issue: number; attempt: number } | null
   /** The base commit of the clone. */
   baseCommit: string
-  /** Steps 2 and 3: takes a bundle of the work into the mirror. */
+  /** The GitHub record of the chat, read again from the workspace row. */
+  record(): Promise<GitHubRecord>
+  /**
+   * Steps 2 and 3: takes a bundle of the work into the mirror. The list of
+   * files is the diff from `from`, or from the base commit when it is null.
+   */
   receive(
     callId: string,
     bundle: Uint8Array,
+    from: string | null,
     signal?: AbortSignal
   ): Promise<Received>
   /**
-   * The work of one commit that an earlier receive of the run imported.
-   * Reads only the mirror, never the workspace. Throws a ToolError when the
-   * mirror has no such commit, or when it does not descend from the base.
+   * The work of one commit that an earlier receive of the run imported,
+   * diffed as `receive` does. Reads only the mirror, never the workspace.
+   * Throws a ToolError when the mirror has no such commit, or when it does
+   * not descend from the base.
    */
-  imported(commit: string, signal?: AbortSignal): Promise<Received>
+  imported(
+    commit: string,
+    from: string | null,
+    signal?: AbortSignal
+  ): Promise<Received>
+  /** Reads a pull request of the repository. */
+  pullRequest(number: number): Promise<PullRequestState>
   /**
-   * Steps 4 and 5: creates the branch with one commit of the work, and opens
-   * the pull request. It never moves a branch that exists. The signal stops
-   * it only before the branch is made: from there the writes run to their
-   * end, each one with its own time limit, so a stop never leaves a branch
-   * with no pull request (M4 6.7).
+   * The head commit of the branch of the chat on GitHub and its tree, or null
+   * with no branch.
+   */
+  branchHead(): Promise<{ commit: string; tree: string } | null>
+  /**
+   * The create mode: creates the branch with one commit of the work, records
+   * it, and opens the pull request. It never moves a branch that exists. The
+   * signal stops it only before the branch is made: from there the writes run
+   * to their end, each one with its own time limit (M4 6.7).
    */
   openPullRequest(
     work: Received,
     text: PullRequestText,
+    call: CallAttempt,
     signal?: AbortSignal
-  ): Promise<{ url: string }>
-  /** The pull request from the branch, or null when there is none. */
-  findPullRequest(signal?: AbortSignal): Promise<{ url: string } | null>
-  /** True when the branch of the run exists on GitHub. */
-  hasBranch(): Promise<boolean>
+  ): Promise<PullRequestResult>
+  /**
+   * The update mode, steps 4 to 10 of interactive session 5.8: moves the
+   * branch of the chat by one commit from the head of `target`, and opens
+   * the pull request when the chat has none. The signal stops it only before
+   * the first write.
+   */
+  updatePullRequest(
+    work: Received,
+    text: PullRequestText,
+    call: CallAttempt,
+    target: PullRequestTarget,
+    signal?: AbortSignal
+  ): Promise<PullRequestResult>
+  /**
+   * The reconcile of one call attempt after a crash. It returns the result
+   * when the call took effect, and null when it wrote nothing. It throws a
+   * ReconcileError with the reason when the branch holds a commit that the
+   * call did not write, and any other error when the result is not known.
+   */
+  reconcile(call: CallAttempt): Promise<PullRequestResult | null>
+}
+
+/**
+ * An approval view throws this when the call needs no card: its result is
+ * known, and it would write nothing. The model gets the message, and no
+ * handler runs (interactive session 5.8 step 2).
+ */
+export class KnownResult extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "KnownResult"
+  }
 }
 
 /** The limits of the workspace that a tool can read with no sandbox. */
@@ -141,7 +241,11 @@ export type ToolContext = {
   /** The number is the run number of the agent, when the caller knows it. */
   run: { id: string; number?: number }
   agent: { id: string }
-  toolCall: { id: string }
+  /**
+   * The call. `attempt` counts the runs of its handler: a rerun after a
+   * crash is the next one. Tests can leave it out.
+   */
+  toolCall: { id: string; attempt?: number }
   /**
    * The approval of the owner behind this call, as the service found it in
    * its own records, also when a repeat has a new id. Set only for a tool
@@ -170,6 +274,11 @@ export type ApprovedCall = {
   input: Readonly<Record<string, unknown>>
   /** The commit that the card binds to, or null when it names none. */
   commit: string | null
+  /**
+   * The target that the card binds to, as the view gave it, or null. The
+   * handler of `pr.open` refuses a call when its target changed.
+   */
+  target?: Readonly<Record<string, unknown>> | null
 }
 
 // What the approval card shows. The model supplies the reason, not the tool.
@@ -183,6 +292,12 @@ export type ApprovalView = {
    * approval row keeps it, and the handler gets it in `approvedCall`.
    */
   commit?: string
+  /**
+   * What else the card binds to, such as the branch and the pull request of
+   * `pr.open` (interactive session 5.8). The approval row keeps it, and the
+   * handler gets it in `approvedCall`.
+   */
+  target?: Readonly<Record<string, unknown>>
 }
 
 export type ToolDefinition<S extends z.ZodType, Output> = {

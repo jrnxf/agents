@@ -154,6 +154,8 @@ type ChatOptions = {
   failFirstCopy?: boolean
   /** Each fork stops after this event until the stop for a deploy. */
   stallAfter?: "run.start" | "step.start"
+  /** The skills of the repository at every commit. */
+  skills?: string[]
 }
 
 // One start of the service: the executor, the follow-up route and the retry
@@ -204,7 +206,7 @@ function chatSetup(options: ChatOptions = {}) {
   }
   // The executor and the sweeper share the mirrors, as in the service.
   const mirrors: Mirrors = {
-    ...fakeMirrors().mirrors,
+    ...fakeMirrors({ skills: options.skills ?? [] }).mirrors,
     async forget(keep) {
       world.keptRefs.push([...(await keep(world.refs))])
       return 0
@@ -401,6 +403,25 @@ describe("a follow-up", () => {
       .catch((error: unknown) => error)
     expect(older).toBeInstanceOf(ChatRefusedError)
     expect((older as ChatRefusedError).code).toBe("not_newest")
+    await chat.executor.close()
+  })
+
+  // Bug: a follow-up "/clear" wipes the session of the chat (spec 5.4).
+  test("sends a built-in command as text, stores that text, and sends a skill of the repository as a call", async () => {
+    const chat = chatSetup({ skills: ["marker"] })
+    const source = await endedRun(chat.executor)
+
+    const clear = await chat.followUps.followUp(source.id, "/clear")
+    await chat.executor.idle()
+    const marker = await chat.followUps.followUp(clear.id, "/marker go")
+    await chat.executor.idle()
+
+    expect(chat.resumes.map((resume) => resume.prompt)).toEqual([
+      " /clear",
+      "/marker go",
+    ])
+    expect((await mustGet(clear.id)).input).toBe(" /clear")
+    expect((await mustGet(marker.id)).input).toBe("/marker go")
     await chat.executor.close()
   })
 

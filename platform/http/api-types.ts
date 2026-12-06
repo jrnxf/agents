@@ -24,6 +24,16 @@ export type ApiErrorCode =
   | "unsupported_media_type"
   | "unavailable"
   | "internal"
+  // An upload with no Content-Length (interactive session spec 4.3).
+  | "length_required"
+  // An image over 8000 px on a side (spec 8).
+  | "unprocessable_entity"
+  // The pending uploads or the free disk of the service (spec 4.3).
+  | "insufficient_storage"
+  // A send names an attachment that is gone or that another send took.
+  | "attachment_taken"
+  // A send would pass a limit of a message or of a chat (spec 8).
+  | "attachment_limit"
   // The conflicts of Send now (interactive session spec 6.1).
   | "not_live"
   | "read"
@@ -38,6 +48,7 @@ export type ApiErrorCode =
   | "not_newest"
   | "repository_changed"
   | "no_session"
+  | "too_large"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -233,6 +244,10 @@ export type ApiRun = {
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
+  // The attachments of the first message (interactive session spec 5.5). A
+  // retry from the start has those of the run that it retries. A list and a
+  // detail of runs give them. The answer of a control has an empty list.
+  attachments: ApiAttachment[]
   // The failed step of a failed run, or null when it failed before step 1.
   failedStep: number | null
   failureMessage: string | null
@@ -385,6 +400,11 @@ export type ApiRunWorkspace = {
   // went on in a copy of it. Null for a volume that is there, and for one
   // that went before the service kept the reason.
   removedReason: "keep_time" | "disk" | "follow_up" | null
+  // The container of a `live` workspace, from the last `sandbox` event of
+  // the run (interactive session 5.7). Null for a workspace that is not
+  // live, as the end of a run removes its container, and for a run with no
+  // such event.
+  container: "starting" | "running" | "stopped" | null
   // If a retry from the failed step can copy the volume (M4 6.5). `gone`: no
   // volume is left. `over_limit`: the volume is over the disk limit of the
   // agent, so its copy would fail at once. With both, only a retry from the
@@ -413,12 +433,13 @@ export type ApiStep = {
 // POST /api/runs. `input` is the text of the input of the manual trigger.
 // `model` is one of `ApiAgent.models`, the first by default. `effort` is one
 // of `ApiAgent.efforts`, none by default. A 400 names a model that the agent
-// does not allow.
+// does not allow. `attachments` names uploads for the first message (spec 5.5).
 export type StartRunRequest = {
   agentId: string
   input?: string
   model?: string
   effort?: Effort
+  attachments?: string[]
 }
 export type RunResponse = { run: ApiRun }
 // POST /hooks/:agent answers with a RunResponse, or with this when the filter
@@ -429,7 +450,9 @@ export type CancelRunResponse = { run: ApiRun }
 // POST /api/runs/:id/steer. A running run gets a steer for the running query.
 // A waiting run gets a note for the coming answer of the owner. `id` is the id
 // of the steer or note event in the event stream.
-export type SteerRunRequest = { text: string }
+// `attachments` names uploads for the message. The text can be empty when
+// it names one.
+export type SteerRunRequest = { text: string; attachments?: string[] }
 export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
 // reads it. A 409 after the read, or after the run gave its last answer.
@@ -455,8 +478,15 @@ export type RetryRunResponse = { run: ApiRun }
 // with the session and a copy of the workspace of an ended run. `text` is 1
 // to 10 000 characters, as a steer. 201 with the new run, queued. A 409 has
 // the code of the check that refused it. `model` and `effort` default to
-// those of that run, with the 400 and the 409 of a retry.
-export type FollowUpRequest = { text: string; model?: string; effort?: Effort }
+// those of that run, with the 400 and the 409 of a retry. `attachments`
+// names uploads for the first message (spec 5.5). The text can be empty when
+// it names one.
+export type FollowUpRequest = {
+  text: string
+  model?: string
+  effort?: Effort
+  attachments?: string[]
+}
 export type FollowUpResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
@@ -704,6 +734,7 @@ export type UsageResponse = {
 export type {
   ApprovalEvent,
   ApprovalRequestEvent,
+  AttachmentRef,
   ApprovalState,
   ApprovalUpdateEvent,
   CostEvent,
@@ -1172,3 +1203,22 @@ export type AnswerTicketCardRequest = {
   note?: string
 }
 export type AnswerTicketCardResponse = { card: ApiTicketCard }
+
+// POST /api/attachments?name=<file name>, with the bytes of the file as the
+// body and a Content-Length (interactive session spec 4.3). GET
+// /api/attachments/:id gives the bytes back: an image with its type, every
+// other file as a download. 404 when removed.
+export type ApiAttachment = {
+  id: string
+  // The name from the browser. Show it as text only.
+  name: string
+  kind: "image" | "file"
+  // The type that the service found in the first bytes. Null for a file.
+  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null
+  bytes: number
+  width: number | null
+  height: number | null
+  // The sweep removed the bytes (spec 8).
+  removed: boolean
+}
+export type UploadAttachmentResponse = { attachment: ApiAttachment }
