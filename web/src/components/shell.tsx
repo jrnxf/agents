@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils"
 import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, startableAgents, toViewAgent } from "@/api/view"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
+import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
 import { Toaster } from "@/components/ui/toast"
 import { CommandMenu } from "@/components/command-menu"
@@ -13,6 +14,7 @@ import { menuChord, screens, settingsScreen } from "@/components/nav"
 import { usePushState } from "@/components/notifications-setting"
 import { SectionLabel, SidebarSheetContext } from "@/components/page"
 import { StatusIcon } from "@/components/run/status"
+import { HandoffDialog } from "@/components/handoff-dialog"
 import { StartDialog } from "@/components/start-dialog"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -312,6 +314,7 @@ function ShellBody() {
       </Sheet>
       <CommandMenu open={menuOpen} onOpenChange={setMenuOpen} />
       <StartDialog />
+      <HandoffDialog />
     </SidebarSheetContext.Provider>
   )
 }
@@ -322,9 +325,11 @@ export function Shell() {
     <div className="h-dvh text-sm">
       <Toaster>
         <StartDialogProvider>
-          <LiveRunsProvider>
-            <ShellBody />
-          </LiveRunsProvider>
+          <HandoffDialogProvider>
+            <LiveRunsProvider>
+              <ShellBody />
+            </LiveRunsProvider>
+          </HandoffDialogProvider>
         </StartDialogProvider>
       </Toaster>
     </div>
