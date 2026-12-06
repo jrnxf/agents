@@ -190,14 +190,16 @@ const defaultKeepaliveMs = 15_000
 // origin. `style-src 'unsafe-inline'` is for the style attributes that Base
 // UI and the positioning code set at run time. Scripts stay strict.
 // `worker-src` and `manifest-src` are for the push service worker and the
-// web app manifest. HSTS is left out on purpose: the private network may serve
+// web app manifest. `img-src blob:` is for the preview of an image that the
+// composer is about to upload: only a script of this origin can make a blob
+// URL. HSTS is left out on purpose: the private network may serve
 // plain http, and a pinned wrong choice would lock the browser out.
 const securityHeaders: Record<string, string> = {
   "Content-Security-Policy": [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    "img-src 'self' data: blob:",
     "font-src 'self'",
     "connect-src 'self'",
     "worker-src 'self'",
