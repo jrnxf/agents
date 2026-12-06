@@ -7,7 +7,6 @@ import {
   createRouter,
 } from "@tanstack/react-router"
 
-import { earlierRuns } from "@/api/chat"
 import {
   agentQuery,
   agentsQuery,
@@ -180,17 +179,12 @@ const runRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs/$runId",
   loader: async ({ params: { runId } }) => {
-    const [detail] = await Promise.all([
+    // The page loads the earlier runs of the chat itself, and waits for them
+    // 3s at most, so a slow or failed one never holds the loader.
+    await Promise.all([
       queryClient.ensureQueryData(runQuery(runId)),
       queryClient.ensureQueryData(agentsQuery),
     ])
-    // The earlier runs of the chat show above the run (interactive session
-    // 5.1). One that fails to load is left out, so it never fails the page.
-    await Promise.allSettled(
-      earlierRuns(detail.chain, runId).map((id) =>
-        queryClient.ensureQueryData(runQuery(id))
-      )
-    )
   },
   pendingComponent: RunSkeleton,
   errorComponent: ({ error }) => (
