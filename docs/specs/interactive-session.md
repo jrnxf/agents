@@ -235,6 +235,8 @@ Turn membership. Each `command_lifecycle started` frame names the user messages 
 | The turn ends with `success`, and no steer is queued any more | Nothing is left to cut. The run ends as today, and the Send now ends with it |
 | The service restarts | The Send now ends. The open steers become notes, as today, with their attachments (5.5), and run in the resumed session. A held steer is in the session history already, so it stays held |
 
+A held steer has no Remove. It stays in the cut list until the run ends. It is in the session history already, so a remove could not take it back from the model. This is a known gap, kept on record by the owner's decision.
+
 A unit test holds each row.
 
 The service writes the event `steer.now` when the interrupt result comes. It says what the cut stopped: a reply in flight (`text`), a tool call (`tool`), or a turn of steers that had started (`steer`). It also names the steers that the runner pushed again or held. The UI shows "Sent now. It stopped the Bash call." from it. One Send now at a time: a second one while the first waits for its result gets `in_flight`.
