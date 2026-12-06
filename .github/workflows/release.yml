@@ -1,0 +1,253 @@
+# Publishes a release: a version tag on main, a GitHub release that carries
+# the packed app as a .tgz file, and the same file on npm as @jrnxf/agents.
+# docs/release.md has the steps around it.
+#
+# A pushed v* tag starts it. A manual run (workflow_dispatch) publishes a tag
+# that already exists, or runs it with dry_run to change nothing.
+#
+# npm and the GitHub release always hold the same bytes. If the release
+# already has the .tgz file, the job publishes that file. Otherwise it packs
+# the tag and makes the release first. It never replaces a release file.
+#
+# The npm publish uses trusted publishing (OIDC), so no npm token is stored.
+# The trusted publisher on npmjs.com names this file (release.yml), and allows
+# npm publish and npm dist-tag. Bun has no OIDC login and makes no
+# provenance, so the publish uses the npm CLI.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to publish, for example v0.1.0-pre.9. It must exist on main."
+        required: true
+        type: string
+      dry_run:
+        description: "Change nothing: make no release, and run npm publish with --dry-run."
+        required: false
+        type: boolean
+        default: false
+
+# No job gets a permission it does not name.
+permissions: {}
+
+# One run per tag at a time. A second run waits, and is never cancelled.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      # Make the GitHub release and upload its file.
+      contents: write
+      # Get the OIDC token for the npm trusted publisher.
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      DRY_RUN: ${{ inputs.dry_run == true }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the tag name
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::$TAG is not a version tag such as v0.1.0 or v0.1.0-pre.9."
+            exit 1
+          fi
+
+      # The full history, so the next step can find the tag on main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tag is on main and fits package.json
+        id: meta
+        run: |
+          if ! git merge-base --is-ancestor "refs/tags/$TAG^{commit}" origin/main; then
+            echo "::error::$TAG is not on main. Tag a commit of main."
+            exit 1
+          fi
+          version="$(jq -r .version package.json)"
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "::error::package.json at $TAG has the version $version, not ${TAG#v}."
+            exit 1
+          fi
+          name="$(jq -r .name package.json)"
+          # bun pm pack names @jrnxf/agents 0.1.0 jrnxf-agents-0.1.0.tgz.
+          file="$(jq -r '.name | ltrimstr("@") | gsub("/"; "-")' package.json)-$version.tgz"
+          {
+            echo "version=$version"
+            echo "name=$name"
+            echo "file=$file"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Look for the file on the GitHub release
+        id: release
+        env:
+          FILE: ${{ steps.meta.outputs.file }}
+        run: |
+          if ! assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+            echo "The release $TAG does not exist yet."
+            echo "state=none" >> "$GITHUB_OUTPUT"
+          elif grep -qxF "$FILE" <<< "$assets"; then
+            echo "The release $TAG has $FILE. The job publishes that file."
+            echo "state=file" >> "$GITHUB_OUTPUT"
+          else
+            echo "The release $TAG exists without $FILE."
+            echo "state=empty" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the release file
+        if: steps.release.outputs.state == 'file'
+        env:
+          FILE: ${{ steps.meta.outputs.file }}
+        run: gh release download "$TAG" --pattern "$FILE" --dir "$RUNNER_TEMP/release"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.release.outputs.state != 'file'
+        with:
+          bun-version-file: package.json
+
+      - name: Pack the tag
+        if: steps.release.outputs.state != 'file'
+        env:
+          FILE: ${{ steps.meta.outputs.file }}
+        run: |
+          bun install --frozen-lockfile
+          bun pm pack --destination "$RUNNER_TEMP/release"
+          test -f "$RUNNER_TEMP/release/$FILE"
+
+      - name: Check the file
+        id: file
+        env:
+          FILE: ${{ steps.meta.outputs.file }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          path="$RUNNER_TEMP/release/$FILE"
+          packed="$(tar -xOzf "$path" package/package.json | jq -r .version)"
+          if [[ "$packed" != "$VERSION" ]]; then
+            echo "::error::$FILE holds the version $packed, not $VERSION."
+            exit 1
+          fi
+          # Trusted publishing makes a provenance statement, and npm refuses it
+          # when repository.url does not match this repository. A file packed
+          # before package.json had the field (0.1.0-pre.9 and older) goes out
+          # with no provenance.
+          repository="$(tar -xOzf "$path" package/package.json | jq -r '.repository.url // .repository // ""')"
+          if [[ "$repository" == "git+https://github.com/$GITHUB_REPOSITORY.git" ]]; then
+            provenance=true
+          elif [[ -z "$repository" ]]; then
+            echo "::warning::$FILE has no repository.url, so this version goes to npm with no provenance."
+            provenance=false
+          else
+            echo "::error::$FILE has the repository.url $repository, not git+https://github.com/$GITHUB_REPOSITORY.git."
+            exit 1
+          fi
+          integrity="sha512-$(openssl dgst -sha512 -binary "$path" | base64 -w0)"
+          echo "sha256 $(sha256sum "$path" | cut -d' ' -f1)  $FILE"
+          {
+            echo "path=$path"
+            echo "integrity=$integrity"
+            echo "provenance=$provenance"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Make the GitHub release
+        if: steps.release.outputs.state == 'none' && env.DRY_RUN != 'true'
+        env:
+          FILE_PATH: ${{ steps.file.outputs.path }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          gh release create "$TAG" "$FILE_PATH" --verify-tag --prerelease --title "$VERSION" \
+            --notes "Packed from $TAG by the release workflow. Edit these notes to say what changed for a user."
+
+      - name: Add the file to the GitHub release
+        if: steps.release.outputs.state == 'empty' && env.DRY_RUN != 'true'
+        env:
+          FILE_PATH: ${{ steps.file.outputs.path }}
+        # No --clobber: a release file is never replaced.
+        run: gh release upload "$TAG" "$FILE_PATH"
+
+      # Trusted publishing needs npm 11.5.1 or later. A dist-tag change with
+      # OIDC needs npm 11.21.0 or later. Node 24 ships a new enough npm.
+      # No registry-url: npmjs.org is the default registry, and registry-url
+      # writes a placeholder token that the npm view steps would send.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check the npm version
+        run: |
+          npm_version="$(npm --version)"
+          if [[ "$(printf '%s\n' 11.21.0 "$npm_version" | sort -V | head -n1)" != 11.21.0 ]]; then
+            echo "::error::npm $npm_version is too old. Trusted publishing with dist-tags needs npm 11.21.0 or later."
+            exit 1
+          fi
+          echo "npm $npm_version"
+
+      - name: Publish to npm
+        id: publish
+        env:
+          NAME: ${{ steps.meta.outputs.name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          FILE_PATH: ${{ steps.file.outputs.path }}
+          INTEGRITY: ${{ steps.file.outputs.integrity }}
+          NPM_CONFIG_PROVENANCE: ${{ steps.file.outputs.provenance }}
+        run: |
+          published="$(npm view "$NAME@$VERSION" dist.integrity 2>/dev/null || true)"
+          if [[ -n "$published" ]]; then
+            if [[ "$published" != "$INTEGRITY" ]]; then
+              echo "::error::npm already has $NAME@$VERSION with other bytes ($published). Never publish a version twice. A fix is a new version."
+              exit 1
+            fi
+            echo "npm already has $NAME@$VERSION with the same bytes. No publish."
+            exit 0
+          fi
+          # Every version before 0.1.0 is a pre-release, and npm needs a
+          # --tag for one. The next step moves latest.
+          if [[ "$DRY_RUN" == "true" ]]; then
+            npm publish "$FILE_PATH" --access public --tag next --dry-run
+          else
+            npm publish "$FILE_PATH" --access public --tag next
+          fi
+
+      - name: Point latest at the version
+        if: env.DRY_RUN != 'true'
+        env:
+          NAME: ${{ steps.meta.outputs.name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: npm dist-tag add "$NAME@$VERSION" latest
+
+      - name: Check the version on npm
+        if: env.DRY_RUN != 'true'
+        env:
+          NAME: ${{ steps.meta.outputs.name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          INTEGRITY: ${{ steps.file.outputs.integrity }}
+        run: |
+          # The registry can take some seconds to show a new version.
+          for _ in $(seq 1 12); do
+            if [[ "$(npm view "$NAME@$VERSION" dist.integrity 2>/dev/null)" == "$INTEGRITY" ]]; then
+              tags="$(npm view "$NAME" dist-tags --json)"
+              echo "$tags"
+              for tag in latest next; do
+                if [[ "$(jq -r --arg t "$tag" '.[$t]' <<< "$tags")" != "$VERSION" ]]; then
+                  echo "::error::The dist-tag $tag does not point at $VERSION."
+                  exit 1
+                fi
+              done
+              echo "### $NAME@$VERSION is on npm" >> "$GITHUB_STEP_SUMMARY"
+              echo "latest and next point at $VERSION." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::npm does not show $NAME@$VERSION with the bytes of the release file after 60s. If the trusted publisher allows only npm stage publish, the version waits for approval on npmjs.com."
+          exit 1

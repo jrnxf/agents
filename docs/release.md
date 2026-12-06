@@ -94,10 +94,10 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm.
+A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
 
 1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
-2. Merge it. The tag waits for the owner.
+2. Merge it. The tag waits for the owner. Wait for the Check workflow on the merge commit. It must pass.
 3. Tag the merge commit and push the tag:
 
    ```sh
@@ -105,29 +105,34 @@ A release is a version tag on `main`, a GitHub release that carries the packed a
    git push origin v0.1.0-pre.7
    ```
 
-4. Pack the tag in a clean worktree, so no local change goes into the tarball. The pack builds the console and the type declarations:
+4. The push starts the Release workflow. It does these steps, and stops at the first that fails:
+   1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
+   2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
+   3. It makes the GitHub release, marked as a pre-release, with the `.tgz` file.
+   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
 
-   ```sh
-   git worktree add ../agents-release v0.1.0-pre.7
-   cd ../agents-release
-   bun install --frozen-lockfile
-   bun pm pack
-   ```
+   The publish uses npm trusted publishing, so no npm token is stored. npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
 
-5. Make the release with the tarball, then remove the worktree:
-
-   ```sh
-   gh release create v0.1.0-pre.7 jrnxf-agents-0.1.0-pre.7.tgz --verify-tag --prerelease --title 0.1.0-pre.7 --notes "<what changed for a user>"
-   ```
-
-6. The owner publishes the file of the release to npm with the tags `latest` and `next`. npm needs a `--tag` for a pre-release version. The publish needs the owner's npm login:
-
-   ```sh
-   npm publish https://github.com/jrnxf/agents/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag latest
-   npm dist-tag add @jrnxf/agents@0.1.0-pre.7 next
-   npm dist-tag ls @jrnxf/agents
-   ```
-
+5. Edit the notes of the release to say what changed for a user.
+6. Check npm. `npm view @jrnxf/agents dist-tags` must show the new version for `latest` and `next`.
 7. In each project, run `bun add --exact @jrnxf/agents@0.1.0-pre.7`, run its checks, and commit `package.json` and `bun.lock`.
 
 Never replace the file of a release. npm never takes a version number twice, and a project keeps the hash of the file in `bun.lock`. A fix is a new version.
+
+### Run a release again
+
+Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file and packs nothing. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
+
+```sh
+gh workflow run release.yml -f tag=v0.1.0-pre.7 -f dry_run=true
+gh workflow run release.yml -f tag=v0.1.0-pre.7
+```
+
+### The npm trusted publisher
+
+The package settings on npmjs.com name this repository and the workflow file `release.yml`, with no environment. They allow `npm publish` and `npm dist-tag`. A new trusted publisher expires if it does not publish within 2 days, so add it shortly before a release. If the trusted publisher fails, the owner can publish the file of the release with their own npm login:
+
+```sh
+npm publish https://github.com/jrnxf/agents/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag next
+npm dist-tag add @jrnxf/agents@0.1.0-pre.7 latest
+```
