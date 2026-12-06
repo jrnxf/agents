@@ -116,6 +116,8 @@ Each run gets one network level. It is the lower of the level of its repository 
 | `limited` | Port 443 of the platform list (the package registries of npm, Rust, Python, Go and Ruby, and the GitHub downloads), and the hosts of `egress`. |
 | `full` | Port 443 of any public host name. The proxy refuses an IP address, a name that resolves to a private, loopback or link-local address, and the model API host. |
 
+A run at `full` also gets the `WebSearch` tool, and each search adds 0.01 USD to the run spend. Web fetch stays off at every level.
+
 A service with no egress proxy runs only the level `none`. A run at another level then fails at its start.
 
 #### The tools in the sandbox
