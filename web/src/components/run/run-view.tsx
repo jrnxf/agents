@@ -448,6 +448,7 @@ function RunViewInner({
   const leftView = useLeftView(anchors)
 
   const live = state === "running" || state === "waiting"
+  const queued = state === "queued"
   // A message after the end starts a follow-up in a copy of the workspace
   // (interactive session spec 5.2). A ticket run never takes one. The route
   // checks the rest, such as a newer run of the chat.
@@ -501,6 +502,7 @@ function RunViewInner({
             cards={cards}
             failure={failure}
             thinking={thinking}
+            active={live}
             registerAnchor={register}
             tail={
               state === "queued" && run.hold !== null && <HoldBlock run={run} />
@@ -512,7 +514,7 @@ function RunViewInner({
           )}
         </div>
       </CallSheetProvider>
-      {(showBar || live || followUp) && (
+      {(showBar || live || followUp || queued) && (
         <div
           data-slot="composer-area"
           className="@container/composer shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
@@ -540,18 +542,22 @@ function RunViewInner({
                 }}
               />
             )}
-            {(live || followUp) && (
-              <Composer
-                run={run}
-                mode={
-                  state === "running"
-                    ? "steer"
-                    : state === "waiting"
-                      ? "note"
-                      : "follow-up"
-                }
-                view={view}
-              />
+            {(live || followUp || queued) && (
+              // A queued run takes no steer yet. The composer holds its
+              // place, so it does not pop in when the run starts.
+              <div inert={queued} className="contents">
+                <Composer
+                  run={run}
+                  mode={
+                    state === "running" || queued
+                      ? "steer"
+                      : state === "waiting"
+                        ? "note"
+                        : "follow-up"
+                  }
+                  view={view}
+                />
+              </div>
             )}
           </div>
         </div>

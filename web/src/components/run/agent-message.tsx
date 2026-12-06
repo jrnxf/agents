@@ -307,15 +307,17 @@ function callCount(turns: readonly ReplyTurn[]): string | null {
 
 /**
  * The reply of the agent to one message: the work as a line that opens to a
- * timeline, then the text of the reply. The timeline is open while the
- * agent works, and when it holds a card or the failure, so the owner sees
- * the step that needs them. A finished reply shows its one line.
+ * timeline, then the text of the reply. The timeline is open for the whole
+ * of a live run, and when it holds a card or the failure, so the owner sees
+ * the step that needs them. It closes once, when the run ends, to one line.
+ * It never closes between two turns of a live run.
  */
 export function AgentMessage({
   turns,
   cards,
   failure,
   thinking,
+  active,
   registerAnchor,
 }: {
   turns: readonly ReplyTurn[]
@@ -324,6 +326,8 @@ export function AgentMessage({
   failure: FailureContext | null
   /** The model works on its next turn, after the last one here. */
   thinking: boolean
+  /** The run of these turns is live: running, or waiting for an answer. */
+  active: boolean
   /** Receives the buttons of each card and of the retry, for the pinned bar. */
   registerAnchor?: RegisterAnchor
 }) {
@@ -335,7 +339,7 @@ export function AgentMessage({
     t.turn.steps.some((s) => cards.get(s.step) === "open")
   )
   const [toggled, setToggled] = React.useState<boolean>()
-  const open = toggled ?? (live || holdsCard || failed)
+  const open = toggled ?? (active || live || holdsCard || failed)
   const calls = callCount(work)
   return (
     <Message from="assistant" data-slot="agent-message">
@@ -344,7 +348,7 @@ export function AgentMessage({
           <ChainOfThoughtHeader meta={calls}>
             {holdsCard ? (
               "Waiting for your answer"
-            ) : live ? (
+            ) : active || live ? (
               <Shimmer duration={1.5}>Working</Shimmer>
             ) : (
               workedFor(turns)
@@ -386,7 +390,7 @@ export function AgentMessage({
           </MessageContent>
         </TurnItem>
       )}
-      {reply !== null && !live && (
+      {reply !== null && !live && !active && (
         <MessageActions>
           <CopyAction text={reply.turn.text} label="Copy the reply" />
         </MessageActions>
