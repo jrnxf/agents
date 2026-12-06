@@ -165,8 +165,8 @@ function chatSetup(options: ChatOptions = {}) {
   const { fake } = world
   let copyFails = options.failFirstCopy === true
   const egress: Egress = {
-    async start(_runId, hosts) {
-      return hosts.length === 0 ? undefined : { socketDir: "/proxy" }
+    async start(_runId, network) {
+      return network.level === "none" ? undefined : { socketDir: "/proxy" }
     },
     async stop() {},
     async remove() {},

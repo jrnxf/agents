@@ -57,6 +57,7 @@ import {
   readGitHubRecord,
   setPullRequest,
 } from "../db/github-writes"
+import { getRepositoryNetwork } from "../db/repository-networks"
 import { appendServiceEvents, type RunRecord, type RunTicket } from "../db/runs"
 import {
   getWorkspace,
@@ -64,6 +65,7 @@ import {
   keepWorkspace,
   markWorkspaceCopied,
   setBaseCommit,
+  setWorkspaceNetwork,
   setWorkspaceSession,
   type RunWorkspace,
 } from "../db/workspaces"
@@ -97,6 +99,11 @@ import {
   sandboxBuildHash,
   type ExpectedImage,
 } from "../sandbox/image-fit"
+import {
+  egressNetwork,
+  runNetwork,
+  type NetworkLevel,
+} from "../sandbox/network"
 
 import type { Db } from "../db/pool"
 import type { Agent, ToolSandbox } from "../define"
@@ -200,6 +207,8 @@ export type Workspaces = {
       RunRecord,
       "id" | "number" | "trigger" | "retryOf" | "continues"
     > & {
+      /** The repository of the start (M4 6.15). Null: the one of the agent. */
+      repository?: string | null
       ticket?: RunTicket | null
       issue?: number | null
       model?: string | null
@@ -335,6 +344,24 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     )
   }
 
+  // A start at another level than the start before it: one line in the
+  // transcript (M4 6.15). A failed write changes nothing for the run.
+  async function writeNetwork(
+    run: RunRef,
+    from: NetworkLevel,
+    to: NetworkLevel,
+  ) {
+    await quietly(
+      `The network event of the sandbox of the run ${run.id}`,
+      async () => {
+        const events = await appendServiceEvents(db, run.id, [
+          { type: "sandbox.network", from, to },
+        ])
+        for (const event of events) deps.onEvent?.(run, event)
+      },
+    )
+  }
+
   async function closeModel(runId: string) {
     if (modelProxy === undefined) return
     await quietly(
@@ -427,16 +454,41 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           "The service has no repository mirror, so an agent with a workspace cannot run.",
         )
       }
-      if (egress === undefined && workspace.egress.length > 0) {
+      const known = await getWorkspace(db, run.id)
+      const { copyFrom, signal } = options
+      const source =
+        known === null && copyFrom !== undefined
+          ? await getWorkspace(db, copyFrom)
+          : null
+      // The repository of the chat (M4 6.15): of the row, of the row that
+      // this run copies, of the start, or of the agent file. A row from
+      // before its record has none.
+      const repository =
+        (known ?? source)?.repository ?? run.repository ?? workspace.repository
+      if (repository == null) {
         throw new Error(
-          "The service has no egress proxy, so an agent with an egress list cannot run.",
+          `The run ${run.id} has no repository. Start it again and pick one.`,
+        )
+      }
+      // Read at each start and each resume, so a lower level applies at the
+      // next resume of a run that waits.
+      const network = runNetwork(
+        await getRepositoryNetwork(db, repository),
+        workspace.maxNetwork,
+      )
+      if (egress === undefined && network !== "none") {
+        throw new Error(
+          `The service has no egress proxy, so a run at network level ${network} cannot run.`,
         )
       }
       await writeState({ id: run.id, agentId: agent.id }, "starting")
-      // The proxy first: the container mounts the folder of its socket. An
-      // empty list removes a proxy of an earlier start, so the sandbox has
+      // The proxy first: the container mounts the folder of its socket.
+      // Level none removes a proxy of an earlier start, so the sandbox has
       // no network.
-      const way = await egress?.start(run.id, workspace.egress)
+      const way = await egress?.start(
+        run.id,
+        egressNetwork(network, workspace.egress),
+      )
       // Before the container too: it mounts the folder of the socket, and
       // `claude` in it must not reach a closed socket.
       const proxyRun = inSandbox(agent)
@@ -446,12 +498,8 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         proxyRun === undefined
           ? undefined
           : await modelProxy?.open(run.id, proxyRun)
-      const known = await getWorkspace(db, run.id)
-      const { copyFrom, signal } = options
       let row = known
       if (row === null) {
-        const source =
-          copyFrom === undefined ? null : await getWorkspace(db, copyFrom)
         // The GitHub record comes from the run that this run continues or
         // retries (5.8). A retry from the start of a follow-up copies the
         // volume of the run before it, and takes the record of the failed
@@ -471,12 +519,10 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ...(source?.baseCommit == null
             ? {}
             : { baseCommit: source.baseCommit }),
-          // A row from before the record has none, and a copy of it has none.
-          ...(source === null
-            ? { repository: workspace.repository }
-            : source.repository === null
-              ? {}
-              : { repository: source.repository }),
+          // A copy of a row from before the record has none.
+          ...(source !== null && source.repository === null
+            ? {}
+            : { repository }),
           copyPending: copyFrom !== undefined,
           // The copy holds the session files of the failed run (M4 6.5).
           ...(isSessionId(source?.sessionId)
@@ -484,6 +530,18 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
             : {}),
           ...(recorded === null ? {} : { github: recorded }),
         })
+      }
+      if (row.network !== network) {
+        // The run page shows the level of the last start. A resume at
+        // another level writes one line into the transcript.
+        await setWorkspaceNetwork(db, run.id, network)
+        if (row.network !== null) {
+          await writeNetwork(
+            { id: run.id, agentId: agent.id },
+            row.network,
+            network,
+          )
+        }
       }
       const copying =
         copyFrom !== undefined && (known === null || known.copyPending)
@@ -499,7 +557,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           await mirrors.pin(
             {
               agentId: agent.id,
-              repository: row.repository ?? workspace.repository,
+              repository: repository,
               runId: run.id,
               branch: row.branch,
               baseCommit: row.baseCommit,
@@ -569,7 +627,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         const checkout = await mirrors.prepare(
           {
             agentId: agent.id,
-            repository: row.repository ?? workspace.repository,
+            repository: repository,
             runId: run.id,
             branch: row.branch,
             baseCommit: row.baseCommit,
@@ -587,14 +645,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         if (await checkout.clone(bound, signal)) fresh = true
       }
       if (github !== undefined && baseCommit !== null) {
-        // The repository of the chat. A row from before its record has none.
-        const name = row.repository ?? workspace.repository
         bound.repository = createRunRepository({
           github,
           mirrors,
-          records: githubRecords(db, run.id, name),
+          records: githubRecords(db, run.id, repository),
           agentId: agent.id,
-          name,
+          name: repository,
           runId: run.id,
           branch: row.branch,
           baseCommit,
@@ -627,6 +683,8 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         },
         proxyEnv: model.env,
         branch: row.branch,
+        repository,
+        network,
         pullRequest: row.pullRequest,
         onSession: (sessionId) => setWorkspaceSession(db, run.id, sessionId),
       }

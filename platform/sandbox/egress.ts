@@ -3,8 +3,10 @@
 //
 // Envoy listens on one Unix socket in a host folder of the run. The sandbox
 // mounts that folder, and a relay in the sandbox gives the tools a proxy
-// address on its loopback (podman.ts). Envoy takes `CONNECT` to port 443 of
-// a listed host only. It resolves the name itself and drops each address in
+// address on its loopback (podman.ts). Envoy takes `CONNECT` to port 443
+// only: at `limited` to a listed host, at `full` to any host name but the
+// model API (M4 6.15). It refuses an IP address at each level. It resolves
+// the name itself and drops each address in
 // a range of the address guard (platform/tools/address-guard.ts), so it never
 // connects to a private, loopback or link-local address. It writes one JSON
 // line for each request into an access log that the service reads.
@@ -33,6 +35,8 @@ import {
   SandboxError,
   type SandboxEgress,
 } from "./types"
+
+import type { EgressNetwork } from "./network"
 
 /** Envoy 1.40.2, the image index of the release, pinned by its digest. */
 export const ENVOY_IMAGE =
@@ -78,12 +82,73 @@ function hostName(entry: string): string {
   return entry.toLowerCase()
 }
 
+// The CONNECT route that opens a tunnel.
+const TUNNEL = {
+  cluster: "egress",
+  upgrade_configs: [{ upgrade_type: "CONNECT", connect_config: {} }],
+}
+
+/**
+ * An authority that `full` allows: a host name with a dot, whose last label
+ * starts with a letter, on port 443. So no IP address in any form
+ * (`1.1.1.1`, `[::1]`, `0x7f000001`), no trailing dot and no other port.
+ * Envoy refuses a regex whose RE2 program is over 100, so this pattern is
+ * looser on label lengths and hyphens than hosts.ts. DNS refuses such a name.
+ * RE2 has no lookahead, so the model API needs a route of its own before it.
+ */
+const FULL_AUTHORITY = "^(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z][a-zA-Z0-9-]*:443$"
+
+const authority = (regex: string) => ({
+  name: ":authority",
+  string_match: { safe_regex: { regex } },
+})
+
+/** The virtual host of the egress of a run, or undefined for none. */
+function virtualHost(network: EgressNetwork): unknown {
+  if (network.level === "none") return undefined
+  if (network.level === "limited") {
+    const domains = [...new Set(network.hosts.map(hostName))].map(
+      (host) => `${host}:443`,
+    )
+    return {
+      name: "allowed",
+      domains,
+      routes: [{ match: { connect_matcher: {} }, route: TUNNEL }],
+    }
+  }
+  const modelApi = MODEL_API_HOST.replaceAll(".", "\\.")
+  return {
+    name: "allowed",
+    domains: ["*"],
+    routes: [
+      {
+        // The model API passes the model proxy, which holds the spend cap.
+        match: {
+          connect_matcher: {},
+          headers: [authority(`(?i)^${modelApi}\\.?:443$`)],
+        },
+        direct_response: { status: 403 },
+      },
+      {
+        match: {
+          connect_matcher: {},
+          headers: [authority(FULL_AUTHORITY)],
+        },
+        route: TUNNEL,
+      },
+    ],
+  }
+}
+
 /**
  * The Envoy config of one run. Each request gets one access log line, with
  * the host, the response code and the reason Envoy gives for it.
  */
-export function envoyConfig(hosts: readonly string[]): unknown {
-  const domains = [...new Set(hosts.map(hostName))].map((host) => `${host}:443`)
+export function envoyConfig(network: EgressNetwork): unknown {
+  const allowed = virtualHost(network)
+  if (allowed === undefined) {
+    throw new Error("A run with no network has no egress proxy.")
+  }
   const dnsCache = {
     name: "egress",
     dns_lookup_family: "V4_PREFERRED",
@@ -154,26 +219,7 @@ export function envoyConfig(hosts: readonly string[]): unknown {
                     upgrade_configs: [{ upgrade_type: "CONNECT" }],
                     route_config: {
                       name: "egress",
-                      virtual_hosts: [
-                        {
-                          name: "allowed",
-                          domains,
-                          routes: [
-                            {
-                              match: { connect_matcher: {} },
-                              route: {
-                                cluster: "egress",
-                                upgrade_configs: [
-                                  {
-                                    upgrade_type: "CONNECT",
-                                    connect_config: {},
-                                  },
-                                ],
-                              },
-                            },
-                          ],
-                        },
-                      ],
+                      virtual_hosts: [allowed],
                     },
                     http_filters: [
                       {
@@ -257,14 +303,14 @@ export type EgressOptions = {
 
 export type Egress = {
   /**
-   * Starts the proxy of a run, and returns the way out for its sandbox. An
-   * empty list stops a proxy of an earlier start, starts nothing and returns
-   * undefined: that sandbox has no egress. A proxy that runs with the same
-   * list goes on.
+   * Starts the proxy of a run at its network level, and returns the way out
+   * for its sandbox. Level `none` stops a proxy of an earlier start, starts
+   * nothing and returns undefined: that sandbox has no egress. A proxy that
+   * runs with the same config goes on.
    */
   start(
     runId: string,
-    hosts: readonly string[],
+    network: EgressNetwork,
   ): Promise<SandboxEgress | undefined>
   /** Stops the proxy of a run and keeps its folder and log. */
   stop(runId: string): Promise<void>
@@ -345,15 +391,15 @@ export function createEgress(options: EgressOptions): Egress {
   }
 
   return {
-    async start(runId, hosts) {
+    async start(runId, network) {
       const dir = folder(runId)
-      if (hosts.length === 0) {
-        // A proxy of an earlier start with a list must not stay the way out.
+      if (network.level === "none") {
+        // A proxy of an earlier start must not stay the way out.
         await removeContainer(runId)
         await rm(join(dir, SOCKET_DIR, EGRESS_SOCKET), { force: true })
         return undefined
       }
-      const config = `${JSON.stringify(envoyConfig(hosts), null, 2)}\n`
+      const config = `${JSON.stringify(envoyConfig(network), null, 2)}\n`
       const socketDir = join(dir, SOCKET_DIR)
       const socket = join(socketDir, EGRESS_SOCKET)
 

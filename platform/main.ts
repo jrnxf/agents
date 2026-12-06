@@ -343,6 +343,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         channel,
         attachments,
         skills,
+        ...(github === undefined ? {} : { github }),
       },
       staticDir: options.staticDir,
     })

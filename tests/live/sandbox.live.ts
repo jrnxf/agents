@@ -459,6 +459,8 @@ const hasBabel =
             ),
           proxyEnv: model.env,
           branch: "main",
+          repository: "example/project",
+          network: "limited",
         },
       })
       let text = ""

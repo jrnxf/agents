@@ -39,7 +39,12 @@ const coder = defineAgent({
   triggers: [manual()],
   tools: [],
   limits: { maxTurns: 3, maxMinutes: 20, maxUsd: 2 },
-  workspace: { repository: "example/harbor", models: ["sonnet"] },
+  // The test has no egress proxy.
+  workspace: {
+    repository: "example/harbor",
+    models: ["sonnet"],
+    maxNetwork: "none",
+  },
   title: () => "Code",
   prompt: () => "Work.",
 })

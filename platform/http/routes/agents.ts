@@ -108,7 +108,12 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
         deliveryIdHeader: trigger.deliveryIdHeader,
         checksInput: trigger.input !== undefined,
         issueLabel:
-          trigger.issueLabel === undefined ? null : { ...trigger.issueLabel },
+          trigger.issueLabel === undefined
+            ? null
+            : {
+                label: trigger.issueLabel.label,
+                repository: trigger.issueLabel.repository ?? null,
+              },
       }
     case "manual":
       return {
@@ -142,13 +147,14 @@ function toApiWorkspace(
   if (workspace === undefined) return null
   const opens = agent.tools.some((tool) => tool.name === pullRequestTool)
   return {
-    repository: workspace.repository,
+    repository: workspace.repository ?? null,
     branch: workspaceBranchPattern(
       agent.id,
       ticketRepositories(agent.triggers).length > 0,
     ),
     pullRequest: opens ? (agent.policy[pullRequestTool] ?? "ask") : null,
     egress: [...workspace.egress],
+    maxNetwork: workspace.maxNetwork,
     limits: {
       memoryMb: workspace.limits.memoryMb,
       cpus: workspace.limits.cpus,

@@ -69,12 +69,17 @@ export function handoffOf(
   // The start route reads the first manual trigger, so the check does too.
   const manual = target.triggers.find((trigger) => trigger.kind === "manual")
   if (manual?.kind !== "manual" || manual.input === undefined) return null
-  const repository = target.workspace?.repository ?? null
-  if (
-    repository !== null &&
-    run.handoff.repository?.toLowerCase() !== repository.toLowerCase()
-  ) {
-    return null
+  // A target with a workspace works on the repository that the result names
+  // (M4 6.15). A target with a fixed repository takes that one only.
+  const named = run.handoff.repository ?? null
+  let repository: string | null = null
+  if (target.workspace !== undefined) {
+    const fixed = target.workspace.repository
+    if (named === null) return null
+    if (fixed !== undefined && named.toLowerCase() !== fixed.toLowerCase()) {
+      return null
+    }
+    repository = fixed ?? named
   }
   return {
     agentId: target.id,
@@ -202,6 +207,8 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
                       ? (containers.get(run.id) ?? null)
                       : null,
                   copy: await copyOf(run, row, late.promise),
+                  repository: row.repository,
+                  network: row.network,
                 },
         }
       }),

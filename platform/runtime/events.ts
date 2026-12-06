@@ -18,6 +18,8 @@
 //   (spec 5.10) estimates the open query from its step.usage events
 //   (platform/budget/rules.ts).
 
+import type { NetworkLevel } from "../sandbox/network"
+
 export type Json =
   | null
   | boolean
@@ -404,6 +406,17 @@ export type SandboxEvent = {
 
 export type SandboxState = "starting" | "running" | "stopped"
 
+/**
+ * A start of the sandbox at another network level than the start before it
+ * (M4 6.15): the owner changed the level of the repository while the run
+ * waited. The service writes it from the host, as `sandbox`.
+ */
+export type SandboxNetworkEvent = {
+  type: "sandbox.network"
+  from: NetworkLevel
+  to: NetworkLevel
+}
+
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
   | ModelRefusalEvent
@@ -436,6 +449,7 @@ export type StoredEventBody =
   | ModelRefusalEvent
   | ModelSpendEvent
   | SandboxEvent
+  | SandboxNetworkEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }
