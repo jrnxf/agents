@@ -8,7 +8,7 @@ This page explains how to write an agent for `@jrnxf/agents`. An agent is one Ty
 
 Your project needs these parts:
 
-- `package.json` with `@jrnxf/agents` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Until the app is on npm, the dependency is the link of the `.tgz` file of a [release](https://github.com/jrnxf/agents/releases).
+- `package.json` with `@jrnxf/agents` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Install it from npm with `bun add --exact @jrnxf/agents@next`.
 - `tsconfig.json` with a module resolution that reads the `exports` map of the package: `bundler`, `node16` or `nodenext`. The package exports TypeScript source. The starter uses `"moduleResolution": "bundler"`, so copy the `tsconfig.json` of the starter.
 - `agents/`: one file for each agent.
 
