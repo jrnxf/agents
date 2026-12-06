@@ -29,7 +29,7 @@ function namesText(names: string[]): string {
   const rest = names.length - shown.length
   const items = rest > 0 ? [...shown, `${rest} more agents`] : shown
   if (items.length <= 1) return items.join("")
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
 }
 
 function runText(runNumber: number | undefined): string {

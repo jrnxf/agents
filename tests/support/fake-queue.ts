@@ -185,7 +185,7 @@ export function startFakeQueue(options: {
     if (input === null) return cloudflareError(400, 10001, "Bad request body")
     const batchSize = input.batch_size ?? 5
     const visibilityMs = input.visibility_timeout_ms ?? 30_000
-    if (batchSize < 1 || batchSize > 100 || visibilityMs > 12 * 3600_000) {
+    if (batchSize < 1 || batchSize > 100 || visibilityMs > 12 * 3_600_000) {
       return cloudflareError(400, 10001, "Bad pull settings")
     }
     pulls.push({ at: clock.now(), batchSize, visibilityMs })

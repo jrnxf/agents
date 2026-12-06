@@ -197,7 +197,7 @@ async function sweepOrphans(): Promise<void> {
       const raw = await readFile(join(folder, OWNER_FILE), "utf8").catch(
         () => null,
       )
-      const pid = raw === null ? NaN : Number.parseInt(raw, 10)
+      const pid = raw === null ? Number.NaN : Number.parseInt(raw, 10)
       if (raw !== null && Number.isInteger(pid) && pid > 0) {
         if (processExists(pid)) continue
       } else {

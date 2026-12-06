@@ -61,7 +61,16 @@
     "unicorn/explicit-length-check": "error",
     "unicorn/prefer-node-protocol": "error",
     "unicorn/prefer-number-properties": "error",
-    "unicorn/numeric-separators-style": "error",
+    "unicorn/numeric-separators-style": [
+      "error",
+      {
+        "onlyIfContainsSeparator": true,
+        "number": { "minimumDigits": 4, "groupLength": 3 },
+        "hexadecimal": { "onlyIfContainsSeparator": true },
+        "binary": { "onlyIfContainsSeparator": true },
+        "octal": { "onlyIfContainsSeparator": true }
+      }
+    ],
     "unicorn/throw-new-error": "error",
     "unicorn/prefer-string-trim-start-end": "error",
 

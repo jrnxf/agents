@@ -475,7 +475,7 @@ function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
         closeDelay={120}
         aria-label={`Links of #${t.number}: ${
           names.length === 0 ? "No blockers" : `Blocked by ${names.join(", ")}`
-        }. ${blocks.length ? `Blocks ${blocks.length}.` : "Blocks no ticket."}`}
+        }. ${blocks.length > 0 ? `Blocks ${blocks.length}.` : "Blocks no ticket."}`}
         className={cn(
           // The ::after widens the tap area to 32 px tall without moving any text.
           "relative inline-flex items-center text-left whitespace-nowrap num outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']",
@@ -505,7 +505,9 @@ function Deps({ t, children }: { t: ApiTicket; children: React.ReactNode }) {
             <DepsList
               title="Blocked by"
               ns={blockers}
-              empty={outside.length ? null : "No blockers. It can start first."}
+              empty={
+                outside.length > 0 ? null : "No blockers. It can start first."
+              }
               next={next}
             />
             {outside.length > 0 && (
@@ -639,7 +641,7 @@ function DepsMeta({ t }: { t: ApiTicket }) {
   if (blockers === 0 && blocks.length === 0) return null
   return (
     <Deps t={t}>
-      {blocks.length ? `blocks ${blocks.length}` : `waits on ${blockers}`}
+      {blocks.length > 0 ? `blocks ${blocks.length}` : `waits on ${blockers}`}
     </Deps>
   )
 }

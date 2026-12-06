@@ -1367,7 +1367,7 @@ export async function listRuns(
       .limit(limit + 1),
   )
   const page = rows.slice(0, limit).map(toRun)
-  const last = page[page.length - 1]
+  const last = page.at(-1)
   return {
     runs: page,
     nextCursor: rows.length > limit && last ? last.number : null,
@@ -1452,7 +1452,7 @@ export async function listAllRuns(
       .limit(limit + 1),
   )
   const page = rows.slice(0, limit).map(toRun)
-  const last = page[page.length - 1]
+  const last = page.at(-1)
   return {
     runs: page,
     nextCursor:

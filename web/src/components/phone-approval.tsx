@@ -267,7 +267,7 @@ function Ask({
   const [note, setNote] = React.useState("")
   const effectId = React.useId()
   const effect = effectLines(approval.effect)
-  const hasFacts = approval.fields.length > 0 || !!approval.body
+  const hasFacts = approval.fields.length > 0 || Boolean(approval.body)
   return (
     <Screen>
       <TopBar />

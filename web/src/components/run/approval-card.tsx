@@ -97,7 +97,8 @@ export function ApprovalCard({
           label: fieldLabel(key),
           value: fieldValue(value),
         }))
-  const hasFacts = fields.length > 0 || !!approval?.body || !!approval?.reason
+  const hasFacts =
+    fields.length > 0 || Boolean(approval?.body) || Boolean(approval?.reason)
   // One answer is on its way at a time, so a second click cannot race it.
   const busy = id === null || controls.answering !== null
   return (
