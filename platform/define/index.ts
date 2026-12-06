@@ -7,6 +7,8 @@ export {
   type AgentDefinition,
   type AgentEntry,
   type AgentResult,
+  type HandoffDefinition,
+  type ResultHandoff,
   type ResultLevel,
   type ApiBudget,
   type AtBudget,
@@ -54,6 +56,7 @@ export {
   type ToolStore,
 } from "./tool"
 export {
+  issueLabel,
   manual,
   parseDuration,
   schedule,
@@ -61,6 +64,7 @@ export {
   webhook,
   withGroupKey,
   type GroupedInput,
+  type IssueLabelOptions,
   type ManualInput,
   type ManualTrigger,
   type ScheduleOptions,

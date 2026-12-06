@@ -144,6 +144,8 @@ export function toApiRun(run: RunRecord): ApiRun {
     // it is checked on each read too: old rows came from the events as-is.
     resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
     // `createRunExtras` fills this for a list and for a detail.
+    handoff: null,
+    // `createRunExtras` fills this for a list and for a detail.
     workspace: null,
     attachments: [],
     failedStep: run.failedStep,

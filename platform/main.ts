@@ -307,6 +307,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         db,
         executor,
         webhookSecrets: config.webhookSecrets,
+        ownerLogin: config.githubOwnerLogin,
         log,
       }
       relay = startRelayPuller({

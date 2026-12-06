@@ -101,6 +101,7 @@ export function defaultRoutes(
   config: Pick<
     Config,
     | "webhookSecrets"
+    | "githubOwnerLogin"
     | "planCeiling"
     | "agentPlanUsdPerWeek"
     | "apiCreditMonthlyUsd"
@@ -141,7 +142,11 @@ export function defaultRoutes(
         deps.skills ??
         createSkillLists({ db: deps.db, registry: deps.registry }),
     }),
-    ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
+    ...hookRoutes({
+      ...deps,
+      webhookSecrets: config.webhookSecrets,
+      ownerLogin: config.githubOwnerLogin,
+    }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...pushRoutes({ db: deps.db, push: config.push }),

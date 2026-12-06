@@ -60,6 +60,8 @@ export type RunRepositoryOptions = {
   branch: string
   baseCommit: string
   ticket: { issue: number; attempt: number } | null
+  /** The issue of a run from an issue label (M4 6.13). */
+  issue?: number | null
   /** True when the run took its branch from an earlier run of its chat. */
   inherited: boolean
 }
@@ -127,12 +129,12 @@ function pullOf(
     : undefined
 }
 
-/** The body of the pull request: `Closes #n` first for a ticket run (ticket loop spec 5.7). */
-export function pullRequestBody(
-  body: string,
-  ticket: { issue: number } | null
-): string {
-  return ticket === null ? body : `Closes #${ticket.issue}\n\n${body}`
+/**
+ * The body of the pull request: `Closes #n` first for a ticket run (ticket
+ * loop spec 5.7) and for a run from an issue label (M4 6.13).
+ */
+export function pullRequestBody(body: string, issue: number | null): string {
+  return issue === null ? body : `Closes #${issue}\n\n${body}`
 }
 
 /** The message of the commit of the update mode: the title, then the body. */
@@ -146,6 +148,7 @@ export function createRunRepository(
 ): ToolRepository {
   const { github, mirrors, records, name, runId, branch, baseCommit, ticket } =
     options
+  const closes = ticket?.issue ?? options.issue ?? null
   const key = (from: string | null) => ({
     repository: name,
     runId,
@@ -419,7 +422,7 @@ export function createRunRepository(
   ): Promise<{ number: number; url: string }> {
     const response = await github.create(name, "pulls", {
       title: text.title,
-      body: pullRequestBody(text.body, ticket),
+      body: pullRequestBody(text.body, closes),
       head: branch,
       base: await defaultBranch(),
     })

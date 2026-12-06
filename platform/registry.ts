@@ -3,7 +3,11 @@ import { basename, join, resolve } from "node:path"
 
 import { githubAppVariables, type Env } from "./config"
 import type { Agent, AgentEntry, Placeholder } from "./define"
-import { ticketRepositories, type WebhookTrigger } from "./define/triggers"
+import {
+  issueLabelTriggers,
+  ticketRepositories,
+  type WebhookTrigger,
+} from "./define/triggers"
 
 export type Registry = {
   // Real agents first (by id), then placeholders by `order`, so the build
@@ -25,11 +29,15 @@ export type Registry = {
 }
 
 // An empty value is not set, as in loadConfig. An agent with a workspace
-// needs the GitHub App, for its clone and its pull request (M4 6.7).
+// needs the GitHub App, for its clone and its pull request (M4 6.7). An
+// issue label trigger counts only the owner's label (M4 6.13).
 function unsetVariables(agent: Agent, env: Env): readonly string[] {
   const names = [
     ...agent.tools.flatMap((tool) => tool.requires ?? []),
     ...(agent.workspace === undefined ? [] : githubAppVariables),
+    ...(issueLabelTriggers(agent.triggers).length === 0
+      ? []
+      : ["GITHUB_OWNER_LOGIN"]),
   ]
   return [...new Set(names)].filter((name) => !env[name])
 }
