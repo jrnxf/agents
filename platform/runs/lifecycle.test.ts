@@ -102,6 +102,7 @@ describe("deriveResult", () => {
       level: "warn",
       notify: false,
       url: null,
+      handoff: null,
       source: "structured",
     })
   })
@@ -115,6 +116,7 @@ describe("deriveResult", () => {
       level: null,
       notify: false,
       url: null,
+      handoff: null,
       source: "structured",
     })
   })
@@ -173,6 +175,7 @@ describe("deriveResult", () => {
       level: null,
       notify: false,
       url: null,
+      handoff: null,
       source: "text",
     })
   })
@@ -192,6 +195,7 @@ describe("deriveResult", () => {
         level: null,
         notify: false,
         url: null,
+        handoff: null,
         source: "text",
       }
     )
@@ -219,6 +223,7 @@ describe("deriveResult", () => {
       level: null,
       notify: false,
       url: null,
+      handoff: null,
       source: "failure",
     })
   })
@@ -240,6 +245,7 @@ describe("deriveResult", () => {
       level: null,
       notify: false,
       url: null,
+      handoff: null,
       source: "none",
     })
   })

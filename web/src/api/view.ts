@@ -4,6 +4,7 @@ import type {
   ApiAgent,
   ApiAgentEntry,
   ApiRun,
+  ApiRunHandoff,
   ApiRunState,
 } from "@platform/http/api-types"
 
@@ -79,6 +80,8 @@ export type Run = {
   }
   /** The link of the result, such as a pull request. */
   link?: ResultLink
+  /** The start form of another agent that the run offers, filled in. */
+  handoff?: ApiRunHandoff
   transcript: string
 }
 
@@ -258,6 +261,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
         }
       : {}),
     ...(link ? { link } : {}),
+    ...(run.handoff ? { handoff: run.handoff } : {}),
     transcript: "",
   }
 }

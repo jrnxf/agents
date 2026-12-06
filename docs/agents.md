@@ -61,6 +61,7 @@ export default defineAgent({
 | `prompt` | yes | `({ now, input }) => string`. The first message to the model. `input` is the input of the trigger: the text of a manual start or the parsed body of a webhook. |
 | `result` | no | A zod object schema of the final answer: `{ sentence, label?, level?, url? }`. The run feed shows `sentence`, and `label` as a short tag in front of it. `level` is what the agent found: `"ok"` (the grey dot of a done run), `"warn"` (an amber mark) or `"alert"` (a red mark). With no level, the icon shows the run state. `url` is a link, such as a pull request. For an agent with a `workspace`, the platform sets `url` to the pull request that `pr.open` opened in the run, or to none. It ignores the `url` of the model. The root must be one `z.object`, not a union. |
 | `workspace` | no | A sandbox for each run, with one repository cloned in it. See [Workspace](#workspace). |
+| `handoff` | no | `{ agent, label }`. A passed run shows a button with `label` that opens the start form of the agent `agent`, with a task filled in. The model gives the task in `result.handoff`: `{ task, repository? }`. So the `result` schema needs a `handoff` field, and the target needs a `manual` trigger that takes text. If the target has a `workspace`, the button shows only when `repository` is its repository. The label has 24 characters or fewer. |
 
 ### Triggers
 

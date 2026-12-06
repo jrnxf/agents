@@ -227,6 +227,8 @@ export const runs = pgTable("runs", {
   issueNumber: integer("issue_number"),
   resultUrl: text("result_url"),
   resultLevel: text("result_level"),
+  handoffTask: text("handoff_task"),
+  handoffRepository: text("handoff_repository"),
   model: text("model"),
   effort: text("effort"),
   continues: uuid("continues"),

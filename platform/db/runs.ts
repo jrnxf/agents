@@ -37,6 +37,7 @@ import {
   type FailureKind,
   type MoveDetail,
   type RunState,
+  type StoredHandoff,
 } from "../runs/lifecycle"
 import type {
   ApprovalEvent,
@@ -148,6 +149,8 @@ export type RunRecord = {
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
   resultLevel: ResultLevel | null
+  /** What the run gives to the start form of another agent (M4 6.14). */
+  handoff: StoredHandoff | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
@@ -242,6 +245,10 @@ function toRun(row: RunRow): RunRecord {
     effort: row.effort as Effort | null,
     resultUrl: row.resultUrl,
     resultLevel: row.resultLevel as ResultLevel | null,
+    handoff:
+      row.handoffTask === null
+        ? null
+        : { task: row.handoffTask, repository: row.handoffRepository },
     failedStep: row.failedStep,
     failureMessage: row.failureMessage,
     failureKind: row.failureKind as FailureKind | null,
@@ -576,6 +583,8 @@ export async function storeRunResult(
     label: derived.label,
     resultUrl: derived.url,
     resultLevel: derived.level,
+    handoffTask: derived.handoff?.task ?? null,
+    handoffRepository: derived.handoff?.repository ?? null,
   })
   return derived
 }

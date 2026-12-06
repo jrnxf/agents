@@ -34,6 +34,11 @@ import {
   type StartDialogApi,
   useOptionalStartDialog,
 } from "@/app/start-dialog-state"
+import {
+  useOptionalHandoffDialog,
+  type HandoffOffer,
+} from "@/app/handoff-dialog-state"
+import { HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import {
@@ -157,6 +162,15 @@ function TimeBar({ turns }: { turns: readonly Turn[] }) {
   )
 }
 
+/** The hand-off that a passed run offers, or null (M4 6.14). */
+function handoffOffer(run: ApiRun, state: ApiRunState): HandoffOffer | null {
+  if (state !== "succeeded" || run.handoff === null) return null
+  return {
+    from: { runId: run.id, agentId: run.agentId, number: run.number },
+    handoff: run.handoff,
+  }
+}
+
 /** The result sentence of a run that passed, else its title. */
 function headTitle(run: ApiRun, state: ApiRunState) {
   return state === "succeeded" && run.resultSentence !== null
@@ -183,6 +197,7 @@ function RunHeader({
   const cancel = useCancelRun(run.id)
   const head = headLine({ run, view, model, now })
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
+  const offer = handoffOffer(run, state)
   return (
     <header
       data-slot="run-header"
@@ -232,6 +247,7 @@ function RunHeader({
             <h1 className="min-w-0 flex-1 text-base leading-6 font-semibold tracking-[-0.01em] text-foreground">
               {headTitle(run, state)}
             </h1>
+            {offer !== null && <HandoffButton offer={offer} />}
             {link !== null && <ResultLinkButton link={link} />}
           </div>
           <p className="mt-1 pl-[1.625rem] text-[0.8125rem] leading-5 text-muted-foreground num">
@@ -328,17 +344,31 @@ function PhoneDock({
   run,
   start,
   link,
+  offer,
 }: {
   run: ApiRun
   start: StartDialogApi | null
   link: ResultLink | null
+  offer: HandoffOffer | null
 }) {
   return (
     <div
       data-slot="run-dock"
       className="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-background from-60% to-transparent px-4 pt-8 pb-[max(1rem,env(safe-area-inset-bottom))] md:hidden"
     >
-      <div className="pointer-events-auto flex gap-2">
+      <div className="pointer-events-auto flex flex-wrap gap-2">
+        {offer !== null && (
+          <HandoffButton
+            offer={offer}
+            size="default"
+            // Three buttons do not fit in one row of a phone, so the hand-off
+            // takes its own row when the run also has a result link.
+            className={cn(
+              "h-11 flex-1",
+              start !== null && link !== null && "basis-full"
+            )}
+          />
+        )}
         {start !== null && (
           <Button
             variant="outline"
@@ -485,8 +515,13 @@ function RunViewInner({
   // screen of a phone has no start dialog.
   const start = useOptionalStartDialog()
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
+  // The approval screen has no hand-off form either.
+  const offer =
+    useOptionalHandoffDialog() === null ? null : handoffOffer(run, state)
   const docked =
-    !live && state !== "queued" && (start !== null || link !== null)
+    !live &&
+    state !== "queued" &&
+    (start !== null || link !== null || offer !== null)
   // The line that says the agent works, between two steps of a live run.
   const thinking = state === "running" && view.openStep === null && !view.ended
 
@@ -533,7 +568,9 @@ function RunViewInner({
             }
             className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
           />
-          {docked && <PhoneDock run={run} start={start} link={link} />}
+          {docked && (
+            <PhoneDock run={run} start={start} link={link} offer={offer} />
+          )}
         </div>
       </CallSheetProvider>
       {(showBar || live || followUp) && (
