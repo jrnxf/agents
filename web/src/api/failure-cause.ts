@@ -10,6 +10,8 @@ import type {
   ApiLimitRecord,
 } from "@platform/http/api-types"
 
+import { statusOf } from "@platform/runs/error-status"
+
 import { modelName } from "./transcript"
 
 export type CauseInput = {
@@ -33,6 +35,8 @@ export type CauseInput = {
 export type LimitMeter = {
   limit: ApiLimitRecord["limit"]
   label: string
+  /** Who the limit covers: "this run", "the plan pool". */
+  scope: string
   /** "94%", "$2.03 of $2.00". */
   text: string
   /** 0 to 1, for the bar. */
@@ -172,27 +176,6 @@ const STATUS: Record<string, string> = {
   refused: "The service refused the start.",
 }
 
-// The status that the model API gives each error type (its errors page). An
-// error event inside a stream comes after the status 200 of the reply, so the
-// words take the status of its type, as failureClass of the service does.
-const STATUS_OF_ERROR_TYPE: Record<string, number> = {
-  authentication_error: 401,
-  billing_error: 402,
-  permission_error: 403,
-  rate_limit_error: 429,
-  api_error: 500,
-  timeout_error: 504,
-  overloaded_error: 529,
-}
-
-/** The status that the words name: the status of the error type, for a 200. */
-function statusOf(cause: ApiFailureCause): ApiFailureCause["status"] {
-  const { status, errorType } = cause
-  if (cause.layer !== "model_api" || typeof status !== "number") return status
-  if (status >= 400 || errorType === null) return status
-  return STATUS_OF_ERROR_TYPE[errorType] ?? status
-}
-
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -318,6 +301,21 @@ const SCOPE_NOTE: Partial<Record<ApiLimitRecord["scope"], string>> = {
   pool: "All agents of the pool share it.",
 }
 
+function scopeWords(record: ApiLimitRecord): string {
+  switch (record.scope) {
+    case "run":
+      return "this run"
+    case "agent":
+      return "this agent"
+    case "account":
+      return "the plan account"
+    case "pool":
+      return record.limit === "api_cap" ? "the API pool" : "the plan pool"
+    case "host":
+      return "the host"
+  }
+}
+
 function settingWords(setting: ApiLimitRecord["settings"][number]): string {
   const where =
     setting.where === "agent" ? "the agent file" : "the env of the host"
@@ -375,6 +373,7 @@ function meterOf(record: ApiLimitRecord, now: number): LimitMeter {
   return {
     limit: record.limit,
     label,
+    scope: scopeWords(record),
     text: usage(record) ?? "–",
     value: Math.max(0, Math.min(1, value)),
     mark: unit === "fraction" && max !== null && max < 1 ? max : null,

@@ -151,14 +151,17 @@ function Meter({ meter, tone }: { meter: LimitMeter; tone: Tone }) {
   return (
     <div data-slot="limit-meter" data-held={meter.held || undefined}>
       <div className="flex items-baseline justify-between gap-3 text-[0.8125rem] leading-5">
-        <span className="min-w-0 text-muted-foreground">{meter.label}</span>
+        <span className="min-w-0 text-muted-foreground">
+          {meter.label}
+          <span className="text-muted-foreground/70"> · {meter.scope}</span>
+        </span>
         <span className="shrink-0 font-medium text-foreground num">
           {meter.text}
         </span>
       </div>
       <div
         role="img"
-        aria-label={`${meter.label}: ${meter.text}`}
+        aria-label={`${meter.label}, ${meter.scope}: ${meter.text}`}
         className="relative mt-1 h-1.5 rounded-[3px] bg-track"
       >
         <span
