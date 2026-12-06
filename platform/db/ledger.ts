@@ -391,6 +391,7 @@ function takeRerun(
       .returning({
         input: approvalRows.input,
         commitSha: approvalRows.commitSha,
+        target: approvalRows.target,
         note: approvalRows.note,
       })
   )
@@ -407,7 +408,11 @@ export async function claimRerun(
   toolUseId: string
 ): Promise<{
   call: ToolCallRecord
-  approved: { input: JsonObject; commit: string | null }
+  approved: {
+    input: JsonObject
+    commit: string | null
+    target: JsonObject | null
+  }
 } | null> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -427,7 +432,11 @@ export async function claimRerun(
     }
     return {
       call,
-      approved: { input: answer.input as JsonObject, commit: answer.commitSha },
+      approved: {
+        input: answer.input as JsonObject,
+        commit: answer.commitSha,
+        target: (answer.target ?? null) as JsonObject | null,
+      },
     }
   })
 }

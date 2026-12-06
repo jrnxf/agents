@@ -1,7 +1,7 @@
 // A fake GitHub for tests. It listens on 127.0.0.1 with a free port. It answers
-// the two calls that make an installation token, and the routes that a test
-// adds below /repos/{owner}/{repo}/. A second port stands for the other host
-// that GitHub redirects a log download to.
+// the two calls that make an installation token, the routes that a test adds
+// below /repos/{owner}/{repo}/, and POST /graphql. A second port stands for
+// the other host that GitHub redirects a log download to.
 //
 // A file `fake-github-*.ts` adds its endpoints like this:
 //
@@ -46,6 +46,11 @@ export type FakeGitHub = {
    * repository. A route that was added later wins.
    */
   route: (path: string, handle: FakeRoute, method?: string) => void
+  /**
+   * Sets the answer to `POST /graphql`. It answers only a token that works,
+   * and `repo` is empty. With none, the fake answers 404.
+   */
+  graphql: (handle: FakeRoute) => void
   /** A URL on the other host that gives this answer. It needs no token. */
   download: (handle: () => Response) => string
   /** Ends each token that the fake gave. GitHub then answers 401 to it. */
@@ -80,6 +85,7 @@ export function startFakeGitHub(
   const requests: RecordedRequest[] = []
   const routes: { path: string; handle: FakeRoute; method: string }[] = []
   const downloads: (() => Response)[] = []
+  let graphql: FakeRoute | undefined
   // Each token that works, with the repositories that it reaches and its
   // permissions.
   const tokens = new Map<
@@ -127,6 +133,25 @@ export function startFakeGitHub(
         return Response.json({ token }, { status: 201 })
       }
 
+      const token = request.headers
+        .get("authorization")
+        ?.replace(/^Bearer /, "")
+      const reached = tokens.get(token ?? "")
+      if (url.pathname === "/graphql" && request.method === "POST") {
+        if (!reached) {
+          return Response.json({ message: "Bad credentials" }, { status: 401 })
+        }
+        return (
+          graphql?.({
+            repo: "",
+            params: {},
+            query: url.searchParams,
+            body: body === "" ? null : (JSON.parse(body) as unknown),
+            permissions: reached.permissions,
+          }) ?? notFound()
+        )
+      }
+
       const [, root, owner, name, ...rest] = url.pathname.split("/")
       if (root !== "repos") return notFound()
       const repo = `${owner}/${name}`
@@ -136,10 +161,6 @@ export function startFakeGitHub(
         return id === 0 ? notFound() : Response.json({ id })
       }
 
-      const token = request.headers
-        .get("authorization")
-        ?.replace(/^Bearer /, "")
-      const reached = tokens.get(token ?? "")
       if (!reached) {
         return Response.json({ message: "Bad credentials" }, { status: 401 })
       }
@@ -177,6 +198,9 @@ export function startFakeGitHub(
     requests,
     route: (path, handle, method = "GET") => {
       routes.push({ path, handle, method })
+    },
+    graphql: (handle) => {
+      graphql = handle
     },
     download: (handle) => {
       const index = downloads.push(handle) - 1

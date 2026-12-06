@@ -3,6 +3,8 @@ import { z } from "zod"
 import { efforts, pickRunModel, RunModelError, type Agent } from "../../define"
 import type { Registry } from "../../registry"
 
+import { AttachmentError, type Attachments } from "../../attachments/service"
+import type { AttachmentRecord } from "../../db/attachments"
 import { listChain } from "../../db/chains"
 import {
   listAllMissedSlots,
@@ -12,7 +14,9 @@ import {
 import {
   countAllRunsByState,
   countRunsByState,
+  createRunIn,
   getRunWithSteps,
+  inTransaction,
   listAllRuns,
   listRetries,
   listRuns,
@@ -25,7 +29,11 @@ import { readModelRequest, type ModelRequestRow } from "../../db/model-requests"
 import type { Db } from "../../db/pool"
 import { failureClass, type FailureCause } from "../../runs/failure-cause"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
-import { RunRejectedError, type Executor } from "../../runs/executor"
+import {
+  RunRejectedError,
+  type Executor,
+  type SubmitInput,
+} from "../../runs/executor"
 import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
 import type {
@@ -41,6 +49,7 @@ import type {
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { toolOutputFormat } from "../tool-output"
+import { attachmentHttpError, toApiAttachment } from "./attachments"
 import type { RunExtras } from "./run-extras"
 
 // The run number is an integer column.
@@ -89,6 +98,8 @@ const inputField = z.string()
 const startBody = z.strictObject({
   agentId: z.string().min(1),
   input: inputField.optional(),
+  // Uploads for the first message (interactive session spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
   ...runModelFields,
 })
 
@@ -134,6 +145,7 @@ export function toApiRun(run: RunRecord): ApiRun {
     resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
     // `createRunExtras` fills this for a list and for a detail.
     workspace: null,
+    attachments: [],
     failedStep: run.failedStep,
     failureMessage: run.failureMessage,
     failureKind: run.failureKind,
@@ -298,7 +310,51 @@ export function runRoutes(deps: {
   executor: Executor
   /** Adds the result link and the workspace of each run. */
   runExtras: RunExtras
+  /**
+   * The claim of the uploads that a start names. With none, a start that
+   * names one is refused.
+   */
+  attachments?: Pick<Attachments, "claimIn">
 }): Route[] {
+  // A start that names uploads claims them in the transaction of its run
+  // (spec 5.5). A refused claim rolls the run back, and nothing queues.
+  async function submit(
+    input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
+    ids: readonly string[]
+  ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
+    if (ids.length === 0) {
+      const run = await deps.executor.submit({
+        ...input,
+        trigger: { kind: "manual" },
+      })
+      return { run, claimed: [] }
+    }
+    const { attachments } = deps
+    if (attachments === undefined) {
+      throw new HttpError(
+        400,
+        "bad_request",
+        "This service takes no attachments."
+      )
+    }
+    let claimed: AttachmentRecord[] = []
+    const run = await deps.executor.submitWith(input, (prepared) =>
+      inTransaction(deps.db, async (client) => {
+        const created = await createRunIn(client, {
+          ...prepared,
+          trigger: { kind: "manual" },
+        })
+        claimed = await attachments.claimIn(client, ids, {
+          run: created,
+          steerId: null,
+        })
+        return created
+      })
+    )
+    if (run === null) throw new Error("The start stored no run.")
+    return { run, claimed }
+  }
+
   async function start(body: z.infer<typeof startBody>): Promise<Response> {
     const { agentId, input } = body
     const entry = deps.registry.get(agentId)
@@ -324,16 +380,21 @@ export function runRoutes(deps: {
     }
     const model = runModelOf(entry, body.model)
     try {
-      const run = await deps.executor.submit({
-        agentId,
-        trigger: { kind: "manual" },
-        input: text,
-        ...(model === null ? {} : { model }),
-        ...(body.effort === undefined ? {} : { effort: body.effort }),
-      })
-      const created: RunResponse = { run: toApiRun(run) }
+      const { run, claimed } = await submit(
+        {
+          agentId,
+          input: text,
+          ...(model === null ? {} : { model }),
+          ...(body.effort === undefined ? {} : { effort: body.effort }),
+        },
+        body.attachments ?? []
+      )
+      const created: RunResponse = {
+        run: { ...toApiRun(run), attachments: claimed.map(toApiAttachment) },
+      }
       return json(created, { status: 201 })
     } catch (error) {
+      if (error instanceof AttachmentError) throw attachmentHttpError(error)
       // The agent changed after the check of runModelOf.
       if (error instanceof RunModelError) throw runModelHttpError(error)
       // The registry check above makes this a race at most.

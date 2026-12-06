@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
-import { ToolError, type Received } from "../define"
+import {
+  KnownResult,
+  ToolError,
+  type GitHubRecord,
+  type Received,
+} from "../define"
 import { memoryStore } from "./kv"
 import { createPrOpenTool, findClosingKeyword } from "./pr"
 
@@ -82,6 +87,14 @@ function fakeContext() {
     imported: new Map<string, Received>(),
     received: 0,
     published: [] as Received[],
+    // The GitHub record of the workspace row.
+    record: {
+      repository: "example/repo",
+      branch: "agent/coder/1",
+      pullRequest: null,
+      branchHead: null,
+      pushedCommit: null,
+    } as GitHubRecord,
   }
   const context = {
     run: { id: "run" },
@@ -105,6 +118,7 @@ function fakeContext() {
         branch: "agent/coder/1",
         baseCommit: base,
         ticket: null,
+        record: async () => ({ ...state.record }),
         receive: async () => {
           state.received += 1
           const received = work(state.head)
@@ -119,6 +133,7 @@ function fakeContext() {
         openPullRequest: async (
           published: Received,
           _text: unknown,
+          _call: unknown,
           signal?: AbortSignal
         ) => {
           // The real one stops only before the branch is made.
@@ -126,8 +141,13 @@ function fakeContext() {
           state.published.push(published)
           return { url: "https://github.com/example/repo/pull/1" }
         },
-        findPullRequest: async () => null,
-        hasBranch: async () => false,
+        pullRequest: () => Promise.reject(new Error("Not used.")),
+        branchHead: () => Promise.reject(new Error("Not used.")),
+        updatePullRequest: async (published: Received) => {
+          state.published.push(published)
+          return { url: "https://github.com/example/repo/pull/1" }
+        },
+        reconcile: async () => null,
       },
     },
   }
@@ -172,6 +192,7 @@ describe("the approval check of the pr.open handler", () => {
             toolUseId: "original",
             input: text,
             commit: card.commit!,
+            target: card.target!,
           },
         })
       ).rejects.toThrow("differs from the approved card")
@@ -194,6 +215,7 @@ describe("the approval check of the pr.open handler", () => {
         toolUseId: "original",
         input: text,
         commit: card.commit!,
+        target: card.target!,
       },
     })
     expect(card.commit).toBe(approved)
@@ -216,10 +238,11 @@ describe("the approval check of the pr.open handler", () => {
         toolUseId: "original",
         input: text,
         commit: card.commit!,
+        target: card.target!,
       },
     })
     await expect(call).rejects.toBeInstanceOf(ToolError)
-    await expect(call).rejects.toThrow("stopped before it made the branch")
+    await expect(call).rejects.toThrow("stopped before it wrote the branch")
     expect(state.published).toEqual([])
   })
 
@@ -241,8 +264,86 @@ describe("the approval check of the pr.open handler", () => {
         toolUseId: "original",
         input: text,
         commit: card.commit!,
+        target: card.target!,
       },
     })
     await expect(call).rejects.toThrow("GitHub answered 502")
+  })
+
+  // Bug: another call of the chat writes the branch after the card, and the
+  // approved call moves the branch from a head that the owner never saw
+  // (interactive session 5.8 step 3).
+  test("refuses a call whose pull request changed after the approval, and writes nothing", async () => {
+    const { context, state } = fakeContext()
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    expect(card.target).toMatchObject({ mode: "create", branchHead: null })
+    state.record = {
+      ...state.record,
+      pullRequest: 7,
+      branchHead: "8".repeat(40),
+      pushedCommit: "9".repeat(40),
+    }
+    await expect(
+      tool.handler(text, {
+        ...context,
+        approvedCall: {
+          toolUseId: "original",
+          input: text,
+          commit: card.commit!,
+          target: card.target!,
+        },
+      })
+    ).rejects.toThrow(
+      "The pull request of this chat changed after the approval. Call pr.open again."
+    )
+    expect(state.published).toEqual([])
+  })
+
+  // Bug: the branch of the chat went back to an earlier commit, and a call
+  // with no new work hears that the pull request holds its work.
+  test("a call with no new work gets a card when the branch is not at the recorded head", async () => {
+    const { context, state } = fakeContext()
+    const repository = context.sandbox.repository as Record<string, unknown>
+    const recorded = "8".repeat(40)
+    let live = "7".repeat(40)
+    state.record = {
+      ...state.record,
+      pullRequest: 7,
+      branchHead: recorded,
+      pushedCommit: "9".repeat(40),
+    }
+    repository.receive = async () => ({
+      base: "9".repeat(40),
+      head: "2".repeat(40),
+      baseTree: "3".repeat(40),
+      headTree: "3".repeat(40),
+      files: [],
+    })
+    repository.pullRequest = async () => ({
+      number: 7,
+      url: "https://github.com/example/repo/pull/7",
+      state: "open",
+      head: "agent/coder/1",
+      headCommit: recorded,
+    })
+    let tree = "4".repeat(40)
+    repository.branchHead = async () => ({ commit: live, tree })
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    expect(card.target).toMatchObject({ mode: "update", branchHead: recorded })
+    expect(card.question).toBe("Check pull request #7?")
+
+    // The branch is at the recorded head, but its tree is not the tree of
+    // the work: the diff came from an older pushed commit.
+    live = recorded
+    expect((await tool.approval!(text, context)).question).toBe(
+      "Update pull request #7?"
+    )
+
+    tree = "3".repeat(40)
+    await expect(tool.approval!(text, context)).rejects.toBeInstanceOf(
+      KnownResult
+    )
   })
 })

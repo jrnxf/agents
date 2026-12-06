@@ -41,6 +41,15 @@ export type RunWorkspace = {
   repository: string | null
   /** Null while the volume is there, and on a row that went before 0043. */
   removedReason: RemovedReason | null
+  /**
+   * The GitHub record of the chat (interactive session 5.8): the number of
+   * its pull request, the commit on GitHub that the service last wrote, and
+   * the imported commit of the mirror whose tree that head holds. Null until
+   * pr.open of the chat writes them.
+   */
+  pullRequest: number | null
+  branchHead: string | null
+  pushedCommit: string | null
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect
@@ -58,6 +67,9 @@ export function toWorkspace(row: WorkspaceRow): RunWorkspace {
     heldBy: row.heldBy,
     repository: row.repository,
     removedReason: row.removedReason as RemovedReason | null,
+    pullRequest: row.pullRequest,
+    branchHead: row.branchHead,
+    pushedCommit: row.pushedCommit,
   }
 }
 
@@ -75,6 +87,8 @@ export async function insertWorkspace(
     sessionId?: string
     /** The repository of the chat. */
     repository?: string
+    /** The GitHub record of the run that a copy continues or retries. */
+    github?: Pick<RunWorkspace, "pullRequest" | "branchHead" | "pushedCommit">
   }
 ): Promise<RunWorkspace> {
   const rows = await run(
@@ -88,6 +102,9 @@ export async function insertWorkspace(
         copyPending: workspace.copyPending ?? false,
         sessionId: workspace.sessionId ?? null,
         repository: workspace.repository ?? null,
+        pullRequest: workspace.github?.pullRequest ?? null,
+        branchHead: workspace.github?.branchHead ?? null,
+        pushedCommit: workspace.github?.pushedCommit ?? null,
       })
       .returning()
   )

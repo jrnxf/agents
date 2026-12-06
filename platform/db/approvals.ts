@@ -71,6 +71,8 @@ export type ApprovalRecord = {
    * binds to (M4 6.7). Null for a tool whose card names no commit.
    */
   commit: string | null
+  /** The target that the card binds to (interactive session 5.8), or null. */
+  target: JsonObject | null
   /** The calls of the wait that this one answer covers. */
   calls: number
   /** The repeat calls that took the answer. */
@@ -98,6 +100,8 @@ export type NewApproval = {
   body: string | null
   /** The imported commit that the card binds to. The default is none. */
   commit?: string | null
+  /** The target that the card binds to. The default is none. */
+  target?: JsonObject | null
   calls: number
   /** The service approves it by itself at this time. */
   resumeAt?: Date
@@ -121,6 +125,7 @@ function toApproval(row: ApprovalRow): ApprovalRecord {
     fields: row.fields as ApprovalField[],
     body: row.body,
     commit: row.commitSha,
+    target: (row.target ?? null) as JsonObject | null,
     calls: row.calls,
     uses: row.uses,
     state: row.state as ApprovalState,
@@ -200,6 +205,7 @@ export async function openApprovalsIn(
           kind: approval.kind ?? "call",
           resumeAt: approval.resumeAt ?? null,
           commitSha: approval.commit ?? null,
+          target: approval.target ?? null,
         })
         .returning()
     )
@@ -395,9 +401,11 @@ export async function answerApproval(
       return { kind: "already_answered", approval: toApproval(current) }
     }
     if (locked.state !== "waiting") return { kind: "not_waiting", run: locked }
-    const notes = (await readPendingNotesIn(client, runId)).map(
-      (note) => note.text
-    )
+    // A note with attachments only has no text (interactive session spec
+    // 5.5). Its attachments go with the resume, not in this note.
+    const notes = (await readPendingNotesIn(client, runId))
+      .map((note) => note.text)
+      .filter((text) => text !== "")
     if (answer.note !== null) notes.push(answer.note)
     const note = notes.length === 0 ? null : notes.join("\n\n")
     const [row] = await run(
