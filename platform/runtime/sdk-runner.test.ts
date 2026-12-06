@@ -1205,8 +1205,8 @@ describe("SdkRunner", () => {
     ])
     const slash = claude.log().filter((entry) => entry.kind === "user")[1]
     const blocks = (
-      slash?.message as { message: { content: { type: string }[] } }
-    ).message.content.map((block) => block.type)
+      slash?.message as { message: { content: { type: string }[] } } | undefined
+    )?.message.content.map((block) => block.type)
     expect(blocks).toEqual(["image", "text"])
   })
 

@@ -147,11 +147,11 @@ export function sparkline(
     span.buckets === 1 ? 100 : (index / (span.buckets - 1)) * 100
 
   const pieces: { x: number; y: number }[][] = []
-  parts.forEach((value, index) => {
-    if (value === null) return
+  for (const [index, value] of parts.entries()) {
+    if (value === null) continue
     if (index === 0 || parts[index - 1] === null) pieces.push([])
     pieces.at(-1)?.push({ x: x(index), y: y(value) })
-  })
+  }
   const line = pieces
     .map((piece) => {
       const first = piece[0]

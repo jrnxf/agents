@@ -475,6 +475,7 @@ export function createEventMapper(options: {
   // They stop with the Agent call, as recovery stops them, so no call runs
   // on under an Agent call that ended or waits at the next pause.
   function endSubagentCalls(toolUseId: string): void {
+    // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the map
     for (const child of [...tools.values()]) {
       if (child.parentToolUseId !== toolUseId || child.toolUseId === undefined)
         continue
@@ -512,20 +513,20 @@ export function createEventMapper(options: {
       thinkingSteps.length > 0 ? Math.min(thinking, output) : 0
     const outputs = new Map<Step, number>()
     const thinkings = new Map<Step, number>()
-    share(thinkingOut, thinkingSteps).forEach((n, i) => {
+    for (const [i, n] of share(thinkingOut, thinkingSteps).entries()) {
       const step = thinkingSteps[i]
-      if (!step) return
+      if (!step) continue
       outputs.set(step, n)
       thinkings.set(step, n)
-    })
+    }
     const rest = output - thinkingOut
     const restSteps = otherSteps.length > 0 ? otherSteps : thinkingSteps
-    share(rest, restSteps).forEach((n, i) => {
+    for (const [i, n] of share(rest, restSteps).entries()) {
       const step = restSteps[i]
       if (step) outputs.set(step, (outputs.get(step) ?? 0) + n)
-    })
+    }
 
-    steps.forEach((step, i) => {
+    for (const [i, step] of steps.entries()) {
       const first = i === 0
       const counts: TokenCounts = {
         inputTokens: first ? input : 0,
@@ -545,7 +546,7 @@ export function createEventMapper(options: {
           cacheWrite1hTokens: first ? oneHour : 0,
         }),
       })
-    })
+    }
   }
 
   // total_cost_usd is a running total for the session, and a resumed
@@ -614,6 +615,7 @@ export function createEventMapper(options: {
       // `claude` 2.1.332 keeps a background subagent running after the
       // result of the main turn, so its calls stay open until they end or
       // until its task_notification.
+      // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the map
       for (const open of [...tools.values()]) {
         if (!underLiveBackground(open)) endStep(open, "stopped")
       }
@@ -759,6 +761,7 @@ export function createEventMapper(options: {
 
   function endBackground(): PlatformEvent[] {
     out = []
+    // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the map
     for (const open of [...tools.values()]) {
       if (underLiveBackground(open)) endStep(open, "stopped")
     }

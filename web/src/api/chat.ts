@@ -189,7 +189,7 @@ export function chatTranscript(input: {
   const numbers = new Map(chain.map((entry) => [entry.id, entry.number]))
   const pr = chatPullRequest(shown)
   const items: TranscriptItem[] = []
-  shown.forEach((part, index) => {
+  for (const [index, part] of shown.entries()) {
     const { run } = part
     const own = run.id === runId
     const continues =
@@ -227,7 +227,7 @@ export function chatTranscript(input: {
     if (pr !== null && pr.openedIn.runId === run.id) {
       items.push({ type: "pr", id: own ? "pr" : `${run.id}:pr`, pr })
     }
-  })
+  }
   // The chat goes on in a later run. A run after the tip that ended with no
   // step of its own does not count.
   const next = chain.findIndex((entry) => entry.id === tip)

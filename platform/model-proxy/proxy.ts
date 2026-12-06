@@ -973,6 +973,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   // goes into the log.
   async function flush(): Promise<void> {
     // A write that is in its tries now ends in the database or in the queue.
+    // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the map
     for (const runId of [...writes.keys()]) await settled(runId)
     stopped = true
     if (queueTimer !== null) {
@@ -1284,9 +1285,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
     const headers = new Headers()
     const betas: string[] = []
-    request.headers.forEach((value, name) => {
+    for (const [name, value] of request.headers) {
       const key = name.toLowerCase()
-      if (DROPPED_HEADERS.has(key)) return
+      if (DROPPED_HEADERS.has(key)) continue
       if (key === "anthropic-beta") {
         betas.push(
           ...value
@@ -1294,10 +1295,10 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
             .map((beta) => beta.trim())
             .filter(Boolean),
         )
-        return
+        continue
       }
       headers.set(key, value)
-    })
+    }
     const feature = blockedFeature(fields, betas)
     if (feature !== null) {
       return refused(

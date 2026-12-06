@@ -593,10 +593,10 @@ test("close stops runs whose script never ends, settles their starts, and their 
   })
   const starts = Array.from({ length: 5 }, () => platform.start(stuck.id))
   const settled = starts.map(() => false)
-  starts.forEach((start, index) => {
+  for (const [index, start] of starts.entries()) {
     const mark = () => (settled[index] = true)
     start.then(mark, mark)
-  })
+  }
   try {
     await live
     await platform.close()

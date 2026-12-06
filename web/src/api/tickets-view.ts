@@ -212,16 +212,16 @@ export function treeRows(
       hasKids: ks.length > 0,
       also: blockersIn(n).filter((b) => b !== parent.get(n)),
     })
-    ks.forEach((k, i) =>
+    for (const [i, k] of ks.entries()) {
       walk(
         k,
         depth + 1,
         i === ks.length - 1,
         depth === 0 ? [] : [...rails, !last],
-      ),
-    )
+      )
+    }
   }
-  kids(null).forEach((n) => walk(n, 0, true, []))
+  for (const n of kids(null)) walk(n, 0, true, [])
   return out
 }
 

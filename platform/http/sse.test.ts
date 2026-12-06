@@ -126,6 +126,7 @@ function createHub() {
     executor,
     listenerCount: () => listeners.size,
     emit(notice: ExecutorNotice) {
+      // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the set
       for (const listener of [...listeners]) listener(notice)
     },
   }

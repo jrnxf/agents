@@ -44,6 +44,7 @@ describe("agent mail", () => {
       createElement(AgentMail, {
         ...frame,
         preview: "One · Two",
+        // oxlint-disable-next-line react/no-children-prop -- AgentMail types children as a prop
         children: "The body",
       }),
     )
@@ -58,6 +59,7 @@ describe("agent mail", () => {
         ...frame,
         runUrl: undefined,
         preview: "P",
+        // oxlint-disable-next-line react/no-children-prop -- AgentMail types children as a prop
         children: "The body",
       }),
     )

@@ -235,7 +235,9 @@ describe("the claim", () => {
     ).toHaveLength(1)
     const lost = results.find((result) => result.status === "rejected")
     expect(lost?.reason).toBeInstanceOf(AttachmentError)
-    expect((lost?.reason as AttachmentError).reason).toBe("attachment_taken")
+    expect((lost?.reason as AttachmentError | undefined)?.reason).toBe(
+      "attachment_taken",
+    )
     const winner = results[0]?.status === "fulfilled" ? one : two
     const leftOver = winner === one ? c : a
     expect((await getAttachment(db, b.id))?.runId).toBe(winner.id)

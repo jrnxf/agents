@@ -73,7 +73,7 @@ export function approvalCards(
       cards.set(step.step, "answered")
     }
   }
-  return new Map([...cards].reverse())
+  return new Map([...cards].toReversed())
 }
 
 /**
@@ -433,7 +433,7 @@ export function buildTranscript(
   items.push(...refusalsWhere((after) => after === null))
   let sawFailed = false
   const turns = input.turns ?? runTurns(input)
-  turns.forEach((turn, i) => {
+  for (const [i, turn] of turns.entries()) {
     const first = turn.steps[0]?.step ?? 0
     // A message after a step of this turn, or after a step the stream
     // has not shown yet, sits after the turn.
@@ -450,7 +450,7 @@ export function buildTranscript(
     })
     items.push(...steersWhere(inTurn))
     items.push(...refusalsWhere(inTurn))
-  })
+  }
 
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
     items.push({ type: "failure", id: "failure", message: run.failureMessage })

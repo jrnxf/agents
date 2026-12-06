@@ -568,6 +568,7 @@ describe("a group key from select", () => {
     let idle = false
     void gated.idle().then(() => (idle = true))
     while (!idle) {
+      // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the map
       for (const end of [...open.values()]) end()
       await Bun.sleep(5)
     }

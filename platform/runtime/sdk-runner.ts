@@ -228,7 +228,7 @@ function backgroundAgentTasks(message: object): Set<string> {
   const tasks = frameField(message, "tasks")
   if (!Array.isArray(tasks)) return new Set()
   const ids = new Set<string>()
-  tasks.forEach((task: unknown, index) => {
+  for (const [index, task] of (tasks as unknown[]).entries()) {
     if (
       typeof task === "object" &&
       task !== null &&
@@ -237,7 +237,7 @@ function backgroundAgentTasks(message: object): Set<string> {
       const id: unknown = Reflect.get(task, "task_id")
       ids.add(typeof id === "string" ? id : `#${index}`)
     }
-  })
+  }
   return ids
 }
 
@@ -343,6 +343,7 @@ function launch(
   }
 
   const changed = () => {
+    // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the set
     for (const watcher of [...watchers]) watcher()
   }
 
