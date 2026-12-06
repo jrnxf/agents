@@ -11,12 +11,13 @@ import type { Registry } from "../../registry"
 import { overDiskLimit } from "../../controls/retry"
 import { firstMessageAttachments } from "../../db/attachments"
 import type { Db } from "../../db/pool"
-import type { RunRecord } from "../../db/runs"
+import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
 import type { ApiRun, ApiRunWorkspace } from "../api-types"
 import { remember } from "../../remember"
 import type { Executor } from "../../runs/executor"
+import { isTerminalState } from "../../runs/lifecycle"
 import { toApiAttachment } from "./attachments"
 import { toApiCause, toApiRun } from "./runs"
 
@@ -108,6 +109,14 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     const ids = runs.map((run) => run.id)
     const rows = await getWorkspaces(db, ids)
     const attached = await firstMessageAttachments(db, ids)
+    // The container of a run goes at its end, so only a live workspace has
+    // one to show.
+    const containers = await lastSandboxStates(
+      db,
+      [...rows.values()]
+        .filter((row) => row.state === "live")
+        .map((row) => row.runId)
+    )
     // One wait for the whole list, so the measures that queue do not add up.
     const late = Promise.withResolvers<null>()
     const timer = setTimeout(
@@ -132,6 +141,12 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
                   state: row.state,
                   keepUntil: row.keepUntil?.toISOString() ?? null,
                   removedReason: row.removedReason,
+                  // An ended run removes its container before it keeps the
+                  // row.
+                  container:
+                    row.state === "live" && !isTerminalState(run.state)
+                      ? (containers.get(run.id) ?? null)
+                      : null,
                   copy: await copyOf(run, row, late.promise),
                 },
         }
