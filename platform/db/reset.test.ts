@@ -1,11 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { runReset } from "./reset"
@@ -18,6 +12,11 @@ import {
   setSlotRun,
   writeHeartbeat,
 } from "./triggers"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
 
 let postgres: TestPostgres
 
@@ -106,13 +105,13 @@ describe("the reset command", () => {
       await setSlotRun(db, "daily-digest", slot, run.id)
       // Make the claim old, so only the reset decides whether it is free.
       await db.query(
-        "UPDATE schedule_slots SET claimed_at = now() - interval '1 hour'"
+        "UPDATE schedule_slots SET claimed_at = now() - interval '1 hour'",
       )
 
       expect((await runReset(["--yes"], { db, databaseUrl })).code).toBe(0)
 
       expect(await claimedSlotKeys(db, "daily-digest", [slot])).toEqual(
-        new Set([slot])
+        new Set([slot]),
       )
       expect(await claimSlot(db, "daily-digest", slot)).toBeNull()
     } finally {
@@ -140,7 +139,7 @@ describe("the reset command", () => {
       await db.query(
         `UPDATE ticket_lists SET state = 'approved', answered_at = now()
          WHERE id = $1`,
-        [list.id]
+        [list.id],
       )
       const claim = await claimTicket(db, {
         listId: list.id,
@@ -156,7 +155,7 @@ describe("the reset command", () => {
       expect(await runCount(db)).toBe(0)
       const [left] = await db.query<{ lists: number; claims: number }>(
         `SELECT (SELECT count(*)::int FROM ticket_lists) AS lists,
-                (SELECT count(*)::int FROM ticket_claims) AS claims`
+                (SELECT count(*)::int FROM ticket_claims) AS claims`,
       )
       expect(left).toEqual({ lists: 0, claims: 0 })
     } finally {
@@ -187,7 +186,7 @@ describe("the reset command", () => {
       expect(await listStore(db, "daily-digest")).toHaveLength(1)
 
       await db.query(
-        "UPDATE service_heartbeat SET beat_at = now() - interval '1 hour'"
+        "UPDATE service_heartbeat SET beat_at = now() - interval '1 hour'",
       )
       const result = await runReset(["--all", "--yes"], { db, databaseUrl })
       expect(result.code).toBe(0)

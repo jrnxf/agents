@@ -125,7 +125,7 @@ function matches(entry: ApiFeedEntry, filter: ApiFeedFilter): boolean {
 
 function countOf(
   runs: readonly ApiRun[],
-  missed: readonly ApiMissedSlots[]
+  missed: readonly ApiMissedSlots[],
 ): ApiFeedCounts {
   const counts = emptyCounts()
   counts.all = runs.length

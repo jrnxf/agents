@@ -3,6 +3,7 @@
 // stores them on the run row, so every query of the run uses them.
 
 import { resolveModel } from "../budget/prices"
+
 import type { Agent } from "./agent"
 
 /** The effort levels of `Options.effort` in the Agent SDK. */
@@ -55,7 +56,7 @@ function allowedEntry(allowed: string[], name: string): string | undefined {
 export function pickRunModel(
   agent: Agent,
   requested: string | undefined,
-  previous: string | null = null
+  previous: string | null = null,
 ): string | null {
   const allowed = runModels(agent)
   const list = allowed.join(", ")
@@ -64,7 +65,7 @@ export function pickRunModel(
     if (model === undefined) {
       throw new RunModelError(
         "not_allowed",
-        `The agent "${agent.id}" does not allow the model ${JSON.stringify(requested.slice(0, 100))}. It allows: ${list}.`
+        `The agent "${agent.id}" does not allow the model ${JSON.stringify(requested.slice(0, 100))}. It allows: ${list}.`,
       )
     }
     return model
@@ -74,7 +75,7 @@ export function pickRunModel(
   if (model === undefined) {
     throw new RunModelError(
       "no_longer_allowed",
-      `The run before used the model ${previous}, which the agent "${agent.id}" no longer allows. Pick one of: ${list}.`
+      `The run before used the model ${previous}, which the agent "${agent.id}" no longer allows. Pick one of: ${list}.`,
     )
   }
   return model
@@ -94,7 +95,7 @@ export function assertRunModel(agent: Agent, model: string | null): string {
   if (entry === undefined) {
     throw new RunModelError(
       "no_longer_allowed",
-      `The run uses the model ${model}, which the agent "${agent.id}" no longer allows. It allows: ${allowed.join(", ")}.`
+      `The run uses the model ${model}, which the agent "${agent.id}" no longer allows. It allows: ${allowed.join(", ")}.`,
     )
   }
   return entry

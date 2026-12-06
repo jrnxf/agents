@@ -1,19 +1,5 @@
 import { isAbsolute, relative, sep } from "node:path"
-
 import { z } from "zod"
-
-import {
-  efforts,
-  runModels,
-  type Agent,
-  type AgentEntry,
-  type Trigger,
-} from "../../define"
-import type { Registry } from "../../registry"
-import { defaultMaxUsd } from "../../define/agent"
-import { ticketRepositories } from "../../define/triggers"
-import type { Json } from "../../runtime/events"
-import { kvLimits } from "../../tools/kv"
 
 import {
   deleteOwnerValue,
@@ -22,10 +8,24 @@ import {
   type OwnerStoreEntry,
 } from "../../db/store"
 import { checkStoreWrite, type StoreWriteIssue } from "../../db/store-checks"
-import type { Db } from "../../db/pool"
+import {
+  efforts,
+  runModels,
+  type Agent,
+  type AgentEntry,
+  type Trigger,
+} from "../../define"
+import { defaultMaxUsd } from "../../define/agent"
+import { ticketRepositories } from "../../define/triggers"
 import { workspaceBranchPattern } from "../../runs/workspace"
 import { sandboxDefaults } from "../../sandbox/defaults"
+import { kvLimits } from "../../tools/kv"
+import { HttpError, json, type Route } from "../router"
+import { parseBody, readBody } from "./runs"
 
+import type { Db } from "../../db/pool"
+import type { Registry } from "../../registry"
+import type { Json } from "../../runtime/events"
 import type {
   AgentListResponse,
   AgentSourceResponse,
@@ -39,8 +39,6 @@ import type {
   StoreSetResponse,
   WorkspaceToolsResponse,
 } from "../api-types"
-import { HttpError, json, type Route } from "../router"
-import { parseBody, readBody } from "./runs"
 
 // The body of a set holds the value as JSON, not as a string, so it is the
 // value plus the key and the update time. 4 KiB covers a key of 200
@@ -82,7 +80,7 @@ function issueError(issue: StoreWriteIssue): HttpError {
 function staleMessage(
   key: string,
   current: OwnerStoreEntry | null,
-  action: "set" | "delete"
+  action: "set" | "delete",
 ): string {
   const kept =
     action === "set" ? "Your value is not saved." : "It is not deleted."
@@ -138,7 +136,7 @@ const pullRequestTool = "pr.open"
 
 function toApiWorkspace(
   agent: Agent,
-  facts: WorkspaceFacts | undefined
+  facts: WorkspaceFacts | undefined,
 ): ApiWorkspace | null {
   const { workspace } = agent
   if (workspace === undefined) return null
@@ -147,7 +145,7 @@ function toApiWorkspace(
     repository: workspace.repository,
     branch: workspaceBranchPattern(
       agent.id,
-      ticketRepositories(agent.triggers).length > 0
+      ticketRepositories(agent.triggers).length > 0,
     ),
     pullRequest: opens ? (agent.policy[pullRequestTool] ?? "ask") : null,
     egress: [...workspace.egress],
@@ -166,7 +164,7 @@ function toApiAgent(
   agent: Agent,
   file: string,
   missingEnv: readonly string[],
-  facts: WorkspaceFacts | undefined
+  facts: WorkspaceFacts | undefined,
 ): ApiAgentEntry {
   // Named fields only, so a later field of the definition (a function, a
   // schema) cannot leak into a response by accident.
@@ -202,7 +200,7 @@ export function toApiEntry(
   entry: AgentEntry,
   file: string,
   missingEnv: readonly string[] = [],
-  facts?: WorkspaceFacts
+  facts?: WorkspaceFacts,
 ): ApiAgentEntry {
   return entry.kind === "agent"
     ? toApiAgent(entry, file, missingEnv, facts)
@@ -222,7 +220,7 @@ export function toApiEntry(
  */
 export function folderLabel(
   folder: string | undefined,
-  cwd = process.cwd()
+  cwd = process.cwd(),
 ): string | null {
   if (folder === undefined) return null
   const path = relative(cwd, folder)
@@ -241,7 +239,7 @@ export function agentRoutes(deps: {
       entry,
       deps.registry.source(entry.id)?.path ?? "",
       deps.registry.missingEnv?.(entry.id),
-      deps.workspaceFacts
+      deps.workspaceFacts,
     )
   const find = (id: string | undefined) => {
     const entry = deps.registry.get(id ?? "")
@@ -282,7 +280,7 @@ export function agentRoutes(deps: {
           throw new HttpError(
             404,
             "not_found",
-            `The agent "${params.id}" has no workspace.`
+            `The agent "${params.id}" has no workspace.`,
           )
         }
         const tools = deps.workspaceFacts?.tools(workspace.image)
@@ -331,7 +329,7 @@ export function agentRoutes(deps: {
         const agentId = find(params.id).id
         const write = parseBody(
           storeSetBody,
-          await readBody(request, storeBodyBytes)
+          await readBody(request, storeBodyBytes),
         )
         const value = write.value as Json
         const issue = checkStoreWrite(deps.registry, {
@@ -349,7 +347,7 @@ export function agentRoutes(deps: {
             "conflict",
             write.expectedUpdatedAt === null
               ? `The key "${write.key}" already exists. Your value is not saved.`
-              : staleMessage(write.key, result.current, "set")
+              : staleMessage(write.key, result.current, "set"),
           )
         }
         const body: StoreSetResponse = {
@@ -368,13 +366,13 @@ export function agentRoutes(deps: {
           deps.db,
           entry.id,
           target.key,
-          target.expectedUpdatedAt
+          target.expectedUpdatedAt,
         )
         if (result.kind === "stale") {
           throw new HttpError(
             409,
             "conflict",
-            staleMessage(target.key, result.current, "delete")
+            staleMessage(target.key, result.current, "delete"),
           )
         }
         const body: StoreDeleteResponse = { key: target.key }

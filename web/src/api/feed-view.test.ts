@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
+
+import { feedChips, feedHead, feedSummary, toFeedItems } from "./feed-view"
+
 import type {
   ApiFeedCounts,
   ApiFeedEntry,
   ApiMissedSlots,
   ApiRun,
 } from "@platform/http/api-types"
-
-import { feedChips, feedHead, feedSummary, toFeedItems } from "./feed-view"
 
 // The labels are in the zone of the browser, so the tests build each time
 // from local fields. They pass in every zone.
@@ -129,7 +130,7 @@ describe("toFeedItems", () => {
         kind: "run",
         run: apiRun({ number, createdAt: start, startedAt: start }),
       })),
-      now
+      now,
     )
     expect(same.map((item) => item.key)).toEqual(["run-2", "run-1"])
   })
@@ -150,7 +151,7 @@ describe("toFeedItems", () => {
         { kind: "run", run: run(2, at(26, 23, 59), at(26, 23, 59)) },
         { kind: "run", run: run(1, at(26, 23, 58), at(27, 0, 3)) },
       ],
-      now
+      now,
     )
     expect(items.map((item) => item.key)).toEqual(["run-3", "run-2", "run-1"])
     expect(items.map((item) => item.day)).toEqual([
@@ -167,7 +168,7 @@ describe("toFeedItems", () => {
   test("a missed entry sits at the start of the service that found it", () => {
     const [item] = toFeedItems(
       [{ kind: "missed", missed, reason: "The service was down." }],
-      now
+      now,
     )
     expect(item?.kind).toBe("missed")
     if (item?.kind !== "missed") return
@@ -178,7 +179,7 @@ describe("toFeedItems", () => {
     // Several slots give a plural title.
     const [several] = toFeedItems(
       [{ kind: "missed", missed: { ...missed, slotCount: 3 }, reason: "" }],
-      now
+      now,
     )
     if (several?.kind !== "missed") throw new Error("not a missed entry")
     expect(several.title).toBe("No runs. The schedule was missed 3 times")
@@ -197,7 +198,7 @@ describe("feedHead", () => {
           }),
         },
       ],
-      now
+      now,
     )[0]
 
   test("this day, the day before, and an older day", () => {
@@ -214,7 +215,7 @@ describe("feedChips", () => {
   test("the count of all runs always shows, the others when not zero", () => {
     const chips = feedChips(
       counts({ all: 5, succeeded: 3, failed: 1, queued: 1 }),
-      "all"
+      "all",
     )
     expect(chips.map((chip) => chip.filter)).toEqual([
       "all",
@@ -252,7 +253,7 @@ describe("feedSummary", () => {
     expect(feedSummary(runs, true)).toEqual(["median 3m 00s", "$0.60 in total"])
     // With older runs not loaded, it names the runs that it covers.
     expect(feedSummary([apiRun(), apiRun()], false)[1]).toBe(
-      "$0.20 in the newest 2 runs"
+      "$0.20 in the newest 2 runs",
     )
     // No finished run gives no line.
     expect(feedSummary([], true)).toEqual([])

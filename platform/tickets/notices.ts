@@ -11,7 +11,7 @@ import type { Notification } from "../notify/channel"
  */
 export function needsHumanNotice(
   claim: TicketClaim,
-  url: string
+  url: string,
 ): Notification {
   return {
     title: `Ticket #${claim.issueNumber} needs you`,
@@ -27,7 +27,7 @@ export function needsHumanNotice(
  */
 export function blockerCardNotice(
   card: TicketCard,
-  count: number
+  count: number,
 ): Notification {
   const dependents = count === 1 ? "1 dependent" : `${count} dependents`
   const how =

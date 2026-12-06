@@ -21,9 +21,10 @@ import {
 } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 
-import type { Pool } from "../define"
 import { run, type Db } from "./pool"
 import { modelRequests, runs } from "./schema"
+
+import type { Pool } from "../define"
 
 export type ModelRefusal = "endpoint" | "model" | "feature" | "cap" | "busy"
 
@@ -63,7 +64,7 @@ export type ModelRequestRecord = {
  */
 export async function insertModelRequest(
   db: Db,
-  record: ModelRequestRecord
+  record: ModelRequestRecord,
 ): Promise<void> {
   const added = db.orm.$with("added").as(
     db.orm
@@ -77,7 +78,7 @@ export async function insertModelRequest(
         cacheReadTokens: modelRequests.cacheReadTokens,
         cacheWriteTokens: modelRequests.cacheWriteTokens,
         costUsd: modelRequests.costUsd,
-      })
+      }),
   )
   await run(
     db.orm
@@ -91,7 +92,7 @@ export async function insertModelRequest(
         cacheCreationTokens: sql`${runs.cacheCreationTokens} + ${added.cacheWriteTokens}`,
       })
       .from(added)
-      .where(eq(runs.id, added.runId))
+      .where(eq(runs.id, added.runId)),
   )
 }
 
@@ -105,7 +106,7 @@ export type ModelSpend = {
 
 export async function readModelSpend(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<ModelSpend> {
   const [row] = await run(
     db.orm
@@ -114,7 +115,7 @@ export async function readModelSpend(
         requests: sql<number>`(count(*) FILTER (WHERE ${modelRequests.refusal} IS NULL))::int`,
       })
       .from(modelRequests)
-      .where(eq(modelRequests.runId, runId))
+      .where(eq(modelRequests.runId, runId)),
   )
   return { usd: Number(row?.usd ?? 0), requests: row?.requests ?? 0 }
 }
@@ -159,7 +160,7 @@ const rowColumns = {
 export async function readFailedModelRequest(
   db: Db,
   runId: string,
-  since: Date | null
+  since: Date | null,
 ): Promise<ModelRequestRow | null> {
   const later = alias(modelRequests, "later")
   const [row] = await run(
@@ -173,7 +174,7 @@ export async function readFailedModelRequest(
           or(
             gte(modelRequests.status, 400),
             isNotNull(modelRequests.refusal),
-            isNotNull(modelRequests.errorType)
+            isNotNull(modelRequests.errorType),
           ),
           notExists(
             db.orm
@@ -188,14 +189,14 @@ export async function readFailedModelRequest(
                   isNull(later.errorType),
                   eq(later.path, modelRequests.path),
                   sql`${later.model} IS NOT DISTINCT FROM ${modelRequests.model}`,
-                  sql`${later.at} - ${later.durationMs} * interval '1 millisecond' > ${modelRequests.at}`
-                )
-              )
-          )
-        )
+                  sql`${later.at} - ${later.durationMs} * interval '1 millisecond' > ${modelRequests.at}`,
+                ),
+              ),
+          ),
+        ),
       )
       .orderBy(desc(modelRequests.id))
-      .limit(1)
+      .limit(1),
   )
   // The CHECKs of the table hold refusal and pool to their unions.
   return (row as ModelRequestRow | undefined) ?? null
@@ -204,13 +205,13 @@ export async function readFailedModelRequest(
 /** One request record by its id, or null. */
 export async function readModelRequest(
   db: Db,
-  requestId: string
+  requestId: string,
 ): Promise<ModelRequestRow | null> {
   const [row] = await run(
     db.orm
       .select(rowColumns)
       .from(modelRequests)
-      .where(eq(modelRequests.requestId, requestId))
+      .where(eq(modelRequests.requestId, requestId)),
   )
   // The CHECKs of the table hold refusal and pool to their unions.
   return (row as ModelRequestRow | undefined) ?? null

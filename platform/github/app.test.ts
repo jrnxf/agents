@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync, verify } from "node:crypto"
 
-import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
-
 import { createGitHubClient } from "./app"
+import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 
 const repo = "example-owner/example-repo"
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -23,7 +22,7 @@ const failure = (work: Promise<unknown>) =>
     () => {
       throw new Error("Expected a failure.")
     },
-    (error: unknown) => error
+    (error: unknown) => error,
   )
 
 describe("the GitHub App client", () => {
@@ -38,7 +37,7 @@ describe("the GitHub App client", () => {
 
     for (const method of ["POST", "PATCH", "PUT", "DELETE", "post"]) {
       await expect(
-        client.request(repo, "commits/abc123/comments", { method })
+        client.request(repo, "commits/abc123/comments", { method }),
       ).rejects.toThrow("GET only")
     }
 
@@ -129,8 +128,8 @@ describe("the GitHub App client", () => {
           "sha256",
           Buffer.from(`${header}.${claims}`),
           keys.publicKey,
-          Buffer.from(signature, "base64url")
-        )
+          Buffer.from(signature, "base64url"),
+        ),
       ).toBe(true)
     }
   })
@@ -139,7 +138,7 @@ describe("the GitHub App client", () => {
   // owner, that can write, or that is the app token (M4 spec 6.7).
   test("reads with a read token for that one repository", async () => {
     github.route("commits/:ref", ({ params }) =>
-      Response.json({ sha: params.ref })
+      Response.json({ sha: params.ref }),
     )
     const client = createGitHubClient(app, { apiUrl: github.url })
 
@@ -152,7 +151,7 @@ describe("the GitHub App client", () => {
       permissions: { contents: "read" },
     })
     expect(read!.headers.get("authorization")).toBe(
-      "Bearer fake-installation-token-1"
+      "Bearer fake-installation-token-1",
     )
   })
 
@@ -238,9 +237,9 @@ describe("the GitHub App client", () => {
     const client = createGitHubClient(app, { apiUrl: github.url })
 
     await expect(
-      client.request("example-owner/not-installed", "commits")
+      client.request("example-owner/not-installed", "commits"),
     ).rejects.toThrow(
-      "The GitHub App has no installation on example-owner/not-installed."
+      "The GitHub App has no installation on example-owner/not-installed.",
     )
 
     expect(github.requests.map((call) => call.method)).toEqual(["GET"])
@@ -275,8 +274,8 @@ describe("the GitHub App client", () => {
     github.route("actions/jobs/:id/logs", () =>
       Response.redirect(
         github.download(() => new Response("line one\nline two\n")),
-        302
-      )
+        302,
+      ),
     )
     const client = createGitHubClient(app, { apiUrl: github.url })
 
@@ -296,10 +295,10 @@ describe("the GitHub App client", () => {
     github.route("actions/jobs/:id/logs", () =>
       Response.redirect(
         github.download(
-          () => new Response("Bad sig=fake-signature", { status: 403 })
+          () => new Response("Bad sig=fake-signature", { status: 403 }),
         ),
-        302
-      )
+        302,
+      ),
     )
     const client = createGitHubClient(app, { apiUrl: github.url })
 
@@ -328,15 +327,15 @@ describe("the GitHub App client", () => {
       github.route("actions/jobs/:id/logs", () =>
         Response.redirect(
           `http://127.0.0.1:${port}/log?sig=fake-signature`,
-          302
-        )
+          302,
+        ),
       )
       const client = createGitHubClient(app, { apiUrl: github.url })
 
       const error = await failure(
         client
           .request(repo, "actions/jobs/7/logs")
-          .then((response) => response.text())
+          .then((response) => response.text()),
       )
 
       expect(String(error)).toContain("download")
@@ -360,7 +359,7 @@ describe("the GitHub App client", () => {
           if (!request.url.endsWith(refused)) return Response.json({ id: 1 })
           return Response.json(
             { message: `Bad ${credential} fake-installation-token` },
-            { status: 422 }
+            { status: 422 },
           )
         },
       })

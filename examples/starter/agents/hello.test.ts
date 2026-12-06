@@ -1,10 +1,9 @@
-import { expect, test } from "bun:test"
-
 import {
   createToolCaller,
   memoryLedger,
   prepareCall,
 } from "@jrnxf/agents/testing"
+import { expect, test } from "bun:test"
 
 import hello, { greet } from "./hello"
 
@@ -31,7 +30,7 @@ test("a person greeted before gets a count, in any case of the name", async () =
   const greetVia = caller()
   expect(await greetVia({ name: "Ada" })).toBe("Hello, Ada!")
   expect(await greetVia({ name: "ada" })).toBe(
-    "Hello again, ada. This is greeting 2."
+    "Hello again, ada. This is greeting 2.",
   )
   expect(await greetVia({ name: "Grace" })).toBe("Hello, Grace!")
 })

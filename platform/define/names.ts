@@ -23,7 +23,7 @@ export function assertToolName(name: string): asserts name is ToolName {
     if (!partPattern.test(part)) {
       throw invalid(
         name,
-        "each part must use lowercase letters and digits, with single - or _ between groups"
+        "each part must use lowercase letters and digits, with single - or _ between groups",
       )
     }
   }
@@ -32,7 +32,7 @@ export function assertToolName(name: string): asserts name is ToolName {
   if (length > sdkNameLimit) {
     throw invalid(
       name,
-      `the SDK name is ${length} characters and the limit is ${sdkNameLimit}`
+      `the SDK name is ${length} characters and the limit is ${sdkNameLimit}`,
     )
   }
 }

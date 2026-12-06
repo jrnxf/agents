@@ -5,6 +5,7 @@
 // executor runs takes effect at the next start.
 
 import { answerApproval, type ApprovalRecord } from "../db/approvals"
+
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"
 import type { Executor } from "../runs/executor"
@@ -35,7 +36,7 @@ export type Approvals = {
    */
   answer(
     approvalId: string,
-    answer: ApprovalAnswer
+    answer: ApprovalAnswer,
   ): Promise<{ approval: ApprovalRecord; run: RunRecord }>
 }
 
@@ -55,24 +56,24 @@ export function createApprovals(deps: {
         case "not_found":
           throw new ApprovalError(
             "not_found",
-            `No approval with id "${approvalId}".`
+            `No approval with id "${approvalId}".`,
           )
         case "already_answered":
           throw new ApprovalError(
             "already_answered",
-            `The approval is already ${result.approval.state.replace("_", " ")}.`
+            `The approval is already ${result.approval.state.replace("_", " ")}.`,
           )
         case "run_ended":
           throw new ApprovalError(
             "run_ended",
-            `The run already ended as ${result.run.state}.`
+            `The run already ended as ${result.run.state}.`,
           )
         // A pending approval of a run that is not waiting cannot be: the
         // run waits from the store of its approvals to their last answer.
         case "not_waiting":
           throw new ApprovalError(
             "already_answered",
-            `The run is ${result.run.state} and takes no answer now.`
+            `The run is ${result.run.state} and takes no answer now.`,
           )
         case "answered":
           executor.announce(result.run, [result.event])

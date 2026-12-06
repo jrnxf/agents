@@ -1,14 +1,7 @@
-import * as React from "react"
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
 import { FileCode2Icon } from "lucide-react"
-import type {
-  ApiAgent,
-  ApiAgentEntry,
-  ApiFeedFilter,
-  ApiPlaceholder,
-} from "@platform/http/api-types"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
 import {
   budgetCard,
   orderWord,
@@ -57,6 +50,14 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useMinute } from "@/hooks/use-minute"
+import { cn } from "@/lib/utils"
+
+import type {
+  ApiAgent,
+  ApiAgentEntry,
+  ApiFeedFilter,
+  ApiPlaceholder,
+} from "@platform/http/api-types"
 
 /** The tabs of the agent page, in their order. The first one is the default. */
 export const agentTabs = ["runs", "settings", "store", "source"] as const
@@ -150,7 +151,7 @@ function AgentTabs({
         data-tab={tab}
         className={cn(
           tabPanel,
-          tab === "runs" ? "pb-5" : "overflow-y-auto pb-8"
+          tab === "runs" ? "pb-5" : "overflow-y-auto pb-8",
         )}
       >
         {children}
@@ -210,7 +211,7 @@ function BudgetCardLoaded({ entry }: { entry: ApiAgent }) {
     <BudgetPanel
       card={budgetCard(
         entry,
-        usage.budgets.find((budget) => budget.agentId === entry.id)
+        usage.budgets.find((budget) => budget.agentId === entry.id),
       )}
     />
   )

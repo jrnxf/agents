@@ -1,8 +1,3 @@
-// The cards of the Settings and the Store tabs of the agent page. Each card
-// is as wide as the tab and as tall as its content. A card takes `pending`
-// while a part of its data loads: the known parts show, and a skeleton holds
-// the place of the rest.
-import * as React from "react"
 import {
   BoxIcon,
   CheckIcon,
@@ -24,19 +19,15 @@ import {
   WalletIcon,
   ZapIcon,
 } from "lucide-react"
+// The cards of the Settings and the Store tabs of the agent page. Each card
+// is as wide as the tab and as tall as its content. A card takes `pending`
+// while a part of its data loads: the known parts show, and a skeleton holds
+// the place of the rest.
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type {
-  BudgetCard,
-  PolicyRow,
-  StoreRow,
-  ToolServer,
-  TriggerCard,
-  WorkspaceCard,
-  WorkspaceLimit,
-} from "@/api/agent-view"
 import { Mono } from "@/components/page"
 import { Meter, TriggerIcon } from "@/components/run/status"
+import { StoreRows, storeGrid } from "@/components/store-editor"
 import {
   Popover,
   PopoverContent,
@@ -46,7 +37,17 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
-import { StoreRows, storeGrid } from "@/components/store-editor"
+import { cn } from "@/lib/utils"
+
+import type {
+  BudgetCard,
+  PolicyRow,
+  StoreRow,
+  ToolServer,
+  TriggerCard,
+  WorkspaceCard,
+  WorkspaceLimit,
+} from "@/api/agent-view"
 
 export function Panel({
   icon,
@@ -639,7 +640,7 @@ function StoreFrame({
         <div
           className={cn(
             storeGrid,
-            "border-b text-xs leading-4 text-muted-foreground"
+            "border-b text-xs leading-4 text-muted-foreground",
           )}
         >
           <span>Key</span>

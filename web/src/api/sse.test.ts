@@ -1,13 +1,5 @@
 import { describe, expect, test } from "bun:test"
 
-import type {
-  ApiLiveFrame,
-  ApiLiveRun,
-  ApiRunDelta,
-  ApiRunEnd,
-  StoredEvent,
-} from "@platform/http/api-types"
-
 import {
   LIVE_OUTPUT_CHARS,
   initialLiveRuns,
@@ -24,6 +16,14 @@ import {
 } from "./sse"
 import { buildTurns } from "./turns"
 
+import type {
+  ApiLiveFrame,
+  ApiLiveRun,
+  ApiRunDelta,
+  ApiRunEnd,
+  StoredEvent,
+} from "@platform/http/api-types"
+
 // A stored event goes in with its seq as the frame id, as the server sends it.
 function stored(event: StoredEvent): RunStreamFrame {
   return { event: event.type, id: event.seq, data: event }
@@ -32,7 +32,7 @@ function stored(event: StoredEvent): RunStreamFrame {
 function delta(
   step: number,
   text: string,
-  options: { snapshot?: true; kind?: ApiRunDelta["type"] } = {}
+  options: { snapshot?: true; kind?: ApiRunDelta["type"] } = {},
 ): RunStreamFrame {
   const data: ApiRunDelta = {
     type: options.kind ?? "text.delta",
@@ -270,7 +270,7 @@ describe("reduceRunView stored events", () => {
     const output = (
       text: string,
       snapshot?: true,
-      cut?: true
+      cut?: true,
     ): RunStreamFrame => ({
       event: "tool.output",
       data: {
@@ -545,7 +545,7 @@ describe("reduceRunView stored events", () => {
           note: null,
         }),
       ],
-      view
+      view,
     )
     expect(ended.steps[0]?.approval?.state).toBe("not_used")
   })
@@ -730,7 +730,7 @@ describe("reduceRunView stored events", () => {
     ])
     const answered = reduceRunView(
       waiting,
-      stored({ ...result, seq: 6, status: "success" })
+      stored({ ...result, seq: 6, status: "success" }),
     )
     expect(answered.notes).toEqual([])
   })
@@ -785,7 +785,7 @@ describe("reduceRunView step clock", () => {
           toolUseId: "toolu_1",
           input: { name: "alpha" },
         }),
-        2_000
+        2_000,
       ),
     ])
     expect(input.steps[0]?.startedAt).toBe(2_000)
@@ -852,7 +852,7 @@ describe("reduceRunView step clock", () => {
         events.map(([event, ms], i) => ({
           ...at(stored(event), ms),
           at: 1_000 + (delays[i] ?? 0),
-        }))
+        })),
       )
       return buildTurns({ view, live: false, now: 60_000, finished: null })
     }
@@ -861,7 +861,7 @@ describe("reduceRunView step clock", () => {
     expect(first.map((t) => t.durationMs)).toEqual([1_800, 1_550])
     expect(first[0]?.calls[0]?.durationMs).toBe(1_550)
     expect(second.map((t) => [t.durationMs, t.calls[0]?.durationMs])).toEqual(
-      first.map((t) => [t.durationMs, t.calls[0]?.durationMs])
+      first.map((t) => [t.durationMs, t.calls[0]?.durationMs]),
     )
   })
 
@@ -901,7 +901,7 @@ describe("reduceRunView step clock", () => {
     // from the same time, so it does not jump back.
     const answer = play(
       [at(stored({ ...textStart, seq: 5, step: 2 }), 5_100)],
-      ended
+      ended,
     )
     expect(answer.endedAt).toBeNull()
     expect(play([at(stored(result(6)), 7_000)], answer).endedAt).toBe(7_000)
@@ -919,7 +919,7 @@ describe("reduceRunView step clock", () => {
         at(stored({ ...runStart, seq: 8, resumed: true }), 8_000),
         at(stored(result(9)), 9_000),
       ],
-      play([at(stored(agents(7, 1)), 7_500)], answer)
+      play([at(stored(agents(7, 1)), 7_500)], answer),
     )
     expect(resumed.endedAt).toBe(9_000)
   })
@@ -948,7 +948,7 @@ describe("reduceRunView step clock", () => {
         toolUseId: "toolu_1",
         input: { to: "owner@example.com" },
       }),
-      6_500
+      6_500,
     )
     const view = play([
       at(stored(runStart), 1_000),
@@ -972,15 +972,15 @@ describe("reduceRunView step clock", () => {
             toolUseId: "toolu_1",
             input: { to: "owner@example.com" },
           }),
-          7_000
+          7_000,
         ),
       ],
-      view
+      view,
     )
     expect(held.steps[0]?.callStartedAt).toBeNull()
     const resumed = play(
       [at(stored({ ...runStart, seq: 5, resumed: true }), 90_000)],
-      held
+      held,
     )
     expect(resumed.steps[0]?.callStartedAt).toBe(90_000)
   })
@@ -1000,12 +1000,12 @@ describe("reduceRunView step clock", () => {
           toolUseId: "toolu_1",
           input: { to: "owner@example.com" },
         }),
-        1_600
+        1_600,
       ),
     ])
     const resumed = play(
       [at(stored({ ...runStart, seq: 4, resumed: true }), 90_000)],
-      waiting
+      waiting,
     )
     expect(resumed.steps[0]?.startedAt).toBe(90_000)
     // A step that has ended keeps its clock.
@@ -1021,7 +1021,7 @@ describe("reduceRunView step clock", () => {
           status: "done",
           durationMs: 120,
         }),
-        1_620
+        1_620,
       ),
       at(stored({ ...runStart, seq: 4, resumed: true }), 90_000),
     ])
@@ -1066,7 +1066,7 @@ describe("reduceRunView reconnect", () => {
           text: "ok",
         }),
       ],
-      first
+      first,
     )
     expect(next.lastSeq).toBe(3)
     expect(next.steps).toHaveLength(1)
@@ -1087,7 +1087,7 @@ describe("reduceRunView deltas", () => {
         stored({ seq: 1, type: "step.start", step: 1, kind: "thinking" }),
         delta(1, "Hmm", { kind: "thinking.delta" }),
       ],
-      initialRunView()
+      initialRunView(),
     )
     expect(thinking.steps[0]?.text).toBe("Hmm")
   })
@@ -1104,7 +1104,7 @@ describe("reduceRunView deltas", () => {
         delta(1, "Hello wor", { snapshot: true }),
         delta(1, "ld"),
       ],
-      opened()
+      opened(),
     )
     expect(view.steps[0]?.text).toBe("Hello world")
   })
@@ -1122,11 +1122,11 @@ describe("reduceRunView deltas", () => {
           text: "Final.",
         }),
       ],
-      opened()
+      opened(),
     )
     const late = play(
       [delta(1, " late"), delta(1, "All", { snapshot: true })],
-      ended
+      ended,
     )
     expect(late.steps[0]?.text).toBe("Final.")
     expect(late.openStep).toBeNull()
@@ -1163,7 +1163,7 @@ describe("reduceRunView deltas", () => {
           text: "Hello.",
         }),
       ],
-      opened()
+      opened(),
     )
     expect(view.steps[0]?.text).toBe("Hello.")
   })
@@ -1187,7 +1187,7 @@ describe("reduceRunView end", () => {
   test("end sets the final state and stops the open step", () => {
     const view = play(
       [end("failed")],
-      play([stored(runStart), stored(textStart)])
+      play([stored(runStart), stored(textStart)]),
     )
     expect(view.state).toBe("failed")
     expect(view.ended).toBe(true)
@@ -1206,7 +1206,7 @@ describe("parseRunFrame", () => {
   test("a delta has no id, so it never moves the resume point", () => {
     const frame = parseRunFrame(
       "text.delta",
-      JSON.stringify({ type: "text.delta", step: 1, text: "a" })
+      JSON.stringify({ type: "text.delta", step: 1, text: "a" }),
     )
     expect(frame?.id).toBeUndefined()
   })
@@ -1278,7 +1278,7 @@ describe("reduceLiveRuns", () => {
     expect(next.map((r) => r.step)).toEqual([null, 4])
     // A step frame for an unknown run changes nothing.
     expect(reduceLiveRuns(list, { type: "step", runId: "zz", step: 1 })).toBe(
-      list
+      list,
     )
   })
 })

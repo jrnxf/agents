@@ -21,13 +21,9 @@ import {
   type TicketKey,
   type TicketRun,
 } from "../../db/tickets"
-import type { Db } from "../../db/pool"
-import type { Notification, NotificationChannel } from "../../notify/channel"
-import { ticketBranch } from "../../tickets/claim-moves"
-import type { TicketReader } from "../../tickets/github"
-import { cardAnswerNotice, listAnswerNotice } from "../../tickets/notices"
 import { ticketAgentOf, type Registry } from "../../registry"
-import type { Executor } from "../../runs/executor"
+import { ticketBranch } from "../../tickets/claim-moves"
+import { cardAnswerNotice, listAnswerNotice } from "../../tickets/notices"
 import { proposeTicketList, TicketReadError } from "../../tickets/propose"
 import {
   releaseTicket,
@@ -35,6 +31,13 @@ import {
   RetryReadError,
   type ClaimAnswerOutcome,
 } from "../../tickets/retry"
+import { HttpError, json, type Route } from "../router"
+import { parseBody, readBody, uuidPattern } from "./runs"
+
+import type { Db } from "../../db/pool"
+import type { Notification, NotificationChannel } from "../../notify/channel"
+import type { Executor } from "../../runs/executor"
+import type { TicketReader } from "../../tickets/github"
 import type {
   AnswerTicketCardResponse,
   AnswerTicketListResponse,
@@ -46,8 +49,6 @@ import type {
   TicketClaimResponse,
   TicketListsResponse,
 } from "../api-types"
-import { HttpError, json, type Route } from "../router"
-import { parseBody, readBody, uuidPattern } from "./runs"
 
 const issueNumber = z.number().int().min(1)
 
@@ -103,7 +104,7 @@ export function ticketSummary(body: string): string {
           .filter((line) => !/^\s*(#{1,6}\s|[-*_]{3,}\s*$)/.test(line))
           .join(" ")
           .replace(/\s+/g, " ")
-          .trim()
+          .trim(),
       )
       .find((block) => block !== "") ?? ""
   if (paragraph.length <= summaryLength) return paragraph
@@ -119,7 +120,7 @@ const runKey = (repository: string, issueNumber: number) =>
 /** The runs of each ticket, keyed by `runKey`. */
 async function runsByTicket(
   db: Db,
-  tickets: readonly TicketKey[]
+  tickets: readonly TicketKey[],
 ): Promise<Map<string, TicketRun[]>> {
   const byKey = new Map<string, TicketRun[]>()
   for (const run of await listTicketRuns(db, tickets)) {
@@ -135,7 +136,7 @@ async function runsByTicket(
  */
 export function toApiTicketClaim(
   claim: TicketClaim,
-  runs: readonly TicketRun[] = []
+  runs: readonly TicketRun[] = [],
 ): ApiTicketClaim {
   const attempts = runs.slice(-claim.attempt)
   const first = claim.attempt - attempts.length + 1
@@ -187,7 +188,7 @@ function toApiTicketCard(card: TicketCard): ApiTicketCard {
 // and issue, so a ticket shows its claim in each list that holds it.
 async function withClaims(
   db: Db,
-  lists: readonly TicketList[]
+  lists: readonly TicketList[],
 ): Promise<ApiTicketList[]> {
   const repositories = [...new Set(lists.map((list) => list.repository))]
   const [claims, runs, released] = await Promise.all([
@@ -198,31 +199,31 @@ async function withClaims(
         list.items.map((item) => ({
           repository: list.repository,
           issueNumber: item.issueNumber,
-        }))
-      )
+        })),
+      ),
     ),
     releasedBlockers(
       db,
-      lists.map((list) => list.id)
+      lists.map((list) => list.id),
     ),
   ])
   const byKey = new Map(
-    claims.map((claim) => [`${claim.repository}#${claim.issueNumber}`, claim])
+    claims.map((claim) => [`${claim.repository}#${claim.issueNumber}`, claim]),
   )
   return lists.map((list) =>
     toApiTicketList(
       list,
       (number) => byKey.get(`${list.repository}#${number}`),
       (number) => runs.get(runKey(list.repository, number)),
-      released.get(list.id)
-    )
+      released.get(list.id),
+    ),
   )
 }
 
 // The answer of a retry or a release, or its HttpError.
 async function claimAnswer(
   db: Db,
-  outcome: ClaimAnswerOutcome<object>
+  outcome: ClaimAnswerOutcome<object>,
 ): Promise<Response> {
   if (outcome.applied) {
     const { repository, issueNumber } = outcome.claim
@@ -230,7 +231,7 @@ async function claimAnswer(
     const body: TicketClaimResponse = {
       claim: toApiTicketClaim(
         outcome.claim,
-        runs.get(runKey(repository, issueNumber))
+        runs.get(runKey(repository, issueNumber)),
       ),
     }
     return json(body)
@@ -238,7 +239,7 @@ async function claimAnswer(
   throw new HttpError(
     outcome.reason === "not_found" ? 404 : 409,
     outcome.reason === "not_found" ? "not_found" : "conflict",
-    outcome.message
+    outcome.message,
   )
 }
 
@@ -246,7 +247,7 @@ export function toApiTicketList(
   list: TicketList,
   claimOf: (issueNumber: number) => TicketClaim | undefined = () => undefined,
   runsOf: (issueNumber: number) => TicketRun[] | undefined = () => undefined,
-  released: ReadonlySet<string> = new Set()
+  released: ReadonlySet<string> = new Set(),
 ): ApiTicketList {
   return {
     id: list.id,
@@ -294,7 +295,7 @@ export function ticketRoutes(deps: {
       log(
         `The push "${notice.title}" failed: ${
           error instanceof Error ? error.message : String(error)
-        }`
+        }`,
       )
     })
   }
@@ -312,7 +313,7 @@ export function ticketRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            `The state must be one of ${listStates.join(", ")}.`
+            `The state must be one of ${listStates.join(", ")}.`,
           )
         }
         const lists = await listTicketLists(deps.db, {
@@ -334,7 +335,7 @@ export function ticketRoutes(deps: {
           throw new HttpError(
             503,
             "unavailable",
-            "The GitHub App is not set up, so the service cannot read the issues."
+            "The GitHub App is not set up, so the service cannot read the issues.",
           )
         }
         let result
@@ -365,7 +366,7 @@ export function ticketRoutes(deps: {
           throw new HttpError(
             404,
             "not_found",
-            `No ticket list with id "${id}".`
+            `No ticket list with id "${id}".`,
           )
         }
         const answer = parseBody(answerBody, await readBody(request))
@@ -380,7 +381,7 @@ export function ticketRoutes(deps: {
             throw new HttpError(
               409,
               "conflict",
-              `No agent has a tickets trigger that names ${repository} now, so the list cannot run.`
+              `No agent has a tickets trigger that names ${repository} now, so the list cannot run.`,
             )
           }
         }
@@ -402,19 +403,19 @@ export function ticketRoutes(deps: {
             throw new HttpError(
               404,
               "not_found",
-              `No ticket list with id "${id}".`
+              `No ticket list with id "${id}".`,
             )
           case "answered":
             throw new HttpError(
               409,
               "conflict",
-              `The list is ${result.state} already, so it takes no answer.`
+              `The list is ${result.state} already, so it takes no answer.`,
             )
           case "changed":
             throw new HttpError(
               409,
               "conflict",
-              `The list is at version ${result.version}, not ${answer.version}. Read it again before you answer.`
+              `The list is at version ${result.version}, not ${answer.version}. Read it again before you answer.`,
             )
         }
       },
@@ -429,7 +430,7 @@ export function ticketRoutes(deps: {
           throw new HttpError(
             503,
             "unavailable",
-            "The GitHub App is not set up, so the service cannot check the ticket."
+            "The GitHub App is not set up, so the service cannot check the ticket.",
           )
         }
         try {
@@ -441,8 +442,8 @@ export function ticketRoutes(deps: {
                 repository: key.repository,
                 issueNumber: key.issue,
                 attempt: key.attempt,
-              }
-            )
+              },
+            ),
           )
         } catch (error) {
           if (error instanceof RetryReadError) {
@@ -463,7 +464,7 @@ export function ticketRoutes(deps: {
             repository: key.repository,
             issueNumber: key.issue,
             attempt: key.attempt,
-          })
+          }),
         )
       },
     },
@@ -480,7 +481,7 @@ export function ticketRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            `The state must be one of ${cardStates.join(", ")}.`
+            `The state must be one of ${cardStates.join(", ")}.`,
           )
         }
         const cards = await listTicketCards(deps.db, {
@@ -500,7 +501,7 @@ export function ticketRoutes(deps: {
           throw new HttpError(
             404,
             "not_found",
-            `No ticket card with id "${id}".`
+            `No ticket card with id "${id}".`,
           )
         }
         const answer = parseBody(cardAnswerBody, await readBody(request))
@@ -520,19 +521,19 @@ export function ticketRoutes(deps: {
             throw new HttpError(
               404,
               "not_found",
-              `No ticket card with id "${id}".`
+              `No ticket card with id "${id}".`,
             )
           case "answered":
             throw new HttpError(
               409,
               "conflict",
-              `The card is ${result.state} already, so it takes no answer.`
+              `The card is ${result.state} already, so it takes no answer.`,
             )
           case "changed":
             throw new HttpError(
               409,
               "conflict",
-              `The card is at version ${result.version}, not ${answer.version}. Read it again before you answer.`
+              `The card is at version ${result.version}, not ${answer.version}. Read it again before you answer.`,
             )
         }
       },

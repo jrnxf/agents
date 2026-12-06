@@ -87,25 +87,25 @@ const demo = createSdkMcpServer({
       "read_note",
       "Reads a note by its name.",
       { name: z.string() },
-      async ({ name }) => text(`Note ${name}: eggs, milk, bread.`)
+      async ({ name }) => text(`Note ${name}: eggs, milk, bread.`),
     ),
     tool(
       "save_note",
       "Saves a note.",
       { title: z.string(), body: z.string(), reason },
-      async ({ title }) => text(`Saved the note ${title}.`)
+      async ({ title }) => text(`Saved the note ${title}.`),
     ),
     tool(
       "send_mail",
       "Sends a mail.",
       { to: z.string(), subject: z.string(), reason },
-      async ({ to }) => text(`Sent the mail to ${to}.`)
+      async ({ to }) => text(`Sent the mail to ${to}.`),
     ),
     tool(
       "add_event",
       "Adds a calendar event.",
       { title: z.string(), date: z.string(), reason },
-      async ({ title }) => text(`Added the event ${title}.`)
+      async ({ title }) => text(`Added the event ${title}.`),
     ),
   ],
 })
@@ -114,14 +114,14 @@ type Decision = "allow" | "deny" | "defer"
 
 function hook(
   decide: (name: string, id: string, input: unknown) => Decision,
-  denyReason?: string
+  denyReason?: string,
 ): Options["hooks"] {
   const callback: HookCallback = async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {}
     const decision = decide(
       input.tool_name,
       input.tool_use_id,
-      input.tool_input
+      input.tool_input,
     )
     return {
       hookSpecificOutput: {
@@ -166,14 +166,14 @@ async function run(prompt: string, opts: Options): Promise<SDKMessage[]> {
     // The messages before the throw are the recording.
     if (!messages.some((m) => m.type === "result")) throw error
     console.log(
-      `the query threw after its result: ${String(error).split("\n")[0]}`
+      `the query threw after its result: ${String(error).split("\n")[0]}`,
     )
   }
   // total_cost_usd is a running total for the session, and a resume starts
   // from the saved total. So the cost of a query is the change from its
   // first result (the replayed defer of a resume) to its last one.
   const costs = messages.flatMap((m) =>
-    m.type === "result" ? [m.total_cost_usd] : []
+    m.type === "result" ? [m.total_cost_usd] : [],
   )
   const first = messages.find((m) => m.type === "result")
   const replayed =
@@ -207,7 +207,7 @@ function write(streams: Stream[], folder = cwd): void {
       mkdirSync(rawDir, { recursive: true })
       writeFileSync(
         join(rawDir, `${stream.name}.jsonl`),
-        stream.messages.map((m) => JSON.stringify(m)).join("\n") + "\n"
+        stream.messages.map((m) => JSON.stringify(m)).join("\n") + "\n",
       )
     }
     const lines = stream.messages.map((m) => JSON.stringify(scrub(m)))
@@ -225,7 +225,7 @@ function write(streams: Stream[], folder = cwd): void {
 async function recordText(): Promise<void> {
   const messages = await run(
     "Write two short sentences about the sea.",
-    options({})
+    options({}),
   )
   write([{ name: "text", messages }])
 }
@@ -237,12 +237,12 @@ async function recordThinking(): Promise<void> {
     "What is 17 times 23? Think step by step, then reply with the number only.",
     options({
       thinking: { type: "enabled", budgetTokens: 2048, display: "summarized" },
-    })
+    }),
   )
   const thinks = messages.some(
     (m) =>
       m.type === "assistant" &&
-      m.message.content.some((block) => block.type === "thinking")
+      m.message.content.some((block) => block.type === "thinking"),
   )
   if (!thinks) throw new Error("thinking: the stream has no thinking block")
   write([{ name: "thinking", messages }])
@@ -252,7 +252,7 @@ async function recordThinking(): Promise<void> {
 async function recordToolCall(): Promise<void> {
   const messages = await run(
     'Call the tool mcp__demo__read_note with the name "groceries". Then reply with the note text.',
-    options({ mcpServers: { demo }, hooks: allowAll })
+    options({ mcpServers: { demo }, hooks: allowAll }),
   )
   write([{ name: "tool-call", messages }])
 }
@@ -264,7 +264,7 @@ async function recordDefer(answer: "allow" | "deny"): Promise<void> {
     "Use the tool mcp__demo__save_note. Then reply with one short sentence."
   const start = await run(
     prompt,
-    options({ mcpServers: { demo }, hooks: deferAll })
+    options({ mcpServers: { demo }, hooks: deferAll }),
   )
   const deferred = lastResult(start)
   if (deferred.stop_reason !== "tool_deferred") {
@@ -277,9 +277,9 @@ async function recordDefer(answer: "allow" | "deny"): Promise<void> {
       resume: sessionId(start),
       hooks: hook(
         () => answer,
-        "The owner denied this call. Note from the owner: not now, the trip is cancelled."
+        "The owner denied this call. Note from the owner: not now, the trip is cancelled.",
       ),
-    })
+    }),
   )
   write([
     { name: `defer-${answer}.start`, messages: start },
@@ -293,7 +293,7 @@ async function recordDefer(answer: "allow" | "deny"): Promise<void> {
 async function recordAsks(
   name: string,
   tools: string[],
-  labels: string[]
+  labels: string[],
 ): Promise<void> {
   type Stored = { id: string; name: string; input: string; used: boolean }
   const stored: Stored[] = []
@@ -306,7 +306,7 @@ async function recordAsks(
       return "allow"
     }
     const match = stored.find(
-      (s) => !s.used && s.name === toolName && s.input === key
+      (s) => !s.used && s.name === toolName && s.input === key,
     )
     if (match) {
       match.used = true
@@ -322,7 +322,7 @@ async function recordAsks(
   const streams: Stream[] = []
   let messages = await run(
     prompt,
-    options({ mcpServers: { demo }, hooks: rule })
+    options({ mcpServers: { demo }, hooks: rule }),
   )
   streams.push({ name: `${name}.start`, messages })
   for (let cycle = 1; cycle <= 3; cycle++) {
@@ -338,7 +338,7 @@ async function recordAsks(
         mcpServers: { demo },
         hooks: rule,
         resume: sessionId(messages),
-      })
+      }),
     )
     streams.push({
       name: cycle === 1 ? `${name}.resume` : `${name}.resume-${cycle}`,
@@ -352,7 +352,7 @@ async function recordAsks(
 async function recordMaxTurns(): Promise<void> {
   const messages = await run(
     'Call the tool mcp__demo__read_note with the name "groceries". Then reply with the note text.',
-    options({ mcpServers: { demo }, hooks: allowAll, maxTurns: 1 })
+    options({ mcpServers: { demo }, hooks: allowAll, maxTurns: 1 }),
   )
   write([{ name: "error-max-turns", messages }])
 }
@@ -368,7 +368,7 @@ const failingStore: SessionStore = {
 async function recordMirrorError(): Promise<void> {
   const messages = await run(
     "Reply with the single word ok.",
-    options({ sessionStore: failingStore })
+    options({ sessionStore: failingStore }),
   )
   write([{ name: "mirror-error", messages }])
 }
@@ -390,7 +390,7 @@ async function recordStructuredOutput(): Promise<void> {
           additionalProperties: false,
         },
       },
-    })
+    }),
   )
   write([{ name: "structured-output", messages }])
 }
@@ -408,7 +408,7 @@ const all: Record<string, () => Promise<void>> = {
       [
         'mcp__demo__save_note with the title "trip" and the body "pack the tent"',
         'mcp__demo__send_mail to "crew@example.com" with the subject "trip"',
-      ]
+      ],
     ),
   "ask-three": () =>
     recordAsks(
@@ -418,7 +418,7 @@ const all: Record<string, () => Promise<void>> = {
         'mcp__demo__save_note with the title "trip" and the body "pack the tent"',
         'mcp__demo__send_mail to "crew@example.com" with the subject "trip"',
         'mcp__demo__add_event with the title "trip" and the date "2026-12-05"',
-      ]
+      ],
     ),
   "error-max-turns": recordMaxTurns,
   "mirror-error": recordMirrorError,
@@ -451,7 +451,7 @@ function rescrub(folder: string): void {
     // time: "resume-2" sorts before "resume" by name.
     const streams = group.sort((a, b) => phase(a.name) - phase(b.name))
     const init = streams[0]?.messages.find(
-      (m) => m.type === "system" && m.subtype === "init"
+      (m) => m.type === "system" && m.subtype === "init",
     )
     if (!init || init.type !== "system" || init.subtype !== "init") {
       throw new Error("a raw recording has no system:init message")
@@ -464,7 +464,7 @@ function rescrub(folder: string): void {
 const picked = process.argv
   .slice(2)
   .filter(
-    (arg, i, args) => !arg.startsWith("--") && !args[i - 1]?.startsWith("--")
+    (arg, i, args) => !arg.startsWith("--") && !args[i - 1]?.startsWith("--"),
   )
 const names = picked.length > 0 ? picked : Object.keys(all)
 

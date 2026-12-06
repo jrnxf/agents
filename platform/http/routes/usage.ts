@@ -1,10 +1,10 @@
-import type { Registry } from "../../registry"
-
 import { readUsage, type UsageSettings } from "../../budget/samples"
+import { json, type Route } from "../router"
+
 import type { Db } from "../../db/pool"
+import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
 import type { UsageResponse } from "../api-types"
-import { json, type Route } from "../router"
 
 // GET /api/usage (spec 5.10, 5.14): the plan windows, the API credits of the
 // month and the budget of each agent. It reads the store and the spend of the live
@@ -29,7 +29,7 @@ export function usageRoutes(deps: {
           deps.registry,
           deps.settings,
           now(),
-          deps.executor?.liveSpend
+          deps.executor?.liveSpend,
         )
         return json(body)
       },

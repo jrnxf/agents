@@ -7,26 +7,26 @@ import {
   test,
 } from "bun:test"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { listPushSubscriptions } from "../db/push"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
-import type { Registry } from "@/platform/registry"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { listPushSubscriptions } from "../db/push"
-import { createExecutor, type Executor } from "../runs/executor"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   ApiError,
   PushKeyResponse,
   PushSubscribeResponse,
   PushUnsubscribeResponse,
 } from "./api-types"
-import { startServer, type HttpServer } from "./server"
+import type { Registry } from "@/platform/registry"
 
 const baseEnv = {
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
@@ -101,7 +101,7 @@ function call(
   method: string,
   path: string,
   body?: unknown,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
 ) {
   return fetch(`http://127.0.0.1:${server.port}${path}`, {
     method,
@@ -140,7 +140,7 @@ describe("POST /api/push/subscriptions", () => {
       on,
       "POST",
       "/api/push/subscriptions",
-      subscription
+      subscription,
     )
     expect(first.status).toBe(201)
     expect((await first.json()) as PushSubscribeResponse).toEqual({
@@ -179,7 +179,7 @@ describe("POST /api/push/subscriptions", () => {
       off,
       "POST",
       "/api/push/subscriptions",
-      subscription
+      subscription,
     )
     expect(response.status).toBe(503)
     const body = (await response.json()) as ApiError
@@ -193,7 +193,7 @@ describe("POST /api/push/subscriptions", () => {
       "POST",
       "/api/push/subscriptions",
       subscription,
-      { origin: "https://evil.example.net" }
+      { origin: "https://evil.example.net" },
     )
     expect(response.status).toBe(403)
     expect(await listPushSubscriptions(db)).toEqual([])

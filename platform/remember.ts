@@ -10,7 +10,7 @@
 export function remember<T>(
   read: (key: string) => Promise<T>,
   ms: number,
-  options: { failMs?: number; now?: () => number } = {}
+  options: { failMs?: number; now?: () => number } = {},
 ): (key: string) => Promise<T> {
   const { failMs = Math.min(ms, 30_000), now = Date.now } = options
   const kept = new Map<string, { until: number; value: Promise<T> }>()
@@ -33,7 +33,7 @@ export function remember<T>(
       () => {
         // The failure is kept for `failMs` from the time that it comes.
         entry.until = now() + failMs
-      }
+      },
     )
     return entry.value
   }

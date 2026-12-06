@@ -5,7 +5,6 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
 import { Client } from "pg"
 
 /**
@@ -76,7 +75,7 @@ const env = { ...process.env, LC_ALL: "C.UTF-8" }
 class StepError extends Error {
   constructor(
     message: string,
-    readonly timedOut: boolean
+    readonly timedOut: boolean,
   ) {
     super(message)
   }
@@ -87,7 +86,7 @@ function run(
   step: string,
   program: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
 ): void {
   const result = spawnSync(binary(program), args, {
     encoding: "utf8",
@@ -112,7 +111,7 @@ function run(
       `stderr: ${result.stderr?.trim() || "(empty)"}`,
       `last stdout: ${stdout || "(empty)"}`,
     ].join("\n"),
-    timedOut
+    timedOut,
   )
 }
 
@@ -156,7 +155,7 @@ async function waitUntilReady(url: string): Promise<void> {
       if (Date.now() >= deadline) {
         throw new Error(
           `PostgreSQL ready check failed (timeout ${TIMEOUT_MS.ready}ms): ${(error as Error).message}`,
-          { cause: error }
+          { cause: error },
         )
       }
       await new Promise((resolve) => setTimeout(resolve, 25))
@@ -196,7 +195,7 @@ async function sweepOrphans(): Promise<void> {
     const folder = join(root, name)
     try {
       const raw = await readFile(join(folder, OWNER_FILE), "utf8").catch(
-        () => null
+        () => null,
       )
       const pid = raw === null ? NaN : Number.parseInt(raw, 10)
       if (raw !== null && Number.isInteger(pid) && pid > 0) {
@@ -213,7 +212,7 @@ async function sweepOrphans(): Promise<void> {
           "pg_ctl stop of an orphan",
           "pg_ctl",
           ["stop", "-m", "immediate", "-D", join(folder, "data")],
-          TIMEOUT_MS.stop
+          TIMEOUT_MS.stop,
         )
       } catch (error) {
         // pg_ctl also fails when the server is gone, which is normal here.
@@ -257,7 +256,7 @@ export async function startPostgres(): Promise<TestPostgres> {
           "pg_ctl stop",
           "pg_ctl",
           ["stop", "-D", data, "-m", mode],
-          TIMEOUT_MS.stop
+          TIMEOUT_MS.stop,
         )
       }
     } catch (error) {
@@ -285,7 +284,7 @@ export async function startPostgres(): Promise<TestPostgres> {
         "--encoding=UTF8",
         "--locale=C",
       ],
-      TIMEOUT_MS.initdb
+      TIMEOUT_MS.initdb,
     )
 
     // A port can be taken between the check and the start, so retry.
@@ -308,7 +307,7 @@ export async function startPostgres(): Promise<TestPostgres> {
               .map((o) => `-c "${o}"`)
               .join(" "),
           ],
-          TIMEOUT_MS.start
+          TIMEOUT_MS.start,
         )
         break
       } catch (error) {
@@ -337,7 +336,7 @@ export async function startPostgres(): Promise<TestPostgres> {
       } catch (error) {
         throw new Error(
           `CREATE DATABASE failed (timeout ${TIMEOUT_MS.createDatabase}ms): ${(error as Error).message}`,
-          { cause: error }
+          { cause: error },
         )
       } finally {
         await admin.end()

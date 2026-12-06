@@ -22,7 +22,6 @@
 // or `kept`. A kept run keeps them with its volume: a rerun of `pr.open` reads
 // the approved commit through them (M4 6.7).
 
-import type { Db } from "../db/pool"
 import {
   claimKeptRemoval,
   hasWorkspaces,
@@ -32,12 +31,14 @@ import {
   listRunLeftovers,
   type RunLeftover,
 } from "../db/workspaces"
-import type { Mirrors } from "../repo/mirror"
 import { isTerminalState } from "../runs/lifecycle"
 import { createSourceLeases } from "../runs/source-lease"
 import { createWorkspaces } from "../runs/workspace"
-import type { Egress } from "./egress"
 import { LIST_LIMIT_MS } from "./podman-run"
+
+import type { Db } from "../db/pool"
+import type { Mirrors } from "../repo/mirror"
+import type { Egress } from "./egress"
 import type { Sandbox } from "./types"
 
 export const SWEEP_INTERVAL_MS = 60 * 60_000
@@ -112,7 +113,7 @@ export async function freeDisk(deps: SweeperDeps): Promise<number> {
         await removeAll(runId)
         removed++
         log(
-          `The sweeper removed the kept volume of the run ${runId} for free disk.`
+          `The sweeper removed the kept volume of the run ${runId} for free disk.`,
         )
       })
       free = await sandbox.freeDiskBytes()
@@ -219,7 +220,7 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
           const state = row?.workspaceState
           // A held workspace is kept too. The check does not trust that.
           return state === "live" || state === "kept" || row?.heldBy != null
-        })
+        }),
       )
     }, deps.signal)
     if (removed !== undefined && removed > 0) {
@@ -231,7 +232,7 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
 /** What the sweeper removes of a run: `containers` keeps the volume. */
 function removalFor(
   row: RunLeftover | undefined,
-  now: Date
+  now: Date,
 ): "nothing" | "containers" | "everything" {
   if (row === undefined) return "everything"
   if (!isTerminalState(row.runState)) return "nothing"
@@ -262,7 +263,7 @@ export type Sweeper = {
  * the pool can close after it.
  */
 export function startSweeper(
-  deps: SweeperDeps & { intervalMs?: number }
+  deps: SweeperDeps & { intervalMs?: number },
 ): Sweeper {
   const stopped = new AbortController()
   const withSignal = { ...deps, signal: stopped.signal }

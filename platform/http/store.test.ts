@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createAgentStore } from "../db/store"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
 import {
   defineAgent,
@@ -13,19 +19,13 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   ApiError,
   StoreResponse,
   StoreSetRequest,
   StoreSetResponse,
 } from "./api-types"
-import { startServer, type HttpServer } from "./server"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -127,7 +127,7 @@ function write(
   method: "POST" | "DELETE",
   agentId: string,
   body: unknown,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   return fetch(`${base}/api/agents/${agentId}/store`, {
     method,
@@ -285,7 +285,7 @@ describe("POST /api/agents/:id/store", () => {
       "POST",
       "digest",
       { key: "evil", value: 1, expectedUpdatedAt: null },
-      { origin: "https://evil.example.net" }
+      { origin: "https://evil.example.net" },
     )
     expect(response.status).toBe(403)
     expect(await current("evil")).toBeNull()

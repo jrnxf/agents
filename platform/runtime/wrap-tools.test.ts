@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import { afterEach, describe, expect, test } from "bun:test"
 import { z } from "zod"
 
+import { memoryLedger } from "./ledger"
+import { toolUseIdMetaKey, wrapTools, type ToolFailure } from "./wrap-tools"
 import {
   defineAgent,
   defineTool,
@@ -11,9 +13,6 @@ import {
   toSdkName,
   type ToolContext,
 } from "@/platform/define"
-
-import { memoryLedger } from "./ledger"
-import { toolUseIdMetaKey, wrapTools, type ToolFailure } from "./wrap-tools"
 
 type Call = { input: unknown; context: ToolContext }
 const calls: Call[] = []
@@ -125,7 +124,7 @@ function setup() {
     client: Client,
     tool: string,
     args: Record<string, unknown>,
-    toolUseId: string | null
+    toolUseId: string | null,
   ) {
     const result = await client.callTool({
       name: tool,
@@ -143,7 +142,7 @@ function setup() {
   async function call(
     name: string,
     args: Record<string, unknown>,
-    toolUseId: string | null = "toolu_test_0001"
+    toolUseId: string | null = "toolu_test_0001",
   ) {
     const [server, tool] = name.split(".") as [string, string]
     return callOn(await connect(server), tool, args, toolUseId)
@@ -167,7 +166,7 @@ describe("wrapTools", () => {
       }
     }
     expect(names.sort()).toEqual(
-      agent.tools.map((tool) => toSdkName(tool.name)).sort()
+      agent.tools.map((tool) => toSdkName(tool.name)).sort(),
     )
   })
 
@@ -189,7 +188,7 @@ describe("wrapTools", () => {
     await call(
       "rss.fetch",
       { url: "  https://example.com/feed  " },
-      "toolu_abc"
+      "toolu_abc",
     )
     expect(calls).toEqual([
       {

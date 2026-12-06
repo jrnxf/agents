@@ -9,7 +9,7 @@
 export function ticketBranch(
   agentId: string,
   issueNumber: number,
-  attempt: number
+  attempt: number,
 ): string {
   return `agent/${agentId}/issue-${issueNumber}-${attempt}`
 }
@@ -21,7 +21,7 @@ export function ticketBranch(
  * store it.
  */
 export function parsePullRequestUrl(
-  url: string
+  url: string,
 ): { repository: string; number: number } | null {
   let parsed: URL
   try {
@@ -37,7 +37,7 @@ export function parsePullRequestUrl(
     return null
   }
   const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/.exec(
-    parsed.pathname
+    parsed.pathname,
   )
   if (!match) return null
   const number = Number(match[3])
@@ -61,7 +61,7 @@ export type ClaimMove =
 export function claimMoveOnRunEnd(
   run: { state: "succeeded" | "failed" | "cancelled"; number: number },
   repository: string,
-  resultUrl: string | null
+  resultUrl: string | null,
 ): ClaimMove {
   switch (run.state) {
     case "failed":
@@ -111,7 +111,7 @@ export function claimMoveOnPullRequest(
   claim: { issueNumber: number; attempt: number; prNumber: number },
   agentId: string,
   repository: string,
-  pr: PullRequestRead | null
+  pr: PullRequestRead | null,
 ): ClaimMove | null {
   const name = `#${claim.prNumber}`
   if (pr === null) {

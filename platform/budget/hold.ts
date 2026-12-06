@@ -3,7 +3,6 @@
 // context. The failure view reads them, and the push names the scope of the
 // held one.
 
-import type { BudgetOverride } from "../db/budget-overrides"
 import {
   limitRecord,
   type FailureCause,
@@ -16,6 +15,8 @@ import {
   type BudgetReason,
   type BudgetView,
 } from "./rules"
+
+import type { BudgetOverride } from "../db/budget-overrides"
 
 export const limitOfReason: Record<BudgetReason, LimitName> = {
   agent: "agent_budget",
@@ -52,7 +53,7 @@ export function holdLimits(input: {
         resetsAt: view.ceiling.resetsAt,
         queued: true,
         override: override("ceiling"),
-      })
+      }),
     )
   }
   const capReason = poolCapReason(view.pool)
@@ -67,7 +68,7 @@ export function holdLimits(input: {
         resetsAt: budget.period.end,
         queued: true,
         override: override(capReason),
-      })
+      }),
     )
   }
   records.push(
@@ -81,7 +82,7 @@ export function holdLimits(input: {
       pool: view.pool,
       queued: true,
       override: override("agent"),
-    })
+    }),
   )
   return records.sort((a, b) => Number(b.held) - Number(a.held))
 }
@@ -119,7 +120,7 @@ export function percentText(value: number | null): string {
  * the viewer. Undefined for no hold.
  */
 export function budgetHoldSentence(
-  cause: FailureCause | null | undefined
+  cause: FailureCause | null | undefined,
 ): string | undefined {
   const held = cause?.limits.find((limit) => limit.held)
   if (held === undefined) return undefined

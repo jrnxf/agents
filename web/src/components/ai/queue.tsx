@@ -1,13 +1,14 @@
-import * as React from "react"
-import { cn } from "@/lib/utils"
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react"
+import * as React from "react"
+
+import { panelMotion } from "./panel-motion"
 import { Button } from "@/components/ui/button"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { panelMotion } from "./panel-motion"
+import { cn } from "@/lib/utils"
 
 export type QueueMessage = { id: string; text: string; files: string[] }
 
@@ -16,7 +17,7 @@ export function Queue({ className, ...props }: React.ComponentProps<"div">) {
     <div
       className={cn(
         "flex flex-col gap-1 rounded-xl border bg-background px-2 pt-1.5 pb-1.5 shadow-xs",
-        className
+        className,
       )}
       {...props}
     />
@@ -41,7 +42,7 @@ export function QueueSectionTrigger({
     <CollapsibleTrigger
       className={cn(
         "group/qs flex w-full items-center justify-between rounded-md px-1.5 py-1 text-left text-xs font-normal text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
-        className
+        className,
       )}
     >
       {children}
@@ -103,7 +104,7 @@ export function QueueItem({ className, ...props }: React.ComponentProps<"li">) {
     <li
       className={cn(
         "group/qi flex min-h-8 items-center gap-2 rounded-lg px-1.5 py-1 text-sm transition-colors hover:bg-foreground/5",
-        className
+        className,
       )}
       {...props}
     />
@@ -115,7 +116,7 @@ export function QueueItemIndicator({ className }: { className?: string }) {
     <span
       className={cn(
         "inline-block size-2.5 shrink-0 rounded-full border border-muted-foreground/50",
-        className
+        className,
       )}
     />
   )

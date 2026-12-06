@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 
-import type { TokenCounts } from "../runtime/events"
 import {
   budgetOf,
   ceilingState,
@@ -15,6 +14,8 @@ import {
   type BudgetView,
   type CeilingState,
 } from "./rules"
+
+import type { TokenCounts } from "../runtime/events"
 
 const now = new Date("2026-11-28T12:00:00Z")
 const hourMs = 60 * 60 * 1000
@@ -70,7 +71,7 @@ describe("the long-prompt price", () => {
     expect(isLongPrompt("claude-haiku-5-5", output)).toBe(false)
     expect(estimateCostUsd("claude-haiku-5-5", output, true)).toBeCloseTo(
       2.5,
-      9
+      9,
     )
     expect(estimateCostUsd("claude-haiku-5-5", output)).toBeCloseTo(0.5, 9)
   })
@@ -96,7 +97,7 @@ describe("the global ceiling", () => {
     window: string,
     utilization: number | null,
     resetsAt: Date | null,
-    sampledAt: Date = now
+    sampledAt: Date = now,
   ) => ({ window, utilization, resetsAt, sampledAt })
 
   test.each<[string, ReturnType<typeof sample>[], boolean]>([
@@ -155,7 +156,7 @@ describe("the global ceiling", () => {
         sample("seven_day", 0.9, later(dayMs)),
       ],
       0.9,
-      now
+      now,
     )
     // The window that frees up last holds the runs the longest.
     expect(state).toEqual({
@@ -174,8 +175,8 @@ describe("the budget of an agent", () => {
       budgetOf(
         { pool: "plan", budget: { usdPerWeek: 5, atBudget: "ask" } },
         resetsAt,
-        now
-      )
+        now,
+      ),
     ).toEqual({
       pool: "plan",
       atBudget: "ask",
@@ -192,8 +193,8 @@ describe("the budget of an agent", () => {
       budgetOf(
         { pool: "api", budget: { usdPerMonth: 20, atBudget: "queue" } },
         later(dayMs),
-        now
-      )
+        now,
+      ),
     ).toEqual({
       pool: "api",
       atBudget: "queue",

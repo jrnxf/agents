@@ -44,7 +44,7 @@ export type ToolDecision =
  * agent does not define, so a decider sees only agent tools.
  */
 export type ToolDecider = (
-  call: ToolCall
+  call: ToolCall,
 ) => ToolDecision | Promise<ToolDecision>
 
 /**

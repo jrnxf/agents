@@ -1,5 +1,3 @@
-import * as React from "react"
-import { cn } from "@/lib/utils"
 import {
   ArrowUpIcon,
   FileIcon,
@@ -7,19 +5,22 @@ import {
   SquareIcon,
   XIcon,
 } from "lucide-react"
-import { Spinner } from "@/components/ui/spinner"
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupTextarea,
-} from "@/components/ui/input-group"
+import * as React from "react"
+
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group"
+import { Spinner } from "@/components/ui/spinner"
+import { cn } from "@/lib/utils"
 
 /** The chat states of the `ai` package, kept local. */
 export type ChatStatus = "ready" | "submitted" | "streaming" | "error"
@@ -71,7 +72,7 @@ export function PromptInputTextarea({
       rows={1}
       className={cn(
         "field-sizing-content max-h-48 min-h-12 px-4 pt-3.5 pb-1 text-[0.9375rem] leading-6 placeholder:text-muted-foreground/80",
-        className
+        className,
       )}
       onKeyDown={(e) => {
         onKeyDown?.(e)
@@ -80,7 +81,7 @@ export function PromptInputTextarea({
         e.preventDefault()
         const form = e.currentTarget.form
         const submit = form?.querySelector<HTMLButtonElement>(
-          'button[type="submit"]'
+          'button[type="submit"]',
         )
         if (
           submit?.getAttribute("aria-disabled") === "true" ||
@@ -134,7 +135,7 @@ export function PromptInputButton({
         one && !size && "rounded-lg",
         !one && "h-8 gap-1.5 rounded-lg px-2.5 text-[0.8125rem]",
         "text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[1.125rem]",
-        className
+        className,
       )}
       {...props}
     />
@@ -142,7 +143,7 @@ export function PromptInputButton({
 }
 
 export function PromptInputActionMenu(
-  props: React.ComponentProps<typeof DropdownMenu>
+  props: React.ComponentProps<typeof DropdownMenu>,
 ) {
   return <DropdownMenu {...props} />
 }
@@ -173,7 +174,7 @@ export function PromptInputActionMenuContent({
 }
 
 export function PromptInputActionMenuItem(
-  props: React.ComponentProps<typeof DropdownMenuItem>
+  props: React.ComponentProps<typeof DropdownMenuItem>,
 ) {
   return <DropdownMenuItem {...props} />
 }
@@ -210,7 +211,7 @@ export function PromptInputSubmit({
       }
       className={cn(
         "size-8 rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-30",
-        className
+        className,
       )}
     >
       {children ??

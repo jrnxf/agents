@@ -4,9 +4,10 @@
 
 import { and, asc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm"
 
-import type { RunState } from "../runs/lifecycle"
 import { run, type Db } from "./pool"
 import { runs, workspaces } from "./schema"
+
+import type { RunState } from "../runs/lifecycle"
 
 export type WorkspaceState = "live" | "kept" | "removed"
 
@@ -89,7 +90,7 @@ export async function insertWorkspace(
     repository?: string
     /** The GitHub record of the run that a copy continues or retries. */
     github?: Pick<RunWorkspace, "pullRequest" | "branchHead" | "pushedCommit">
-  }
+  },
 ): Promise<RunWorkspace> {
   const rows = await run(
     db.orm
@@ -106,17 +107,17 @@ export async function insertWorkspace(
         branchHead: workspace.github?.branchHead ?? null,
         pushedCommit: workspace.github?.pushedCommit ?? null,
       })
-      .returning()
+      .returning(),
   )
   return toWorkspace(rows[0] as WorkspaceRow)
 }
 
 export async function getWorkspace(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<RunWorkspace | null> {
   const rows = await run(
-    db.orm.select().from(workspaces).where(eq(workspaces.runId, runId))
+    db.orm.select().from(workspaces).where(eq(workspaces.runId, runId)),
   )
   const row = rows[0]
   return row === undefined ? null : toWorkspace(row)
@@ -125,14 +126,14 @@ export async function getWorkspace(
 /** The rows of the runs that have a workspace, by run id. */
 export async function getWorkspaces(
   db: Db,
-  runIds: readonly string[]
+  runIds: readonly string[],
 ): Promise<Map<string, RunWorkspace>> {
   if (runIds.length === 0) return new Map()
   const rows = await run(
     db.orm
       .select()
       .from(workspaces)
-      .where(sql`${workspaces.runId} = ANY(${sql.param([...runIds])}::uuid[])`)
+      .where(sql`${workspaces.runId} = ANY(${sql.param([...runIds])}::uuid[])`),
   )
   return new Map(rows.map((row) => [row.runId, toWorkspace(row)]))
 }
@@ -141,13 +142,13 @@ export async function getWorkspaces(
 export async function setBaseCommit(
   db: Db,
   runId: string,
-  baseCommit: string
+  baseCommit: string,
 ): Promise<void> {
   await run(
     db.orm
       .update(workspaces)
       .set({ baseCommit })
-      .where(eq(workspaces.runId, runId))
+      .where(eq(workspaces.runId, runId)),
   )
 }
 
@@ -155,13 +156,13 @@ export async function setBaseCommit(
 export async function setWorkspaceSession(
   db: Db,
   runId: string,
-  sessionId: string
+  sessionId: string,
 ): Promise<void> {
   await run(
     db.orm
       .update(workspaces)
       .set({ sessionId })
-      .where(eq(workspaces.runId, runId))
+      .where(eq(workspaces.runId, runId)),
   )
 }
 
@@ -172,26 +173,26 @@ export async function setWorkspaceSession(
 export async function keepWorkspace(
   db: Db,
   runId: string,
-  keepUntil: Date
+  keepUntil: Date,
 ): Promise<void> {
   await run(
     db.orm
       .update(workspaces)
       .set({ state: "kept", keepUntil })
-      .where(and(eq(workspaces.runId, runId), ne(workspaces.state, "removed")))
+      .where(and(eq(workspaces.runId, runId), ne(workspaces.state, "removed"))),
   )
 }
 
 /** Records that the copy of the volume of a retry has ended. */
 export async function markWorkspaceCopied(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<void> {
   await run(
     db.orm
       .update(workspaces)
       .set({ copyPending: false })
-      .where(eq(workspaces.runId, runId))
+      .where(eq(workspaces.runId, runId)),
   )
 }
 
@@ -202,13 +203,13 @@ export async function markWorkspaceCopied(
  */
 export async function markWorkspaceCopyPending(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<void> {
   await run(
     db.orm
       .update(workspaces)
       .set({ copyPending: true })
-      .where(and(eq(workspaces.runId, runId), eq(workspaces.state, "live")))
+      .where(and(eq(workspaces.runId, runId), eq(workspaces.state, "live"))),
   )
 }
 
@@ -216,7 +217,7 @@ export async function markWorkspaceCopyPending(
 export async function markWorkspaceRemoved(
   db: Db,
   runId: string,
-  reason?: RemovedReason
+  reason?: RemovedReason,
 ): Promise<void> {
   await run(
     db.orm
@@ -225,7 +226,7 @@ export async function markWorkspaceRemoved(
         state: "removed",
         ...(reason === undefined ? {} : { removedReason: reason }),
       })
-      .where(eq(workspaces.runId, runId))
+      .where(eq(workspaces.runId, runId)),
   )
 }
 
@@ -242,7 +243,7 @@ export async function claimKeptRemoval(
   runId: string,
   reason: RemovedReason,
   /** With a time, only a volume whose keep time ends by then. */
-  expiredAt?: Date
+  expiredAt?: Date,
 ): Promise<boolean> {
   const rows = await run(
     db.orm
@@ -255,17 +256,17 @@ export async function claimKeptRemoval(
           isNull(workspaces.heldBy),
           ...(expiredAt === undefined
             ? []
-            : [lte(workspaces.keepUntil, expiredAt)])
-        )
+            : [lte(workspaces.keepUntil, expiredAt)]),
+        ),
       )
-      .returning({ runId: workspaces.runId })
+      .returning({ runId: workspaces.runId }),
   )
   return rows.length > 0
 }
 
 /** The runs whose workspace is `live` and that have ended, with their end. */
 export async function listEndedLiveWorkspaces(
-  db: Db
+  db: Db,
 ): Promise<{ runId: string; state: "succeeded" | "failed" | "cancelled" }[]> {
   const rows = await run(
     db.orm
@@ -275,9 +276,9 @@ export async function listEndedLiveWorkspaces(
       .where(
         and(
           eq(workspaces.state, "live"),
-          inArray(runs.state, ["succeeded", "failed", "cancelled"])
-        )
-      )
+          inArray(runs.state, ["succeeded", "failed", "cancelled"]),
+        ),
+      ),
   )
   return rows.map((row) => ({
     runId: row.runId,
@@ -289,8 +290,8 @@ export async function listEndedLiveWorkspaces(
 export async function hasWorkspaces(db: Db): Promise<boolean> {
   const { rows } = await run(
     db.orm.execute<{ found: boolean }>(
-      sql`SELECT EXISTS (SELECT 1 FROM ${workspaces}) AS found`
-    )
+      sql`SELECT EXISTS (SELECT 1 FROM ${workspaces}) AS found`,
+    ),
   )
   return rows[0]?.found === true
 }
@@ -310,7 +311,7 @@ export type RunLeftover = {
  */
 export async function listRunLeftovers(
   db: Db,
-  runIds: readonly string[]
+  runIds: readonly string[],
 ): Promise<Map<string, RunLeftover>> {
   // The ids come from names of containers, so they compare as text.
   const rows = await run(
@@ -324,7 +325,7 @@ export async function listRunLeftovers(
       })
       .from(runs)
       .leftJoin(workspaces, eq(workspaces.runId, runs.id))
-      .where(sql`${runs.id}::text = ANY(${sql.param([...runIds])}::text[])`)
+      .where(sql`${runs.id}::text = ANY(${sql.param([...runIds])}::text[])`),
   )
   return new Map(
     rows.map((row) => [
@@ -335,7 +336,7 @@ export async function listRunLeftovers(
         keepUntil: row.keepUntil,
         heldBy: row.heldBy,
       },
-    ])
+    ]),
   )
 }
 
@@ -345,7 +346,7 @@ export async function listRunLeftovers(
  */
 export async function listExpiredWorkspaces(
   db: Db,
-  now: Date
+  now: Date,
 ): Promise<RunWorkspace[]> {
   const rows = await run(
     db.orm
@@ -355,10 +356,10 @@ export async function listExpiredWorkspaces(
         and(
           eq(workspaces.state, "kept"),
           isNull(workspaces.heldBy),
-          lte(workspaces.keepUntil, now)
-        )
+          lte(workspaces.keepUntil, now),
+        ),
       )
-      .orderBy(workspaces.keepUntil)
+      .orderBy(workspaces.keepUntil),
   )
   return rows.map(toWorkspace)
 }
@@ -370,7 +371,7 @@ export async function listExpiredWorkspaces(
  * workspace is not in the list.
  */
 export async function listRemovableWorkspaces(
-  db: Db
+  db: Db,
 ): Promise<{ runId: string; runState: RunState }[]> {
   const rows = await run(
     db.orm
@@ -381,14 +382,14 @@ export async function listRemovableWorkspaces(
         and(
           eq(workspaces.state, "kept"),
           isNull(workspaces.heldBy),
-          inArray(runs.state, ["succeeded", "failed", "cancelled"])
-        )
+          inArray(runs.state, ["succeeded", "failed", "cancelled"]),
+        ),
       )
       .orderBy(
         sql`${runs.state} <> 'succeeded'`,
         asc(workspaces.keepUntil),
-        asc(workspaces.runId)
-      )
+        asc(workspaces.runId),
+      ),
   )
   return rows.map((row) => ({
     runId: row.runId,

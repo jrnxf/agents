@@ -12,15 +12,16 @@ import {
   type RetryClaimResult,
   type TicketClaim,
 } from "../db/tickets"
-import type { Db } from "../db/pool"
-import type { RunRecord } from "../db/runs"
-import type { Json } from "../runtime/events"
 import { ticketAgentOf, type Registry } from "../registry"
 import { RunRejectedError, type Executor } from "../runs/executor"
 import { ticketBranch } from "./claim-moves"
+import { ticketStatus } from "./ready"
+
+import type { Db } from "../db/pool"
+import type { RunRecord } from "../db/runs"
+import type { Json } from "../runtime/events"
 import type { TicketRunInput } from "./dispatch"
 import type { TicketReader } from "./github"
-import { ticketStatus } from "./ready"
 
 export type ClaimKey = {
   /** `owner/name`. Any case. */
@@ -52,7 +53,7 @@ export class RetryReadError extends Error {
       `The service could not check ${repository} on GitHub: ${
         cause instanceof Error ? cause.message : String(cause)
       }`,
-      { cause }
+      { cause },
     )
     this.name = "RetryReadError"
   }
@@ -73,7 +74,7 @@ function moved(claim: TicketClaim, attempt: number): string {
 
 function refused(
   message: string,
-  claim: TicketClaim
+  claim: TicketClaim,
 ): ClaimAnswerOutcome<never> {
   return { applied: false, reason: "refused", message, claim }
 }
@@ -86,7 +87,7 @@ function refused(
  */
 export async function retryTicket(
   deps: RetryDeps,
-  key: ClaimKey
+  key: ClaimKey,
 ): Promise<ClaimAnswerOutcome<{ run: RunRecord }>> {
   const repository = key.repository.toLowerCase()
   const claim = await getTicketClaim(deps.db, repository, key.issueNumber)
@@ -109,32 +110,32 @@ export async function retryTicket(
   // The ticket runs from the approved list of its repository now, with the
   // text that the owner approved there.
   const list = (await listTicketLists(deps.db, { state: "approved" })).find(
-    (each) => each.repository === repository
+    (each) => each.repository === repository,
   )
   const item = list?.items.find((each) => each.issueNumber === key.issueNumber)
   if (list === undefined || item === undefined) {
     return refused(
       `No approved list of ${repository} holds #${key.issueNumber}. Approve a list with it first.`,
-      claim
+      claim,
     )
   }
   if (item.cancelledAt !== null) {
     return refused(
       `The owner cancelled #${key.issueNumber} in its list.`,
-      claim
+      claim,
     )
   }
   if (item.stoppedAt !== null) {
     return refused(
       `#${key.issueNumber} stopped in its list: ${item.stopReason ?? "it changed since approval."}`,
-      claim
+      claim,
     )
   }
   const found = ticketAgentOf(deps.registry, repository)
   if (found === undefined) {
     return refused(
       `No agent has a tickets trigger that names ${repository} now.`,
-      claim
+      claim,
     )
   }
 
@@ -142,7 +143,7 @@ export async function retryTicket(
   let issue
   try {
     issue = (await deps.reader.readIssues(repository, [key.issueNumber])).get(
-      key.issueNumber
+      key.issueNumber,
     )
   } catch (error) {
     throw new RetryReadError(repository, error)
@@ -164,8 +165,8 @@ export async function retryTicket(
   ])
   const branches = [...agents].flatMap((agentId) =>
     Array.from({ length: claim.attempt }, (_, index) =>
-      ticketBranch(agentId, key.issueNumber, index + 1)
-    )
+      ticketBranch(agentId, key.issueNumber, index + 1),
+    ),
   )
   let open
   try {
@@ -177,7 +178,7 @@ export async function retryTicket(
   if (first !== undefined) {
     return refused(
       `The pull request ${first.url} from ${first.headRefName} is open. Merge or close it first.`,
-      claim
+      claim,
     )
   }
 
@@ -204,13 +205,13 @@ export async function retryTicket(
           run,
         })
         return outcome.result.retried ? outcome.result.run : null
-      }
+      },
     )
   } catch (error) {
     if (!(error instanceof RunRejectedError)) throw error
     return refused(
       `The agent ${found.agent.id} cannot run: ${error.message}`,
-      claim
+      claim,
     )
   }
   const result = outcome.result
@@ -233,7 +234,7 @@ export async function retryTicket(
     case "not_listed":
       return refused(
         `The list of #${key.issueNumber} changed during the retry. Try again.`,
-        now
+        now,
       )
     case "busy":
       return {
@@ -252,7 +253,7 @@ export async function retryTicket(
  */
 export async function releaseTicket(
   db: Db,
-  key: ClaimKey
+  key: ClaimKey,
 ): Promise<ClaimAnswerOutcome<object>> {
   const repository = key.repository.toLowerCase()
   const result = await releaseTicketClaim(db, {

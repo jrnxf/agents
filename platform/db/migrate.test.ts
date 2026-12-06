@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Pool } from "pg"
 
-import { migrate } from "./migrate"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "../../platform/testing/postgres"
+import { migrate } from "./migrate"
 
 describe("migrate", () => {
   let postgres: TestPostgres
@@ -29,7 +29,7 @@ describe("migrate", () => {
     const pool = new Pool({ connectionString: postgres.url })
     try {
       const { rows } = await pool.query<{ name: string }>(
-        "SELECT name FROM pgmigrations ORDER BY id"
+        "SELECT name FROM pgmigrations ORDER BY id",
       )
       expect(rows.map((row) => row.name)).toEqual(first)
     } finally {

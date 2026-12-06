@@ -67,12 +67,12 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/
 function hostName(entry: string): string {
   if (!isEgressHost(entry)) {
     throw new Error(
-      `The egress list holds ${JSON.stringify(entry)}, which is not a plain host name. The list takes host names only, not IP addresses, patterns or ports.`
+      `The egress list holds ${JSON.stringify(entry)}, which is not a plain host name. The list takes host names only, not IP addresses, patterns or ports.`,
     )
   }
   if (entry.toLowerCase() === MODEL_API_HOST) {
     throw new Error(
-      `The egress list holds ${MODEL_API_HOST}, the model API. Model requests pass the model proxy, which holds the spend cap of the run.`
+      `The egress list holds ${MODEL_API_HOST}, the model API. Model requests pass the model proxy, which holds the spend cap of the run.`,
     )
   }
   return entry.toLowerCase()
@@ -264,7 +264,7 @@ export interface Egress {
    */
   start(
     runId: string,
-    hosts: readonly string[]
+    hosts: readonly string[],
   ): Promise<SandboxEgress | undefined>
   /** Stops the proxy of a run and keeps its folder and log. */
   stop(runId: string): Promise<void>
@@ -287,7 +287,7 @@ export function createEgress(options: EgressOptions): Egress {
 
   async function podman(
     args: string[],
-    options?: { timeLimitMs?: number }
+    options?: { timeLimitMs?: number },
   ): Promise<Result> {
     const result = await runPodman(binary, args, options)
     return { ...result, stdout: new TextDecoder().decode(result.stdout) }
@@ -297,7 +297,7 @@ export function createEgress(options: EgressOptions): Egress {
     const result = await podman(args)
     if (result.exitCode !== 0) {
       throw new Error(
-        `podman ${args[0]} of the egress proxy of run ${runId} failed (${result.exitCode}): ${result.stderr.trim()}`
+        `podman ${args[0]} of the egress proxy of run ${runId} failed (${result.exitCode}): ${result.stderr.trim()}`,
       )
     }
     return result
@@ -340,7 +340,7 @@ export function createEgress(options: EgressOptions): Egress {
     const logs = await podman(["logs", "--tail=20", name(runId)])
     await removeContainer(runId)
     throw new Error(
-      `The egress proxy of run ${runId} did not start: ${(logs.stdout + logs.stderr).trim()}`
+      `The egress proxy of run ${runId} did not start: ${(logs.stdout + logs.stderr).trim()}`,
     )
   }
 
@@ -365,7 +365,7 @@ export function createEgress(options: EgressOptions): Egress {
       if (found.exitCode === 1) {
         throw new SandboxError(
           "no_image",
-          `The egress proxy image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`
+          `The egress proxy image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`,
         )
       }
       await removeContainer(runId)
@@ -393,7 +393,7 @@ export function createEgress(options: EgressOptions): Egress {
         "--memory-swap=256m",
         "--pids-limit=64",
         ...Object.entries(options.addHosts ?? {}).map(
-          ([host, address]) => `--add-host=${host}:${address}`
+          ([host, address]) => `--add-host=${host}:${address}`,
         ),
         `--volume=${dir}:${INSIDE}`,
         "--entrypoint=envoy",
@@ -430,7 +430,7 @@ export function createEgress(options: EgressOptions): Egress {
         (error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT") return ""
           throw error
-        }
+        },
       )
       // The part after the last newline is empty, or a line that Envoy
       // still writes. A forced stop of Envoy can cut a line, and the next
@@ -450,11 +450,11 @@ export function createEgress(options: EgressOptions): Egress {
     async list(limit) {
       const result = await podman(
         ["ps", "--all", `--filter=label=${instanceLabel}`, "--format=json"],
-        limit
+        limit,
       )
       if (result.exitCode !== 0) {
         throw new Error(
-          `The list of the egress proxies failed (${result.exitCode}): ${result.stderr.trim()}`
+          `The list of the egress proxies failed (${result.exitCode}): ${result.stderr.trim()}`,
         )
       }
       const listed = JSON.parse(result.stdout || "[]") as {
@@ -470,13 +470,13 @@ export function createEgress(options: EgressOptions): Egress {
         (error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT") return []
           throw error
-        }
+        },
       )
       const folders = entries
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name)
       return [...new Set([...containers, ...folders])].filter((runId) =>
-        RUN_ID.test(runId)
+        RUN_ID.test(runId),
       )
     },
   }

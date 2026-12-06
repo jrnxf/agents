@@ -17,7 +17,7 @@ export function claudeProjectName(cwd: string): string {
 export function removeClaudeProject(
   dataDir: string,
   agentId: string,
-  projectsDir: string = join(homedir(), ".claude", "projects")
+  projectsDir: string = join(homedir(), ".claude", "projects"),
 ): void {
   const work = join(dataDir, "work")
   const cwd = join(work, agentId)

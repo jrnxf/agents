@@ -24,7 +24,7 @@ type Started = { id: string; number: number }
 async function startRun(
   request: APIRequestContext,
   agentId: string,
-  input?: string
+  input?: string,
 ): Promise<Started> {
   // The service accepts a state change only with its own Origin.
   const response = await request.post("/api/runs", {
@@ -48,7 +48,7 @@ type Stored = {
 // `end` and closes.
 async function storedEvents(
   request: APIRequestContext,
-  runId: string
+  runId: string,
 ): Promise<Stored[]> {
   const response = await request.get(`/api/runs/${runId}/events`)
   expect(response.status()).toBe(200)
@@ -94,7 +94,7 @@ test("Approve at the card runs the call, and the run goes on", async ({
   await expect(card.getByText('Save the note "trip"?')).toBeVisible()
   await expect(card.getByText("demo.save_note")).toBeVisible()
   await expect(
-    card.getByText("Writes a note to the notes of the owner.")
+    card.getByText("Writes a note to the notes of the owner."),
   ).toBeVisible()
   await expect(card.getByRole("term")).toHaveText(["Title", "Body", "Why"])
   await expect(card.getByRole("definition")).toHaveText([
@@ -115,7 +115,7 @@ test("Approve at the card runs the call, and the run goes on", async ({
   const answerText = transcript.locator("[data-slot=turn-text]")
   await expect(answerText.getByText(/^I saved the note "trip"/)).toBeVisible()
   const answer = (await storedEvents(request, run.id)).find(
-    (event) => event.type === "approval.update"
+    (event) => event.type === "approval.update",
   )
   expect(answer).toMatchObject({ state: "approved", note: null })
 })
@@ -139,7 +139,7 @@ test("Deny sends the note of the composer with the answer", async ({
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(cards).toHaveCount(0)
   const answer = (await storedEvents(request, run.id)).find(
-    (event) => event.type === "approval.update"
+    (event) => event.type === "approval.update",
   )
   expect(answer).toMatchObject({ state: "denied", note: denyNote })
 
@@ -155,7 +155,7 @@ test("Deny sends the note of the composer with the answer", async ({
   await expect(
     transcript
       .locator("[data-slot=turn-text]")
-      .getByText(/^I couldn't save the "trip" note/)
+      .getByText(/^I couldn't save the "trip" note/),
   ).toBeVisible()
 })
 
@@ -178,7 +178,7 @@ test("two calls of one turn each get a card, and the run goes on after the last 
   const bar = page.locator("[data-slot=pinned-bar]")
   await expect(mail.getByRole("button", { name: "Approve" })).toBeInViewport()
   await expect(
-    note.getByRole("button", { name: "Approve" })
+    note.getByRole("button", { name: "Approve" }),
   ).not.toBeInViewport()
   await expect(bar).toHaveCount(0)
 
@@ -199,14 +199,14 @@ test("two calls of one turn each get a card, and the run goes on after the last 
   // No buttons are in view now, so the bar stands in for the open card.
   await expect(bar.getByText('Save the note "trip"?')).toBeVisible()
   await expect(
-    bar.getByRole("button", { name: "Jump to step 1" })
+    bar.getByRole("button", { name: "Jump to step 1" }),
   ).toBeVisible()
   await bar.getByRole("button", { name: "Approve" }).click()
 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(cards).toHaveCount(0)
   const answers = (await storedEvents(request, run.id)).filter(
-    (event) => event.type === "approval.update"
+    (event) => event.type === "approval.update",
   )
   expect(answers.map((event) => event.state)).toEqual(["approved", "approved"])
 })
@@ -222,7 +222,7 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   const fix = page.locator("[data-slot=fix-card]")
   await expect(fix.getByText("The tool rejected the call")).toBeVisible()
   await expect(
-    fix.getByText("Tool call failed at step 4. Steps 1 to 3 are kept.")
+    fix.getByText("Tool call failed at step 4. Steps 1 to 3 are kept."),
   ).toBeVisible()
   await expect(fix.getByText("Retry from step 4.")).toBeVisible()
   await fix.getByRole("button", { name: "Retry after the fix" }).click()
@@ -231,9 +231,9 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   await expect(
     transcript.getByText(
       new RegExp(
-        `^Retry of run #${run.number} from step 4 · steps 1 to 3 reused`
-      )
-    )
+        `^Retry of run #${run.number} from step 4 · steps 1 to 3 reused`,
+      ),
+    ),
   ).toBeVisible()
   // The chat shows the failed run above the retry, so the reused steps show
   // once, as its history, above the marker.
@@ -250,8 +250,8 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
         (turn.compareDocumentPosition(after!) &
           Node.DOCUMENT_POSITION_FOLLOWING) !==
         0,
-      await marker.elementHandle()
-    )
+      await marker.elementHandle(),
+    ),
   ).toBe(true)
   const response = await request.get(`/api/runs/${retryId}`)
   const detail = (await response.json()) as { run: { retryOf: string } }

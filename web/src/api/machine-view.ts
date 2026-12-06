@@ -88,7 +88,7 @@ function byPart(
   samples: ApiMachineSample[],
   pick: (sample: ApiMachineSample) => number | null,
   { endMs, windowMs, buckets }: Window & { buckets: number },
-  keep: "max" | "min"
+  keep: "max" | "min",
 ): (number | null)[] {
   const start = endMs - windowMs
   const parts: (number | null)[] = Array.from({ length: buckets }, () => null)
@@ -98,7 +98,7 @@ function byPart(
     if (value === null || at < start || at > endMs) continue
     const index = Math.min(
       buckets - 1,
-      Math.floor(((at - start) / windowMs) * buckets)
+      Math.floor(((at - start) / windowMs) * buckets),
     )
     const before = parts[index] ?? null
     parts[index] =
@@ -122,7 +122,7 @@ function byPart(
 export function sparkline(
   samples: ApiMachineSample[],
   pick: (sample: ApiMachineSample) => number | null,
-  { keep = "max", zero = false, top = 0, ...span }: SparkOptions
+  { keep = "max", zero = false, top = 0, ...span }: SparkOptions,
 ): { line: string; area: string } {
   const parts = byPart(samples, pick, span, keep)
   const values = parts.flatMap((value) => (value === null ? [] : [value]))
@@ -183,12 +183,12 @@ export function sparkline(
 export function sparkBars(
   samples: ApiMachineSample[],
   pick: (sample: ApiMachineSample) => number | null,
-  { top = 1, ...span }: Window & { buckets: number; top?: number }
+  { top = 1, ...span }: Window & { buckets: number; top?: number },
 ): (number | null)[] {
   const peaks = byPart(samples, pick, span, "max")
   const highest = Math.max(top, ...peaks.map((peak) => peak ?? 0))
   return peaks.map((peak) =>
-    peak === null ? null : highest === 0 ? 0 : peak / highest
+    peak === null ? null : highest === 0 ? 0 : peak / highest,
   )
 }
 
@@ -216,7 +216,7 @@ export function uptimeLine(
     windowMs,
     gapMs,
     startedAtMs,
-  }: Window & { gapMs: number; startedAtMs: number }
+  }: Window & { gapMs: number; startedAtMs: number },
 ): string {
   const start = endMs - windowMs
   const times = samples
@@ -263,7 +263,7 @@ export function uptimeLine(
       if (left - down < LEAST_DIP) {
         const middle = Math.min(
           100 - LEAST_DIP / 2,
-          Math.max(LEAST_DIP / 2, (down + left) / 2)
+          Math.max(LEAST_DIP / 2, (down + left) / 2),
         )
         down = middle - LEAST_DIP / 2
         left = middle + LEAST_DIP / 2

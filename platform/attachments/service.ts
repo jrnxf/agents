@@ -4,9 +4,6 @@
 // Images go as base64 blocks. Other files go into the sandbox, and the text
 // of the message gets one `Attached:` line for each.
 
-import type { UUID } from "node:crypto"
-import type { PoolClient } from "pg"
-
 import {
   chatTotalsIn,
   claimAttachmentsIn,
@@ -19,17 +16,21 @@ import {
   unreadNoteRefs,
   type AttachmentRecord,
 } from "../db/attachments"
-import type { Db } from "../db/pool"
 import { inTransaction } from "../db/runs"
+import { SandboxError, type Sandbox } from "../sandbox"
+import { attachmentLimits, formatBytes } from "./limits"
+import { ATTACHMENTS_DIR, cleanName, suffixed } from "./name"
+
+import type { UUID } from "node:crypto"
+import type { PoolClient } from "pg"
+
+import type { Db } from "../db/pool"
 import type { Registry } from "../registry"
 import type {
   ImageBlock,
   MessageAttachments,
   SteerMessage,
 } from "../runtime/runner"
-import { SandboxError, type Sandbox } from "../sandbox"
-import { attachmentLimits, formatBytes } from "./limits"
-import { ATTACHMENTS_DIR, cleanName, suffixed } from "./name"
 import type { AttachmentStore } from "./store"
 
 export type AttachmentFailure =
@@ -43,7 +44,7 @@ export type AttachmentFailure =
 export class AttachmentError extends Error {
   constructor(
     readonly reason: AttachmentFailure,
-    message: string
+    message: string,
   ) {
     super(message)
     this.name = "AttachmentError"
@@ -86,12 +87,12 @@ export type Attachments = {
   claimIn(
     client: PoolClient,
     ids: readonly string[],
-    message: ClaimingMessage
+    message: ClaimingMessage,
   ): Promise<AttachmentRecord[]>
   /** claimIn in a transaction of its own, for a steer. */
   claim(
     ids: readonly string[],
-    message: ClaimingMessage
+    message: ClaimingMessage,
   ): Promise<AttachmentRecord[]>
   /** Gives back the attachments of steers that no message sent. */
   release(runId: string, steerIds: readonly string[]): Promise<void>
@@ -101,7 +102,7 @@ export type Attachments = {
    */
   forStream(
     run: MessageRun,
-    start: StreamStart
+    start: StreamStart,
   ): Promise<MessageAttachments | undefined>
   /**
    * The message of a steer that claimed `records`. Writes its files, and
@@ -110,7 +111,7 @@ export type Attachments = {
   forSteer(
     run: MessageRun,
     steerId: UUID,
-    records: readonly AttachmentRecord[]
+    records: readonly AttachmentRecord[],
   ): Promise<SteerMessage>
   /**
    * Removes the files that forSteer wrote for a steer that the owner took
@@ -145,19 +146,19 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
   async function claimIn(
     client: PoolClient,
     ids: readonly string[],
-    message: ClaimingMessage
+    message: ClaimingMessage,
   ): Promise<AttachmentRecord[]> {
     if (ids.length === 0) return []
     if (new Set(ids).size !== ids.length) {
       throw new AttachmentError(
         "bad_request",
-        "The message names an attachment twice."
+        "The message names an attachment twice.",
       )
     }
     if (ids.length > attachmentLimits.messageFiles) {
       throw new AttachmentError(
         "attachment_limit",
-        `A message can carry at most ${attachmentLimits.messageFiles} attachments.`
+        `A message can carry at most ${attachmentLimits.messageFiles} attachments.`,
       )
     }
     const chat = await lockChatIn(client, message.run.id)
@@ -168,14 +169,14 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     if (claimed.length < ids.length) {
       throw new AttachmentError(
         "attachment_taken",
-        "An attachment is gone or went with another message. Upload it again."
+        "An attachment is gone or went with another message. Upload it again.",
       )
     }
     const workspace = registry.getAgent(message.run.agentId)?.workspace
     if (workspace === undefined && claimed.some((a) => a.kind === "file")) {
       throw new AttachmentError(
         "attachment_limit",
-        "This agent has no workspace, so it takes images only."
+        "This agent has no workspace, so it takes images only.",
       )
     }
     // The totals hold the rows that this send claimed.
@@ -184,19 +185,19 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     if (totals.images > limits.chatImages) {
       throw new AttachmentError(
         "attachment_limit",
-        `A chat can hold at most ${limits.chatImages} images.`
+        `A chat can hold at most ${limits.chatImages} images.`,
       )
     }
     if (totals.imageBytes > limits.chatImageBytes) {
       throw new AttachmentError(
         "attachment_limit",
-        `The images of a chat can be at most ${formatBytes(limits.chatImageBytes)} in all.`
+        `The images of a chat can be at most ${formatBytes(limits.chatImageBytes)} in all.`,
       )
     }
     if (totals.fileBytes > limits.chatFileBytes) {
       throw new AttachmentError(
         "attachment_limit",
-        `The files of a chat can be at most ${formatBytes(limits.chatFileBytes)} in all.`
+        `The files of a chat can be at most ${formatBytes(limits.chatFileBytes)} in all.`,
       )
     }
     return claimed
@@ -207,7 +208,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
   async function deliver(
     run: MessageRun,
     records: readonly AttachmentRecord[],
-    written: string[] = []
+    written: string[] = [],
   ): Promise<MessageAttachments> {
     const images: ImageBlock[] = []
     const lines: string[] = []
@@ -216,7 +217,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
         record.removedAt === null ? await store.read(record.id) : null
       if (bytes === null) {
         lines.push(
-          `Attached: ${cleanName(record.name)} was removed, so this run does not have it.`
+          `Attached: ${cleanName(record.name)} was removed, so this run does not have it.`,
         )
       } else if (record.kind === "image" && record.mediaType !== null) {
         images.push(imageBlock(record.mediaType, bytes))
@@ -232,7 +233,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     run: MessageRun,
     record: AttachmentRecord,
     bytes: Uint8Array,
-    written: string[]
+    written: string[],
   ): Promise<string> {
     const name = cleanName(record.name)
     const size = formatBytes(record.bytes)
@@ -287,7 +288,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
           ...records,
           ...(await listAttachments(
             db,
-            refs.map((ref) => ref.id)
+            refs.map((ref) => ref.id),
           )),
         ]
       }
@@ -316,7 +317,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
           log(
-            `The file ${ATTACHMENTS_DIR}/${name} of the steer ${steerId} stays in the sandbox of run ${runId}: ${reason}`
+            `The file ${ATTACHMENTS_DIR}/${name} of the steer ${steerId} stays in the sandbox of run ${runId}: ${reason}`,
           )
         }
       }
@@ -341,7 +342,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 
 function imageBlock(
   mediaType: ImageBlock["source"]["media_type"],
-  bytes: Uint8Array
+  bytes: Uint8Array,
 ): ImageBlock {
   return {
     type: "image",

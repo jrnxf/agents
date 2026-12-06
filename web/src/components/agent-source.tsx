@@ -1,6 +1,6 @@
-import * as React from "react"
 import { cn } from "cn"
 import { DownloadIcon, FileCode2Icon, WrapTextIcon } from "lucide-react"
+import * as React from "react"
 
 import { useSuspenseAgentSource } from "@/api/queries"
 import { Button } from "@/components/ui/button"
@@ -39,7 +39,7 @@ function useHighlighted(text: string | undefined, language: string) {
 
 function download(path: string, text: string) {
   const url = URL.createObjectURL(
-    new Blob([text], { type: "text/typescript;charset=utf-8" })
+    new Blob([text], { type: "text/typescript;charset=utf-8" }),
   )
   const link = document.createElement("a")
   link.href = url
@@ -64,7 +64,7 @@ function Action({
             aria-label={label}
             className={cn(
               "text-muted-foreground hover:text-foreground",
-              className
+              className,
             )}
             {...props}
           />

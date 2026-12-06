@@ -1,10 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import type {
-  ApiAgent,
-  ApiLiveRun,
-  ApiRun,
-  ApiSchedule,
-} from "@platform/http/api-types"
 
 import {
   averageSeconds,
@@ -15,6 +9,13 @@ import {
   slotLabel,
   upcomingRows,
 } from "./home-view"
+
+import type {
+  ApiAgent,
+  ApiLiveRun,
+  ApiRun,
+  ApiSchedule,
+} from "@platform/http/api-types"
 
 // The labels are in the zone of the browser, so the tests build each time
 // from local fields. They pass in every zone.
@@ -129,7 +130,7 @@ describe("the labels of a time", () => {
     expect(slotLabel(at(28, 7), now)).toBe("Tomorrow 07:00")
     expect(slotLabel(at(30, 7), now)).toBe("Mon 07:00")
     expect(slotLabel(new Date(2026, 11, 12, 7).getTime(), now)).toBe(
-      "12 Dec 07:00"
+      "12 Dec 07:00",
     )
   })
 
@@ -173,7 +174,7 @@ describe("homeAgentRow", () => {
           { kind: "manual", input: null },
         ],
       }),
-      { ...none, schedules: [schedule()], runs: [apiRun()] }
+      { ...none, schedules: [schedule()], runs: [apiRun()] },
     )
     expect(row.next).toBe("Tomorrow 07:00")
     expect(row.nextSub).toBe("in 16h 38m")
@@ -239,7 +240,7 @@ describe("upcomingRows", () => {
         schedule(),
       ],
       new Map([["echo", [apiRun()]]]),
-      now
+      now,
     )
     expect(rows.map((row) => row.agentId)).toEqual(["echo", "late"])
     expect(rows[0]).toMatchObject({

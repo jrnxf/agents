@@ -15,6 +15,14 @@
 // of the env before the query starts. The platform code has no switch for
 // this. The test passes its own query function.
 
+import {
+  query,
+  type Options,
+  type SDKMessage,
+  type SDKSystemMessage,
+  type SessionStore,
+  type SessionStoreEntry,
+} from "@anthropic-ai/claude-agent-sdk"
 import { afterAll, expect, test } from "bun:test"
 import {
   existsSync,
@@ -25,16 +33,9 @@ import {
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join, relative, sep } from "node:path"
-import {
-  query,
-  type Options,
-  type SDKMessage,
-  type SDKSystemMessage,
-  type SessionStore,
-  type SessionStoreEntry,
-} from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
+import { removeClaudeProject } from "./support"
 import {
   defineAgent,
   defineTool,
@@ -42,10 +43,10 @@ import {
   type AgentDefinition,
 } from "@/platform/define"
 import { configDirVariable, type Credentials } from "@/platform/runtime/env"
-import type { PlatformEvent } from "@/platform/runtime/events"
 import { checkInitTools, expectedSdkTools } from "@/platform/runtime/init-check"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
-import { removeClaudeProject } from "./support"
+
+import type { PlatformEvent } from "@/platform/runtime/events"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
@@ -192,7 +193,7 @@ test("one real run streams text, matches the tools and carries the _meta id", as
 
   if (storedLogin) {
     console.log(
-      `No ${planVariable} or ${apiVariable} is set: the run used the stored login, and config-dir isolation was not tested.`
+      `No ${planVariable} or ${apiVariable} is set: the run used the stored login, and config-dir isolation was not tested.`,
     )
   }
 
@@ -225,7 +226,7 @@ test("one real run streams text, matches the tools and carries the _meta id", as
       textDeltas: events.filter((event) => event.type === "text.delta").length,
       toolInputs: events.filter((event) => event.type === "tool.input").length,
       handlerCalls: handlerIds.length,
-    })
+    }),
   )
 
   expect(outcome.status).toBe("finished")
@@ -240,7 +241,7 @@ test("one real run streams text, matches the tools and carries the _meta id", as
   // U1: the handler runs only with an id from _meta, and that id is the
   // tool_use id of the model.
   const inputIds = events.flatMap((event) =>
-    event.type === "tool.input" ? [event.toolUseId] : []
+    event.type === "tool.input" ? [event.toolUseId] : [],
   )
   expect(handlerIds.length).toBeGreaterThan(0)
   expect(handlerIds).toEqual(inputIds)

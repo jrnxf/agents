@@ -6,6 +6,7 @@
 // line.
 
 import { sign, type KeyObject } from "node:crypto"
+
 import { GitHubError } from "./error"
 
 export type GitHubApp = { appId: number; privateKey: KeyObject }
@@ -23,7 +24,11 @@ export type GitHubClientOptions = {
  * of a commit. Issues for the issues of the ticket loop.
  */
 export type ReadPermission =
-  "contents" | "checks" | "actions" | "issues" | "pull_requests"
+  | "contents"
+  | "checks"
+  | "actions"
+  | "issues"
+  | "pull_requests"
 
 /**
  * What one token asks for. No token asks for Workflows, Administration or any
@@ -40,7 +45,11 @@ export type Access =
  * changes a reference that exists is `moveBranch`.
  */
 export type CreatePath =
-  "git/blobs" | "git/trees" | "git/commits" | "git/refs" | "pulls"
+  | "git/blobs"
+  | "git/trees"
+  | "git/commits"
+  | "git/refs"
+  | "pulls"
 
 const createPaths: ReadonlySet<string> = new Set<CreatePath>([
   "git/blobs",
@@ -73,7 +82,7 @@ export type GitHubClient = {
       method?: string
       /** The one read permission of the token. Default: Contents. */
       permission?: ReadPermission
-    }
+    },
   ) => Promise<Response>
   /**
    * Sends one POST that creates an object of `pr.open` in `repo`, with a
@@ -139,7 +148,7 @@ export function refUpdateInput(repositoryId: string, move: BranchMove) {
     branch.endsWith(".lock")
   ) {
     throw new Error(
-      `The GitHub client moves only a branch under agent/, not "${branch}".`
+      `The GitHub client moves only a branch under agent/, not "${branch}".`,
     )
   }
   if (!commitId.test(before) || !commitId.test(after)) {
@@ -206,7 +215,7 @@ export async function githubErrorBody(response: Response): Promise<unknown> {
     return JSON.parse(await response.text(), (_key, value: unknown) =>
       credential && typeof value === "string"
         ? value.replaceAll(credential, "***")
-        : value
+        : value,
     ) as unknown
   } catch {
     return null
@@ -240,7 +249,7 @@ function readUrl(apiUrl: string, repo: string, path: string): URL {
   const url = new URL(root + path)
   if (path.startsWith("/") || !url.href.startsWith(root)) {
     throw new Error(
-      `The path "${path}" of ${repo} does not stay below the repository.`
+      `The path "${path}" of ${repo} does not stay below the repository.`,
     )
   }
   return url
@@ -285,10 +294,10 @@ async function download(location: string, base: URL, signal: AbortSignal) {
 
 export function createGitHubClient(
   app: GitHubApp,
-  options: GitHubClientOptions = {}
+  options: GitHubClientOptions = {},
 ): GitHubClient {
   const apiUrl = new URL(
-    options.apiUrl ?? "https://api.github.com"
+    options.apiUrl ?? "https://api.github.com",
   ).href.replace(/\/$/, "")
   const now = options.now ?? (() => new Date())
 
@@ -317,7 +326,7 @@ export function createGitHubClient(
     if (!found.ok || typeof id !== "number") {
       throw new GitHubError(
         found.status,
-        `GitHub answered ${found.status} to the installation lookup of ${repo}.`
+        `GitHub answered ${found.status} to the installation lookup of ${repo}.`,
       )
     }
     return id
@@ -326,7 +335,7 @@ export function createGitHubClient(
   async function installationToken(
     repo: string,
     access: Access,
-    signal: AbortSignal
+    signal: AbortSignal,
   ) {
     const key = keyOf(repo, access)
     const time = now()
@@ -339,7 +348,7 @@ export function createGitHubClient(
     if (id === null) {
       throw new GitHubError(
         404,
-        `The GitHub App has no installation on ${repo}.`
+        `The GitHub App has no installation on ${repo}.`,
       )
     }
     const created = await fetch(
@@ -353,13 +362,13 @@ export function createGitHubClient(
         }),
         redirect: "manual",
         signal,
-      }
+      },
     )
     const token = await field(created, "token")
     if (!created.ok || typeof token !== "string") {
       throw new GitHubError(
         created.status,
-        `GitHub answered ${created.status} to the token request for ${repo}.`
+        `GitHub answered ${created.status} to the token request for ${repo}.`,
       )
     }
     tokens.set(key, { token, until: time.getTime() + tokenKeepMs })
@@ -382,7 +391,7 @@ export function createGitHubClient(
     repo: string,
     access: Access,
     signal: AbortSignal,
-    send: (token: string) => Promise<Response>
+    send: (token: string) => Promise<Response>,
   ) {
     const sendWith = async (token: string) => {
       const response = await send(token)
@@ -413,7 +422,7 @@ export function createGitHubClient(
           headers: headers(token),
           redirect: "manual",
           signal,
-        })
+        }),
       )
       const location = response.headers.get("location")
       if (response.status < 300 || response.status >= 400 || !location) {
@@ -438,7 +447,7 @@ export function createGitHubClient(
           body: JSON.stringify(body),
           redirect: "manual",
           signal,
-        })
+        }),
       )
     },
 
@@ -453,13 +462,13 @@ export function createGitHubClient(
           headers: headers(token),
           redirect: "manual",
           signal,
-        })
+        }),
       )
       const nodeId = await field(found, "node_id")
       if (!found.ok || typeof nodeId !== "string") {
         throw new GitHubError(
           found.status,
-          `GitHub answered ${found.status} to the read of ${repo}, so the branch did not move.`
+          `GitHub answered ${found.status} to the read of ${repo}, so the branch did not move.`,
         )
       }
       const response = await withToken(repo, "write", signal, (token) =>
@@ -472,13 +481,13 @@ export function createGitHubClient(
           }),
           redirect: "manual",
           signal,
-        })
+        }),
       )
       if (response.status >= 500) {
         await response.body?.cancel()
         throw new GitHubError(
           response.status,
-          `GitHub answered ${response.status} to the move of ${move.branch}.`
+          `GitHub answered ${response.status} to the move of ${move.branch}.`,
         )
       }
       const body = (await githubErrorBody(response)) as {
@@ -488,12 +497,12 @@ export function createGitHubClient(
       } | null
       if (body === null || typeof body !== "object") {
         throw new Error(
-          `GitHub sent no JSON to the move of ${move.branch}, so it is not known if the branch moved.`
+          `GitHub sent no JSON to the move of ${move.branch}, so it is not known if the branch moved.`,
         )
       }
       const reasons = [
         ...(Array.isArray(body.errors) ? body.errors : []).map((error) =>
-          String(error.message)
+          String(error.message),
         ),
         ...(typeof body.message === "string" ? [body.message] : []),
       ]
@@ -504,7 +513,7 @@ export function createGitHubClient(
       }
       if (body.data?.updateRefs == null) {
         throw new Error(
-          `GitHub sent no result for the move of ${move.branch}, so it is not known if the branch moved.`
+          `GitHub sent no result for the move of ${move.branch}, so it is not known if the branch moved.`,
         )
       }
       return { moved: true }
@@ -550,7 +559,7 @@ export type GitHubGraphQL = {
     repo: string,
     permissions: ReadPermissions,
     query: string,
-    variables: Record<string, unknown>
+    variables: Record<string, unknown>,
   ) => Promise<{ data: unknown; errors: GraphQLError[] }>
 }
 
@@ -560,10 +569,10 @@ export type GitHubGraphQL = {
  */
 export function createGitHubGraphQL(
   app: GitHubApp,
-  options: GitHubClientOptions = {}
+  options: GitHubClientOptions = {},
 ): GitHubGraphQL {
   const apiUrl = new URL(
-    options.apiUrl ?? "https://api.github.com"
+    options.apiUrl ?? "https://api.github.com",
   ).href.replace(/\/$/, "")
   const now = options.now ?? (() => new Date())
   const tokens = new Map<string, { token: string; until: number }>()
@@ -571,10 +580,10 @@ export function createGitHubGraphQL(
   async function narrowToken(
     repo: string,
     permissions: ReadPermissions,
-    signal: AbortSignal
+    signal: AbortSignal,
   ) {
     const key = `${repo.toLowerCase()} ${JSON.stringify(
-      Object.entries(permissions).sort(([a], [b]) => a.localeCompare(b))
+      Object.entries(permissions).sort(([a], [b]) => a.localeCompare(b)),
     )}`
     const time = now()
     const kept = tokens.get(key)
@@ -591,14 +600,14 @@ export function createGitHubGraphQL(
       await found.body?.cancel()
       throw new GitHubError(
         404,
-        `The GitHub App has no installation on ${repo}.`
+        `The GitHub App has no installation on ${repo}.`,
       )
     }
     const id = await field(found, "id")
     if (!found.ok || typeof id !== "number") {
       throw new GitHubError(
         found.status,
-        `GitHub answered ${found.status} to the installation lookup of ${repo}.`
+        `GitHub answered ${found.status} to the installation lookup of ${repo}.`,
       )
     }
     const created = await fetch(
@@ -612,13 +621,13 @@ export function createGitHubGraphQL(
         }),
         redirect: "manual",
         signal,
-      }
+      },
     )
     const token = await field(created, "token")
     if (!created.ok || typeof token !== "string") {
       throw new GitHubError(
         created.status,
-        `GitHub answered ${created.status} to the token request for ${repo}.`
+        `GitHub answered ${created.status} to the token request for ${repo}.`,
       )
     }
     tokens.set(key, { token, until: time.getTime() + tokenKeepMs })
@@ -661,14 +670,14 @@ export function createGitHubGraphQL(
           tokens.delete(first.key)
         }
         response = await post(
-          (await narrowToken(repo, permissions, signal)).token
+          (await narrowToken(repo, permissions, signal)).token,
         )
       }
       if (response.status !== 200) {
         await response.body?.cancel()
         throw new GitHubError(
           response.status,
-          `GitHub answered ${response.status} to the GraphQL read of ${repo}.`
+          `GitHub answered ${response.status} to the GraphQL read of ${repo}.`,
         )
       }
       const body: unknown = await response.json().catch(() => null)

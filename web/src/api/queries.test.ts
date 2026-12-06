@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { describe, expect, test } from "bun:test"
 import { createElement } from "react"
 import { renderToString } from "react-dom/server"
 
@@ -11,9 +11,9 @@ globalThis.fetch = (async () =>
     JSON.stringify(
       status === 200
         ? { run }
-        : { error: { code: "conflict", message: "The run ended first." } }
+        : { error: { code: "conflict", message: "The run ended first." } },
     ),
-    { status, headers: { "Content-Type": "application/json" } }
+    { status, headers: { "Content-Type": "application/json" } },
   )) as unknown as typeof fetch
 const queries = await import("./queries")
 
@@ -30,7 +30,7 @@ function mount(hook: () => unknown) {
     return null
   }
   renderToString(
-    createElement(QueryClientProvider, { client }, createElement(Probe))
+    createElement(QueryClientProvider, { client }, createElement(Probe)),
   )
   if (!mutation) throw new Error("the hook did not render")
   return { client, mutation }

@@ -26,7 +26,7 @@ export function StartDialogProvider({
       openFor: (agent) => setState({ open: true, agent: agent ?? null }),
       close: () => setState((s) => ({ ...s, open: false })),
     }),
-    [state]
+    [state],
   )
   return (
     <StartDialogContext.Provider value={api}>

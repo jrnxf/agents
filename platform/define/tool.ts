@@ -1,8 +1,9 @@
+import { assertToolName, type ToolName } from "./names"
+
 import type { z } from "zod"
 
 import type { Json } from "../runtime/events"
 import type { CommandStatus, ExecLimits } from "../sandbox/types"
-import { assertToolName, type ToolName } from "./names"
 
 export type ToolEffect = "read" | "write"
 
@@ -141,7 +142,7 @@ export type ToolRepository = {
     callId: string,
     bundle: Uint8Array,
     from: string | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<Received>
   /**
    * The work of one commit that an earlier receive of the run imported,
@@ -152,7 +153,7 @@ export type ToolRepository = {
   imported(
     commit: string,
     from: string | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<Received>
   /** Reads a pull request of the repository. */
   pullRequest(number: number): Promise<PullRequestState>
@@ -171,7 +172,7 @@ export type ToolRepository = {
     work: Received,
     text: PullRequestText,
     call: CallAttempt,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<PullRequestResult>
   /**
    * The update mode, steps 4 to 10 of interactive session 5.8: moves the
@@ -184,7 +185,7 @@ export type ToolRepository = {
     text: PullRequestText,
     call: CallAttempt,
     target: PullRequestTarget,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<PullRequestResult>
   /**
    * The reconcile of one call attempt after a crash. It returns the result
@@ -325,19 +326,19 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // throw fails the call, and no card opens (M4 6.4).
   approval?: (
     input: z.output<S>,
-    context: ToolContext
+    context: ToolContext,
   ) => ApprovalView | Promise<ApprovalView>
   // Runs after a crash for a write call that has a start record and no
   // result. It returns the result of the earlier call, or null when the call
   // did not take effect.
   reconcile?: (
-    context: ToolContext & { input: z.output<S> }
+    context: ToolContext & { input: z.output<S> },
   ) => NoInfer<Output> | null | Promise<NoInfer<Output> | null>
   // Errors go back to the model as a tool result and do not fail the step.
   returnErrors?: boolean
   handler: (
     input: z.output<S>,
-    context: ToolContext
+    context: ToolContext,
   ) => Output | Promise<Output>
 }
 
@@ -363,7 +364,7 @@ export type AnyTool = Readonly<{
   input: z.ZodType
   approval?: (
     input: never,
-    context: ToolContext
+    context: ToolContext,
   ) => ApprovalView | Promise<ApprovalView>
   reconcile?: (context: ToolContext & { input: never }) => unknown
   returnErrors: boolean
@@ -371,7 +372,7 @@ export type AnyTool = Readonly<{
 }>
 
 export function defineTool<S extends z.ZodType, Output>(
-  definition: ToolDefinition<S, Output>
+  definition: ToolDefinition<S, Output>,
 ): Tool<S, Output> {
   assertToolName(definition.name)
   return Object.freeze({

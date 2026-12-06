@@ -181,7 +181,7 @@ function onLine(line: string): void {
   if (request.subtype === "initialize") {
     const hooks = (request.hooks ?? {}) as Record<string, Json[]>
     hookIds = (hooks.PreToolUse ?? []).flatMap(
-      (matcher) => (matcher.hookCallbackIds as string[] | undefined) ?? []
+      (matcher) => (matcher.hookCallbackIds as string[] | undefined) ?? [],
     )
     respond(requestId, {
       commands: [],
@@ -261,7 +261,7 @@ async function waitUser(): Promise<void> {
 }
 
 async function callTool(
-  step: Extract<FakeStep, { type: "tool" }>
+  step: Extract<FakeStep, { type: "tool" }>,
 ): Promise<void> {
   const name = `mcp__${step.server}__${step.tool}`
   for (const callbackId of hookIds) {

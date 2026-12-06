@@ -1,22 +1,27 @@
-import type { Db } from "../../db/pool"
 import {
   getRun,
   listLiveRuns,
   readEventLog,
   type RunRecord,
 } from "../../db/runs"
-import type { Executor, ExecutorNotice } from "../../runs/executor"
+import {
+  subscribeTicketChanges,
+  type TicketChangeKind,
+} from "../../tickets/changes"
+import { HttpError, type Route, type RouteContext } from "../router"
+import { sseResponse, type SseStream } from "../sse"
+import { toolLimitSec, toolOutputFormat } from "../tool-output"
+import { uuidPattern } from "./runs"
+
+import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
+import type { Executor, ExecutorNotice } from "../../runs/executor"
 import type {
   LiveBuffer,
   OpenBlock,
   OpenToolOutput,
 } from "../../runs/live-buffer"
 import type { PlatformEvent, StoredEvent } from "../../runtime/events"
-import {
-  subscribeTicketChanges,
-  type TicketChangeKind,
-} from "../../tickets/changes"
 import type {
   ApiClock,
   ApiLiveFrame,
@@ -28,10 +33,6 @@ import type {
   ApiToolInput,
   ApiToolOutput,
 } from "../api-types"
-import { HttpError, type Route, type RouteContext } from "../router"
-import { sseResponse, type SseStream } from "../sse"
-import { toolLimitSec, toolOutputFormat } from "../tool-output"
-import { uuidPattern } from "./runs"
 
 export type EventRouteDeps = {
   db: Db
@@ -63,7 +64,7 @@ function lastEventId({ request, url }: RouteContext): number {
     throw new HttpError(
       400,
       "bad_request",
-      "Last-Event-ID must be the whole number of an event."
+      "Last-Event-ID must be the whole number of an event.",
     )
   }
   return Number(raw)
@@ -96,7 +97,7 @@ function streamRun(
   deps: EventRouteDeps,
   runId: string,
   after: number,
-  stream: SseStream
+  stream: SseStream,
 ): Promise<void> {
   const { db, executor, liveBuffer, registry } = deps
   const buffered: ExecutorNotice[] = []
@@ -111,7 +112,7 @@ function streamRun(
   // What the current definition of the tool adds to a frame: the format of
   // a tool step, and the time limit of a call.
   function withFormat(
-    event: StoredEvent
+    event: StoredEvent,
   ): StoredEvent | ApiStepStart | ApiToolInput {
     const agent = registry.getAgent(agentId)
     if (event.type === "step.start" && event.kind === "tool") {
@@ -265,7 +266,7 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
     executor.subscribeAll((notice) => {
       if (following) handle(notice)
       else buffered.push(notice)
-    })
+    }),
   )
   // The snapshot is the first frame, so a ticket change waits for it. One
   // frame per kind is enough: the client reads all the tickets again.
@@ -274,7 +275,7 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
     subscribeTicketChanges((change) => {
       if (following) send({ type: "tickets", change })
       else ticketsBuffered.add(change)
-    })
+    }),
   )
 
   return (async () => {
@@ -308,7 +309,7 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
         }
         const after = lastEventId(context)
         return sseResponse(context, options("run"), (stream) =>
-          streamRun(deps, id, after, stream)
+          streamRun(deps, id, after, stream),
         )
       },
     },
@@ -317,7 +318,7 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
       path: "/api/events",
       handler: (context) =>
         sseResponse(context, options("live"), (stream) =>
-          streamLive(deps, stream)
+          streamLive(deps, stream),
         ),
     },
   ]

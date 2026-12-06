@@ -8,8 +8,9 @@
 // can still take images.
 
 import { keptIds, removeSent, removeUnsent } from "../db/attachments"
-import type { Db } from "../db/pool"
 import { attachmentLimits } from "./limits"
+
+import type { Db } from "../db/pool"
 import type { AttachmentStore } from "./store"
 
 const SWEEP_INTERVAL_MS = 60 * 60_000
@@ -37,13 +38,13 @@ export type AttachmentSweepCounts = {
 }
 
 export async function sweepAttachments(
-  deps: AttachmentSweepDeps
+  deps: AttachmentSweepDeps,
 ): Promise<AttachmentSweepCounts> {
   const { db, store } = deps
   const now = deps.now?.() ?? new Date()
   const unsent = await removeUnsent(
     db,
-    new Date(now.getTime() - attachmentLimits.unsentMs)
+    new Date(now.getTime() - attachmentLimits.unsentMs),
   )
   const sent = await removeSent(db, deps.keepDays)
   // A file of an upload in flight is not in the list, so its row can come
@@ -68,7 +69,7 @@ export function startAttachmentSweeper(
   deps: AttachmentSweepDeps & {
     log: (line: string) => void
     intervalMs?: number
-  }
+  },
 ): AttachmentSweeper {
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -79,14 +80,14 @@ export function startAttachmentSweeper(
         (counts) => {
           if (counts.files + counts.temps > 0) {
             deps.log(
-              `The attachment sweep removed ${counts.files} file(s) and ${counts.temps} temporary file(s).`
+              `The attachment sweep removed ${counts.files} file(s) and ${counts.temps} temporary file(s).`,
             )
           }
         },
         (error: unknown) => {
           const message = error instanceof Error ? error.message : String(error)
           deps.log(`The attachment sweep failed: ${message}`)
-        }
+        },
       )
       .then(() => {
         if (stopped) return

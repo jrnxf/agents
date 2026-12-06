@@ -61,12 +61,12 @@ function answer(result: unknown): Response {
 function refuse(status: number, message: string): Response {
   return Response.json(
     { success: false, errors: [{ code: 12000, message }], result: null },
-    { status }
+    { status },
   )
 }
 
 export function startFakeCloudflare(
-  options: FakeCloudflareOptions
+  options: FakeCloudflareOptions,
 ): FakeCloudflare {
   const requests: FakeCloudflare["requests"] = []
   const prefix = `/client/v4/accounts/${options.accountId}/builds/builds/`

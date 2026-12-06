@@ -1,3 +1,5 @@
+import { QueryErrorResetBoundary, useQueryClient } from "@tanstack/react-query"
+import { SparklesIcon } from "lucide-react"
 // The skill menu of the composer (interactive session spec 5.4). It lists the
 // skills of the repository, with name and description, and returns the skill
 // that the owner picks. The parent puts `/name` in its text.
@@ -7,17 +9,16 @@
 // menu moves, picks or closes. The parent must be `relative`: the menu sits
 // above it, at its full width.
 import * as React from "react"
-import { SparklesIcon } from "lucide-react"
-import { QueryErrorResetBoundary, useQueryClient } from "@tanstack/react-query"
 
-import { cn } from "@/lib/utils"
-import type { ApiSkill } from "@platform/http/api-types"
 import { ApiRequestError } from "@/api/client"
 import { skillsQuery, useSuspenseSkills, type SkillSource } from "@/api/queries"
 import { filterSkills } from "@/api/run-pick"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
+
+import type { ApiSkill } from "@platform/http/api-types"
 
 export type SkillMenuHandle = {
   /**
@@ -88,7 +89,7 @@ export function SkillMenu({
         return list.current?.handleKey(event) ?? false
       },
     }),
-    [onClose]
+    [onClose],
   )
 
   // The list sets the active option. The parent may pass a new function on
@@ -96,7 +97,7 @@ export function SkillMenu({
   // for it. The menu closes, so no option is active.
   const [activeId, setActiveId] = React.useState<string | undefined>()
   const reportActive = React.useEffectEvent((optionId: string | undefined) =>
-    onActiveChange?.(optionId)
+    onActiveChange?.(optionId),
   )
   React.useEffect(() => {
     reportActive(activeId)
@@ -108,7 +109,7 @@ export function SkillMenu({
       data-slot="skill-menu"
       className={cn(
         "absolute inset-x-0 bottom-full z-20 mb-1.5 animate-in overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 fade-in-0 slide-in-from-bottom-2",
-        className
+        className,
       )}
     >
       <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
@@ -199,7 +200,7 @@ function SkillList({
         return false
       },
     }),
-    [skills.length, active, activeSkill, query, onPick]
+    [skills.length, active, activeSkill, query, onPick],
   )
 
   const commit = data.commit.slice(0, 7)
@@ -242,7 +243,7 @@ function SkillList({
             onClick={() => onPick(skill)}
             className={cn(
               "col-span-3 grid cursor-default grid-cols-subgrid items-baseline gap-x-2 rounded-md px-2 py-1.5 text-sm",
-              i === active && "bg-accent text-accent-foreground"
+              i === active && "bg-accent text-accent-foreground",
             )}
           >
             <SparklesIcon className="size-3.5 translate-y-0.5 text-muted-foreground" />

@@ -17,7 +17,7 @@ type FakeWindow = {
 function windowOf(
   name: string,
   how: "moves" | "null" | "rejects",
-  calls: Calls
+  calls: Calls,
 ): FakeWindow {
   const win: FakeWindow = {
     name,
@@ -62,7 +62,7 @@ describe("a tap on a notification", () => {
     const calls: Calls = []
     await tap(
       [windowOf("a", "null", calls), windowOf("b", "moves", calls)],
-      calls
+      calls,
     )
     expect(calls).toEqual(["navigate a", "focus a"])
     // A navigate that gives a window focuses that window too.
@@ -75,7 +75,7 @@ describe("a tap on a notification", () => {
     const calls: Calls = []
     await tap(
       [windowOf("a", "rejects", calls), windowOf("b", "moves", calls)],
-      calls
+      calls,
     )
     expect(calls).toEqual(["navigate a", "navigate b", "focus b"])
   })

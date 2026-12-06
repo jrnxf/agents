@@ -1,4 +1,5 @@
 import { render } from "@react-email/components"
+
 import type { ReactElement } from "react"
 
 /** The HTML of a mail, from its React Email element. */

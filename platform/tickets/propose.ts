@@ -7,8 +7,6 @@ import {
   type NewTicketItem,
   type TicketList,
 } from "../db/tickets"
-import type { Db } from "../db/pool"
-import type { NotificationChannel } from "../notify/channel"
 import { ticketAgentOf, type Registry } from "../registry"
 import {
   closedByMerge,
@@ -16,6 +14,9 @@ import {
   type IssueRead,
   type TicketReader,
 } from "./github"
+
+import type { Db } from "../db/pool"
+import type { NotificationChannel } from "../notify/channel"
 
 /** The most tickets of one list. The dispatcher reads a list in one query. */
 export const maxTicketsPerList = maxIssuesPerRead
@@ -46,7 +47,7 @@ export class TicketReadError extends Error {
       `The service could not read the issues of ${repository} from GitHub: ${
         cause instanceof Error ? cause.message : String(cause)
       }`,
-      { cause }
+      { cause },
     )
     this.name = "TicketReadError"
   }
@@ -76,7 +77,7 @@ function requestReasons(request: ProposeRequest): string[] {
   }
   if (request.issues.length > maxTicketsPerList) {
     reasons.push(
-      `A list takes ${maxTicketsPerList} issues at most, not ${request.issues.length}.`
+      `A list takes ${maxTicketsPerList} issues at most, not ${request.issues.length}.`,
     )
   }
   const seen = new Set<number>()
@@ -95,7 +96,7 @@ function requestReasons(request: ProposeRequest): string[] {
 export function ticketReason(
   number: number,
   issue: IssueRead | null,
-  context: { repository: string; specIssue: number; listed: Set<number> }
+  context: { repository: string; specIssue: number; listed: Set<number> },
 ): string | null {
   if (number === context.specIssue) {
     return `#${number} is the spec issue, so it cannot be a ticket.`
@@ -156,13 +157,13 @@ export function blockerRings(blockers: Map<number, number[]>): number[][] {
 async function readAll(
   reader: TicketReader,
   repository: string,
-  numbers: readonly number[]
+  numbers: readonly number[],
 ): Promise<Map<number, IssueRead | null>> {
   const read = new Map<number, IssueRead | null>()
   for (let start = 0; start < numbers.length; start += maxIssuesPerRead) {
     const part = await reader.readIssues(
       repository,
-      numbers.slice(start, start + maxIssuesPerRead)
+      numbers.slice(start, start + maxIssuesPerRead),
     )
     for (const [number, issue] of part) read.set(number, issue)
   }
@@ -176,7 +177,7 @@ async function readAll(
  */
 export async function proposeTicketList(
   deps: ProposeDeps,
-  request: ProposeRequest
+  request: ProposeRequest,
 ): Promise<ProposeResult> {
   const early = requestReasons(request)
   if (early.length > 0) return { proposed: false, reasons: early }
@@ -206,7 +207,7 @@ export async function proposeTicketList(
   const reasons: string[] = []
   if (!read.get(request.specIssue)) {
     reasons.push(
-      `The spec issue #${request.specIssue} is not an issue of ${repository}, or the App cannot read it.`
+      `The spec issue #${request.specIssue} is not an issue of ${repository}, or the App cannot read it.`,
     )
   }
   const context = {
@@ -241,12 +242,12 @@ export async function proposeTicketList(
       item.blockedBy
         .filter((blocker) => blocker.repository.toLowerCase() === repository)
         .map((blocker) => blocker.number),
-    ])
+    ]),
   )
   for (const ring of blockerRings(inList)) {
     const names = [...ring, ring[0]].map((number) => `#${number}`)
     reasons.push(
-      `${names[0]} waits on itself through ${names.join(" → ")}, so it can never run.`
+      `${names[0]} waits on itself through ${names.join(" → ")}, so it can never run.`,
     )
   }
   if (reasons.length > 0) return { proposed: false, reasons }
@@ -267,7 +268,7 @@ export async function proposeTicketList(
         deps.log?.(
           `The push of ticket list ${list.id} failed: ${
             error instanceof Error ? error.message : String(error)
-          }`
+          }`,
         )
       })
   }

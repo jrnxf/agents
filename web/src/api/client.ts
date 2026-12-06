@@ -46,13 +46,13 @@ async function toError(response: Response): Promise<ApiRequestError> {
     return new ApiRequestError(
       body.error.code,
       body.error.message,
-      response.status
+      response.status,
     )
   }
   return new ApiRequestError(
     "internal",
     `The service answered ${response.status} with an unexpected body.`,
-    response.status
+    response.status,
   )
 }
 
@@ -69,7 +69,7 @@ export function createClient(fetcher: Fetcher = fetch): ApiClient {
     method: "GET" | "POST" | "DELETE",
     path: string,
     body: unknown,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
   ): Promise<T> {
     const init: RequestInit = {
       method,
@@ -91,7 +91,7 @@ export function createClient(fetcher: Fetcher = fetch): ApiClient {
       throw new ApiRequestError(
         "network",
         "The service did not answer. Check the connection.",
-        0
+        0,
       )
     }
     if (!response.ok) throw await toError(response)
@@ -100,7 +100,7 @@ export function createClient(fetcher: Fetcher = fetch): ApiClient {
       throw new ApiRequestError(
         "internal",
         "The service answered with a body that is not JSON.",
-        response.status
+        response.status,
       )
     }
     // The route types in api-types.ts say what each path returns. The caller

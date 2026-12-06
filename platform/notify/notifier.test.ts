@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
+import { approvalUrl, runUrl, startNotifier } from "./notifier"
+
 import type { BudgetNotice } from "../budget/enforce"
 import type { RunRecord } from "../db/runs"
 import type { ExecutorNotice } from "../runs/executor"
 import type { Notification, NotificationChannel } from "./channel"
-import { approvalUrl, runUrl, startNotifier } from "./notifier"
 
 // A source that the test drives, and a channel that records what it got.
 function setup(options: { failWith?: Error } = {}) {
@@ -48,7 +49,7 @@ async function sentCount(sent: Notification[], count: number) {
 }
 
 function approvalNotice(
-  overrides: { id?: string; toolName?: string; runId?: string } = {}
+  overrides: { id?: string; toolName?: string; runId?: string } = {},
 ): ExecutorNotice {
   return {
     type: "event",
@@ -199,7 +200,7 @@ describe("the notifier", () => {
     expect(sent).toHaveLength(1)
     expect(sent[0]?.title).toBe("Account at 94%: agent runs wait")
     expect(sent[0]?.body).toContain(
-      "Your Claude account used 94% of its 7-day window. Agents stop at 90%. coding-agent and ci-triage wait until"
+      "Your Claude account used 94% of its 7-day window. Agents stop at 90%. coding-agent and ci-triage wait until",
     )
     expect(sent[0]?.url).toBe("/runs")
   })

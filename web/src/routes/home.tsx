@@ -1,7 +1,6 @@
-import { Suspense } from "react"
 import { Link } from "@tanstack/react-router"
-import type { ApiAgentEntry, ApiLiveRun } from "@platform/http/api-types"
 import { cn } from "cn"
+import { Suspense } from "react"
 
 import {
   homeAgentRow,
@@ -22,15 +21,17 @@ import { runStatusOf, type Run } from "@/api/view"
 import { useLive } from "@/app/live-runs"
 import { TicketsSkeleton } from "@/app/skeletons"
 import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
-import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
 import {
   RunStrip,
   StatusIcon,
   StatusText,
   TriggerIcon,
 } from "@/components/run/status"
+import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
 import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
+
+import type { ApiAgentEntry, ApiLiveRun } from "@platform/http/api-types"
 
 /** The columns of the Agents table. The skeleton uses the same ones. */
 export const agentGrid =
@@ -72,7 +73,7 @@ function NowRow({
       data-state={run.state}
       className={cn(
         "grid w-full grid-cols-[1rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 px-3.5 py-3 text-left",
-        rowFocus
+        rowFocus,
       )}
     >
       <StatusIcon status={status} />
@@ -105,7 +106,7 @@ function NowRow({
           "inline-flex h-7 w-[4.25rem] items-center justify-center rounded-md border text-[0.8rem] font-medium",
           run.state === "waiting"
             ? "border-transparent bg-primary text-primary-foreground"
-            : "bg-background"
+            : "bg-background",
         )}
       >
         {run.state === "waiting" ? "Review" : "Open"}
@@ -123,7 +124,7 @@ function AgentRow({ row }: { row: HomeAgentRow }) {
       className={cn(
         agentGrid,
         "w-full px-3.5 py-2.5 text-left text-[0.8125rem] leading-5",
-        rowFocus
+        rowFocus,
       )}
     >
       {/* An agent that is not set up shows in the muted color, as in the
@@ -132,7 +133,7 @@ function AgentRow({ row }: { row: HomeAgentRow }) {
         <Mono
           className={cn(
             "block truncate",
-            !row.setup && "text-muted-foreground"
+            !row.setup && "text-muted-foreground",
           )}
         >
           {row.id}
@@ -159,7 +160,7 @@ function AgentRow({ row }: { row: HomeAgentRow }) {
               <span
                 className={cn(
                   "block truncate",
-                  row.broken && "text-destructive"
+                  row.broken && "text-destructive",
                 )}
               >
                 {row.next}
@@ -205,7 +206,7 @@ function UpcomingLine({ row }: { row: UpcomingRow }) {
       className={cn(
         recentGrid,
         "w-full px-3.5 py-2 text-left text-[0.8125rem] leading-5",
-        rowFocus
+        rowFocus,
       )}
     >
       <span className="text-muted-foreground num">{row.when}</span>
@@ -231,7 +232,7 @@ function RecentLine({ run }: { run: Run }) {
       className={cn(
         recentGrid,
         "w-full px-3.5 py-2 text-left text-[0.8125rem] leading-5",
-        rowFocus
+        rowFocus,
       )}
     >
       <span className="text-muted-foreground num">{run.started}</span>
@@ -337,7 +338,7 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
   const now = useMinute()
   const recent = useSuspenseRecentRuns(agents.map((a) => a.id))
   const runsByAgent = new Map(
-    agents.map((a, i) => [a.id, recent[i]?.data.runs ?? []])
+    agents.map((a, i) => [a.id, recent[i]?.data.runs ?? []]),
   )
   const rows = agents.map((entry) =>
     homeAgentRow(entry, {
@@ -345,14 +346,14 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
       runs: runsByAgent.get(entry.id) ?? [],
       live,
       nowMs: now,
-    })
+    }),
   )
   const upcoming = upcomingRows(schedule.schedules, runsByAgent, now)
   const finished = newestRuns(
     [...runsByAgent.values()].flat(),
     5,
     "finished",
-    now
+    now,
   )
   return (
     <div data-screen="home" className="flex h-full min-h-0 flex-col">
@@ -377,7 +378,7 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
             <div
               className={cn(
                 agentGrid,
-                "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground"
+                "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground",
               )}
             >
               <span>Agent</span>

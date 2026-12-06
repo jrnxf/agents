@@ -48,7 +48,7 @@ const aliases: Record<string, string> = {
 }
 
 export const highestInputPrice = Math.max(
-  ...Object.values(inputPrices).map((price) => price.input)
+  ...Object.values(inputPrices).map((price) => price.input),
 )
 
 // A dated id, such as claude-haiku-4-5-20251001, has the price of its family.

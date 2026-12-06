@@ -47,7 +47,7 @@ export async function follow(
   sandbox: ToolSandbox,
   callId: string,
   limitSec: number,
-  { now = Date.now, signal }: FollowOptions = {}
+  { now = Date.now, signal }: FollowOptions = {},
 ): Promise<Ended> {
   const deadline = now() + limitSec * 1000 + GRACE_MS
   // Short at first, so a quick command returns at once, then longer, so a
@@ -62,7 +62,7 @@ export async function follow(
     }
     if (now() > deadline) {
       throw new Error(
-        `The command still runs ${GRACE_MS / 1000} s past its time limit of ${limitSec} s.`
+        `The command still runs ${GRACE_MS / 1000} s past its time limit of ${limitSec} s.`,
       )
     }
     await pause(wait, signal)

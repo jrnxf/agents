@@ -1,6 +1,5 @@
 import * as React from "react"
 
-import { cn } from "@/lib/utils"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -8,6 +7,7 @@ import {
   MessageScrollerItem,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
+import { cn } from "@/lib/utils"
 
 /**
  * The scroll view of a chat. It follows the newest message while the view
@@ -44,7 +44,7 @@ export function ConversationContent({
       <MessageScrollerContent
         className={cn(
           "mx-auto w-full max-w-3xl gap-5 pt-4 pb-8 md:pt-6",
-          className
+          className,
         )}
       >
         {children}
@@ -69,7 +69,7 @@ export function ConversationItem({
 }
 
 export function ConversationScrollButton(
-  props: React.ComponentProps<typeof MessageScrollerButton>
+  props: React.ComponentProps<typeof MessageScrollerButton>,
 ) {
   return (
     <MessageScrollerButton

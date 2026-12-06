@@ -1,8 +1,9 @@
-import * as React from "react"
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { StreamStep } from "@/api/sse"
+import { CallDetail, callDiff, callDuration, inTerminal } from "./call-detail"
+import { CopyAction } from "./copy-action"
+import { inputText, showsError } from "./steps"
 import {
   callArgument,
   toolResultLine,
@@ -22,9 +23,9 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { CallDetail, callDiff, callDuration, inTerminal } from "./call-detail"
-import { CopyAction } from "./copy-action"
-import { inputText, showsError } from "./steps"
+import { cn } from "@/lib/utils"
+
+import type { StreamStep } from "@/api/sse"
 
 /** One call of the run, in the order of the run. */
 export type SheetCall = {
@@ -156,7 +157,7 @@ export function CallSheetProvider({
                     "mx-4 min-h-24 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-5 wrap-break-word whitespace-pre-wrap",
                     pane === "output" &&
                       showsError(call.step) &&
-                      "text-destructive"
+                      "text-destructive",
                   )}
                 >
                   {text || (

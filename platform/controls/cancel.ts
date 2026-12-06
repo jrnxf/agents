@@ -4,9 +4,10 @@
 // process, so only its state changes. Both get the end marker.
 
 import { getRun, type RunRecord } from "../db/runs"
+import { InvalidRunMoveError, isTerminalState } from "../runs/lifecycle"
+
 import type { Db } from "../db/pool"
 import type { Executor } from "../runs/executor"
-import { InvalidRunMoveError, isTerminalState } from "../runs/lifecycle"
 
 export class CancelError extends Error {
   readonly reason: "not_found" | "already_ended"
@@ -51,7 +52,7 @@ export function createCanceller(deps: {
         if (interrupted && run.state === "cancelled") return run
         throw new CancelError(
           "already_ended",
-          `The run already ended as ${run.state}.`
+          `The run already ended as ${run.state}.`,
         )
       }
       try {
@@ -67,7 +68,7 @@ export function createCanceller(deps: {
           // No process here, as for a run that a crash left in `running`.
           return await executor.settleCancelled(
             runId,
-            run.state === "running" ? "running" : "queued"
+            run.state === "running" ? "running" : "queued",
           )
         }
       } catch (error) {

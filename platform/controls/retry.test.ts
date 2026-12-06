@@ -7,22 +7,6 @@ import {
   test,
 } from "bun:test"
 
-import { loadConfig } from "@/platform/config"
-import {
-  defineAgent,
-  manual as manualTrigger,
-  type Agent,
-} from "@/platform/define"
-import failingTool, {
-  failOn,
-  readNote,
-} from "@/tests/fixtures/agents/failing-tool"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -34,16 +18,11 @@ import {
   setRunUsage,
   type RunRecord,
 } from "../db/runs"
-import type {
-  ApiError,
-  RetryRunResponse,
-  RunDetailResponse,
-} from "../http/api-types"
 import { getWorkspace, markWorkspaceRemoved } from "../db/workspaces"
 import { startServer, type HttpServer } from "../http/server"
-import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createWorkspaces } from "../runs/workspace"
+import { createFakeRunner } from "../runtime/fake-runner"
 import {
   createFakeSandbox,
   createPodmanSandbox,
@@ -52,13 +31,34 @@ import {
   type Sandbox,
 } from "../sandbox"
 import { sweep } from "../sandbox/sweeper"
-import type { StoredEvent } from "../runtime/events"
-import { fakeMirrors } from "@/tests/support/mirrors"
-import { writeHungPodman } from "@/tests/support/hung-podman"
-import { createFakeRunner } from "../runtime/fake-runner"
 import { createCanceller } from "./cancel"
 import { ChatRefusedError } from "./follow-up"
 import { createRetrier, RetryError, type Retrier } from "./retry"
+import { loadConfig } from "@/platform/config"
+import {
+  defineAgent,
+  manual as manualTrigger,
+  type Agent,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import failingTool, {
+  failOn,
+  readNote,
+} from "@/tests/fixtures/agents/failing-tool"
+import { writeHungPodman } from "@/tests/support/hung-podman"
+import { fakeMirrors } from "@/tests/support/mirrors"
+
+import type {
+  ApiError,
+  RetryRunResponse,
+  RunDetailResponse,
+} from "../http/api-types"
+import type { Registry } from "../registry"
+import type { StoredEvent } from "../runtime/events"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -140,7 +140,7 @@ const manual = { kind: "manual" } as const
 async function waitFor(
   check: () => Promise<boolean> | boolean,
   what: string,
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
 ): Promise<void> {
   const start = Date.now()
   while (!(await check())) {
@@ -185,15 +185,15 @@ async function refusalOf(work: Promise<unknown>): Promise<ChatRefusedError> {
 async function snapshot(runId: string): Promise<string[]> {
   const run = await db.query<{ row: string }>(
     "SELECT row_to_json(r)::text AS row FROM runs r WHERE id = $1",
-    [runId]
+    [runId],
   )
   const steps = await db.query<{ row: string }>(
     "SELECT row_to_json(s)::text AS row FROM run_steps s WHERE run_id = $1 ORDER BY step",
-    [runId]
+    [runId],
   )
   const events = await db.query<{ row: string }>(
     "SELECT row_to_json(e)::text AS row FROM run_events e WHERE run_id = $1 ORDER BY seq",
-    [runId]
+    [runId],
   )
   return [...run, ...steps, ...events].map((r) => r.row)
 }
@@ -202,7 +202,7 @@ function stepStarts(events: StoredEvent[]) {
   return events.flatMap((event) =>
     event.type === "step.start"
       ? [{ step: event.step, kind: event.kind, reused: event.reused === true }]
-      : []
+      : [],
   )
 }
 
@@ -239,7 +239,7 @@ describe("retry from the failed step", () => {
     const events = await readEventsAfter(db, retry.id, 0)
     // One log with no gap: the copied steps first, then the new attempt.
     expect(events.map((event) => event.seq)).toEqual(
-      events.map((_, index) => index + 1)
+      events.map((_, index) => index + 1),
     )
     const starts = stepStarts(events)
     expect(starts.slice(0, 3)).toEqual([
@@ -258,14 +258,14 @@ describe("retry from the failed step", () => {
               event.type === "tool.input" ||
               event.type === "tool.result") &&
             event.step !== null &&
-            event.step < 4
+            event.step < 4,
         )
         // The seq differs on purpose: the copy is numbered from 1.
         .map((event) => ({ ...event, seq: 0 }))
     expect(copied(events)).toEqual(copied(failedEvents))
     // The new attempt reads the note again, and the read now works.
     const read = events.find(
-      (event) => event.type === "tool.result" && event.step === 4
+      (event) => event.type === "tool.result" && event.step === 4,
     )
     expect(read).toMatchObject({ isError: false })
     // The new run counts only its own spend: no copied usage or cost.
@@ -273,11 +273,11 @@ describe("retry from the failed step", () => {
       events.some(
         (event) =>
           (event.type === "step.usage" && event.step < 4) ||
-          (event.type === "cost" && event.steps.some((s) => s.step < 4))
-      )
+          (event.type === "cost" && event.steps.some((s) => s.step < 4)),
+      ),
     ).toBe(false)
     expect(events.some((event) => event.type === "approval.request")).toBe(
-      false
+      false,
     )
 
     const detail = await getRunWithSteps(db, retry.id)
@@ -289,7 +289,7 @@ describe("retry from the failed step", () => {
       [5, "done"],
     ])
     expect(detail?.steps.slice(0, 3).every((s) => s.costUsd === null)).toBe(
-      true
+      true,
     )
     await executor.close()
   })
@@ -400,7 +400,7 @@ describe("retry from the failed step", () => {
     // A queued retry is the newest run, from the step and from the start.
     for (const from of ["step", "start"] as const) {
       expect((await refusalOf(retrier.retry(failed.id, from))).code).toBe(
-        "not_newest"
+        "not_newest",
       )
     }
     await executor.idle()
@@ -409,7 +409,7 @@ describe("retry from the failed step", () => {
     expect(done.sessionId).not.toBe(failed.sessionId)
     // It made a step, so it stays the newest run after its end.
     expect((await refusalOf(retrier.retry(failed.id, "step"))).code).toBe(
-      "not_newest"
+      "not_newest",
     )
     expect(await snapshot(failed.id)).toEqual(before)
     expect(await listRetries(db, failed.id)).toEqual([
@@ -515,8 +515,8 @@ describe("what cannot be retried", () => {
     const { executor, retrier } = setup()
     expect(
       await reasonOf(
-        retrier.retry("00000000-0000-4000-8000-000000000000", "step")
-      )
+        retrier.retry("00000000-0000-4000-8000-000000000000", "step"),
+      ),
     ).toBe("not_found")
     await executor.close()
   })
@@ -529,7 +529,7 @@ describe("what cannot be retried", () => {
     })
     await waitFor(
       async () => (await mustGet(run.id)).state === "running",
-      "a running run"
+      "a running run",
     )
     expect(await reasonOf(retrier.retry(run.id, "step"))).toBe("conflict")
     expect(await reasonOf(retrier.retry(run.id, "start"))).toBe("conflict")
@@ -547,7 +547,7 @@ describe("what cannot be retried", () => {
     await waitFor(() => executor.slots().live === 1, "a live run")
     await createCanceller({ db, executor }).cancel(cancelled.id)
     expect(await reasonOf(retrier.retry(cancelled.id, "start"))).toBe(
-      "conflict"
+      "conflict",
     )
 
     failOn.note = null
@@ -559,7 +559,7 @@ describe("what cannot be retried", () => {
     await quick.idle()
     expect((await mustGet(done.id)).state).toBe("succeeded")
     expect(await reasonOf(quickRetrier.retry(done.id, "start"))).toBe(
-      "conflict"
+      "conflict",
     )
     await executor.close()
     await quick.close()
@@ -594,7 +594,7 @@ describe("what cannot be retried", () => {
     const bare = await failedRun(executor)
     await db.query(
       "UPDATE runs SET failed_step = NULL, session_id = NULL, mapper_state = NULL WHERE id = $1",
-      [bare.id]
+      [bare.id],
     )
     failOn.note = null
     expect((await retrier.retry(bare.id, "start")).retryOf).toBe(bare.id)
@@ -689,10 +689,10 @@ describe("the retry route", () => {
         await post("/api/runs/00000000-0000-4000-8000-000000000000/retry", {
           from: "step",
         })
-      ).status
+      ).status,
     ).toBe(404)
     expect(
-      (await post("/api/runs/not-an-id/retry", { from: "step" })).status
+      (await post("/api/runs/not-an-id/retry", { from: "step" })).status,
     ).toBe(404)
   })
 })
@@ -708,7 +708,7 @@ describe("retry of a run with a workspace", () => {
   function workspaceSetup(
     options: {
       duringCopy?: (sandbox: Sandbox, egress: Egress) => Promise<void>
-    } = {}
+    } = {},
   ) {
     const fake: FakeSandbox = createFakeSandbox()
     const seen = new Map<string, string | undefined>()
@@ -736,7 +736,7 @@ describe("retry of a run with a workspace", () => {
           await fake.writeFile(
             runId,
             work,
-            new TextEncoder().encode(`made by ${runId}`)
+            new TextEncoder().encode(`made by ${runId}`),
           )
         }
         seen.set(runId, text(await fake.readFile(runId, work)))
@@ -908,7 +908,7 @@ describe("retry of a run with a workspace", () => {
 
     expect(opened?.fresh).toBe(false)
     expect(text(await fake.readFile(retry.id, work))).toBe(
-      `made by ${failed.id}`
+      `made by ${failed.id}`,
     )
   })
 
@@ -958,7 +958,7 @@ describe("retry of a run with a workspace", () => {
     fake.grow(failed.id, 1024 ** 3)
 
     expect(await conflictOf(retrier.retry(failed.id, "step"))).toContain(
-      "disk limit"
+      "disk limit",
     )
     expect(await listRetries(db, failed.id)).toEqual([])
     await executor.close()
@@ -986,12 +986,12 @@ describe("retry of a run with a workspace", () => {
     ]) {
       const error = await retrier.retry(failed.id, "step").then(
         () => undefined,
-        (caught: unknown) => caught
+        (caught: unknown) => caught,
       )
       expect(error).toBeInstanceOf(RetryError)
       expect(error).toMatchObject({ reason: "unavailable" })
       expect((error as RetryError).message).toContain(
-        "The workspace of the failed run could not be checked"
+        "The workspace of the failed run could not be checked",
       )
       expect((error as RetryError).message).toContain("cannot connect")
     }

@@ -1,11 +1,11 @@
-import type { Registry } from "../../registry"
-
-import type { Db } from "../../db/pool"
 import { RunRejectedError, type Executor } from "../../runs/executor"
 import { receiveDelivery, type ReceiveOutcome } from "../../triggers/webhook"
-import type { IgnoredDeliveryResponse, RunResponse } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { readRawBody, toApiRun } from "./runs"
+
+import type { Db } from "../../db/pool"
+import type { Registry } from "../../registry"
+import type { IgnoredDeliveryResponse, RunResponse } from "../api-types"
 
 // A run that the executor rejects as not startable answers like an unknown
 // agent, as before. A broken agent and a closing service answer 503 instead:
@@ -23,7 +23,7 @@ function answer(outcome: ReceiveOutcome): Response {
         409,
         "conflict",
         "This delivery is still being handled. Send it again in a moment.",
-        { "Retry-After": "1" }
+        { "Retry-After": "1" },
       )
     case "ignored": {
       const out: IgnoredDeliveryResponse = { ignored: true }
@@ -63,7 +63,7 @@ export function hookRoutes(deps: {
               headers: request.headers,
               body,
               receivedAt: new Date(),
-            })
+            }),
           )
         } catch (error) {
           if (error instanceof RunRejectedError) {

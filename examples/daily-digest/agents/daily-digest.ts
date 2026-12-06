@@ -1,5 +1,3 @@
-import { z } from "zod"
-
 import {
   defineAgent,
   manual,
@@ -8,6 +6,7 @@ import {
   type AnyTool,
 } from "@jrnxf/agents/define"
 import { createFetchTool, fetchPage, kv } from "@jrnxf/agents/tools"
+import { z } from "zod"
 
 import {
   digestLabel,
@@ -37,7 +36,7 @@ const digestResult: z.ZodType<AgentResult> = z
   .refine(
     (result) =>
       (result.sentence === quietSentence) === (result.label === quietLabel),
-    { message: "The sentence and the label do not match." }
+    { message: "The sentence and the label do not match." },
   )
 
 /**
@@ -46,7 +45,7 @@ const digestResult: z.ZodType<AgentResult> = z
  * server, and the host of its local feed server in `allowHosts`.
  */
 export function createDailyDigest(
-  options: { mail?: AnyTool; allowHosts?: readonly string[] } = {}
+  options: { mail?: AnyTool; allowHosts?: readonly string[] } = {},
 ) {
   const { allowHosts } = options
   const feedTool = allowHosts ? createRssFetchTool({ allowHosts }) : rssFetch

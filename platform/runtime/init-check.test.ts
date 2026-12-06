@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
+import { checkInitTools } from "./init-check"
 import {
   defineAgent,
   defineTool,
@@ -11,7 +11,7 @@ import {
   type AgentDefinition,
 } from "@/platform/define"
 
-import { checkInitTools } from "./init-check"
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 

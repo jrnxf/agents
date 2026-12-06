@@ -22,7 +22,7 @@ function plainName(toolName: string): string | undefined {
 // agent no longer has, or a name that is not a tool name.
 function toolOf(
   agent: Agent | undefined,
-  toolName: string
+  toolName: string,
 ): AnyTool | undefined {
   const name = plainName(toolName)
   return agent?.tools.find((each) => each.name === name)
@@ -54,7 +54,7 @@ const removedToolFormats: Readonly<Record<string, ToolOutput>> = {
 // agent no longer has gives the default "text".
 export function toolOutputFormat(
   agent: Agent | undefined,
-  toolName: string
+  toolName: string,
 ): ToolOutput {
   const tool = toolOf(agent, toolName)
   if (tool !== undefined) return tool.output ?? "text"
@@ -84,7 +84,7 @@ function bashLimitSec(input: unknown, commandSec: number): number | undefined {
 export function toolLimitSec(
   agent: Agent | undefined,
   toolName: string,
-  input: unknown
+  input: unknown,
 ): number | undefined {
   const tool = toolOf(agent, toolName)
   const limits = agent?.workspace?.limits

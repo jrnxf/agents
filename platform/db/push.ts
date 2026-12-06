@@ -13,7 +13,7 @@ export type PushSubscriptionRecord = {
 /** Stores a subscription. The same endpoint again replaces its keys. */
 export async function addPushSubscription(
   db: Db,
-  subscription: PushSubscriptionRecord
+  subscription: PushSubscriptionRecord,
 ): Promise<void> {
   await run(
     db.orm
@@ -29,20 +29,20 @@ export async function addPushSubscription(
           p256dh: sql`excluded.p256dh`,
           auth: sql`excluded.auth`,
         },
-      })
+      }),
   )
 }
 
 /** Removes a subscription. Returns true when there was one. */
 export async function removePushSubscription(
   db: Db,
-  endpoint: string
+  endpoint: string,
 ): Promise<boolean> {
   const rows = await run(
     db.orm
       .delete(pushSubscriptions)
       .where(eq(pushSubscriptions.endpoint, endpoint))
-      .returning({ endpoint: pushSubscriptions.endpoint })
+      .returning({ endpoint: pushSubscriptions.endpoint }),
   )
   return rows.length > 0
 }
@@ -53,7 +53,7 @@ export async function countPushSubscriptions(db: Db): Promise<number> {
 }
 
 export async function listPushSubscriptions(
-  db: Db
+  db: Db,
 ): Promise<PushSubscriptionRecord[]> {
   const rows = await run(
     db.orm
@@ -63,7 +63,7 @@ export async function listPushSubscriptions(
         auth: pushSubscriptions.auth,
       })
       .from(pushSubscriptions)
-      .orderBy(asc(pushSubscriptions.createdAt))
+      .orderBy(asc(pushSubscriptions.createdAt)),
   )
   return rows.map((row) => ({
     endpoint: row.endpoint,

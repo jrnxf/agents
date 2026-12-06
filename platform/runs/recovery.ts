@@ -17,7 +17,6 @@
 
 import { passedCheckpoint } from "../db/chains"
 import { listToolCalls } from "../db/ledger"
-import type { Db } from "../db/pool"
 import {
   addCutRunningMs,
   appendServiceEvents,
@@ -29,14 +28,8 @@ import {
   type LoggedEvent,
   type RunRecord,
 } from "../db/runs"
-import type {
-  AttachmentRef,
-  StepEndEvent,
-  StepKind,
-  StoredEvent,
-} from "../runtime/events"
-import { isAgentTool, type MapperState } from "../runtime/map-events"
 import { markWorkspaceCopyPending } from "../db/workspaces"
+import { isAgentTool, type MapperState } from "../runtime/map-events"
 import {
   answeredPrompt,
   resumedMapperState,
@@ -45,6 +38,14 @@ import {
   stoppedSubagentsPrompt,
 } from "./approvals"
 import { followUpMapperState, isFollowUpKind } from "./chain"
+
+import type { Db } from "../db/pool"
+import type {
+  AttachmentRef,
+  StepEndEvent,
+  StepKind,
+  StoredEvent,
+} from "../runtime/events"
 
 /**
  * The first message of a recovered stream, after the notes of the
@@ -120,7 +121,7 @@ function sinceMs(from: Date, to: Date): number {
  */
 export function rebuildStream(
   log: readonly LoggedEvent[],
-  saved: MapperState | null
+  saved: MapperState | null,
 ): RebuiltStream {
   let sessionId: string | null = null
   let lastRunStart: Date | null = null
@@ -302,7 +303,7 @@ export function rebuildStream(
       .map(({ attachments, ...steer }) =>
         attachments && !readSteers.has(steer.id)
           ? { ...steer, attachments }
-          : steer
+          : steer,
       ),
     carriedNotes: notes
       .filter((note) => note.seq > lastRunStartSeq)
@@ -345,7 +346,7 @@ export type RecoveryPlan =
  */
 export async function recoverRun(
   db: Db,
-  run: RunRecord
+  run: RunRecord,
 ): Promise<RecoveryPlan> {
   // The time limit counts the stream that the kill cut off.
   await addCutRunningMs(db, run.id)
@@ -425,7 +426,7 @@ export async function recoverRun(
         id,
         text,
         ...(attachments && { attachments }),
-      }))
+      })),
     )
   }
   const events = await readEventsAfter(db, run.id, maxSeq)
@@ -454,7 +455,7 @@ async function promptOf(
   db: Db,
   runId: string,
   rebuilt: RebuiltStream,
-  mapperState: MapperState
+  mapperState: MapperState,
 ): Promise<string> {
   const notes = rebuilt.streamedAfterAnswer
     ? resumePrompt(
@@ -462,7 +463,7 @@ async function promptOf(
         [
           ...rebuilt.carriedNotes,
           ...rebuilt.openSteers.map((steer) => steer.text),
-        ]
+        ],
       )
     : await answeredPrompt(db, runId)
   return [notes, stoppedSubagentsPrompt(mapperState), recoveryPrompt]
@@ -480,7 +481,7 @@ async function refork(
   run: RunRecord,
   continues: string,
   log: readonly LoggedEvent[],
-  maxSeq: number
+  maxSeq: number,
 ): Promise<RecoveryPlan> {
   const source = await getRun(db, continues)
   if (source?.sessionId == null) {
@@ -532,7 +533,7 @@ async function refork(
           text,
           ...(attachments && { attachments }),
         }
-      })
+      }),
     )
   }
   const events = await readEventsAfter(db, run.id, maxSeq)
@@ -549,7 +550,7 @@ async function refork(
     run: current,
     carried: resumePrompt(
       [],
-      kept.map(([, text]) => text)
+      kept.map(([, text]) => text),
     ),
     events,
   }

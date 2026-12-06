@@ -15,8 +15,8 @@ import { claudeProjectName, removeClaudeProject } from "./support"
 test("the folder name is the cwd with every non-alphanumeric character as a dash", () => {
   expect(
     claudeProjectName(
-      "/private/var/folders/mr/w035/T/live-smoke-5G7sqF/work/live-smoke"
-    )
+      "/private/var/folders/mr/w035/T/live-smoke-5G7sqF/work/live-smoke",
+    ),
   ).toBe("-private-var-folders-mr-w035-T-live-smoke-5G7sqF-work-live-smoke")
   expect(claudeProjectName("/a b/c.d_e")).toBe("-a-b-c-d-e")
 })
@@ -33,13 +33,13 @@ test("it removes only the folder of the live work dir", () => {
   const { projects, dataDir } = fixture()
   const own = join(
     projects,
-    claudeProjectName(join(dataDir, "work", "live-smoke"))
+    claudeProjectName(join(dataDir, "work", "live-smoke")),
   )
   const other = join(
     projects,
     claudeProjectName(
-      join(realpathSync(tmpdir()), "live-smoke-zzzzzz", "work", "live-smoke")
-    )
+      join(realpathSync(tmpdir()), "live-smoke-zzzzzz", "work", "live-smoke"),
+    ),
   )
   mkdirSync(own)
   mkdirSync(other)
@@ -54,7 +54,7 @@ test("it does nothing when the folder is absent", () => {
   const other = join(projects, "-Users-someone-code-agents")
   mkdirSync(other)
   expect(() =>
-    removeClaudeProject(dataDir, "live-smoke", projects)
+    removeClaudeProject(dataDir, "live-smoke", projects),
   ).not.toThrow()
   // The folder of another project stays, and nothing is created.
   expect(readdirSync(projects)).toEqual(["-Users-someone-code-agents"])
@@ -66,35 +66,35 @@ test("it refuses a work dir that is not a live temp dir", () => {
   const real = join(projects, "-Users-someone-code-agents")
   mkdirSync(real)
   expect(() =>
-    removeClaudeProject("/home/user/code", "agents", projects)
+    removeClaudeProject("/home/user/code", "agents", projects),
   ).toThrow()
   expect(() =>
     removeClaudeProject(
       "/home/user/code/live-smoke-5G7sqF",
       "live-smoke",
-      projects
-    )
+      projects,
+    ),
   ).toThrow()
   expect(() =>
     removeClaudeProject(
       join(realpathSync(tmpdir()), "live-smoke"),
       "live-smoke",
-      projects
-    )
+      projects,
+    ),
   ).toThrow()
   expect(() =>
     removeClaudeProject(
       join(realpathSync(tmpdir()), "nested", "live-smoke-5G7sqF"),
       "live-smoke",
-      projects
-    )
+      projects,
+    ),
   ).toThrow()
   expect(() =>
     removeClaudeProject(
       join(realpathSync(tmpdir()), "live-smoke-5G7sqF"),
       "../../../Users/someone/code/agents",
-      projects
-    )
+      projects,
+    ),
   ).toThrow()
   expect(existsSync(real)).toBe(true)
   rmSync(projects, { recursive: true, force: true })

@@ -2,6 +2,14 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { appendEvents, createRun, getRun, setRunUsage } from "../db/runs"
+import { latestWindowSamplesSql, sumCostByAgent } from "../db/usage"
+import { startServer, type HttpServer } from "../http/server"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { monthPeriod, planPeriod, readUsage } from "./samples"
 import { loadConfig } from "@/platform/config"
 import {
   defineAgent,
@@ -15,19 +23,11 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { appendEvents, createRun, getRun, setRunUsage } from "../db/runs"
 import { listRunSamples } from "@/tests/support/samples"
-import { latestWindowSamplesSql, sumCostByAgent } from "../db/usage"
+
 import type { UsageResponse } from "../http/api-types"
-import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type { RateLimitSampleEvent } from "../runtime/events"
-import { monthPeriod, planPeriod, readUsage } from "./samples"
 
 const fixtureDir = join(import.meta.dir, "../../tests/fixtures/sdk")
 const dayMs = 24 * 60 * 60 * 1000
@@ -149,7 +149,7 @@ describe("usage samples", () => {
       (message): message is { total_cost_usd: number } =>
         typeof message === "object" &&
         message !== null &&
-        (message as { type?: unknown }).type === "result"
+        (message as { type?: unknown }).type === "result",
     )
     const run = await runOnce(planAgent("run-cost", 5))
     expect(run.costUsd).toBeCloseTo(result?.total_cost_usd ?? -1, 6)
@@ -157,7 +157,7 @@ describe("usage samples", () => {
     const rows = await db.query<{ comment: string | null }>(
       `SELECT col_description('runs'::regclass, attnum) AS comment
        FROM pg_attribute
-       WHERE attrelid = 'runs'::regclass AND attname = 'cost_usd'`
+       WHERE attrelid = 'runs'::regclass AND attname = 'cost_usd'`,
     )
     expect(rows[0]?.comment ?? "").toContain("estimate")
   })
@@ -232,7 +232,7 @@ describe("readUsage", () => {
     agentId: string,
     pool: "plan" | "api",
     costUsd: number,
-    createdAt: Date
+    createdAt: Date,
   ): Promise<string> {
     const run = await createRun(own, {
       agentId,
@@ -253,7 +253,7 @@ describe("readUsage", () => {
     // The run ended when it was created, for the period of its cost.
     await own.query(
       "UPDATE runs SET created_at = $2, ended_at = $2 WHERE id = $1",
-      [run.id, createdAt]
+      [run.id, createdAt],
     )
     return run.id
   }
@@ -262,14 +262,14 @@ describe("readUsage", () => {
     runId: string,
     seq: number,
     body: Omit<RateLimitSampleEvent, "type">,
-    at: Date
+    at: Date,
   ): Promise<void> {
     await appendEvents(own, runId, [
       { type: "rate_limit.sample", ...body, seq },
     ])
     await own.query(
       "UPDATE run_events SET created_at = $3 WHERE run_id = $1 AND seq = $2",
-      [runId, seq, at]
+      [runId, seq, at],
     )
   }
 
@@ -292,7 +292,7 @@ describe("readUsage", () => {
         capUsd: 20,
         costIsEstimate: true,
         periodStart: new Date(
-          now.getTime() - 7 * 24 * 3600 * 1000
+          now.getTime() - 7 * 24 * 3600 * 1000,
         ).toISOString(),
         periodEnd: now.toISOString(),
         periodFollowsPlan: false,
@@ -318,13 +318,13 @@ describe("readUsage", () => {
       "digest",
       "plan",
       0.25,
-      new Date("2026-11-25T08:00:00Z")
+      new Date("2026-11-25T08:00:00Z"),
     )
     const second = await pastRun(
       "digest",
       "plan",
       0.5,
-      new Date("2026-11-28T09:00:00Z")
+      new Date("2026-11-28T09:00:00Z"),
     )
     await pastRun("digest", "plan", 9, new Date(weekStart.getTime() - 1000))
     await pastRun("digest", "api", 7, new Date("2026-11-27T09:00:00Z"))
@@ -345,7 +345,7 @@ describe("readUsage", () => {
         resetsAt: resets,
         status: "allowed",
       },
-      new Date("2026-11-25T08:00:05Z")
+      new Date("2026-11-25T08:00:05Z"),
     )
     await sample(
       second,
@@ -356,14 +356,14 @@ describe("readUsage", () => {
         resetsAt: resets,
         status: "allowed",
       },
-      new Date("2026-11-28T09:00:05Z")
+      new Date("2026-11-28T09:00:05Z"),
     )
     // An event that names no window gives no plan window.
     await sample(
       second,
       2,
       { window: null, utilization: null, resetsAt: null, status: "allowed" },
-      new Date("2026-11-28T09:00:06Z")
+      new Date("2026-11-28T09:00:06Z"),
     )
 
     const usage = await readUsage(own, registry, settings, now)
@@ -430,7 +430,7 @@ describe("readUsage", () => {
       own,
       registry,
       { ...settings, agentPlanUsdPerWeek: undefined },
-      now
+      now,
     )
     expect(usage.plan.agentShare.capUsd).toBeNull()
     expect(usage.api.monthlyCreditUsd).toBe(100)
@@ -470,7 +470,7 @@ describe("readUsage with live streams", () => {
     })
     await own.query(
       "UPDATE runs SET created_at = $2, ended_at = $2 WHERE id = $1",
-      [run.id, new Date(now.getTime() - dayMs)]
+      [run.id, new Date(now.getTime() - dayMs)],
     )
   }
 
@@ -535,7 +535,7 @@ describe("the period of the spend", () => {
     agentId: string,
     pool: "plan" | "api",
     costUsd: number,
-    when: { createdAt: Date; endedAt: Date | null }
+    when: { createdAt: Date; endedAt: Date | null },
   ): Promise<string> {
     const run = await createRun(own, {
       agentId,
@@ -546,7 +546,7 @@ describe("the period of the spend", () => {
     await setRunUsage(own, run.id, { costUsd, tokens: noTokens })
     await own.query(
       "UPDATE runs SET created_at = $2, ended_at = $3 WHERE id = $1",
-      [run.id, when.createdAt, when.endedAt]
+      [run.id, when.createdAt, when.endedAt],
     )
     return run.id
   }
@@ -618,7 +618,7 @@ describe("the period of the spend", () => {
     const sampled = async (
       agentId: string,
       pool: "plan" | "api",
-      utilization: number
+      utilization: number,
     ) => {
       const run = await seed(agentId, pool, 0, {
         createdAt: now,
@@ -653,7 +653,7 @@ describe("the query of the newest samples", () => {
         await postgres.createDatabase().then(async (url) => {
           await migrate(url)
           return url
-        })
+        }),
       )
       const client = await own.pool.connect()
       try {
@@ -663,7 +663,7 @@ describe("the query of the newest samples", () => {
         await client.query("SET LOCAL enable_sort = off")
         const { rows } = await client.query<{ "QUERY PLAN": string }>(
           `EXPLAIN ${latestWindowSamplesSql}`,
-          ["plan"]
+          ["plan"],
         )
         const plan = rows.map((row) => row["QUERY PLAN"]).join("\n")
         expect(plan).toContain("run_events_usage_window_idx")
@@ -676,7 +676,7 @@ describe("the query of the newest samples", () => {
         await own.close()
       }
     },
-    POSTGRES_START_TIMEOUT_MS
+    POSTGRES_START_TIMEOUT_MS,
   )
 })
 

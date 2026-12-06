@@ -1,8 +1,9 @@
 // The rules of a chat that read one run (interactive session 5.1, 5.2).
 
+import { savedMapperState } from "./approvals"
+
 import type { RunFork, RunRecord } from "../db/runs"
 import type { MapperState } from "../runtime/map-events"
-import { savedMapperState } from "./approvals"
 
 type RunKind = Pick<RunRecord, "trigger" | "retryOf" | "continues">
 
@@ -45,7 +46,7 @@ export function copySourceOf(run: RunKind): string | null {
  */
 export async function isInteractive(
   run: RunKind,
-  getRun: (id: string) => Promise<RunKind | null>
+  getRun: (id: string) => Promise<RunKind | null>,
 ): Promise<boolean> {
   let current: RunKind | null = run
   const seen = new Set<string>()
@@ -67,7 +68,7 @@ export async function isInteractive(
  * and no steps of its own yet, and the cost baseline of that session.
  */
 export function followUpMapperState(
-  source: Pick<RunRecord, "mapperState">
+  source: Pick<RunRecord, "mapperState">,
 ): MapperState {
   return {
     nextSeq: 1,
@@ -82,7 +83,7 @@ export function followUpMapperState(
  * run has no session.
  */
 export function followUpFork(
-  source: Pick<RunRecord, "sessionId" | "mapperState">
+  source: Pick<RunRecord, "sessionId" | "mapperState">,
 ): RunFork | null {
   if (source.sessionId === null) return null
   return {

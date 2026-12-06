@@ -1,13 +1,13 @@
-import * as React from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { BotIcon, PlusIcon, type LucideIcon } from "lucide-react"
+import * as React from "react"
 
 import { newestRuns } from "@/api/home-view"
 import { useAgents, useRecentRuns } from "@/api/queries"
 import { startableAgents, type Run } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
-import { StatusIcon } from "@/components/run/status"
 import { screens, settingsScreen } from "@/components/nav"
+import { StatusIcon } from "@/components/run/status"
 import {
   Command,
   CommandCollection,
@@ -105,7 +105,7 @@ function MenuBody({
   const ids = React.useMemo(
     () =>
       (agents ?? []).filter((a) => a.kind === "agent").map((agent) => agent.id),
-    [agents]
+    [agents],
   )
   const recent = useRecentRuns(ids)
   const recentPending = agents === undefined || recent.pending
@@ -150,7 +150,7 @@ function MenuBody({
             run,
             act: () =>
               void navigate({ to: "/runs/$runId", params: { runId: run.id } }),
-          })
+          }),
         )
     return [
       { value: "Start a run", items: start },

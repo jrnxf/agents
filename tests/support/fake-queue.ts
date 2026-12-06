@@ -118,7 +118,7 @@ export type FakeQueue = {
    */
   sendRelay(
     message: RelayMessage,
-    options?: { form?: "base64" | "text"; copies?: number }
+    options?: { form?: "base64" | "text"; copies?: number },
   ): string[]
   /** Puts a raw message body in the queue, as the pull gives it. */
   sendRaw(body: string): string
@@ -138,7 +138,7 @@ const prefix = "/client/v4/accounts/"
 function cloudflareError(status: number, code: number, message: string) {
   return Response.json(
     { success: false, errors: [{ code, message }], messages: [], result: null },
-    { status }
+    { status },
   )
 }
 
@@ -309,7 +309,7 @@ export function startFakeQueue(options: {
       const body =
         form === "base64" ? Buffer.from(text).toString("base64") : text
       return Array.from({ length: sendOptions.copies ?? 1 }, () =>
-        put(body, form === "base64" ? "json" : "text")
+        put(body, form === "base64" ? "json" : "text"),
       )
     },
     sendRaw: (body) => put(body, "text"),

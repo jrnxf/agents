@@ -4,15 +4,7 @@
 // The Relay card under them shows the puller of the relay (M2 spec 5.2): the
 // one part of the event path that no other screen shows.
 import * as React from "react"
-import type {
-  ApiMachineSample,
-  ApiSandboxes,
-  ApiRelay,
-  ApiRelayOutcome,
-  MachineResponse,
-} from "@platform/http/api-types"
 
-import { cn } from "@/lib/utils"
 import {
   agoWords,
   diskState,
@@ -28,6 +20,15 @@ import { PageHeader } from "@/components/page"
 import { Meter } from "@/components/run/status"
 import { Badge } from "@/components/ui/badge"
 import { useNow } from "@/hooks/use-now"
+import { cn } from "@/lib/utils"
+
+import type {
+  ApiMachineSample,
+  ApiSandboxes,
+  ApiRelay,
+  ApiRelayOutcome,
+  MachineResponse,
+} from "@platform/http/api-types"
 
 const WINDOW_MS = 24 * 3_600_000
 /** One sample comes each 5 minutes. A longer gap is a stop of the service. */
@@ -562,7 +563,7 @@ function RelayCard({
               <b
                 className={cn(
                   "font-medium",
-                  outcome.problem ? "text-attn" : "text-foreground"
+                  outcome.problem ? "text-attn" : "text-foreground",
                 )}
               >
                 {outcome.count}
@@ -600,7 +601,7 @@ export function MachineScreen() {
         aria-label="Host metrics"
         className={cn(
           machinePane,
-          "overflow-y-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+          "overflow-y-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
         )}
       >
         <Cards data={data} since={dataUpdatedAt} />
@@ -663,7 +664,7 @@ function Cards({
               ? heroNote.cpu(
                   peak((s) => s.load1).toFixed(2),
                   data.cpu.load5.toFixed(2),
-                  data.cpu.load15.toFixed(2)
+                  data.cpu.load15.toFixed(2),
                 )
               : "No sample yet."
           }
@@ -680,7 +681,7 @@ function Cards({
             has
               ? heroNote.memory(
                   formatBytes(low((s) => s.freeMemoryBytes)),
-                  formatBytes(data.memory.serviceBytes)
+                  formatBytes(data.memory.serviceBytes),
                 )
               : "No sample yet."
           }

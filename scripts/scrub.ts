@@ -27,7 +27,7 @@ const prefixedIds = [
 function prefixedPattern(prefix: string): RegExp {
   return new RegExp(
     `(?<![A-Za-z0-9])${prefix}(?!fixture_)[A-Za-z0-9]{12,}`,
-    "g"
+    "g",
   )
 }
 
@@ -176,12 +176,12 @@ export function createScrubber(options: {
       text = text.replace(pattern, replacement)
     }
     text = text.replace(emailPattern, (match) =>
-      match.toLowerCase().endsWith("@example.com") ? match : "user@example.com"
+      match.toLowerCase().endsWith("@example.com") ? match : "user@example.com",
     )
     text = text.replace(uuidPattern, mapUuid)
     for (const { prefix } of prefixedIds) {
       text = text.replace(prefixedPattern(prefix), (match) =>
-        mapId(prefix, match)
+        mapId(prefix, match),
       )
     }
     return JSON.parse(text)
@@ -215,7 +215,7 @@ export function localFacts(): LocalFacts {
  */
 export function findLeaks(
   text: string,
-  local: LocalFacts = localFacts()
+  local: LocalFacts = localFacts(),
 ): string[] {
   const leaks: string[] = []
   const pathPatterns: RegExp[] = [
@@ -241,7 +241,7 @@ export function findLeaks(
     const encoded = encodePath(literal)
     if (encoded.length > 1 && holdsPathPart(text, encoded)) {
       leaks.push(
-        "path: holds the encoded form of a local folder of this machine"
+        "path: holds the encoded form of a local folder of this machine",
       )
     }
   }
@@ -263,7 +263,7 @@ export function findLeaks(
   for (const { prefix, label } of prefixedIds) {
     for (const match of text.match(prefixedPattern(prefix)) ?? []) {
       leaks.push(
-        `${label}: ${match.slice(0, prefix.length + 4)}... is not invented`
+        `${label}: ${match.slice(0, prefix.length + 4)}... is not invented`,
       )
     }
   }

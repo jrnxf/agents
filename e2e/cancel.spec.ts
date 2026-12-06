@@ -42,7 +42,7 @@ test("the stop button cancels a live run and keeps its text", async ({
   await expect(text).not.toHaveText(/five notes\.$/)
   // The run is over: no stop button, no composer.
   await expect(
-    page.getByRole("button", { name: "Cancel the run" })
+    page.getByRole("button", { name: "Cancel the run" }),
   ).toHaveCount(0)
 
   // The stored run says the same after a reload.

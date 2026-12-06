@@ -3,9 +3,6 @@
 // The run screen shows the runs up to its own run, in the order of the chain,
 // with a marker at each follow-up and each retry.
 
-import type { ApiChainRun, ApiRun } from "@platform/http/api-types"
-
-import type { RunView, StreamStep } from "./sse"
 import {
   buildTranscript,
   timeLabel,
@@ -13,6 +10,10 @@ import {
   type RunLink,
   type TranscriptItem,
 } from "./transcript"
+
+import type { ApiChainRun, ApiRun } from "@platform/http/api-types"
+
+import type { RunView, StreamStep } from "./sse"
 
 /** One run of the chat: its row and its transcript. */
 export type ChatPart = {
@@ -71,7 +72,7 @@ function prCalls(steps: readonly StreamStep[]) {
  * old run has only its result link.
  */
 export function chatPullRequest(
-  parts: readonly ChatPart[]
+  parts: readonly ChatPart[],
 ): ChatPullRequest | null {
   let found: Omit<ChatPullRequest, "title" | "openedIn" | "updatedIn"> | null =
     null
@@ -217,8 +218,8 @@ export function chatTranscript(input: {
             !(
               (item.type === "user" && item.id === "task") ||
               (item.type === "turn" && item.turn.steps.every((s) => s.reused))
-            )
-        )
+            ),
+        ),
       )
     } else {
       items.push(...pastItems(part, retriedAbove))
@@ -245,7 +246,7 @@ export function chatTranscript(input: {
 /** The ids of the runs of the chain before the run of the screen, in order. */
 export function earlierRuns(
   chain: readonly ApiChainRun[],
-  runId: string
+  runId: string,
 ): string[] {
   const at = chain.findIndex((entry) => entry.id === runId)
   return at === -1 ? [] : chain.slice(0, at).map((entry) => entry.id)
@@ -257,7 +258,7 @@ const pastParts = new WeakMap<RunView, ChatPart>()
 export function chatParts(
   earlier: ReadonlyMap<string, { run: ApiRun; view: RunView }>,
   current: ChatPart,
-  now: number
+  now: number,
 ): Map<string, ChatPart> {
   const parts = new Map<string, ChatPart>()
   for (const [id, { run, view }] of earlier) {

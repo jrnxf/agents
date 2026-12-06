@@ -8,21 +8,15 @@
 // cannot both pass: the second waits for the lock, then sees the new tip.
 // The retry route takes the same lock and the same checks (retry.ts).
 
-import type { PoolClient } from "pg"
-
-import type { Attachments } from "../attachments/service"
 import {
   chainTip,
   chainTipIn,
   holdWorkspaceIn,
   lockWorkspaceIn,
 } from "../db/chains"
-import type { Db } from "../db/pool"
 import { getRun, lockRunIn, type RunRecord } from "../db/runs"
-import type { RunWorkspace } from "../db/workspaces"
 import { pickRunModel, RunModelError, type Effort } from "../define/run-model"
 import { TOO_LARGE_MESSAGE } from "../model-proxy"
-import type { Registry } from "../registry"
 import { followUpFork } from "../runs/chain"
 import {
   RunRejectedError,
@@ -39,6 +33,13 @@ import {
   type CopyCheckDeps,
   type CopyRefusal,
 } from "./workspace-copy"
+
+import type { PoolClient } from "pg"
+
+import type { Attachments } from "../attachments/service"
+import type { Db } from "../db/pool"
+import type { RunWorkspace } from "../db/workspaces"
+import type { Registry } from "../registry"
 
 /** Why the route refuses a follow-up or a retry of a run of a chat (409). */
 export type ChatRefusal =
@@ -88,7 +89,7 @@ function repositoryOf(registry: Agents, run: RunRecord): string | undefined {
  */
 export async function lockChainIn(
   client: PoolClient,
-  run: RunRecord
+  run: RunRecord,
 ): Promise<RunRecord> {
   await lockRunIn(client, run.chain)
   return lockRunIn(client, run.id)
@@ -97,7 +98,7 @@ export async function lockChainIn(
 function notEnded(run: RunRecord): ChatRefusedError {
   return new ChatRefusedError(
     "not_ended",
-    `The run is ${run.state}. Send the message as a steer.`
+    `The run is ${run.state}. Send the message as a steer.`,
   )
 }
 
@@ -112,14 +113,14 @@ function copyable(row: RunWorkspace | null): boolean {
 export function notNewest(): ChatRefusedError {
   return new ChatRefusedError(
     "not_newest",
-    "A later run of this chat goes on from it. Send the message to the newest run of the chat."
+    "A later run of this chat goes on from it. Send the message to the newest run of the chat.",
   )
 }
 
 /** Throws `not_newest` when the run is not the tip of its chat. */
 export async function checkTipIn(
   client: PoolClient,
-  run: RunRecord
+  run: RunRecord,
 ): Promise<void> {
   if ((await chainTipIn(client, run.chain)) !== run.id) throw notNewest()
 }
@@ -143,7 +144,7 @@ export function checkRepository(
   registry: Agents,
   run: RunRecord,
   row: RunWorkspace | null,
-  next = "Start a new run."
+  next = "Start a new run.",
 ): void {
   if (row === null) return
   if (
@@ -152,7 +153,7 @@ export function checkRepository(
   ) {
     throw new ChatRefusedError(
       "repository_changed",
-      `The agent works on another repository now than this chat, or the chat is from before the service recorded its repository. ${next}`
+      `The agent works on another repository now than this chat, or the chat is from before the service recorded its repository. ${next}`,
     )
   }
 }
@@ -176,7 +177,7 @@ export function precheckFollowUp(source: RunRecord): void {
 function ticketRun(): ChatRefusedError {
   return new ChatRefusedError(
     "ticket_run",
-    "This run is a ticket run. The ticket loop owns its branches."
+    "This run is a ticket run. The ticket loop owns its branches.",
   )
 }
 
@@ -188,12 +189,12 @@ function followUpRefusal(refusal: CopyRefusal): Error {
     case "over_limit":
       return new FollowUpError(
         "conflict",
-        `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so its copy would fail at once. Raise workspace.limits.diskGb, or start a new run.`
+        `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so its copy would fail at once. Raise workspace.limits.diskGb, or start a new run.`,
       )
     case "unavailable":
       return new FollowUpError(
         "unavailable",
-        `The workspace of the run could not be checked: ${refusal.detail}`
+        `The workspace of the run could not be checked: ${refusal.detail}`,
       )
   }
 }
@@ -201,7 +202,7 @@ function followUpRefusal(refusal: CopyRefusal): Error {
 function workspaceGone(): ChatRefusedError {
   return new ChatRefusedError(
     "workspace_gone",
-    "The workspace of the run is gone, so the chat cannot go on. Start a new run."
+    "The workspace of the run is gone, so the chat cannot go on. Start a new run.",
   )
 }
 
@@ -214,7 +215,7 @@ function workspaceGone(): ChatRefusedError {
 export async function checkFollowUpIn(
   client: PoolClient,
   registry: Agents,
-  source: RunRecord
+  source: RunRecord,
 ): Promise<RunWorkspace | null> {
   precheckFollowUp(source)
   await checkTipIn(client, source)
@@ -227,7 +228,7 @@ export async function checkFollowUpIn(
   if (source.sessionId === null) {
     throw new ChatRefusedError(
       "no_session",
-      "The run failed before its session started, so the chat cannot go on. Start a new run."
+      "The run failed before its session started, so the chat cannot go on. Start a new run.",
     )
   }
   return row
@@ -253,7 +254,7 @@ export async function submitFollowUp(
   deps: FollowUpDeps,
   source: RunRecord,
   run: Pick<SubmitInput, "trigger" | "input" | "retryOf" | "model" | "effort">,
-  attachmentIds: readonly string[] = []
+  attachmentIds: readonly string[] = [],
 ): Promise<RunRecord> {
   // An ended run keeps its session and its stream state for good, so the
   // fork can come from this read. The transaction checks all again.
@@ -289,7 +290,7 @@ export async function submitFollowUp(
       chain: source.chain,
       ...(fork === null ? {} : { fork }),
     },
-    lock
+    lock,
   )
 }
 
@@ -310,7 +311,7 @@ export type FollowUps = {
     runId: string,
     text: string,
     choice?: FollowUpChoice,
-    attachmentIds?: readonly string[]
+    attachmentIds?: readonly string[],
   ): Promise<RunRecord>
 }
 
@@ -319,7 +320,7 @@ export type FollowUps = {
 function followUpModel(
   registry: Agents,
   source: RunRecord,
-  choice: FollowUpChoice
+  choice: FollowUpChoice,
 ): string | null {
   const agent = registry.getAgent(source.agentId)
   if (agent === undefined) return null
@@ -329,7 +330,7 @@ function followUpModel(
     if (!(error instanceof RunModelError)) throw error
     throw new FollowUpError(
       error.reason === "not_allowed" ? "bad_request" : "conflict",
-      error.message
+      error.message,
     )
   }
 }
@@ -350,7 +351,7 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
       if (text.length > maxSteerLength) {
         throw new FollowUpError(
           "bad_request",
-          `The message is longer than ${maxSteerLength} characters.`
+          `The message is longer than ${maxSteerLength} characters.`,
         )
       }
       const source = await getRun(db, runId)
@@ -380,7 +381,7 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
             ...(model === null ? {} : { model }),
             ...(effort === undefined ? {} : { effort }),
           },
-          attachmentIds
+          attachmentIds,
         )
       } catch (error) {
         // The agent changed after the check of followUpModel.

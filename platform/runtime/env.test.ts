@@ -85,7 +85,7 @@ describe("buildChildEnv", () => {
       for (const secret of Object.values(source)) {
         expect(error.message).not.toContain(secret)
       }
-    }
+    },
   )
 
   test("an empty credential counts as missing", () => {
@@ -95,7 +95,7 @@ describe("buildChildEnv", () => {
         credentials: { planToken: "" },
         configDir,
         source,
-      })
+      }),
     ).toThrow(MissingCredentialError)
   })
 
@@ -106,7 +106,7 @@ describe("buildChildEnv", () => {
         credentials,
         configDir: "data/claude-config",
         source,
-      })
+      }),
     ).toThrow("absolute")
   })
 })

@@ -12,11 +12,12 @@
 // limit. A command that passes it is killed, and the request fails with no
 // run.
 
+import { getWorkspace } from "../db/workspaces"
+import { LIST_LIMIT_MS, MEASURE_LIMIT_MS, type Sandbox } from "../sandbox"
+
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"
-import { getWorkspace } from "../db/workspaces"
 import type { Registry } from "../registry"
-import { LIST_LIMIT_MS, MEASURE_LIMIT_MS, type Sandbox } from "../sandbox"
 
 export const GIB = 1024 ** 3
 
@@ -60,7 +61,7 @@ export type CopyCheckDeps = {
  * with no workspace passes, when its agent has none either.
  */
 export function createCopyCheck(
-  deps: CopyCheckDeps
+  deps: CopyCheckDeps,
 ): (run: RunRecord) => Promise<void> {
   const { db, registry, sandbox } = deps
   const limits = deps.limits ?? {
@@ -95,13 +96,13 @@ export function createCopyCheck(
     const from = sandbox
     const list = await podman(() => from.list({ timeLimitMs: limits.listMs }))
     const found = list.some(
-      (entry) => entry.kind === "volume" && entry.runId === run.id
+      (entry) => entry.kind === "volume" && entry.runId === run.id,
     )
     if (!found) throw gone()
     const diskGb = workspace?.limits.diskGb
     if (diskGb === undefined) return
     const bytes = await podman(() =>
-      from.volumeBytes(run.id, { timeLimitMs: limits.measureMs })
+      from.volumeBytes(run.id, { timeLimitMs: limits.measureMs }),
     )
     if (overDiskLimit(bytes, diskGb)) {
       throw new CopyCheckError({ reason: "over_limit", bytes, diskGb })

@@ -10,7 +10,12 @@ import type {
 
 /** The state of a run as the screens draw it. A queued run draws as scheduled. */
 export type RunStatus =
-  "running" | "waiting" | "failed" | "succeeded" | "cancelled" | "scheduled"
+  | "running"
+  | "waiting"
+  | "failed"
+  | "succeeded"
+  | "cancelled"
+  | "scheduled"
 
 export type Pool = "plan" | "api"
 
@@ -284,13 +289,13 @@ export function budgetLine(entry: ApiAgent): string {
  * off.
  */
 export function startableAgents(
-  entries: readonly ApiAgentEntry[]
+  entries: readonly ApiAgentEntry[],
 ): ApiAgentEntry[] {
   return entries.filter(
     (entry) =>
       entry.kind === "agent" &&
       !entry.missingEnv &&
-      entry.triggers.some((trigger) => trigger.kind === "manual")
+      entry.triggers.some((trigger) => trigger.kind === "manual"),
   )
 }
 

@@ -15,8 +15,6 @@
 //   month (`api-cap`). It acts as the ceiling does, and it ignores the
 //   `atBudget` of the agent.
 
-import type { AtBudget, Pool } from "../define"
-import type { TokenCounts } from "../runtime/events"
 import {
   costWeight,
   highestInputPrice as highestPrice,
@@ -28,6 +26,9 @@ import {
   sampleExpiresAt,
   type Period,
 } from "./samples"
+
+import type { AtBudget, Pool } from "../define"
+import type { TokenCounts } from "../runtime/events"
 
 /**
  * Why a run stops at its budget: its own budget, the global ceiling, the
@@ -67,7 +68,7 @@ export function isLongPrompt(model: string, tokens: TokenCounts): boolean {
 export function estimateCostUsd(
   model: string,
   tokens: TokenCounts,
-  longPrompt: boolean = isLongPrompt(model, tokens)
+  longPrompt: boolean = isLongPrompt(model, tokens),
 ): number {
   const price = priceOf(model)
   const input =
@@ -115,7 +116,7 @@ export type CeilingState =
 export function ceilingState(
   samples: readonly WindowSample[],
   planCeiling: number,
-  now: Date
+  now: Date,
 ): CeilingState {
   let worst: CeilingState = { reached: false }
   for (const sample of samples) {
@@ -157,7 +158,7 @@ type BudgetFields =
 export function budgetOf(
   agent: BudgetFields,
   sevenDayResetsAt: Date | null,
-  now: Date
+  now: Date,
 ): AgentBudget {
   if (agent.pool === "plan") {
     const { start, end } = planPeriod(sevenDayResetsAt, now)
@@ -220,7 +221,7 @@ function atPoolCap(view: BudgetView): boolean {
 export function startDecision(
   view: BudgetView,
   /** The reasons that the owner let this run start past, once. */
-  overridden: ReadonlySet<BudgetReason> = new Set()
+  overridden: ReadonlySet<BudgetReason> = new Set(),
 ): StartDecision {
   // Criterion 21: at the ceiling no plan-pool run starts, ask or queue.
   if (atCeiling(view) && !overridden.has("ceiling")) {
@@ -238,7 +239,8 @@ export function startDecision(
 }
 
 export type LiveDecision =
-  { kind: "go" } | { kind: "ask"; reason: BudgetReason }
+  | { kind: "go" }
+  | { kind: "ask"; reason: BudgetReason }
 
 /**
  * The check at the next step of a live run. `approved` holds the reasons
@@ -248,7 +250,7 @@ export type LiveDecision =
  */
 export function liveDecision(
   view: BudgetView,
-  approved: ReadonlySet<BudgetReason>
+  approved: ReadonlySet<BudgetReason>,
 ): LiveDecision {
   if (atCeiling(view) && !approved.has("ceiling")) {
     return { kind: "ask", reason: "ceiling" }

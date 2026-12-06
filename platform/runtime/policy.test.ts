@@ -3,14 +3,13 @@
 import { describe, expect, test } from "bun:test"
 import { z } from "zod"
 
+import { agentToolName, policyDecision, toJsonObject } from "./policy"
 import {
   defineAgent,
   defineTool,
   manual,
   type AgentDefinition,
 } from "@/platform/define"
-
-import { agentToolName, policyDecision, toJsonObject } from "./policy"
 
 const read = defineTool({
   name: "rss.fetch",

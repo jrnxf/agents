@@ -3,6 +3,7 @@
 // them, so this file imports no SDK: the fake runner must load without it.
 
 import { resolveModel } from "../budget/prices"
+
 import type { Agent } from "../define"
 import type { AttachedProcess, AttachOptions } from "../sandbox/types"
 
@@ -31,8 +32,8 @@ export const BUILTIN_TOOLS = [
  * The names of BUILTIN_TOOLS in `system:init` and in the `PreToolUse` hook:
  * `claude` 2.1.332 names the Agent tool `Task` there.
  */
-export const BUILTIN_INIT_NAMES: readonly string[] = BUILTIN_TOOLS.map(
-  (name) => (name === "Agent" ? "Task" : name)
+export const BUILTIN_INIT_NAMES: readonly string[] = BUILTIN_TOOLS.map((name) =>
+  name === "Agent" ? "Task" : name,
 )
 
 const builtinCalls: ReadonlySet<string> = new Set([
@@ -103,7 +104,7 @@ export function sandboxPromptLines(
   agent: Agent,
   branch: string,
   interactive = false,
-  pullRequest: number | null = null
+  pullRequest: number | null = null,
 ): string {
   const workspace = agent.workspace
   if (workspace === undefined) {
@@ -160,7 +161,7 @@ const credentialNames = /(TOKEN|SECRET|PASSWORD|_KEY)$/
 export function containerEnv(
   fromSdk: Record<string, string | undefined>,
   fixed: Record<string, string>,
-  proxyEnv: Record<string, string>
+  proxyEnv: Record<string, string>,
 ): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(fromSdk)) {
@@ -184,7 +185,7 @@ export function bashDefaultSec(commandSec: number): number {
  */
 export function fixedContainerEnv(
   commandSec: number,
-  model: string
+  model: string,
 ): Record<string, string> {
   return {
     PATH: "/work/.tools/bin:/usr/local/bin:/usr/bin:/bin",

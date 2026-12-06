@@ -66,7 +66,7 @@ function wallOf(timeZone: string, instant: number): number {
     (parts.month ?? 1) - 1,
     parts.day ?? 1,
     parts.hour ?? 0,
-    parts.minute ?? 0
+    parts.minute ?? 0,
   )
 }
 
@@ -117,7 +117,7 @@ export type SlotMatch = {
 export function matchSlot(
   expression: string,
   timeZone: string,
-  instant: Date
+  instant: Date,
 ): SlotMatch | null {
   const minute = Math.floor(instant.getTime() / MINUTE) * MINUTE
   const offset = offsetAt(timeZone, minute)
@@ -209,7 +209,7 @@ export function slotsInRange(
   expression: string,
   timeZone: string,
   start: number,
-  before: number
+  before: number,
 ): LocalSlot[] {
   const first = Math.ceil(start / MINUTE) * MINUTE
   if (first >= before) return []
@@ -265,7 +265,7 @@ function minuteList(field: string): number[] {
   const cron = wallCron(`${field} * * * *`)
   const base = Date.UTC(2026, 0, 1)
   return Array.from({ length: 60 }, (_, index) => index).filter((minute) =>
-    cron.match(new Date(base + minute * MINUTE))
+    cron.match(new Date(base + minute * MINUTE)),
   )
 }
 
@@ -273,7 +273,7 @@ function hourList(field: string): number[] {
   const cron = wallCron(`0 ${field} * * *`)
   const base = Date.UTC(2026, 0, 1)
   return Array.from({ length: 24 }, (_, index) => index).filter((hour) =>
-    cron.match(new Date(base + hour * 60 * MINUTE))
+    cron.match(new Date(base + hour * 60 * MINUTE)),
   )
 }
 
@@ -291,7 +291,7 @@ export function utcCandidateLine(expression: string, timeZone: string): string {
   const localMinutes = minuteList(minuteField)
   const segments = segmentsOf(timeZone)
   const shifts = new Set(
-    segments.map((segment) => (((segment.offset / MINUTE) % 60) + 60) % 60)
+    segments.map((segment) => (((segment.offset / MINUTE) % 60) + 60) % 60),
   )
   const minutes = new Set<number>()
   for (const local of localMinutes) {
@@ -328,7 +328,7 @@ export function schedulePeriodMs(expression: string, timeZone: string): number {
         for (const minute of minutes) {
           const instant = instantOfWall(
             segments,
-            day + hour * 60 * MINUTE + minute * MINUTE
+            day + hour * 60 * MINUTE + minute * MINUTE,
           )
           if (previous === null || instant !== previous) slots++
           if (previous !== null && instant !== previous) {

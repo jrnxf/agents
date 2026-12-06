@@ -8,8 +8,6 @@
 //
 // platform/cli.ts runs it, with the agents of ./agents.
 
-import type { Registry } from "../registry"
-import type { Db } from "./pool"
 import { createAgentStore, listStore, setOwnerValue } from "./store"
 import {
   checkStoreAgent,
@@ -17,6 +15,9 @@ import {
   checkStoreValue,
   parseStoreValue,
 } from "./store-checks"
+
+import type { Registry } from "../registry"
+import type { Db } from "./pool"
 
 export const storeUsage = `Usage:
   agents store list <agent>
@@ -32,7 +33,7 @@ function fail(output: string): StoreCommandResult {
 
 export async function runStoreCommand(
   args: readonly string[],
-  deps: { db: Db; registry: Registry }
+  deps: { db: Db; registry: Registry },
 ): Promise<StoreCommandResult> {
   const [command, agentId, key, text, ...rest] = args
   if (agentId === undefined) return fail(storeUsage)
@@ -44,7 +45,7 @@ export async function runStoreCommand(
     const entries = await listStore(deps.db, agentId)
     if (entries.length === 0) return { output: "The store is empty.", code: 0 }
     const lines = entries.map(
-      (entry) => `${entry.key}\t${JSON.stringify(entry.value)}`
+      (entry) => `${entry.key}\t${JSON.stringify(entry.value)}`,
     )
     return { output: lines.join("\n"), code: 0 }
   }

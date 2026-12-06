@@ -1,13 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { startServer, type HttpServer } from "../http/server"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { createExecutor, type Executor } from "./executor"
+import { buildFeed, parseFeedFilter } from "./feed"
 import { loadConfig } from "@/platform/config"
-import type { Agent } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import echo from "@/tests/fixtures/agents/echo"
 
 import type {
   ApiFeedEntry,
@@ -15,20 +20,15 @@ import type {
   ApiRun,
   RunListResponse,
 } from "../http/api-types"
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
-import { createFakeRunner } from "../runtime/fake-runner"
-import { createExecutor, type Executor } from "./executor"
-import { buildFeed, parseFeedFilter } from "./feed"
+import type { Agent } from "@/platform/define"
 
 let nextNumber = 100
 
 function run(
   state: ApiRun["state"],
   label: string | null = null,
-  createdAt = "2026-06-10T10:00:00.000Z"
+  createdAt = "2026-06-10T10:00:00.000Z",
 ): ApiRun {
   const number = nextNumber++
   return {
@@ -104,7 +104,7 @@ describe("buildFeed missed slots and queued runs", () => {
     expect(kinds(entries)).toEqual(["run", "missed", "run"])
     const entry = entries[1]
     expect(entry?.kind === "missed" && entry.reason).toBe(
-      "The service was down. 2 slots fell outside the catch-up window."
+      "The service was down. 2 slots fell outside the catch-up window.",
     )
     expect(entry?.kind === "missed" && entry.reason).not.toMatch(/\d{4}-\d\d/)
     // One slot is said in the singular.
@@ -257,7 +257,7 @@ describe("GET /api/agents/:id/runs feed", () => {
       `INSERT INTO missed_slots
          (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
        VALUES ('echo', '2026-06-10T10:00:00Z', '2026-06-13T05:30:00Z', 2,
-               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`
+               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`,
     )
     const all = (await (
       await fetch(`${base}/api/agents/echo/runs`)

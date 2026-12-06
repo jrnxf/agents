@@ -4,8 +4,14 @@
 // tests run them with `bun test`. The hooks at the end wire EventSource to
 // them and hold no logic of their own.
 
-import * as React from "react"
+// This file has no import of its own, so the browser bundle gets no server
+// code with it.
+import { fromSdkName } from "@platform/define/names"
 import { useQueryClient } from "@tanstack/react-query"
+import * as React from "react"
+
+import { keys } from "./keys"
+import { refresh } from "./refresh"
 
 import type {
   ApiClock,
@@ -26,12 +32,6 @@ import type {
   AttachmentRef,
   StoredEvent,
 } from "@platform/http/api-types"
-// This file has no import of its own, so the browser bundle gets no server
-// code with it.
-import { fromSdkName } from "@platform/define/names"
-
-import { keys } from "./keys"
-import { refresh } from "./refresh"
 
 /* ------------------------------------------------------------------
    The run stream: state
@@ -296,7 +296,11 @@ type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) &
   Partial<ApiLogged>
 
 export type RunStreamData =
-  StoredFrame | ApiRunDelta | ApiToolOutput | ApiRunEnd | ApiClock
+  | StoredFrame
+  | ApiRunDelta
+  | ApiToolOutput
+  | ApiRunEnd
+  | ApiClock
 
 /**
  * One SSE frame of the run stream. `id` is the `id:` line: set for a stored
@@ -337,7 +341,7 @@ const unstoredTypes = new Set([
 // point.
 export function parseRunFrame(
   event: string,
-  raw: string
+  raw: string,
 ): RunStreamFrame | null {
   const data = parseObject(raw)
   if (data === null || typeof data.type !== "string") return null
@@ -366,7 +370,7 @@ function newStep(
   toolUseId: string | null,
   startedAt: number | null,
   reused = false,
-  turn: number | null = null
+  turn: number | null = null,
 ): StreamStep {
   return {
     step,
@@ -413,7 +417,7 @@ function definitionToolName(sdkName: string): string {
 function indexOfStep(
   steps: StreamStep[],
   step: number | null,
-  toolUseId?: string
+  toolUseId?: string,
 ): number {
   if (step !== null) {
     const byNumber = steps.findIndex((s) => s.step === step)
@@ -427,7 +431,7 @@ function indexOfStep(
 function patchStep(
   view: RunView,
   index: number,
-  patch: Partial<StreamStep>
+  patch: Partial<StreamStep>,
 ): RunView {
   const current = view.steps[index]
   if (current === undefined) return view
@@ -448,7 +452,7 @@ function filesOf(attachments: AttachmentRef[] | undefined): {
 function patchSteer(
   view: RunView,
   id: string,
-  patch: Partial<RunSteer>
+  patch: Partial<RunSteer>,
 ): RunView {
   return {
     ...view,
@@ -459,7 +463,7 @@ function patchSteer(
 function applyStored(
   view: RunView,
   event: StoredFrame,
-  at: number | null
+  at: number | null,
 ): RunView {
   switch (event.type) {
     case "run.start": {
@@ -475,7 +479,7 @@ function applyStored(
                   startedAt: at,
                   callStartedAt: s.inputAt === null ? null : at,
                 }
-              : s
+              : s,
           )
         : view.steps
       const open = view.waits.at(-1)
@@ -507,7 +511,7 @@ function applyStored(
           event.toolUseId ?? null,
           at,
           event.reused === true,
-          event.turn ?? null
+          event.turn ?? null,
         ),
         format: ("output" in event ? event.output : undefined) ?? null,
         parentToolUseId: event.parentToolUseId ?? null,
@@ -572,7 +576,7 @@ function applyStored(
           isError: event.isError,
           liveOutput: null,
           resultAt: at,
-        }
+        },
       )
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
@@ -828,7 +832,7 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
     // end, but the log of a run that ended before that rule has none.
     const steps = view.steps.some((s) => s.status === "running")
       ? view.steps.map((s) =>
-          s.status === "running" ? { ...s, status: "stopped" as const } : s
+          s.status === "running" ? { ...s, status: "stopped" as const } : s,
         )
       : view.steps
     return { ...view, steps, state: data.state, ended: true, openStep: null }
@@ -855,7 +859,7 @@ const endedStates = new Set<ApiRunState>(["succeeded", "failed", "cancelled"])
 /** The live runs, oldest first. A new snapshot replaces the whole list. */
 export function reduceLiveRuns(
   runs: ApiLiveRun[],
-  frame: ApiLiveFrame
+  frame: ApiLiveFrame,
 ): ApiLiveRun[] {
   switch (frame.type) {
     case "snapshot":
@@ -872,7 +876,7 @@ export function reduceLiveRuns(
     case "step": {
       if (!runs.some((r) => r.id === frame.runId)) return runs
       return runs.map((r) =>
-        r.id === frame.runId ? { ...r, step: frame.step } : r
+        r.id === frame.runId ? { ...r, step: frame.step } : r,
       )
     }
     case "tickets":
@@ -885,7 +889,7 @@ const liveFrameTypes = new Set(["snapshot", "run", "step", "tickets"])
 
 export function parseLiveFrame(
   event: string,
-  raw: string
+  raw: string,
 ): ApiLiveFrame | null {
   const data = parseObject(raw)
   if (data === null || data.type !== event || !liveFrameTypes.has(event)) {
@@ -1058,7 +1062,7 @@ export function useRunStream(runId: string): {
   const [view, dispatch] = React.useReducer(
     reduceRunView,
     undefined,
-    initialRunView
+    initialRunView,
   )
   const [connection, setConnection] = React.useState<Connection>("connecting")
   const lastSeq = React.useRef(0)
@@ -1081,7 +1085,7 @@ export function useRunStream(runId: string): {
         },
         onConnection: setConnection,
       }),
-    [runId]
+    [runId],
   )
 
   return { view, connection }
@@ -1096,7 +1100,7 @@ type ChainAction =
 
 function reduceChainStreams(
   streams: ReadonlyMap<string, ChainStream>,
-  action: ChainAction
+  action: ChainAction,
 ): ReadonlyMap<string, ChainStream> {
   const old = streams.get(action.runId) ?? {
     view: initialRunView(),
@@ -1107,7 +1111,7 @@ function reduceChainStreams(
     action.runId,
     "frame" in action
       ? { ...old, view: reduceRunView(old.view, action.frame) }
-      : { ...old, connection: action.connection }
+      : { ...old, connection: action.connection },
   )
   return next
 }
@@ -1119,11 +1123,11 @@ function reduceChainStreams(
  * the map yet, so the caller can wait for all of them.
  */
 export function useChainStreams(
-  runIds: readonly string[]
+  runIds: readonly string[],
 ): ReadonlyMap<string, ChainStream> {
   const [streams, dispatch] = React.useReducer(
     reduceChainStreams,
-    new Map<string, ChainStream>()
+    new Map<string, ChainStream>(),
   )
   const ids = runIds.join(",")
   React.useEffect(() => {
@@ -1159,7 +1163,7 @@ export function useChainStreams(
  */
 export function useLiveRuns(
   onRunChange?: (run: ApiLiveRun) => void,
-  onResync?: () => void
+  onResync?: () => void,
 ): {
   runs: ApiLiveRun[]
   connection: Connection

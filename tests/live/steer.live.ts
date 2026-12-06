@@ -21,18 +21,19 @@
 //   answer lists them as still_queued), and the CLI then runs them. The
 //   runner takes them back first. tests/support/fake-claude.ts plays this.
 
-import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import {
   query,
   type Options,
   type SessionStore,
   type SessionStoreEntry,
 } from "@anthropic-ai/claude-agent-sdk"
+import { afterAll, expect, test } from "bun:test"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { z } from "zod"
 
+import { removeClaudeProject } from "./support"
 import {
   defineAgent,
   defineTool,
@@ -40,10 +41,10 @@ import {
   type AgentDefinition,
 } from "@/platform/define"
 import { configDirVariable, type Credentials } from "@/platform/runtime/env"
+import { createSdkRunner } from "@/platform/runtime/sdk-runner"
+
 import type { PlatformEvent } from "@/platform/runtime/events"
 import type { RunOutcome } from "@/platform/runtime/runner"
-import { createSdkRunner } from "@/platform/runtime/sdk-runner"
-import { removeClaudeProject } from "./support"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
@@ -192,7 +193,7 @@ function report(name: string, outcome: RunOutcome) {
   // The session id names the session file that the CLI writes under the
   // config dir, for the cleanup after a live run.
   console.log(
-    `${name}: session ${outcome.sessionId}, cost ${outcome.result?.totalCostUsd} USD`
+    `${name}: session ${outcome.sessionId}, cost ${outcome.result?.totalCostUsd} USD`,
   )
 }
 
@@ -210,7 +211,7 @@ test("a steer during a tool call reaches the next model turn", async () => {
   const steer: { id: string | null } = { id: null }
   onWaitStart = () => {
     steer.id = handle.steer(
-      `Owner note: end your reply with the code word ${code}.`
+      `Owner note: end your reply with the code word ${code}.`,
     ).id
   }
   const events: PlatformEvent[] = []
@@ -255,7 +256,7 @@ test("a queued steer is taken back before the model reads it", async () => {
   }
   onWaitStart = () => {
     const { id } = handle.steer(
-      `Owner note: end your reply with the code word ${code}.`
+      `Owner note: end your reply with the code word ${code}.`,
     )
     steer.id = id
     steer.removal = handle.removeSteer(id)
@@ -269,7 +270,7 @@ test("a queued steer is taken back before the model reads it", async () => {
   expect(outcome.status).toBe("finished")
   expect(await steer.removal).toBe("removed")
   expect(
-    events.filter((e) => e.type.startsWith("steer")).map((e) => e.type)
+    events.filter((e) => e.type.startsWith("steer")).map((e) => e.type),
   ).toEqual(["steer", "steer.remove"])
   expect(outcome.undeliveredSteers).toEqual([])
   expect(outcome.result?.text ?? "").not.toContain(code)

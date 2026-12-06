@@ -22,14 +22,21 @@
 //
 // Run: bun run test:live skills
 
+import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 
+import { startFakeModelApi, type FakeModelApi } from "./fake-model-api"
+import {
+  makeBareRepository,
+  MODEL,
+  REPOSITORY,
+  startHarness,
+  type Harness,
+} from "./sandbox-harness"
 import { createSteerer, type Steerer } from "@/platform/controls/steer"
-
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import {
@@ -46,25 +53,17 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import { until } from "@/tests/support/service-process"
 import { testInstance } from "@/tests/support/sandbox"
-import { startFakeModelApi, type FakeModelApi } from "./fake-model-api"
-import {
-  makeBareRepository,
-  MODEL,
-  REPOSITORY,
-  startHarness,
-  type Harness,
-} from "./sandbox-harness"
+import { until } from "@/tests/support/service-process"
 
 const skill = "live-marker"
 const marker = "SKILLBODY-7781"
 // A PNG of one pixel.
 const png = Uint8Array.from(
   atob(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   ),
-  (char) => char.charCodeAt(0)
+  (char) => char.charCodeAt(0),
 )
 
 const agent = defineAgent({
@@ -164,7 +163,7 @@ const settled = (runId: string): Promise<RunRecord> =>
         ? run
         : null
     },
-    180_000
+    180_000,
   )
 
 test("the pinned claude has the built-in names of the slash rule, and runs a skill of the repository", async () => {
@@ -220,7 +219,7 @@ async function startWith(input: string, ids: string[]): Promise<RunRecord> {
           steerId: null,
         })
         return created
-      })
+      }),
   )
   if (run === null) throw new Error("The start stored no run.")
   return run
@@ -251,9 +250,9 @@ test("a skill call with an image as a steer runs the skill, and the model gets t
     "the Bash call starts",
     async () =>
       (await readEventsAfter(db, run.id, 0)).some(
-        (event) => event.type === "tool.input" && event.toolName === "Bash"
+        (event) => event.type === "tool.input" && event.toolName === "Bash",
       ) || null,
-    120_000
+    120_000,
   )
   const steer = await steerer.steer(run.id, `/${skill} STEER-A`, [
     await uploadImage(),

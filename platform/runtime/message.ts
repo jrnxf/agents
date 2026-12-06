@@ -21,7 +21,7 @@ export function messageText(text: string, lines: readonly string[]): string {
 
 export function messageContent(
   text: string,
-  attachments?: MessageAttachments
+  attachments?: MessageAttachments,
 ): UserContent {
   const full = messageText(text, attachments?.lines ?? [])
   const images = attachments?.images ?? []

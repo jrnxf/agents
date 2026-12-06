@@ -1,7 +1,18 @@
 import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { StreamStep } from "@/api/sse"
+import { CallDetail, callDiff, callTerminal, inTerminal } from "./call-detail"
+import { useOpenCall } from "./call-sheet"
+import { CodeSpans } from "./code-spans"
+import { DiffCounts } from "./diff-block"
+import {
+  CallError,
+  IoBlock,
+  inputText,
+  showsError,
+  stepIcon,
+  toolIcon,
+} from "./steps"
+import { TerminalEndNote } from "./terminal-block"
 import { agentCall } from "@/api/builtin-steps"
 import { commandLine, commandOf } from "@/api/steps"
 import { formatStepDuration } from "@/api/transcript"
@@ -19,19 +30,9 @@ import {
   type ToolState,
 } from "@/components/ai/tool"
 import { useIsPhone } from "@/hooks/use-media-query"
-import { CallDetail, callDiff, callTerminal, inTerminal } from "./call-detail"
-import { useOpenCall } from "./call-sheet"
-import { CodeSpans } from "./code-spans"
-import { DiffCounts } from "./diff-block"
-import {
-  CallError,
-  IoBlock,
-  inputText,
-  showsError,
-  stepIcon,
-  toolIcon,
-} from "./steps"
-import { TerminalEndNote } from "./terminal-block"
+import { cn } from "@/lib/utils"
+
+import type { StreamStep } from "@/api/sse"
 
 /** The state of one call, in the words of AI Elements. */
 export function stepState(step: StreamStep): ToolState {
@@ -108,7 +109,7 @@ function SubagentWords({ step }: { step: StreamStep }) {
         "py-0.5 text-[0.8125rem] leading-5 wrap-break-word whitespace-pre-wrap",
         step.kind === "thinking"
           ? "text-muted-foreground italic"
-          : "text-foreground/90"
+          : "text-foreground/90",
       )}
     >
       <CodeSpans text={text} />
@@ -140,7 +141,7 @@ function SubagentRail({ entries }: { entries: SubagentEntry[] }) {
           </div>
         ) : (
           <SubagentWords key={entry.step.step} step={entry.step} />
-        )
+        ),
       )}
     </div>
   )

@@ -12,10 +12,11 @@ import {
   unsentBytes,
   type AttachmentRecord,
 } from "../db/attachments"
-import type { Db } from "../db/pool"
 import { readDisk } from "../disk"
 import { attachmentLimits, formatBytes } from "./limits"
 import { imageTypeOf, MAGIC_BYTES, sniff } from "./sniff"
+
+import type { Db } from "../db/pool"
 
 const GIB = 1024 ** 3
 
@@ -23,7 +24,7 @@ const GIB = 1024 ** 3
 export class UploadError extends Error {
   constructor(
     readonly status: 400 | 413 | 422 | 507,
-    message: string
+    message: string,
   ) {
     super(message)
     this.name = "UploadError"
@@ -90,7 +91,7 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
       (error: unknown) => {
         made = null
         throw error
-      }
+      },
     )
     return made
   }
@@ -108,14 +109,14 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
       if (unsent + reserved + length > pendingBytes) {
         throw new UploadError(
           507,
-          `The unsent uploads would pass ${formatBytes(pendingBytes)}. Send or remove some first.`
+          `The unsent uploads would pass ${formatBytes(pendingBytes)}. Send or remove some first.`,
         )
       }
       const disk = await diskOf(dir)
       if (disk !== null && disk.freeBytes - reserved - length < minFreeBytes) {
         throw new UploadError(
           507,
-          `The disk of the service would fall under ${deps.minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`
+          `The disk of the service would fall under ${deps.minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`,
         )
       }
       reserved += length
@@ -144,7 +145,7 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
       ) {
         throw new UploadError(
           422,
-          `An image can be at most ${attachmentLimits.imagePixels} px on each side. This one is ${sniffed.width} x ${sniffed.height} px.`
+          `An image can be at most ${attachmentLimits.imagePixels} px on each side. This one is ${sniffed.width} x ${sniffed.height} px.`,
         )
       }
       await rename(temp, final)
@@ -180,7 +181,7 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
   async function writeBody(
     body: ReadableStream<Uint8Array>,
     temp: string,
-    length: number
+    length: number,
   ): Promise<{ sha256: string; image: boolean }> {
     const hasher = new Bun.CryptoHasher("sha256")
     const handle = await open(temp, "wx", 0o600)
@@ -193,7 +194,7 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
         if (count > length) {
           throw new UploadError(
             400,
-            "The body is longer than its Content-Length."
+            "The body is longer than its Content-Length.",
           )
         }
         if (image === null) {
@@ -203,7 +204,7 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
             if (image && length > attachmentLimits.imageBytes) {
               throw new UploadError(
                 413,
-                tooLarge("An image", attachmentLimits.imageBytes)
+                tooLarge("An image", attachmentLimits.imageBytes),
               )
             }
           }

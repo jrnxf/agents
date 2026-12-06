@@ -14,13 +14,14 @@
 // reduced answer 2 times, and check C3 (risk R1) has not shown that a setup
 // token can read it. So the service has nothing to lose when it is gone.
 
-import type { Config } from "../config"
-import { noLiveSpend, type LiveSpend } from "./rules"
 import {
   latestWindowSamples,
   sumCostByAgent,
   type UsageSample,
 } from "../db/usage"
+import { noLiveSpend, type LiveSpend } from "./rules"
+
+import type { Config } from "../config"
 import type { Db } from "../db/pool"
 import type {
   ApiAgentBudget,
@@ -46,14 +47,14 @@ export type Period = { start: Date; end: Date }
  */
 export function planPeriod(
   resetsAt: Date | null,
-  now: Date
+  now: Date,
 ): Period & { aligned: boolean } {
   if (resetsAt === null) {
     return { start: new Date(now.getTime() - weekMs), end: now, aligned: false }
   }
   const missed = Math.max(
     0,
-    Math.floor((now.getTime() - resetsAt.getTime()) / weekMs) + 1
+    Math.floor((now.getTime() - resetsAt.getTime()) / weekMs) + 1,
   )
   const end = new Date(resetsAt.getTime() + missed * weekMs)
   // Aligned only while the reset of the sample is ahead. A rolled window
@@ -121,7 +122,7 @@ export async function readUsage(
   registry: Pick<Registry, "agents">,
   settings: UsageSettings,
   now: Date,
-  live: LiveSpend = noLiveSpend
+  live: LiveSpend = noLiveSpend,
 ): Promise<UsageResponse> {
   // The plan windows come from plan-pool runs only, as in the enforcer.
   const samples = await latestWindowSamples(db, { pool: "plan" })
@@ -132,7 +133,7 @@ export async function readUsage(
   // record that is written between the two reads then counts twice for a
   // moment, and is never missed.
   const agentLive = new Map(
-    registry.agents().map((agent) => [agent.id, live.agent(agent.id)])
+    registry.agents().map((agent) => [agent.id, live.agent(agent.id)]),
   )
   const apiLive = live.pool("api")
   const planLive = live.pool("plan")

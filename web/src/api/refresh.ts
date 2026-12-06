@@ -9,14 +9,14 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query"
  */
 export async function refresh(
   client: QueryClient,
-  queryKey: QueryKey
+  queryKey: QueryKey,
 ): Promise<void> {
   const busy = client.isFetching({ queryKey }) > 0
   await client.invalidateQueries({ queryKey }, { cancelRefetch: false })
   if (busy) {
     await client.refetchQueries(
       { queryKey, type: "active" },
-      { cancelRefetch: false }
+      { cancelRefetch: false },
     )
   }
 }

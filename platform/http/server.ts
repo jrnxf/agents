@@ -1,22 +1,18 @@
 import { stat } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 
-import type { Config } from "../config"
-import type { Registry } from "../registry"
-
-import type { Db } from "../db/pool"
-import type { NotificationChannel } from "../notify/channel"
-import type { Executor } from "../runs/executor"
-import { createSkillLists, type SkillLists } from "../runs/skills"
-import type { Sandbox } from "../sandbox"
-import type { TicketReader } from "../tickets/github"
-import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
-
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
-import type { Attachments } from "../attachments/service"
-import type { ApiRelay } from "./api-types"
-import { checkRequest, guardPolicy } from "./guards"
 import { remember } from "../remember"
+import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
+import { createSkillLists, type SkillLists } from "../runs/skills"
+import { checkRequest, guardPolicy } from "./guards"
+import {
+  errorResponse,
+  HttpError,
+  Router,
+  type Route,
+  type RouteContext,
+} from "./router"
 import { agentRoutes } from "./routes/agents"
 import { attachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
@@ -30,13 +26,16 @@ import { scheduleRoutes } from "./routes/schedule"
 import { skillRoutes } from "./routes/skills"
 import { ticketRoutes } from "./routes/tickets"
 import { usageRoutes } from "./routes/usage"
-import {
-  errorResponse,
-  HttpError,
-  Router,
-  type Route,
-  type RouteContext,
-} from "./router"
+
+import type { Attachments } from "../attachments/service"
+import type { Config } from "../config"
+import type { Db } from "../db/pool"
+import type { NotificationChannel } from "../notify/channel"
+import type { Registry } from "../registry"
+import type { Executor } from "../runs/executor"
+import type { Sandbox } from "../sandbox"
+import type { TicketReader } from "../tickets/github"
+import type { ApiRelay } from "./api-types"
 
 // What the routes need. Later tasks add their own deps here.
 export type ServerDeps = {
@@ -110,13 +109,13 @@ export function defaultRoutes(
     | "push"
     | "sandbox"
   >,
-  streams: { liveBuffer: LiveBuffer; keepaliveMs: number }
+  streams: { liveBuffer: LiveBuffer; keepaliveMs: number },
 ): Route[] {
   const { sandbox } = deps
   // Each is one Podman command, and a screen asks again and again.
   const imageTools = remember(
     async (image: string) => (await sandbox?.imageTools(image)) ?? null,
-    PODMAN_READ_MS
+    PODMAN_READ_MS,
   )
   const storage = remember(async () => {
     if (sandbox === undefined) throw new Error("The service has no sandbox.")
@@ -164,7 +163,7 @@ export function defaultRoutes(
             .flatMap((entry) =>
               entry.kind === "agent" && entry.workspace
                 ? [entry.workspace.limits.memoryMb]
-                : []
+                : [],
             ),
         live: () => deps.executor.liveSandboxes(),
         storage: () => storage(""),
@@ -259,7 +258,7 @@ async function isFile(path: string): Promise<boolean> {
 
 async function serveStatic(
   root: string,
-  pathname: string
+  pathname: string,
 ): Promise<Response | null> {
   let decoded: string
   try {
@@ -309,7 +308,7 @@ export function startServer(options: ServerOptions): HttpServer {
 
   async function handle(
     request: Request,
-    server: Bun.Server<undefined>
+    server: Bun.Server<undefined>,
   ): Promise<Response> {
     const url = new URL(request.url)
     const match = router.match(request.method, url.pathname)
@@ -342,8 +341,8 @@ export function startServer(options: ServerOptions): HttpServer {
           405,
           "method_not_allowed",
           `Use ${match.allowed.join(" or ")} here.`,
-          { Allow: match.allowed.join(", ") }
-        )
+          { Allow: match.allowed.join(", ") },
+        ),
       )
     }
 
@@ -378,7 +377,7 @@ export function startServer(options: ServerOptions): HttpServer {
         // The text stays in the log. The client gets a fixed message.
         console.error("Unhandled error in a route:", error)
         return withSecurityHeaders(
-          errorResponse(new HttpError(500, "internal", "Internal error."))
+          errorResponse(new HttpError(500, "internal", "Internal error.")),
         )
       }
     },

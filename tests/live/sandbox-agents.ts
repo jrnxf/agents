@@ -4,10 +4,9 @@
 // defaults of the spec: 2 GiB, 2 processors and 512 processes (M4 6.9).
 // Each run has a low spend cap, so the checks together cost little.
 
+import { MODEL, REPOSITORY } from "./sandbox-harness"
 import { defineAgent, manual, type AgentDefinition } from "@/platform/define"
 import { prOpen } from "@/platform/tools"
-
-import { MODEL, REPOSITORY } from "./sandbox-harness"
 
 const base = {
   model: MODEL,

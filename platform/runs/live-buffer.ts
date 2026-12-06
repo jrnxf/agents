@@ -42,7 +42,7 @@ export type LiveBuffer = {
 }
 
 export function createLiveBuffer(
-  executor: Pick<Executor, "subscribeAll">
+  executor: Pick<Executor, "subscribeAll">,
 ): LiveBuffer {
   const blocks = new Map<string, OpenBlock>()
   const steps = new Map<string, number>()

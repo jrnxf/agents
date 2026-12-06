@@ -1,8 +1,9 @@
 "use client"
 
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
-import * as React from "react"
 import { cn } from "cn"
+import * as React from "react"
+
 import {
   type SegmentedControlSize,
   segmentedControlIndicatorSurfaceClassName,
@@ -24,7 +25,7 @@ export function Tabs({
     <TabsPrimitive.Root
       className={cn(
         "flex flex-col gap-2 data-[orientation=vertical]:flex-row",
-        className
+        className,
       )}
       data-slot="tabs"
       {...props}
@@ -50,7 +51,7 @@ export function TabsList({
         variant === "default"
           ? "rounded-lg bg-muted p-0.5 text-muted-foreground"
           : "data-[orientation=horizontal]:py-1 data-[orientation=vertical]:px-1 *:data-[slot=tabs-tab]:hover:bg-accent",
-        className
+        className,
       )}
       data-size={size}
       data-slot="tabs-list"
@@ -64,7 +65,7 @@ export function TabsList({
           "absolute bottom-0 left-0 h-(--active-tab-height) w-(--active-tab-width) translate-x-(--active-tab-left) -translate-y-(--active-tab-bottom) transition-[width,translate] duration-200 ease-in-out motion-reduce:transition-none",
           variant === "underline"
             ? "z-10 bg-primary data-[orientation=horizontal]:h-0.5 data-[orientation=horizontal]:translate-y-px data-[orientation=vertical]:w-0.5 data-[orientation=vertical]:-translate-x-px"
-            : cn("-z-1", segmentedControlIndicatorSurfaceClassName)
+            : cn("-z-1", segmentedControlIndicatorSurfaceClassName),
         )}
         data-slot="tab-indicator"
       />
@@ -88,7 +89,7 @@ export function TabsTab({
         "relative flex shrink-0 grow cursor-pointer items-center justify-center rounded-md border border-transparent text-base font-medium whitespace-nowrap outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring data-[orientation=vertical]:w-full data-[orientation=vertical]:justify-start sm:text-sm data-disabled:pointer-events-none data-disabled:opacity-64 data-active:text-foreground",
         segmentedControlItemLayoutClassName,
         segmentedControlItemSizeClassNames[resolvedSize],
-        className
+        className,
       )}
       data-size={resolvedSize}
       data-slot="tabs-tab"
@@ -105,7 +106,7 @@ export function TabsPanel({
     <TabsPrimitive.Panel
       className={cn(
         "flex-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
-        className
+        className,
       )}
       data-slot="tabs-content"
       {...props}

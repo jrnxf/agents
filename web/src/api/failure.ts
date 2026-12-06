@@ -112,7 +112,7 @@ function keptShort(step: number): string {
 // pass. An error of the model API names the API, as its text is the cause.
 function stopWords(
   kind: FailureKind,
-  step: number | null
+  step: number | null,
 ): { label: string; heading: string } {
   if (kind === "model_api") {
     return {

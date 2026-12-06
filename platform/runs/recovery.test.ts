@@ -14,21 +14,6 @@ import {
   test,
 } from "bun:test"
 
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
-import { toSdkName } from "@/platform/define/names"
-import askAgent from "@/tests/fixtures/agents/ask-agent"
-import writeAgent, {
-  hooks,
-  resetWriteTool,
-  savedNotes,
-  toolRuns,
-} from "@/tests/fixtures/agents/write-tool"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import {
   answerApproval,
   claimResume,
@@ -37,8 +22,6 @@ import {
 } from "../db/approvals"
 import { getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
-import { hookedDb } from "@/tests/support/faulty-db"
-
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
@@ -50,6 +33,32 @@ import {
   setRunSession,
   upsertStep,
 } from "../db/runs"
+import {
+  createLedger,
+  createToolCaller,
+  forgetRunningCalls,
+} from "../runtime/ledger"
+import { createEventMapper, type MapperState } from "../runtime/map-events"
+import { approvalDecider, matchKey } from "./approvals"
+import { createExecutor, type Executor, type ExecutorNotice } from "./executor"
+import { rebuildStream, recoveryPrompt } from "./recovery"
+import { toSdkName } from "@/platform/define/names"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import askAgent from "@/tests/fixtures/agents/ask-agent"
+import writeAgent, {
+  hooks,
+  resetWriteTool,
+  savedNotes,
+  toolRuns,
+} from "@/tests/fixtures/agents/write-tool"
+import { hookedDb } from "@/tests/support/faulty-db"
+
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+
 import type { Registry } from "../registry"
 import type {
   AttachmentRef,
@@ -59,12 +68,6 @@ import type {
   StoredEvent,
   StoredEventBody,
 } from "../runtime/events"
-import {
-  createLedger,
-  createToolCaller,
-  forgetRunningCalls,
-} from "../runtime/ledger"
-import { createEventMapper, type MapperState } from "../runtime/map-events"
 import type {
   ResumeRunInput,
   RunHandle,
@@ -72,9 +75,6 @@ import type {
   Runner,
   StartRunInput,
 } from "../runtime/runner"
-import { approvalDecider, matchKey } from "./approvals"
-import { createExecutor, type Executor, type ExecutorNotice } from "./executor"
-import { rebuildStream, recoveryPrompt } from "./recovery"
 
 let postgres: TestPostgres
 // Each test of the executor gets its own database, so recover() finds only
@@ -151,11 +151,11 @@ async function runningRun(agentId = writeAgent.id): Promise<string> {
 // of the steps. The seqs go on from the last event of the run.
 async function logged(
   runId: string,
-  bodies: StoredEventBody[]
+  bodies: StoredEventBody[],
 ): Promise<StoredEvent[]> {
   const last = (await readEventsAfter(db, runId, 0)).at(-1)?.seq ?? 0
   const events = bodies.map(
-    (body, index) => ({ ...body, seq: last + 1 + index }) as StoredEvent
+    (body, index) => ({ ...body, seq: last + 1 + index }) as StoredEvent,
   )
   for (const event of events) {
     await appendEvents(db, runId, [event])
@@ -193,7 +193,7 @@ function runStart(id = sessionId): StoredEventBody {
 function toolStart(
   step: number,
   name: string,
-  toolUseId: string
+  toolUseId: string,
 ): StoredEventBody {
   return {
     type: "step.start",
@@ -210,7 +210,7 @@ function callTool(
   name: string,
   input: JsonObject,
   toolUseId: string,
-  agent = writeAgent
+  agent = writeAgent,
 ) {
   const tool = agent.tools.find((one) => one.name === name)
   if (tool === undefined) throw new Error(`No tool ${name}.`)
@@ -229,7 +229,7 @@ async function killedCall(
   name: string,
   input: JsonObject,
   toolUseId: string,
-  takeEffect: () => void = () => undefined
+  takeEffect: () => void = () => undefined,
 ): Promise<void> {
   const entered = deferred()
   hooks.enter = async () => {
@@ -281,7 +281,7 @@ function scriptedRunner(
     hang?: boolean
     /** The steers that the hanging stream never delivered. */
     undelivered?: { id: string; text: string }[]
-  } = {}
+  } = {},
 ): Script {
   const starts: StartRunInput[] = []
   const resumes: ResumeRunInput[] = []
@@ -289,7 +289,7 @@ function scriptedRunner(
   const handle = (
     session: string,
     state: MapperState,
-    resumed: boolean
+    resumed: boolean,
   ): RunHandle => {
     const stopped = deferred()
     let seq = state.nextSeq
@@ -344,7 +344,7 @@ function scriptedRunner(
             costBaselineUsd: 0,
             waitingTools: [],
           },
-          false
+          false,
         )
       },
       resume(input) {
@@ -683,7 +683,7 @@ describe("the rebuild of a stream from its log", () => {
     const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
 
     expect(
-      rebuildStream(log, null).mapperState.backgroundAgents
+      rebuildStream(log, null).mapperState.backgroundAgents,
     ).toBeUndefined()
   })
 
@@ -719,7 +719,7 @@ describe("the rebuild of a stream from its log", () => {
     ])
     // Before the resumed stream began, the model has not seen the name.
     expect(
-      rebuildStream(log.slice(0, 2), saved).mapperState.backgroundAgents
+      rebuildStream(log.slice(0, 2), saved).mapperState.backgroundAgents,
     ).toEqual(["toolu_agent"])
   })
 
@@ -780,7 +780,7 @@ describe("recovery at start", () => {
       toolStart(2, "notes.save", "toolu_save"),
     ])
     await killedCall(runId, "notes.save", { title: "trip" }, "toolu_save", () =>
-      savedNotes.set("toolu_save", "trip")
+      savedNotes.set("toolu_save", "trip"),
     )
     const ranBefore = toolRuns.length
     const script = scriptedRunner()
@@ -812,7 +812,7 @@ describe("recovery at start", () => {
     // The resumed stream goes on after the log, with no seq taken twice.
     const events = await readEventsAfter(db, runId, 0)
     expect(events.map((event) => event.seq)).toEqual(
-      events.map((_, index) => index + 1)
+      events.map((_, index) => index + 1),
     )
   })
 
@@ -855,7 +855,7 @@ describe("recovery at start", () => {
       runId,
       "mail.send",
       { to: "crew@example.com", subject: "trip" },
-      "toolu_mail"
+      "toolu_mail",
     )
     hooks.enter = null
     const script = scriptedRunner()
@@ -875,7 +875,7 @@ describe("recovery at start", () => {
     // effect, and before the step.start event was stored.
     await logged(runId, [runStart()])
     await killedCall(runId, "notes.save", { title: "trip" }, "toolu_save", () =>
-      savedNotes.set("toolu_save", "trip")
+      savedNotes.set("toolu_save", "trip"),
     )
     const script = scriptedRunner()
 
@@ -992,15 +992,15 @@ describe("recovery at start", () => {
       expect.objectContaining({
         type: "state",
         run: expect.objectContaining({ id: runId, state: "waiting" }),
-      })
+      }),
     )
     expect(
       notices.some(
         (notice) =>
           notice.type === "event" &&
           notice.runId === runId &&
-          notice.event.type === "approval"
-      )
+          notice.event.type === "approval",
+      ),
     ).toBe(true)
 
     if (approval === undefined) throw new Error("No rerun approval.")
@@ -1055,7 +1055,7 @@ describe("recovery at start", () => {
     ])
     // The steer is not lost: the first message of the resume carries it.
     expect(script.resumes[0]?.prompt).toContain(
-      "Note from the owner: Also read the map."
+      "Note from the owner: Also read the map.",
     )
     expect(script.resumes[0]?.mapperState).toMatchObject({
       nextSeq: 9,
@@ -1123,14 +1123,14 @@ describe("recovery at start", () => {
       expect(script.resumes).toHaveLength(1)
       const resume = script.resumes[0]
       expect(resume?.prompt).toContain(
-        "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+        "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none.",
       )
       expect(resume?.prompt).toContain("start it again")
       // The new stream starts with no live subagent, so the end of its
       // main turn ends the run.
       expect(resume?.mapperState.backgroundAgents).toBeUndefined()
       expect((await getRun(db, runId))?.state).toBe("succeeded")
-    }
+    },
   )
 })
 
@@ -1162,7 +1162,7 @@ test("a resume of a list that a recovery rebuilt says only that a report that di
   await executor.close()
 
   expect(script.resumes[0]?.prompt).toContain(
-    "The run stopped the background subagent of your Agent call toolu_agent if it still ran. If you got no report from it, none will come."
+    "The run stopped the background subagent of your Agent call toolu_agent if it still ran. If you got no report from it, none will come.",
   )
   expect(script.resumes[0]?.mapperState.backgroundAgentsUnsure).toBeUndefined()
 })
@@ -1198,7 +1198,7 @@ test("a retry from the failed step names the background subagent that the failur
   expect(resume?.forkSession).toBe(true)
   expect(resume?.prompt).toContain("This is a retry")
   expect(resume?.prompt).toContain(
-    "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+    "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none.",
   )
   expect(resume?.mapperState.backgroundAgents).toBeUndefined()
   expect((await getRun(db, run.id))?.state).toBe("succeeded")
@@ -1208,7 +1208,7 @@ test("a retry from the failed step names the background subagent that the failur
 // waits for its resume. `saved` adds to the mapper state that it saved.
 async function answeredRun(
   saved: Partial<MapperState>,
-  note: string | null = null
+  note: string | null = null,
 ): Promise<string> {
   const runId = await runningRun(askAgent.id)
   const call = {
@@ -1291,7 +1291,7 @@ describe("the stop for a deploy", () => {
     expect(report.recovered).toEqual([run.id])
     expect(next.resumes).toHaveLength(1)
     expect(next.resumes[0]?.sessionId).toBe(
-      "00000000-0000-4000-8000-0000000000f1"
+      "00000000-0000-4000-8000-0000000000f1",
     )
     expect((await getRun(db, run.id))?.state).toBe("succeeded")
   })
@@ -1376,7 +1376,7 @@ describe("the stop for a deploy", () => {
 
     expect(next.resumes).toHaveLength(1)
     expect(next.resumes[0]?.prompt).toContain(
-      "Note from the owner: Also read the map."
+      "Note from the owner: Also read the map.",
     )
     expect((await getRun(db, run.id))?.state).toBe("succeeded")
   })

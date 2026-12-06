@@ -49,7 +49,7 @@ export class MissingCredentialError extends Error {
 
   constructor(pool: Pool, variable: CredentialVariable) {
     super(
-      `The ${pool} pool needs ${variable}, and the service has no value for it. Set ${variable} in the environment of the service.`
+      `The ${pool} pool needs ${variable}, and the service has no value for it. Set ${variable} in the environment of the service.`,
     )
     this.name = "MissingCredentialError"
     this.pool = pool

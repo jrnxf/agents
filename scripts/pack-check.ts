@@ -10,12 +10,11 @@
 // or a warm Bun cache, and Postgres 17 for `agents dev` (on PATH or in
 // PG_BIN).
 
+import { $ } from "bun"
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
-
-import { $ } from "bun"
 
 const root = resolve(import.meta.dir, "..")
 const packageName = "@jrnxf/agents"
@@ -69,7 +68,7 @@ async function freePort(): Promise<number> {
 async function waitFor(
   url: string,
   ms: number,
-  server: { exitCode: number | null }
+  server: { exitCode: number | null },
 ): Promise<Response> {
   const end = Date.now() + ms
   for (;;) {
@@ -95,7 +94,7 @@ try {
   await step("pack", async () => {
     await $`bun pm pack --destination ${packDir} --quiet`.cwd(root).quiet()
     const [name, ...more] = (await readdir(packDir)).filter((file) =>
-      file.endsWith(".tgz")
+      file.endsWith(".tgz"),
     )
     if (name === undefined || more.length > 0) {
       fail(`expected one tarball in ${packDir}`)
@@ -136,7 +135,7 @@ try {
       const output = await $`bun run check`.cwd(project).text()
       if (output.trim() !== example.ids) {
         fail(
-          `agents check printed ${JSON.stringify(output)}, not "${example.ids}"`
+          `agents check printed ${JSON.stringify(output)}, not "${example.ids}"`,
         )
       }
     })
@@ -164,7 +163,7 @@ try {
     }
     const testFiles = (await readdir(installed, { recursive: true })).filter(
       (file) =>
-        file.endsWith(".test.ts") && !file.split("/").includes("node_modules")
+        file.endsWith(".test.ts") && !file.split("/").includes("node_modules"),
     )
     if (testFiles.length > 0) {
       fail(`the package holds test files: ${testFiles.join(", ")}`)
@@ -211,7 +210,7 @@ try {
     if (code !== 0) {
       console.error(await new Response(dev.stderr).text())
       fail(
-        `agents dev did not stop cleanly: exit ${code}, signal ${dev.signalCode}`
+        `agents dev did not stop cleanly: exit ${code}, signal ${dev.signalCode}`,
       )
     }
   })

@@ -2,8 +2,9 @@
 // answer for one issue or pull request, read by the real reader of ./github.
 // A test can change a fixture between two reads, as an edit on GitHub does.
 
-import type { GitHubGraphQL } from "../github/app"
 import { readyLabel } from "./github"
+
+import type { GitHubGraphQL } from "../github/app"
 
 export type FakeBlocker = {
   number: number
@@ -101,7 +102,7 @@ function rawIssue(number: number, fixture: FakeIssue) {
 // requests from the branch `$bN`.
 export function fakeGraphQL(
   issues: Record<number, FakeIssue>,
-  pullRequests: Record<number, FakePullRequest> = {}
+  pullRequests: Record<number, FakePullRequest> = {},
 ): GitHubGraphQL {
   return {
     async query(_repository, _permissions, _query, variables) {
@@ -134,7 +135,7 @@ export function fakeGraphQL(
           repository[`b${branch[1]}`] = {
             nodes: Object.entries(pullRequests)
               .filter(
-                ([, pr]) => pr.state === "OPEN" && pr.headRefName === value
+                ([, pr]) => pr.state === "OPEN" && pr.headRefName === value,
               )
               .map(([number, pr]) => ({
                 number: Number(number),

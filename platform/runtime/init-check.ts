@@ -25,7 +25,7 @@ export function expectedSdkTools(agent: Agent, builtins = false): string[] {
 export function checkInitTools(
   agent: Agent,
   tools: readonly string[],
-  builtins = false
+  builtins = false,
 ): InitCheck {
   const expected = new Set(expectedSdkTools(agent, builtins))
   const actual = new Set(tools)

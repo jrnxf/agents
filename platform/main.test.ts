@@ -7,6 +7,7 @@
 // empty agents folder, and the host probe asks GET /api/agents.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { createHmac } from "node:crypto"
 import {
   chmodSync,
   existsSync,
@@ -17,31 +18,32 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { createHmac } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Subprocess } from "bun"
 
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter } from "@/platform/db/runs"
-import type { MachineResponse } from "@/platform/http/api-types"
 import { serviceOf, startService, stopBoundMs } from "@/platform/main"
 import { recoveryPrompt } from "@/platform/runs/recovery"
-import { realClock } from "@/platform/triggers/relay"
-import type { FakeStep } from "@/tests/support/fake-claude"
-import { startFakeQueue } from "@/tests/support/fake-queue"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { realClock } from "@/platform/triggers/relay"
+import { startFakeQueue } from "@/tests/support/fake-queue"
 import {
   freePort,
   spawnService,
   until,
   type ServiceProcess,
 } from "@/tests/support/service-process"
+
+import type { Subprocess } from "bun"
+
+import type { MachineResponse } from "@/platform/http/api-types"
+import type { FakeStep } from "@/tests/support/fake-claude"
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "main-test-")))
 const support = join(import.meta.dir, "../tests/support")
@@ -82,11 +84,11 @@ function fakeClaude(name: string, steps: FakeStep[]) {
   const executable = join(dir, "claude")
   writeFileSync(
     scriptPath,
-    JSON.stringify({ steps, log: logPath, fixtureDir: sdkFixtures })
+    JSON.stringify({ steps, log: logPath, fixtureDir: sdkFixtures }),
   )
   writeFileSync(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${join(support, "fake-claude.ts")}" "${scriptPath}" "$@"\n`
+    `#!/bin/sh\nexec "${process.execPath}" "${join(support, "fake-claude.ts")}" "${scriptPath}" "$@"\n`,
   )
   chmodSync(executable, 0o755)
   return {
@@ -103,7 +105,7 @@ function fakeClaude(name: string, steps: FakeStep[]) {
 
 async function start(
   port: number,
-  executable: string
+  executable: string,
 ): Promise<ServiceProcess> {
   const service = await spawnService(join(support, "stop-service.ts"), {
     PATH: process.env.PATH,
@@ -152,7 +154,7 @@ test("SIGTERM stops a live run at once and exits, and the next start resumes the
   expect(stopMs).toBeLessThan(stopBoundMs)
   // The child got no interrupt request, and the run stays in `running`.
   expect(first.log().filter((entry) => entry.subtype === "interrupt")).toEqual(
-    []
+    [],
   )
   expect((await getRun(db, run.id))?.state).toBe("running")
 
@@ -273,11 +275,11 @@ test("with the relay settings the service pulls the queue and starts the run of 
     const service = await startService({ ...options, env: await env(true) })
     try {
       await until("the acknowledge of the message", () =>
-        queue.messages()[0]?.acked ? true : null
+        queue.messages()[0]?.acked ? true : null,
       )
       const runs = await ownDb.query<{ agent_id: string }>(
         "SELECT agent_id FROM runs WHERE trigger_detail->>'deliveryId' = $1",
-        [deliveryId]
+        [deliveryId],
       )
       expect(runs.map((run) => run.agent_id)).toEqual(["webhook-agent"])
       // The Relay card reads the state of the puller from the API.
@@ -339,6 +341,6 @@ test("a service with no agents folder does not start, and names the folder", asy
       },
       agentsDir: missing,
       log: () => undefined,
-    })
+    }),
   ).rejects.toThrow(`Agent folder "${missing}" does not exist.`)
 })

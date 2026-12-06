@@ -1,7 +1,6 @@
-import * as React from "react"
 import { PaperclipIcon, XIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
   HoverCard,
@@ -13,6 +12,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { cn } from "@/lib/utils"
 
 /** The roles of the `ai` package, kept local so no package is needed. */
 export type Role = "user" | "assistant" | "system"
@@ -42,7 +42,7 @@ export function Message({
         from === "user"
           ? "is-user ml-auto max-w-[85%] items-end md:max-w-[80%]"
           : "is-assistant",
-        className
+        className,
       )}
       {...props}
     />
@@ -60,7 +60,7 @@ export function MessageContent({
         "flex w-fit max-w-full min-w-0 flex-col gap-3 text-[0.9375rem] leading-7 wrap-break-word",
         "group-[.is-user]/message:rounded-[1.25rem] group-[.is-user]/message:bg-muted group-[.is-user]/message:px-4 group-[.is-user]/message:py-2.5 group-[.is-user]/message:leading-6 dark:group-[.is-user]/message:bg-secondary",
         "group-[.is-assistant]/message:w-full group-[.is-assistant]/message:text-foreground",
-        className
+        className,
       )}
       {...props}
     />
@@ -138,7 +138,7 @@ export function MessageAttachments({
     <div
       className={cn(
         "ml-auto flex w-fit flex-wrap items-start justify-end gap-2",
-        className
+        className,
       )}
       {...props}
     />
@@ -174,7 +174,7 @@ export function MessageAttachment({
               image
                 ? "size-24"
                 : "flex h-14 max-w-60 items-center gap-2.5 pr-3 pl-2",
-              className
+              className,
             )}
           />
         }

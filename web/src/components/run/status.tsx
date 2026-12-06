@@ -1,6 +1,7 @@
 import { BanIcon, ClockIcon, PlayIcon, WebhookIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+
 import type { RunStatus, StripState, TriggerKind } from "@/api/view"
 
 const label: Record<RunStatus, string> = {
@@ -52,7 +53,7 @@ function Dot({
       data-level={level}
       className={cn(
         "flex size-4 shrink-0 items-center justify-center",
-        className
+        className,
       )}
     >
       <span className={cn("size-2 rounded-full", tone)} />
@@ -76,7 +77,7 @@ export function StatusIcon({
       <span
         className={cn(
           "flex size-4 shrink-0 items-center justify-center",
-          className
+          className,
         )}
       >
         <span className="live-dot" />
@@ -150,7 +151,7 @@ export function StatusText({
       className={cn(
         "inline-flex items-center gap-1.5 text-[0.8125rem] font-medium whitespace-nowrap",
         tone[status],
-        className
+        className,
       )}
     >
       <StatusIcon status={status} />
@@ -182,7 +183,7 @@ export function StatusBadge({
           status === "cancelled" ||
           status === "scheduled") &&
           "border-border text-muted-foreground",
-        className
+        className,
       )}
     >
       <StatusIcon status={status} className="size-3.5" />
@@ -226,7 +227,7 @@ export function RunStrip({
             s === "fail" && "bg-destructive",
             s === "cancel" && "border border-foreground/25 bg-transparent",
             s === "run" && "animate-pulse bg-live-dot",
-            s === "wait" && "bg-attn-dot"
+            s === "wait" && "bg-attn-dot",
           )}
         />
       ))}
@@ -275,13 +276,13 @@ export function Meter({
       aria-valuemax={100}
       className={cn(
         "relative block h-1.5 w-full rounded-full bg-foreground/10",
-        className
+        className,
       )}
     >
       <span
         className={cn(
           "absolute inset-y-0 left-0 rounded-full",
-          tone === "live" ? "bg-live-dot" : "bg-foreground/70"
+          tone === "live" ? "bg-live-dot" : "bg-foreground/70",
         )}
         style={{ width: `${Math.min(100, value)}%` }}
       />

@@ -279,7 +279,7 @@ export const budgetOverrides = pgTable(
       .defaultNow()
       .notNull(),
   },
-  (table) => [primaryKey({ columns: [table.runId, table.reason] })]
+  (table) => [primaryKey({ columns: [table.runId, table.reason] })],
 )
 
 export const scheduleControls = pgTable(
@@ -292,7 +292,7 @@ export const scheduleControls = pgTable(
       .defaultNow()
       .notNull(),
   },
-  (table) => [primaryKey({ columns: [table.agentId, table.scheduleIndex] })]
+  (table) => [primaryKey({ columns: [table.agentId, table.scheduleIndex] })],
 )
 
 export const scheduleSkips = pgTable(
@@ -309,7 +309,7 @@ export const scheduleSkips = pgTable(
     primaryKey({
       columns: [table.agentId, table.scheduleIndex, table.slotKey],
     }),
-  ]
+  ],
 )
 
 export const runEvents = pgTable(
@@ -323,7 +323,7 @@ export const runEvents = pgTable(
       .defaultNow()
       .notNull(),
   },
-  (table) => [primaryKey({ columns: [table.runId, table.seq] })]
+  (table) => [primaryKey({ columns: [table.runId, table.seq] })],
 )
 
 export const scheduleSlots = pgTable(
@@ -339,7 +339,7 @@ export const scheduleSlots = pgTable(
       .notNull(),
     claimToken: uuid("claim_token").defaultRandom().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.agentId, table.slotKey] })]
+  (table) => [primaryKey({ columns: [table.agentId, table.slotKey] })],
 )
 
 export const webhookDeliveries = pgTable(
@@ -353,7 +353,7 @@ export const webhookDeliveries = pgTable(
       .notNull(),
     claimToken: uuid("claim_token").defaultRandom().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.agentId, table.deliveryId] })]
+  (table) => [primaryKey({ columns: [table.agentId, table.deliveryId] })],
 )
 
 export const agentStore = pgTable(
@@ -367,7 +367,7 @@ export const agentStore = pgTable(
       .notNull(),
     writtenBy: text("written_by"),
   },
-  (table) => [primaryKey({ columns: [table.agentId, table.key] })]
+  (table) => [primaryKey({ columns: [table.agentId, table.key] })],
 )
 
 export const ticketClaims = pgTable(
@@ -388,7 +388,7 @@ export const ticketClaims = pgTable(
       .defaultNow()
       .notNull(),
   },
-  (table) => [primaryKey({ columns: [table.repository, table.issueNumber] })]
+  (table) => [primaryKey({ columns: [table.repository, table.issueNumber] })],
 )
 
 export const ticketListItems = pgTable(
@@ -409,7 +409,7 @@ export const ticketListItems = pgTable(
     stoppedAt: timestamp("stopped_at", { withTimezone: true, mode: "date" }),
     stopReason: text("stop_reason"),
   },
-  (table) => [primaryKey({ columns: [table.listId, table.issueNumber] })]
+  (table) => [primaryKey({ columns: [table.listId, table.issueNumber] })],
 )
 
 export const runSteps = pgTable(
@@ -430,7 +430,7 @@ export const runSteps = pgTable(
     thinkingTokens: bigint("thinking_tokens", { mode: "number" }),
     costUsd: numeric("cost_usd", { precision: 14, scale: 6, mode: "number" }),
   },
-  (table) => [primaryKey({ columns: [table.runId, table.step] })]
+  (table) => [primaryKey({ columns: [table.runId, table.step] })],
 )
 
 export const toolCalls = pgTable(
@@ -453,7 +453,7 @@ export const toolCalls = pgTable(
       .notNull(),
     endedAt: timestamp("ended_at", { withTimezone: true, mode: "date" }),
   },
-  (table) => [primaryKey({ columns: [table.runId, table.toolUseId] })]
+  (table) => [primaryKey({ columns: [table.runId, table.toolUseId] })],
 )
 
 /** One move of a branch on GitHub by pr.open (interactive session 6.3). */
@@ -475,7 +475,7 @@ export const githubWrites = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.runId, table.toolUseId, table.attempt] }),
-  ]
+  ],
 )
 
 export const attachments = pgTable("attachments", {

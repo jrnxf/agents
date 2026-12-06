@@ -8,7 +8,7 @@ export type NoteBaseline = { key: string | null; draft: string }
 
 /** The first approval that waits for an answer, by its step. Null when none waits. */
 export function pendingApprovalKey(
-  steps: readonly StreamStep[]
+  steps: readonly StreamStep[],
 ): string | null {
   const step = steps.find((s) => s.approval?.state === "pending")
   return step === undefined ? null : `step-${step.step}`
@@ -18,7 +18,7 @@ export function pendingApprovalKey(
 export function nextBaseline(
   baseline: NoteBaseline,
   key: string | null,
-  draft: string
+  draft: string,
 ): NoteBaseline {
   return baseline.key === key ? baseline : { key, draft }
 }
@@ -29,7 +29,7 @@ export function nextBaseline(
  */
 export function approvalNote(
   draft: string,
-  baseline: NoteBaseline
+  baseline: NoteBaseline,
 ): string | null {
   if (draft === baseline.draft) return null
   const note = draft.trim()

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
 
-import type { ApiChainRun, ApiRun } from "@platform/http/api-types"
-
 import { chatParts, chatTranscript } from "./chat"
 import { initialRunView, type RunView, type StreamStep } from "./sse"
 import { buildTranscript, type TranscriptItem } from "./transcript"
+
+import type { ApiChainRun, ApiRun } from "@platform/http/api-types"
 
 function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
   return {
@@ -167,7 +167,7 @@ test("the runs of a chat become one transcript in order, with a marker at each f
         items: buildTranscript({ run: retry, view: retryView, now }),
         steps: retryView.steps,
       },
-      now
+      now,
     ),
     now,
   })
@@ -187,6 +187,6 @@ test("the runs of a chat become one transcript in order, with a marker at each f
   // An earlier run is history: its failed step offers no retry.
   const past = items.filter((item) => item.type === "turn" && item.past)
   expect(
-    past.every((item) => item.type === "turn" && item.failedStep === null)
+    past.every((item) => item.type === "turn" && item.failedStep === null),
   ).toBe(true)
 })

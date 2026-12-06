@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
 
 import { ENVOY_IMAGE } from "./egress"
+import { sandboxBuildHash } from "./image-fit"
 import {
   CANDIDATE_REPOSITORY,
   ensureSandbox,
   type EnsureDeps,
 } from "./podman-ensure"
-import { sandboxBuildHash } from "./image-fit"
+
 import type { ImageLabels } from "./types"
 
 const CLAUDE = "2.0.0"
@@ -26,10 +27,10 @@ function fakePodman(
     envoy?: boolean
     custom?: Record<string, ImageLabels>
     live?: string[]
-  } = {}
+  } = {},
 ) {
   const tags = new Map<string, ImageLabels>(
-    Object.entries(options.custom ?? {})
+    Object.entries(options.custom ?? {}),
   )
   if (start !== undefined) tags.set(SANDBOX, start)
   const images = new Set(options.envoy === false ? [] : [ENVOY_IMAGE])
@@ -142,7 +143,7 @@ describe("agents sandbox ensure", () => {
   test("warns when a custom image is from the old sandbox image", async () => {
     const podman = fakePodman(
       { ...fitting, build: "old" },
-      { custom: { "mine:1": { ...fitting, build: "old" } } }
+      { custom: { "mine:1": { ...fitting, build: "old" } } },
     )
     const code = await ensureSandbox(podman.deps, {
       claude: CLAUDE,

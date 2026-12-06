@@ -10,6 +10,12 @@ import {
   useSuspenseQueries,
   useSuspenseQuery,
 } from "@tanstack/react-query"
+
+import { ApiRequestError, api } from "./client"
+import { keys } from "./keys"
+import { refresh } from "./refresh"
+import { runChanged } from "./run-changed"
+
 import type {
   AgentListResponse,
   AllRunsResponse,
@@ -55,10 +61,6 @@ import type {
   TicketListsResponse,
 } from "@platform/http/api-types"
 
-import { ApiRequestError, api } from "./client"
-import { keys } from "./keys"
-import { refresh } from "./refresh"
-import { runChanged } from "./run-changed"
 import type { TicketsData } from "./tickets-view"
 
 export const queryClient = new QueryClient({
@@ -121,7 +123,7 @@ export const skillsQuery = (source: SkillSource) =>
         "runId" in source
           ? `/api/runs/${encodeURIComponent(source.runId)}/skills`
           : `/api/agents/${encodeURIComponent(source.agentId)}/skills`,
-        signal
+        signal,
       ),
     staleTime: "runId" in source ? Infinity : 60_000,
   })
@@ -137,7 +139,7 @@ export const workspaceToolsQuery = (id: string) =>
       try {
         return await api.get<WorkspaceToolsResponse>(
           `/api/agents/${encodeURIComponent(id)}/workspace-tools`,
-          signal
+          signal,
         )
       } catch (error) {
         if (
@@ -159,7 +161,7 @@ export const sourceQuery = (id: string) =>
     queryFn: ({ signal }) =>
       api.get<AgentSourceResponse>(
         `/api/agents/${encodeURIComponent(id)}/source`,
-        signal
+        signal,
       ),
     // The service reads the file once at start, so the text stays the same.
     staleTime: Infinity,
@@ -171,7 +173,7 @@ export const storeQuery = (id: string) =>
     queryFn: ({ signal }) =>
       api.get<StoreResponse>(
         `/api/agents/${encodeURIComponent(id)}/store`,
-        signal
+        signal,
       ),
   })
 
@@ -182,7 +184,7 @@ function runsPath(
   agentId: string,
   limit: number,
   before: number | null,
-  filter: ApiFeedFilter = "all"
+  filter: ApiFeedFilter = "all",
 ) {
   const query = new URLSearchParams({ limit: String(limit) })
   if (before !== null) query.set("before", String(before))
@@ -202,7 +204,7 @@ export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
     queryFn: ({ pageParam, signal }) =>
       api.get<RunListResponse>(
         runsPath(agentId, FEED_PAGE, pageParam, filter),
-        signal
+        signal,
       ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
@@ -217,7 +219,7 @@ export type AllFeedCut = { agent: string; trigger: string }
  */
 export const allFeedQuery = (
   filter: ApiFeedFilter = "all",
-  cut: AllFeedCut = { agent: "", trigger: "" }
+  cut: AllFeedCut = { agent: "", trigger: "" },
 ) =>
   infiniteQueryOptions({
     queryKey: keys.allFeed(filter, cut.agent, cut.trigger),
@@ -251,7 +253,7 @@ export const runQuery = (runId: string) =>
     queryFn: ({ signal }) =>
       api.get<RunDetailResponse>(
         `/api/runs/${encodeURIComponent(runId)}`,
-        signal
+        signal,
       ),
   })
 
@@ -313,7 +315,7 @@ export function useSetStoreValue(agentId: string) {
     mutationFn: (request: StoreSetRequest) =>
       api.post<StoreSetResponse>(
         `/api/agents/${encodeURIComponent(agentId)}/store`,
-        request
+        request,
       ),
     onSettled: () => refresh(client, keys.store(agentId)),
   })
@@ -326,7 +328,7 @@ export function useDeleteStoreValue(agentId: string) {
     mutationFn: (request: StoreDeleteRequest) =>
       api.delete<StoreDeleteResponse>(
         `/api/agents/${encodeURIComponent(agentId)}/store`,
-        request
+        request,
       ),
     onSettled: () => refresh(client, keys.store(agentId)),
   })
@@ -356,7 +358,7 @@ export function useScheduleControl(scheduleId: string) {
   return useMutation({
     mutationFn: (action: "pause" | "resume" | "skip") =>
       api.post<ScheduleControlResponse>(
-        `/api/schedule/${encodeURIComponent(scheduleId)}/${action}`
+        `/api/schedule/${encodeURIComponent(scheduleId)}/${action}`,
       ),
     onSettled: () => {
       void refresh(client, keys.schedule)
@@ -375,7 +377,7 @@ export function useScheduleUnskip(scheduleId: string, onTakenBack: () => void) {
     mutationFn: (slot: string) =>
       api.delete<ScheduleControlResponse>(
         `/api/schedule/${encodeURIComponent(scheduleId)}/skip`,
-        { slot } satisfies UnskipRequest
+        { slot } satisfies UnskipRequest,
       ),
     onSuccess: onTakenBack,
     onSettled: () => {
@@ -393,7 +395,7 @@ export function useScheduleRunNow(scheduleId: string) {
   return useMutation({
     mutationFn: () =>
       api.post<ScheduleRunResponse>(
-        `/api/schedule/${encodeURIComponent(scheduleId)}/run`
+        `/api/schedule/${encodeURIComponent(scheduleId)}/run`,
       ),
     // A refusal (409) says that the schedule or its run is not as the screen
     // shows it. It names no run, so every run refreshes.
@@ -459,7 +461,7 @@ export function useCancelRun(runId: string) {
   return useMutation({
     mutationFn: () =>
       api.post<CancelRunResponse>(
-        `/api/runs/${encodeURIComponent(runId)}/cancel`
+        `/api/runs/${encodeURIComponent(runId)}/cancel`,
       ),
     // A failed cancel (409: the run ended first) still changes the lists. It
     // names no agent, so the lists of every agent refresh.
@@ -478,7 +480,7 @@ export function useBudgetOverride(runId: string) {
   return useMutation({
     mutationFn: () =>
       api.post<BudgetOverrideResponse>(
-        `/api/runs/${encodeURIComponent(runId)}/budget-override`
+        `/api/runs/${encodeURIComponent(runId)}/budget-override`,
       ),
     onSettled: (data) =>
       runChanged(client, { runId, agentId: data?.run.agentId }),
@@ -495,7 +497,7 @@ export function useSteerRun(runId: string) {
     mutationFn: (request: SteerRunRequest) =>
       api.post<SteerRunResponse>(
         `/api/runs/${encodeURIComponent(runId)}/steer`,
-        request
+        request,
       ),
   })
 }
@@ -509,7 +511,7 @@ export function useRemoveSteer(runId: string) {
   return useMutation({
     mutationFn: (steerId: string) =>
       api.delete<RemoveSteerResponse>(
-        `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}`
+        `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}`,
       ),
   })
 }
@@ -523,7 +525,7 @@ export function useSendNow(runId: string) {
   return useMutation({
     mutationFn: (steerId: string) =>
       api.post<SendNowResponse>(
-        `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}/now`
+        `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}/now`,
       ),
   })
 }
@@ -539,7 +541,7 @@ export function useFollowUp(runId: string) {
     mutationFn: (request: FollowUpRequest) =>
       api.post<FollowUpResponse>(
         `/api/runs/${encodeURIComponent(runId)}/follow-up`,
-        request
+        request,
       ),
     // A refused follow-up (409) means the screen is out of date, so a
     // failure refreshes too.
@@ -562,7 +564,7 @@ export function useAnswerApproval(runId: string) {
     }: AnswerApprovalRequest & { approvalId: string }) =>
       api.post<AnswerApprovalResponse>(
         `/api/approvals/${encodeURIComponent(approvalId)}`,
-        request
+        request,
       ),
     // A 409 (an answer came first, or the run ended) still changes the lists.
     // It names no agent, so the lists of every agent refresh.
@@ -582,7 +584,7 @@ export function useRetryRun(runId: string) {
     mutationFn: (request: RetryRunRequest) =>
       api.post<RetryRunResponse>(
         `/api/runs/${encodeURIComponent(runId)}/retry`,
-        request
+        request,
       ),
     // The run that changed is the failed run. The new run has the same agent.
     // A refused retry (409) means the screen is out of date, so a failure
@@ -621,7 +623,7 @@ export function useAnswerTicketList(listId: string) {
     mutationFn: (request: AnswerTicketListRequest) =>
       api.post<AnswerTicketListResponse>(
         `/api/ticket-lists/${encodeURIComponent(listId)}/answer`,
-        request
+        request,
       ),
     onSettled: () => refresh(client, keys.tickets),
   })
@@ -634,7 +636,7 @@ export function useAnswerTicketCard(cardId: string) {
     mutationFn: (request: AnswerTicketCardRequest) =>
       api.post<AnswerTicketCardResponse>(
         `/api/ticket-cards/${encodeURIComponent(cardId)}/answer`,
-        request
+        request,
       ),
     onSettled: () => refresh(client, keys.tickets),
   })

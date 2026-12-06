@@ -15,7 +15,6 @@ import { z } from "zod"
 import { createDb } from "@/platform/db/pool"
 import { defineAgent, type Agent } from "@/platform/define"
 import { manual, tickets } from "@/platform/define/triggers"
-import type { Registry } from "@/platform/registry"
 import { createExecutor, type RecoverReport } from "@/platform/runs/executor"
 import { createFakeRunner } from "@/platform/runtime/fake-runner"
 import {
@@ -26,6 +25,8 @@ import {
 import { createGitHubTicketReader } from "@/platform/tickets/github"
 import { retryTicket, type ClaimKey } from "@/platform/tickets/retry"
 import { startTriggers } from "@/platform/triggers/queue"
+
+import type { Registry } from "@/platform/registry"
 
 function required(name: string): string {
   const value = process.env[name]
@@ -87,7 +88,7 @@ const executor = createExecutor({
   }),
 })
 const reader = createGitHubTicketReader(
-  fakeGraphQL(github.issues, github.pulls)
+  fakeGraphQL(github.issues, github.pulls),
 )
 const recovery: { report?: RecoverReport } = {}
 await startTriggers({
@@ -119,5 +120,5 @@ const recovered = [
   ...(recovery.report?.requeued ?? []),
 ]
 console.log(
-  `ready http://127.0.0.1:${server.port} recovered=${recovered.join(",")}`
+  `ready http://127.0.0.1:${server.port} recovered=${recovered.join(",")}`,
 )

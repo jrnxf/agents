@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test"
 
-import type { ApiPlaceholder, ApiRun } from "@platform/http/api-types"
-
 import {
   averageCost,
   liveDur,
@@ -11,6 +9,8 @@ import {
   toViewRun,
   resultLink,
 } from "./view"
+
+import type { ApiPlaceholder, ApiRun } from "@platform/http/api-types"
 
 const zeroTokens = {
   inputTokens: 0,
@@ -73,12 +73,12 @@ describe("toViewRun", () => {
         state: "running",
         endedAt: null,
         startedAt: "2026-11-27T10:00:00.000Z",
-      })
+      }),
     )
     expect(live.liveSince).toBe(Date.parse("2026-11-27T10:00:00.000Z"))
     expect(
       toViewRun(apiRun({ state: "queued", startedAt: null, endedAt: null }))
-        .liveSince
+        .liveSince,
     ).toBeNull()
   })
 
@@ -104,14 +104,14 @@ describe("toViewRun", () => {
         resultSentence: null,
         failedStep: 3,
         failureMessage: "timed out",
-      })
+      }),
     )
     expect(run.status).toBe("failed")
     expect(run.summary).toBe("timed out")
     expect(run.fail).toEqual({ step: 3, message: "timed out", kind: null })
     // A run that failed before step 1 has no failed step.
     const early = toViewRun(
-      apiRun({ state: "failed", failedStep: null, failureMessage: "no key" })
+      apiRun({ state: "failed", failedStep: null, failureMessage: "no key" }),
     )
     expect(early.fail).toEqual({ step: null, message: "no key", kind: null })
   })
@@ -119,12 +119,12 @@ describe("toViewRun", () => {
   test("a running run counts its time up to now", () => {
     const run = toViewRun(
       apiRun({ state: "running", endedAt: null }),
-      Date.parse("2026-11-27T14:20:31.000Z")
+      Date.parse("2026-11-27T14:20:31.000Z"),
     )
     expect(run.secs).toBe(30)
     // A run that has not started has no duration.
     const queued = toViewRun(
-      apiRun({ state: "queued", startedAt: null, endedAt: null })
+      apiRun({ state: "queued", startedAt: null, endedAt: null }),
     )
     expect(queued.status).toBe("scheduled")
     expect(queued.dur).toBe("")
@@ -166,7 +166,7 @@ describe("startedLabel", () => {
     expect(startedLabel("2026-11-26", "16:05", "2026-11-27")).toBe("Thu 16:05")
     expect(startedLabel("2026-11-21", "09:00", "2026-11-27")).toBe("Sat 09:00")
     expect(startedLabel("2026-11-20", "09:00", "2026-11-27")).toBe(
-      "20 Nov 09:00"
+      "20 Nov 09:00",
     )
     expect(startedLabel("2026-11-28", "07:00", "2026-11-27")).toBe("Sat 07:00")
   })
@@ -197,7 +197,7 @@ describe("resultLink", () => {
       open: "Open PR #18",
     })
     expect(
-      resultLink("https://github.com/example/harbor/pull/18/files")?.chip
+      resultLink("https://github.com/example/harbor/pull/18/files")?.chip,
     ).toBe("PR #18")
     for (const url of [
       "https://github.com/example/harbor/pulls",

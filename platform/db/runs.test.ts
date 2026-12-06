@@ -1,12 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import { InvalidRunMoveError } from "../runs/lifecycle"
-import type { ResultEvent, StoredEvent } from "../runtime/events"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "../../platform/testing/postgres"
+import { InvalidRunMoveError } from "../runs/lifecycle"
 import { beginToolCall, finishToolCall, openedPullRequest } from "./ledger"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
@@ -32,6 +31,8 @@ import {
   type NewRun,
   type RunRecord,
 } from "./runs"
+
+import type { ResultEvent, StoredEvent } from "../runtime/events"
 
 let postgres: TestPostgres
 let db: Db
@@ -59,7 +60,7 @@ async function lockWaiters(count: number): Promise<void> {
   for (;;) {
     const [row] = await db.query<{ waiting: number }>(
       `SELECT count(*)::int AS waiting FROM pg_stat_activity
-       WHERE datname = current_database() AND wait_event_type = 'Lock'`
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
     )
     if (row?.waiting === count) return
     await Bun.sleep(5)
@@ -102,7 +103,7 @@ describe("createRun", () => {
   test("gives every parallel insert of one agent its own number", async () => {
     const agent = freshAgent()
     const runs = await Promise.all(
-      Array.from({ length: 25 }, () => createRun(db, newRun(agent)))
+      Array.from({ length: 25 }, () => createRun(db, newRun(agent))),
     )
     const numbers = runs.map((run) => run.number).sort((a, b) => a - b)
     expect(numbers).toEqual(Array.from({ length: 25 }, (_, i) => i + 1))
@@ -117,7 +118,7 @@ describe("createRun", () => {
         trigger: { kind: "retry", detail: { from: "failed-step" } },
         input: { text: "a\u0000b" },
         retryOf: original.id,
-      })
+      }),
     )
     const read = await getRun(db, retry.id)
     expect(read?.trigger).toEqual({
@@ -134,7 +135,7 @@ describe("createRun", () => {
     const agent = freshAgent()
     await createRun(db, newRun(agent))
     await expect(
-      createRun(db, newRun(agent, { pool: "bad" as "api" }))
+      createRun(db, newRun(agent, { pool: "bad" as "api" })),
     ).rejects.toThrow()
     const next = await createRun(db, newRun(agent))
     expect(next.number).toBe(2)
@@ -171,10 +172,10 @@ describe("openedPullRequest", () => {
       newRun(agentId, {
         trigger: { kind: "retry", detail: { from: "step" } },
         retryOf: failed.id,
-      })
+      }),
     )
     expect(await openedPullRequest(db, retry.id)).toBe(
-      "https://github.com/example/repo/pull/7"
+      "https://github.com/example/repo/pull/7",
     )
   })
 
@@ -188,7 +189,7 @@ describe("openedPullRequest", () => {
       newRun(agentId, {
         trigger: { kind: "retry", detail: { from: "start" } },
         retryOf: failed.id,
-      })
+      }),
     )
     expect(await openedPullRequest(db, retry.id)).toBeNull()
   })
@@ -214,19 +215,21 @@ describe("moveRun", () => {
   test("throws on a move that is not allowed and leaves the row alone", async () => {
     const run = await createRun(db, newRun(freshAgent()))
     await expect(moveRun(db, run.id, "succeeded")).rejects.toThrow(
-      InvalidRunMoveError
+      InvalidRunMoveError,
     )
     expect((await getRun(db, run.id))?.state).toBe("queued")
     await moveRun(db, run.id, "cancelled")
     await expect(moveRun(db, run.id, "running")).rejects.toThrow(
-      InvalidRunMoveError
+      InvalidRunMoveError,
     )
     const missing = "00000000-0000-4000-8000-000000000000"
     await expect(moveRun(db, missing, "running")).rejects.toThrow(
-      RunNotFoundError
+      RunNotFoundError,
     )
     await expect(
-      appendServiceEvents(db, missing, [{ type: "steer.drop", id: "steer-03" }])
+      appendServiceEvents(db, missing, [
+        { type: "steer.drop", id: "steer-03" },
+      ]),
     ).rejects.toBeInstanceOf(RunNotFoundError)
   })
 
@@ -289,7 +292,7 @@ describe("moveRun", () => {
     const winner = fulfilled[0]
     const final = await getRun(db, run.id)
     expect(winner?.status === "fulfilled" ? winner.value.state : null).toBe(
-      final?.state ?? null
+      final?.state ?? null,
     )
   })
 })
@@ -421,7 +424,7 @@ describe("events", () => {
     expect(await appendEvents(db, run.id, [event(1), event(2)])).toBe(2)
     expect(await appendEvents(db, run.id, [event(2), event(3)])).toBe(1)
     expect(await appendEvents(db, run.id, [event(1), event(2), event(3)])).toBe(
-      0
+      0,
     )
     expect((await readEventsAfter(db, run.id, 0)).map((e) => e.seq)).toEqual([
       1, 2, 3,
@@ -449,7 +452,7 @@ describe("events", () => {
   test("two events with one seq in one batch throw", async () => {
     const run = await createRun(db, newRun(freshAgent()))
     await expect(
-      appendEvents(db, run.id, [event(1), event(1, { step: 9 })])
+      appendEvents(db, run.id, [event(1), event(1, { step: 9 })]),
     ).rejects.toThrow(/seq/)
   })
 })
@@ -503,7 +506,7 @@ describe("appendServiceEvents", () => {
       db,
       run.id,
       [{ type: "note", id: "note-02", text: "Hi." }],
-      { inState: "waiting" }
+      { inState: "waiting" },
     )
     await expect(write).rejects.toBeInstanceOf(RunNotInStateError)
     expect(await readEventsAfter(db, run.id, 0)).toEqual([])
@@ -581,7 +584,7 @@ describe("schema", () => {
     const [counts] = await db.query<{ steps: string; events: string }>(
       `SELECT (SELECT count(*) FROM run_steps WHERE run_id = $1) AS steps,
               (SELECT count(*) FROM run_events WHERE run_id = $1) AS events`,
-      [run.id]
+      [run.id],
     )
     expect(counts).toEqual({ steps: "0", events: "0" })
   })
@@ -648,11 +651,11 @@ describe("listRunsInState", () => {
     const third = await createRun(db, newRun(agent))
     await moveRun(db, second.id, "running")
     const queued = (await listRunsInState(db, "queued")).filter(
-      (run) => run.agentId === agent
+      (run) => run.agentId === agent,
     )
     expect(queued.map((run) => run.id)).toEqual([first.id, third.id])
     const running = (await listRunsInState(db, "running")).filter(
-      (run) => run.agentId === agent
+      (run) => run.agentId === agent,
     )
     expect(running.map((run) => run.id)).toEqual([second.id])
   })

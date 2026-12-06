@@ -1,5 +1,4 @@
 import { createHash, createPrivateKey } from "node:crypto"
-
 import { z } from "zod"
 
 import { agentIdPattern } from "./define/ids"
@@ -16,7 +15,7 @@ export class ConfigError extends Error {
     super(
       `Invalid configuration:\n${problems
         .map(({ variable, problem }) => `- ${variable}: ${problem}`)
-        .join("\n")}`
+        .join("\n")}`,
     )
     this.name = "ConfigError"
     this.variables = problems.map(({ variable }) => variable)
@@ -119,7 +118,7 @@ const schema = z.object({
     .string()
     .regex(
       /^[a-z0-9][a-z0-9_.-]{0,62}$/,
-      "must be 1 to 63 lower case letters, digits, '.', '_' or '-'"
+      "must be 1 to 63 lower case letters, digits, '.', '_' or '-'",
     )
     .optional(),
   CLAUDE_CODE_OAUTH_TOKEN: text.optional(),
@@ -147,7 +146,7 @@ const schema = z.object({
     .string()
     .regex(
       /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/,
-      "must be a GitHub login"
+      "must be a GitHub login",
     )
     .optional(),
   CLOUDFLARE_BUILDS_READ_TOKEN: text.optional(),
@@ -159,7 +158,7 @@ const schema = z.object({
     .string()
     .regex(
       /^(?=.{32})[A-Za-z0-9._~+/-]+=*$/,
-      "must be at least 32 characters that a bearer token can hold"
+      "must be at least 32 characters that a bearer token can hold",
     )
     .optional(),
 })

@@ -121,7 +121,7 @@ describe("loadConfig", () => {
           namedCurve: "prime256v1",
           publicKeyEncoding: { type: "spki", format: "pem" },
           privateKeyEncoding: { type: "pkcs8", format: "pem" },
-        }).privateKey
+        }).privateKey,
       ),
     ],
   ])("rejects %s as the GitHub App key, without the value", (_, value) => {
@@ -140,7 +140,7 @@ describe("loadConfig", () => {
   // Bug: the build log tool gets no token, or the account id as its token.
   test("reads the Cloudflare Builds group", () => {
     expect(
-      loadConfig({ ...base, ...cloudflareBuilds }).cloudflareBuilds
+      loadConfig({ ...base, ...cloudflareBuilds }).cloudflareBuilds,
     ).toEqual({ token: "builds-token-secret", accountId: "example-account" })
     expect(loadConfig(base).cloudflareBuilds).toBeUndefined()
   })
@@ -200,7 +200,7 @@ describe("loadConfig", () => {
   test("a half-set mail or push group names the missing variables", () => {
     expect(
       failure({ ...base, SMTP_HOST: "smtp.example.com", SMTP_PORT: "587" })
-        .variables
+        .variables,
     ).toEqual(["SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM", "MAIL_TO"])
     expect(failure({ ...base, VAPID_PUBLIC_KEY: "k" }).variables).toEqual([
       "VAPID_PRIVATE_KEY",
@@ -212,7 +212,8 @@ describe("loadConfig", () => {
   // says nothing, and the webhooks wait in the queue.
   test("a half-set relay group names the missing variables", () => {
     expect(
-      failure({ ...base, CLOUDFLARE_RELAY_QUEUE_ID: "example-queue" }).variables
+      failure({ ...base, CLOUDFLARE_RELAY_QUEUE_ID: "example-queue" })
+        .variables,
     ).toEqual(["CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])
   })
 
@@ -228,7 +229,7 @@ describe("loadConfig", () => {
         CLOUDFLARE_RELAY_QUEUE_ID: "example-queue",
         CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN: "queue-token-secret",
         CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret",
-      }).variables
+      }).variables,
     ).toEqual(["CLOUDFLARE_ACCOUNT_ID"])
   })
 
@@ -248,7 +249,7 @@ describe("loadConfig", () => {
   // the middle of a run.
   test("a GitHub App id of 0 fails by name", () => {
     expect(
-      failure({ ...base, ...githubApp, GITHUB_APP_ID: "0" }).variables
+      failure({ ...base, ...githubApp, GITHUB_APP_ID: "0" }).variables,
     ).toEqual(["GITHUB_APP_ID"])
   })
 
@@ -262,7 +263,7 @@ describe("loadConfig", () => {
       failure({
         ...base,
         GITHUB_APP_PRIVATE_KEY: githubApp.GITHUB_APP_PRIVATE_KEY,
-      }).variables
+      }).variables,
     ).toEqual(["GITHUB_APP_ID"])
   })
 
@@ -271,7 +272,7 @@ describe("loadConfig", () => {
   test("a half-set Cloudflare Builds group names the missing variable", () => {
     expect(
       failure({ ...base, CLOUDFLARE_BUILDS_READ_TOKEN: "builds-token-secret" })
-        .variables
+        .variables,
     ).toEqual(["CLOUDFLARE_ACCOUNT_ID"])
   })
 
@@ -314,15 +315,16 @@ describe("loadConfig", () => {
 
   test("accepts an origin in any case or with the default port", () => {
     expect(
-      loadConfig({ ...base, PUBLIC_ORIGIN: "https://Example.com" }).publicOrigin
+      loadConfig({ ...base, PUBLIC_ORIGIN: "https://Example.com" })
+        .publicOrigin,
     ).toBe("https://example.com")
     expect(
       loadConfig({ ...base, PUBLIC_ORIGIN: "https://example.com:443/" })
-        .publicOrigin
+        .publicOrigin,
     ).toBe("https://example.com")
     expect(
       loadConfig({ ...base, PUBLIC_ORIGIN: "http://example.com:8080" })
-        .publicOrigin
+        .publicOrigin,
     ).toBe("http://example.com:8080")
   })
 

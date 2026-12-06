@@ -13,7 +13,7 @@ function minuteByMinute(
   cron: string,
   timeZone: string,
   from: number,
-  before: number
+  before: number,
 ) {
   const slots: { at: number; key: string }[] = []
   for (
@@ -62,7 +62,7 @@ describe("slotsBetween equals the scan of every minute", () => {
           const from = middle - 2 * DAY
           const before = middle + 3 * DAY
           expect(slotsBetween(trigger(cron, zone), from, before)).toEqual(
-            minuteByMinute(cron, zone, from, before)
+            minuteByMinute(cron, zone, from, before),
           )
         }
       })
@@ -87,7 +87,7 @@ describe("slotsBetween equals the scan of every minute", () => {
     for (const before of [change - MINUTE, change, change + MINUTE]) {
       const from = change - 3 * 60 * MINUTE
       expect(
-        slotsBetween(trigger("30 2 * * *", "Europe/Berlin"), from, before)
+        slotsBetween(trigger("30 2 * * *", "Europe/Berlin"), from, before),
       ).toEqual(minuteByMinute("30 2 * * *", "Europe/Berlin", from, before))
     }
   })
@@ -98,7 +98,7 @@ describe("slotsBetween equals the scan of every minute", () => {
     const slots = slotsBetween(
       trigger("* * * * *", "Europe/Berlin"),
       from,
-      before
+      before,
     )
     expect(slots).toHaveLength(30 * 1440 - 1)
   })

@@ -19,7 +19,7 @@ export type Env = {
   QUEUE: {
     send(
       message: RelayMessage,
-      options: { contentType: "json" }
+      options: { contentType: "json" },
     ): Promise<unknown>
   }
   /** One secret per agent: WEBHOOK_SECRET_DAILY_DIGEST is `daily-digest`. */
@@ -59,7 +59,7 @@ function isJson(contentType: string | null): boolean {
 
 /** The body, or null when it is larger than the limit. */
 async function readBody(
-  request: Request
+  request: Request,
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   if (Number(request.headers.get("content-length")) > maxBodyBytes) return null
   const chunks: Uint8Array[] = []
@@ -86,7 +86,7 @@ async function readBody(
 async function isSigned(
   secret: string | undefined,
   body: Uint8Array<ArrayBuffer>,
-  header: string | null
+  header: string | null,
 ): Promise<boolean> {
   const hex = header?.match(/^sha256=([0-9a-fA-F]{64})$/)?.[1]
   if (hex === undefined) return false
@@ -97,10 +97,10 @@ async function isSigned(
       : crypto.getRandomValues(new Uint8Array(32)),
     { name: "HMAC", hash: "SHA-256" },
     false,
-    ["verify"]
+    ["verify"],
   )
   const signature = Uint8Array.from(hex.match(/../g)!, (pair) =>
-    parseInt(pair, 16)
+    parseInt(pair, 16),
   )
   // `verify` compares in constant time. A comparison of two strings does not.
   const matches = await crypto.subtle.verify("HMAC", key, signature, body)
@@ -148,7 +148,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       },
       // The service pulls over HTTP and parses JSON. The default type, v8,
       // gives it bytes that it cannot read.
-      { contentType: "json" }
+      { contentType: "json" },
     )
   } catch {
     // The sender must see a failure, so the owner can send the delivery again.

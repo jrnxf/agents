@@ -12,7 +12,7 @@ export function fakeMirrors(
     cloning?: (signal: AbortSignal | undefined) => Promise<void>
     /** The skill names of the repository at every commit. Default: none. */
     skills?: string[]
-  } = {}
+  } = {},
 ) {
   const prepared: CloneRun[] = []
   const pinned: CloneRun[] = []

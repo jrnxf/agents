@@ -3,9 +3,10 @@
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 
-import type { AttachmentRef, StoredEvent } from "../runtime/events"
 import { run, type Db } from "./pool"
 import { runEvents } from "./schema"
+
+import type { AttachmentRef, StoredEvent } from "../runtime/events"
 
 /**
  * The steer when the log shows it held, with its `Attached:` lines and the
@@ -18,7 +19,7 @@ import { runEvents } from "./schema"
 export async function readHeldSteer(
   db: Db,
   runId: string,
-  steerId: string
+  steerId: string,
 ): Promise<{ text: string; lines: string[]; refs: AttachmentRef[] } | null> {
   const rows = await run(
     db.orm
@@ -34,10 +35,10 @@ export async function readHeldSteer(
             "steer.drop",
             "note",
             "steer.now",
-          ])
-        )
+          ]),
+        ),
       )
-      .orderBy(asc(runEvents.seq))
+      .orderBy(asc(runEvents.seq)),
   )
   let steer: { text: string; lines: string[]; refs: AttachmentRef[] } | null =
     null
@@ -79,7 +80,7 @@ export async function readHeldSteer(
 export async function readSteerIds(
   db: Db,
   runId: string,
-  steerIds: readonly string[]
+  steerIds: readonly string[],
 ): Promise<Set<string>> {
   if (steerIds.length === 0) return new Set()
   const id = sql<string>`${runEvents.event}->>'id'`
@@ -91,9 +92,9 @@ export async function readSteerIds(
         and(
           eq(runEvents.runId, runId),
           eq(runEvents.type, "steer.read"),
-          inArray(id, [...steerIds])
-        )
-      )
+          inArray(id, [...steerIds]),
+        ),
+      ),
   )
   return new Set(rows.map((row) => row.id))
 }
