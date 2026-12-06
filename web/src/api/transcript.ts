@@ -429,8 +429,23 @@ export function buildTranscript(
         : [],
     )
 
+  // A resume at another network level shows as one line where it started.
+  const networksWhere = (at: (afterStep: number | null) => boolean) =>
+    view.networkChanges.flatMap((n, index): TranscriptItem[] =>
+      at(n.afterStep)
+        ? [
+            {
+              type: "marker",
+              id: `network-${index}`,
+              text: `Network changed from ${n.from} to ${n.to}`,
+            },
+          ]
+        : [],
+    )
+
   items.push(...steersWhere((after) => after === null))
   items.push(...refusalsWhere((after) => after === null))
+  items.push(...networksWhere((after) => after === null))
   let sawFailed = false
   const turns = input.turns ?? runTurns(input)
   for (const [i, turn] of turns.entries()) {
@@ -450,6 +465,7 @@ export function buildTranscript(
     })
     items.push(...steersWhere(inTurn))
     items.push(...refusalsWhere(inTurn))
+    items.push(...networksWhere(inTurn))
   }
 
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
