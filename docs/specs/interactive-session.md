@@ -397,7 +397,8 @@ type SendNowResponse = { id: string; state: "sending" }
 // with no interrupt, and the steer is queued again. A later Send now on it
 // is a normal Send now until its turn starts, and then gets "read".
 // 404: no run or no steer. 409 with the code: "not_live", "read",
-//   "removed", "dropped", "in_flight".
+//   "removed", "dropped", "in_flight", and "files_gone" for a held steer
+//   with images only whose files are gone (5.5).
 
 // POST /api/runs/:id/retry. 201 { run: ApiRun }, as today.
 type RetryRunRequest = {
