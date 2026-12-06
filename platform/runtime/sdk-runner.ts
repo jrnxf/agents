@@ -156,7 +156,7 @@ type Steer = {
   lines?: string[]
   /**
    * The full content of a waiting steer, with all its images. The runner
-   * drops it at the first push.
+   * drops it at the first push, or when the steer ends before that push.
    */
   content?: UserContent
   /**
@@ -381,6 +381,8 @@ function launch(
     if (ended) return false
     if (!openStates.has(steer.state) && steer.state !== "waiting") return false
     steer.state = state
+    // A waiting steer that ends here is never pushed, so its images go.
+    delete steer.content
     if (state === "read") {
       channel.push(mapper.record({ type: "steer.read", id: steer.id }))
     }
