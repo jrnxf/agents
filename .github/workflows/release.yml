@@ -2,8 +2,16 @@
 # the packed app as a .tgz file, and the same file on npm as @jrnxf/agents.
 # docs/release.md has the steps around it.
 #
-# A pushed v* tag starts it. A manual run (workflow_dispatch) publishes a tag
-# that already exists, or runs it with dry_run to change nothing.
+# Three events start it:
+# - A pass of the Check workflow on a push to main. The tag job reads the
+#   version in package.json at the commit that Check tested. If the tag
+#   v<version> does not exist, it makes it on that commit, and the release job
+#   publishes it in the same run. So the merge of a version PR is the release.
+#   A tag that a workflow pushes with GITHUB_TOKEN starts no other workflow,
+#   so the run that makes the tag must publish it too.
+# - A pushed v* tag.
+# - A manual run (workflow_dispatch). It publishes a tag that already exists,
+#   or runs with dry_run to change nothing.
 #
 # npm and the GitHub release always hold the same bytes. If the release
 # already has the .tgz file, the job publishes that file. Otherwise it packs
@@ -18,6 +26,11 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # This event runs the file on main, with GITHUB_REF set to main.
+  workflow_run:
+    workflows: [Check]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -33,18 +46,119 @@ on:
 # No job gets a permission it does not name.
 permissions: {}
 
-# One run per tag at a time. A second run waits, and is never cancelled.
+# One run per tag, or per commit of main, at a time. A second run waits, and
+# is never cancelled. A run after Check gets the group of its commit, so two
+# quick merges get two groups, and GitHub cancels neither run.
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.event.workflow_run.head_sha || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  # After a pass of Check on a push to main: make the tag v<version> on the
+  # commit that Check tested, if it does not exist yet. Not on the head of
+  # main, because a second merge can move main before this run starts.
+  tag:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # Make the tag.
+      contents: write
+    outputs:
+      tag: ${{ steps.made.outputs.tag }}
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # The full history fetches every tag too.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Only to compare versions with Bun.semver. Nothing is installed.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      # A merge that does not change the version finds its tag, and does
+      # nothing. A version that is not above the newest tag stops the run, so
+      # the revert of a version PR never makes a tag for an old version.
+      - name: Decide the tag
+        id: decide
+        run: |
+          version="$(jq -r .version package.json)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::package.json at $SHA has the version '$version', which is not a release version."
+            exit 1
+          fi
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            echo "The tag $tag exists. This commit releases nothing."
+            exit 0
+          fi
+          newest="$(git tag --list 'v*' | bun -e '
+            const tags = (await Bun.stdin.text()).split("\n")
+              .filter((t) => /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(t));
+            tags.sort((a, b) => Bun.semver.order(a.slice(1), b.slice(1)));
+            console.log(tags.at(-1) ?? "");
+          ')"
+          if [[ -n "$newest" ]] && ! bun -e 'process.exit(Bun.semver.order(process.argv.at(-2), process.argv.at(-1)) > 0 ? 0 : 1)' "$version" "${newest#v}"; then
+            echo "::error::package.json at $SHA has the version $version, which is not above the newest tag $newest. Bump the version above ${newest#v}."
+            exit 1
+          fi
+          echo "The tag $tag does not exist. The run makes it on $SHA (the newest tag is ${newest:-none})."
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      # An annotated tag through the API, so the job stores no git credential.
+      # If a run of a later commit made the same tag first, this run leaves it.
+      - name: Make the tag
+        id: made
+        if: steps.decide.outputs.tag != ''
+        env:
+          TAG: ${{ steps.decide.outputs.tag }}
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          object="$(gh api "repos/$GH_REPO/git/tags" \
+            -f tag="$TAG" -f message="$VERSION" -f object="$SHA" -f type=commit \
+            -f 'tagger[name]=github-actions[bot]' \
+            -f 'tagger[email]=41898282+github-actions[bot]@users.noreply.github.com' \
+            -f "tagger[date]=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --jq .sha)"
+          if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$object" > /dev/null; then
+            if gh api "repos/$GH_REPO/git/ref/tags/$TAG" > /dev/null 2>&1; then
+              echo "::warning::Another run made $TAG first. This run releases nothing."
+              exit 0
+            fi
+            exit 1
+          fi
+          echo "Made $TAG on $SHA."
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: tag
+    # The tag job runs only after Check. On a tag push or a manual run it is
+    # skipped, and this job runs. After Check, this job runs only when the tag
+    # job made a tag.
+    if: >-
+      !cancelled() && !failure() &&
+      (github.event_name != 'workflow_run' || needs.tag.outputs.tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The npm environment of the repository lets in only a run from main or
     # from a v* tag, and the npm trusted publisher names it. So a workflow
-    # changed on another branch cannot publish.
+    # changed on another branch cannot publish. A run after Check has the ref
+    # main.
     environment: npm
     permissions:
       # Make the GitHub release and upload its file.
@@ -52,7 +166,7 @@ jobs:
       # Get the OIDC token for the npm trusted publisher.
       id-token: write
     env:
-      TAG: ${{ inputs.tag || github.ref_name }}
+      TAG: ${{ inputs.tag || needs.tag.outputs.tag || github.ref_name }}
       DRY_RUN: ${{ inputs.dry_run == true }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -109,8 +223,8 @@ jobs:
           FILE: ${{ steps.meta.outputs.file }}
         run: gh release download "$TAG" --pattern "$FILE" --dir "$RUNNER_TEMP/release"
 
+      # Bun packs the tag, and the last step compares versions with it.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: steps.release.outputs.packed == 'true'
         with:
           bun-version-file: package.json
 
@@ -189,13 +303,24 @@ jobs:
             npm publish "$FILE_PATH" --access public --tag next
           fi
 
+      # latest only moves up. Two quick version merges run side by side, and
+      # the older version can finish last. Then latest stays on the newer
+      # version, and next goes back to it from the publish above.
       - name: Point latest at the version
         if: env.DRY_RUN != 'true'
         env:
           NAME: ${{ steps.meta.outputs.name }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          npm dist-tag add "$NAME@$VERSION" latest
+          latest="$(npm view "$NAME" dist-tags.latest 2>/dev/null || true)"
+          if [[ -n "$latest" ]] && bun -e 'process.exit(Bun.semver.order(process.argv.at(-2), process.argv.at(-1)) > 0 ? 0 : 1)' "$latest" "$VERSION"; then
+            echo "::warning::latest on npm is $latest, above $VERSION. latest stays on $latest."
+            if [[ "$(npm view "$NAME" dist-tags.next)" == "$VERSION" ]]; then
+              npm dist-tag add "$NAME@$latest" next
+            fi
+          else
+            npm dist-tag add "$NAME@$VERSION" latest
+          fi
           {
             echo "### $NAME@$VERSION"
             echo '```'
