@@ -273,7 +273,7 @@ describe("buildQueryOptions", () => {
   test("a subagent cannot call an agent tool, so no call of it waits", async () => {
     const seen: ToolCall[] = []
     const hooks = policyHooks(agent, {
-      builtins: true,
+      builtins: "limited",
       decide: (call) => {
         seen.push(call)
         return { decision: "defer" }

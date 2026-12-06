@@ -30,21 +30,36 @@ export const BUILTIN_TOOLS = [
 ] as const
 
 /**
- * The names of BUILTIN_TOOLS in `system:init` and in the `PreToolUse` hook:
- * `claude` 2.1.332 names the Agent tool `Task` there.
+ * The built-in tools of a run at a network level: BUILTIN_TOOLS, and
+ * `WebSearch` on a run at `full` only (M4 6.11, D28). The model proxy
+ * refuses the search of a run at a lower level too.
  */
-export const BUILTIN_INIT_NAMES: readonly string[] = BUILTIN_TOOLS.map((name) =>
-  name === "Agent" ? "Task" : name,
-)
+export function builtinTools(network: NetworkLevel): string[] {
+  return network === "full"
+    ? [...BUILTIN_TOOLS, "WebSearch"]
+    : [...BUILTIN_TOOLS]
+}
 
-const builtinCalls: ReadonlySet<string> = new Set([
-  ...BUILTIN_TOOLS,
-  ...BUILTIN_INIT_NAMES,
-])
+/**
+ * The names of the built-in tools of a run in `system:init` and in the
+ * `PreToolUse` hook: `claude` 2.1.332 names the Agent tool `Task` there.
+ */
+export function builtinInitNames(network: NetworkLevel): string[] {
+  return builtinTools(network).map((name) => (name === "Agent" ? "Task" : name))
+}
 
-/** True for a call of a built-in tool, which the hook allows (M4 6.4). */
-export function isBuiltinCall(toolName: string): boolean {
-  return builtinCalls.has(toolName)
+/**
+ * True for a call of a built-in tool of a run at a network level, which the
+ * hook allows (M4 6.4).
+ */
+export function isBuiltinCall(
+  toolName: string,
+  network: NetworkLevel,
+): boolean {
+  const names = builtinTools(network)
+  return (
+    names.includes(toolName) || builtinInitNames(network).includes(toolName)
+  )
 }
 
 /** Where the repository of a run is in its container. */

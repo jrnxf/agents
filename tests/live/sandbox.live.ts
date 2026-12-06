@@ -428,6 +428,7 @@ const hasBabel =
         pool: "plan",
         models: [babelAgent.model],
         maxUsd: babelAgent.limits.maxUsd ?? 0.5,
+        network: "limited",
       })
       await harness.sandbox.copyVolume(
         "bench-golden-babel",
