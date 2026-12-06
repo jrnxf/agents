@@ -235,10 +235,24 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
       )
     )
   ).toBeVisible()
-  // The reused steps are one turn of their own.
-  await expect(
-    transcript.getByRole("heading", { name: "Steps 1 to 3, reused" })
-  ).toBeVisible()
+  // The chat shows the failed run above the retry, so the reused steps show
+  // once, as its history, above the marker.
+  const earlier = transcript.getByRole("button", {
+    name: /^Worked for .* 2 calls$/,
+  })
+  await expect(earlier).toBeVisible()
+  const marker = transcript.getByRole("link", {
+    name: new RegExp(`^Retry of run #${run.number} from step 4`),
+  })
+  expect(
+    await earlier.evaluate(
+      (turn, after) =>
+        (turn.compareDocumentPosition(after!) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+      await marker.elementHandle()
+    )
+  ).toBe(true)
   const response = await request.get(`/api/runs/${retryId}`)
   const detail = (await response.json()) as { run: { retryOf: string } }
   expect(detail.run.retryOf).toBe(run.id)

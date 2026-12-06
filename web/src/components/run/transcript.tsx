@@ -8,12 +8,17 @@ import {
 import { Message, MessageContent } from "@/components/ai/message"
 import { Shimmer } from "@/components/ai/shimmer"
 import { AgentMessage, type ReplyTurn } from "./agent-message"
+import { CallSheetProvider } from "./call-sheet"
+import { PrCard } from "./chat-parts"
 import { MarkerRow } from "./markers"
 import { useAnchorRef } from "./pinned-bar"
 import { StartFailure } from "./failure-view"
 import { RetryCard, type FailureContext } from "./retry-card"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
+
+const NO_CARDS: ReadonlyMap<number, ApprovalCardState> = new Map()
+const NO_ANCHOR: RegisterAnchor = () => undefined
 
 /**
  * A row of the chat: a message of the owner, a marker, a failure with no
@@ -22,7 +27,7 @@ type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
  */
 type Row =
   | Exclude<TranscriptItem, { type: "turn" }>
-  | { type: "reply"; id: string; turns: ReplyTurn[] }
+  | { type: "reply"; id: string; turns: ReplyTurn[]; past: boolean }
 
 function rowsOf(items: readonly TranscriptItem[]): Row[] {
   const rows: Row[] = []
@@ -32,10 +37,14 @@ function rowsOf(items: readonly TranscriptItem[]): Row[] {
       continue
     }
     const turn = { turn: item.turn, failedStep: item.failedStep }
+    const past = item.past === true
     const last = rows.at(-1)
-    if (last?.type === "reply") last.turns.push(turn)
+    // A marker stands between two runs of a chat, so a reply holds the turns
+    // of one run.
+    if (last?.type === "reply" && last.past === past) last.turns.push(turn)
     // The id of the first turn stays while the run goes on.
-    else rows.push({ type: "reply", id: `reply-${item.id}`, turns: [turn] })
+    else
+      rows.push({ type: "reply", id: `reply-${item.id}`, turns: [turn], past })
   }
   return rows
 }
@@ -94,7 +103,6 @@ export function Transcript({
   failure,
   thinking,
   registerAnchor,
-  head,
   tail,
   className,
 }: {
@@ -107,8 +115,6 @@ export function Transcript({
   thinking: boolean
   /** Receives the buttons of each item that has some, for the pinned bar. */
   registerAnchor: RegisterAnchor
-  /** What shows above the turns and scrolls with them, as the phone hero. */
-  head?: React.ReactNode
   /** What shows after the turns, as the hold of a queued run. */
   tail?: React.ReactNode
   className?: string
@@ -120,13 +126,14 @@ export function Transcript({
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label="Run transcript">
-        {head}
         {rows.map((row) => (
           <ConversationItem key={row.id} id={row.id}>
             {row.type === "marker" ? (
               <MarkerRow text={row.text} link={row.link} />
             ) : row.type === "user" ? (
               <UserMessage text={row.text} note={row.note} />
+            ) : row.type === "pr" ? (
+              <PrCard pr={row.pr} />
             ) : row.type === "failure" ? (
               <FailureRow
                 id={row.id}
@@ -134,6 +141,18 @@ export function Transcript({
                 failure={failure}
                 registerAnchor={registerAnchor}
               />
+            ) : row.past ? (
+              // An earlier run of the chat: history. Its calls open in a
+              // sheet of their own, and the pinned bar never points at it.
+              <CallSheetProvider turns={row.turns.map((t) => t.turn)}>
+                <AgentMessage
+                  turns={row.turns}
+                  cards={NO_CARDS}
+                  failure={null}
+                  thinking={false}
+                  registerAnchor={NO_ANCHOR}
+                />
+              </CallSheetProvider>
             ) : (
               <AgentMessage
                 turns={row.turns}

@@ -179,6 +179,8 @@ const runRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs/$runId",
   loader: async ({ params: { runId } }) => {
+    // The page loads the earlier runs of the chat itself, and waits for them
+    // 3s at most, so a slow or failed one never holds the loader.
     await Promise.all([
       queryClient.ensureQueryData(runQuery(runId)),
       queryClient.ensureQueryData(agentsQuery),

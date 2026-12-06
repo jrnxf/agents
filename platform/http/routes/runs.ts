@@ -5,7 +5,7 @@ import type { Registry } from "../../registry"
 
 import { AttachmentError, type Attachments } from "../../attachments/service"
 import type { AttachmentRecord } from "../../db/attachments"
-import { listChain } from "../../db/chains"
+import { chainTip, listChain } from "../../db/chains"
 import {
   listAllMissedSlots,
   listMissedSlots,
@@ -143,9 +143,9 @@ export function toApiRun(run: RunRecord): ApiRun {
     // Only a run that passed links its result. The model wrote the link, so
     // it is checked on each read too: old rows came from the events as-is.
     resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
-    // `createRunExtras` fills this for a list and for a detail.
+    // `createRunExtras` fills these for a list and for a detail.
+    pullRequest: null,
     handoff: null,
-    // `createRunExtras` fills this for a list and for a detail.
     workspace: null,
     attachments: [],
     failedStep: run.failedStep,
@@ -517,6 +517,7 @@ export function runRoutes(deps: {
             ...entry,
             createdAt: entry.createdAt.toISOString(),
           })),
+          tip: await chainTip(deps.db, found.run.chain),
           failedRequest:
             found.run.failureCause?.requestId == null
               ? null

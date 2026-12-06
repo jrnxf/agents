@@ -14,7 +14,12 @@ import type { Db } from "../../db/pool"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
-import type { ApiRun, ApiRunHandoff, ApiRunWorkspace } from "../api-types"
+import type {
+  ApiPullRequest,
+  ApiRun,
+  ApiRunHandoff,
+  ApiRunWorkspace,
+} from "../api-types"
 import { remember } from "../../remember"
 import type { Executor } from "../../runs/executor"
 import { isTerminalState } from "../../runs/lifecycle"
@@ -81,6 +86,16 @@ export function handoffOf(
 
 /** Turns run rows into API runs with their workspace and their hand-off. */
 export type RunExtras = (runs: readonly RunRecord[]) => Promise<ApiRun[]>
+
+/** The pull request of the chat that the workspace row records. */
+function pullRequestOf(row: RunWorkspace): ApiPullRequest | null {
+  if (row.pullRequest === null || row.repository === null) return null
+  return {
+    number: row.pullRequest,
+    url: `https://github.com/${row.repository}/pull/${row.pullRequest}`,
+    branch: row.branch,
+  }
+}
 
 export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   const { registry, db, sandbox } = deps
@@ -172,6 +187,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
             run.state === "queued" || run.state === "waiting"
               ? toApiCause(deps.executor?.hold(run.id))
               : null,
+          pullRequest: row === undefined ? null : pullRequestOf(row),
           workspace:
             row === undefined
               ? null

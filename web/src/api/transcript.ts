@@ -99,10 +99,37 @@ export type TranscriptItem =
    * says why the model did not get the message.
    */
   | { type: "user"; id: string; text: string; note?: string }
-  /** One model call and its tool calls. `failedStep` is in the turn. */
-  | { type: "turn"; id: string; turn: Turn; failedStep: number | null }
+  /**
+   * One model call and its tool calls. `failedStep` is in the turn. `past`
+   * marks a turn of an earlier run of the chat: it shows no live card.
+   */
+  | {
+      type: "turn"
+      id: string
+      turn: Turn
+      failedStep: number | null
+      past?: true
+    }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
+  /** The pull request of the chat, after the run that opened it. */
+  | { type: "pr"; id: string; pr: ChatPullRequest }
+
+/**
+ * The pull request of a chat (interactive session spec 5.8). A follow-up adds
+ * a commit to it, so the chat shows one card, and the card names each run
+ * that updated it.
+ */
+export type ChatPullRequest = {
+  number: number
+  url: string
+  /** Null when only the result link names the pull request. */
+  branch: string | null
+  /** The title that `pr.open` gave it, or null when no step holds one. */
+  title: string | null
+  openedIn: RunLink
+  updatedIn: RunLink[]
+}
 
 export type RunLink = { runId: string; number: number }
 
@@ -312,22 +339,6 @@ export function headLine(input: {
     )
   }
   return { lead: leadWords(state, view.cancelledAtStep), parts }
-}
-
-/** The short line under the result on a phone: "Fri 07:00 · schedule · Haiku". */
-export function metaLine(input: {
-  run: ApiRun
-  model: string | null
-  now: number
-}): string[] {
-  const { run, model, now } = input
-  const slot = scheduleSlot(run)
-  const parts = [
-    timeLabel(slot?.slotAt ?? run.startedAt ?? run.createdAt, now),
-    TRIGGER_NAMES[run.trigger.kind],
-  ]
-  if (model !== null) parts.push(modelName(model))
-  return parts
 }
 
 export type TranscriptInput = {
