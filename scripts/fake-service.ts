@@ -158,25 +158,39 @@ async function writeNoResult(dir: string): Promise<void> {
 const prOpen = "pr-open"
 const prFollowUp = "pr-follow-up"
 
+// A change that matches nothing is an error, so a new recording of
+// echo-read does not leave a half renamed stream.
+function swap(text: string, from: string | RegExp, to: string): string {
+  const next =
+    typeof from === "string"
+      ? text.replaceAll(from, to)
+      : text.replace(from, to)
+  if (next === text) throw new Error(`echo-read has no ${String(from)}.`)
+  return next
+}
+
 async function writePrAgent(dir: string): Promise<void> {
-  const read = (await readFile(join(dir, "echo-read.jsonl"), "utf8"))
-    .replaceAll("mcp__demo__read_note", "mcp__pr__open")
-    .replaceAll('"name":"demo"', '"name":"pr"')
-    .replace(
-      /name(\\?")(: ?)(\\?")groceries/g,
-      "title$1$2$3Add the packing list"
-    )
-    .replaceAll(
-      "Note groceries: eggs, milk, bread.",
-      "Opened https://github.com/example/repo/pull/7"
-    )
-    .replaceAll(
-      "The note says: eggs, milk, bread.",
-      "I opened the pull request."
-    )
-    .replaceAll("The note says", "I opened")
-    .replaceAll(": eggs, milk,", " the pull")
-    .replaceAll(" bread.", " request.")
+  let read = await readFile(join(dir, "echo-read.jsonl"), "utf8")
+  read = swap(read, "mcp__demo__read_note", "mcp__pr__open")
+  read = swap(read, '"name":"demo"', '"name":"pr"')
+  read = swap(
+    read,
+    /name(\\?")(: ?)(\\?")groceries/g,
+    "title$1$2$3Add the packing list"
+  )
+  read = swap(
+    read,
+    "Note groceries: eggs, milk, bread.",
+    "Opened https://github.com/example/repo/pull/7"
+  )
+  read = swap(
+    read,
+    "The note says: eggs, milk, bread.",
+    "I opened the pull request."
+  )
+  read = swap(read, "The note says", "I opened")
+  read = swap(read, ": eggs, milk,", " the pull")
+  read = swap(read, " bread.", " request.")
   await writeFile(join(dir, `${prOpen}.jsonl`), read)
   const [init] = read.split("\n")
   const text = (await recordedLines(dir, "text")).filter(
