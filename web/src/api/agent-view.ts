@@ -73,11 +73,12 @@ export function triggerRows(
     }
     if (trigger.kind === "webhook" && trigger.issueLabel !== null) {
       const { label, repository } = trigger.issueLabel
+      const where = repository ?? "any repository that the GitHub App reaches"
       return {
         key,
         kind: "event",
         label: "Issue label",
-        detail: `Your label "${label}" on an open issue of ${repository} starts a run. Its pull request closes the issue.`,
+        detail: `Your label "${label}" on an open issue of ${where} starts a run. Its pull request closes the issue.`,
       }
     }
     if (trigger.kind === "webhook") {

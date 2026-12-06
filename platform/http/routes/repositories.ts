@@ -19,7 +19,8 @@ import type { GitHubClient, GitHubRepository } from "../../github/app"
 import type { ApiRepository, RepositoriesResponse } from "../api-types"
 
 // No data supports 1m: it trades a new repository that shows late against
-// one GitHub call for each open of the form.
+// one GitHub call for each open of the form. A failure is not kept, so
+// "Try again" in the form asks GitHub again.
 const LIST_MS = 60_000
 
 const networkBody = z.strictObject({
@@ -32,10 +33,14 @@ export function repositoryRoutes(deps: {
   github?: Pick<GitHubClient, "repositories">
 }): Route[] {
   const { github } = deps
-  const list = remember(async () => {
-    if (github === undefined) throw notSetUp()
-    return github.repositories()
-  }, LIST_MS)
+  const list = remember(
+    async () => {
+      if (github === undefined) throw notSetUp()
+      return github.repositories()
+    },
+    LIST_MS,
+    { failMs: 0 },
+  )
 
   return [
     {

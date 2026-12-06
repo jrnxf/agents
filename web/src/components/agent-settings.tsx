@@ -491,6 +491,8 @@ export function WorkspacePanel({
   tools: React.ReactNode
 }) {
   const { hosts } = card
+  // Under a cap of full, a run at limited still gets the added hosts.
+  const joiner = card.maxNetwork === "full" ? "At limited, also" : "and"
   return (
     <Panel
       id="workspace"
@@ -531,11 +533,16 @@ export function WorkspacePanel({
       </dl>
       <dl className={cn(workspaceRows, "border-t")}>
         <WorkspaceRow icon={<GlobeLockIcon />} label="Network" name="network">
-          <span className="mr-0.5">{capWords[card.maxNetwork]}</span>
-          {card.maxNetwork !== "limited" ||
+          <span className="mr-0.5">
+            {capWords[card.maxNetwork]}
+            {card.maxNetwork === "full" && hosts.length > 0 ? "." : ""}
+          </span>
+          {/* The added hosts apply to each run at limited, also under a
+              cap of full. */}
+          {card.maxNetwork === "none" ||
           hosts.length === 0 ? null : hosts.length <= INLINE_NAMES ? (
             <>
-              <span className="mr-0.5 text-muted-foreground">and</span>
+              <span className="mr-0.5 text-muted-foreground">{joiner}</span>
               {hosts.map((host) => (
                 <NameChip key={host}>{host}</NameChip>
               ))}
@@ -544,7 +551,7 @@ export function WorkspacePanel({
             // The count sits in the text run, so the gap after "and" is one
             // word space.
             <span className="text-muted-foreground">
-              and <NameCount {...hostList} items={hosts} noun="hosts" />
+              {joiner} <NameCount {...hostList} items={hosts} noun="hosts" />
             </span>
           )}
         </WorkspaceRow>

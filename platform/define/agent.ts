@@ -552,6 +552,22 @@ export function defineAgent(definition: AgentDefinition): Agent {
       )
     }
   }
+  // A schedule or a plain webhook names no repository, so on an agent with
+  // no fixed repository it could never start a run (M4 6.15).
+  if (workspace && workspace.repository === undefined) {
+    const blind = definition.triggers.find(
+      (trigger) =>
+        trigger.kind === "schedule" ||
+        (trigger.kind === "webhook" && trigger.issueLabel === undefined),
+    )
+    if (blind) {
+      fail(
+        id,
+        "triggers",
+        `a ${blind.kind} trigger names no repository, so an agent with it needs workspace.repository`,
+      )
+    }
+  }
   // The claim of a ticket run moves on the pull request URL in `result.url`
   // (ticket loop spec 5.3). With no such field, every run ends at
   // needs_human.

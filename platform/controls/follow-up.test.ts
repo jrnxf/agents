@@ -84,8 +84,8 @@ const chatAgent = defineAgent({
   },
 })
 
-// The repository that the agent names now. A test changes it.
-let repository = "example/repo"
+// The repository that the agent names now. A test changes it, or drops it.
+let repository: string | undefined = "example/repo"
 const current = (id: string): Agent | undefined =>
   id !== chatAgent.id || chatAgent.workspace === undefined
     ? undefined
@@ -403,6 +403,27 @@ describe("a follow-up", () => {
       .catch((error: unknown) => error)
     expect(older).toBeInstanceOf(ChatRefusedError)
     expect((older as ChatRefusedError).code).toBe("not_newest")
+    await chat.executor.close()
+  })
+
+  // Bug: the owner drops the fixed repository of the agent. A chat from
+  // before migration 0051 has its repository only in its workspace row, so
+  // its follow-up was refused for no repository.
+  test("of a chat from before the run repository keeps the repository of its workspace row", async () => {
+    const chat = chatSetup()
+    const source = await endedRun(chat.executor)
+    await db.query("UPDATE runs SET repository = NULL WHERE id = $1", [
+      source.id,
+    ])
+    repository = undefined
+
+    const queued = await chat.followUps.followUp(source.id, "Go on.")
+    await chat.executor.idle()
+
+    expect((await mustGet(queued.id)).state).toBe("succeeded")
+    expect(await getWorkspace(db, queued.id)).toMatchObject({
+      repository: "example/repo",
+    })
     await chat.executor.close()
   })
 
