@@ -37,6 +37,7 @@ import { ChatTool, groupIcon } from "./chat-tool"
 import { CodeSpans } from "./code-spans"
 import { CopyAction } from "./copy-action"
 import { useAnchorRef } from "./pinned-bar"
+import { CauseSteps, ToolCause, toolIsFailedCall } from "./failure-view"
 import { RetryCard, type FailureContext } from "./retry-card"
 import { showsError } from "./steps"
 
@@ -117,8 +118,16 @@ function CallStep({
   )
   if (step === undefined) return null
   const failed = single !== undefined && single.step === failedStep
+  // With a typed cause, the call shows the error only when the call is the
+  // failed call: a model request can fail after a call that passed.
+  const causeAtCall =
+    failed && failure?.failure.cause !== undefined
+      ? toolIsFailedCall(failure, single.kind)
+      : null
   const failureMessage =
-    failed && failure !== null ? failureView(failure.failure).stepError : null
+    failed && failure !== null && causeAtCall !== false
+      ? failureView(failure.failure).stepError
+      : null
   const card = single !== undefined && cards.has(single.step)
   const errored = group.errors > 0
   if (single !== undefined && card) {
@@ -157,6 +166,9 @@ function CallStep({
             failureMessage={failureMessage}
             inSheet={opensInSheet(group)}
           />
+          {causeAtCall === true && failure !== null && (
+            <ToolCause failure={failure} step={single.step} />
+          )}
           {single.approval?.id != null && (
             <AnswerError approvalId={single.approval.id} />
           )}
@@ -236,18 +248,30 @@ function TimelineTurn({
           registerAnchor={registerAnchor}
         />
       ))}
-      {failure !== null && failedAt !== undefined && (
-        <ChainOfThoughtStep icon={<RotateCcwIcon />}>
-          <RetryCard
-            failure={{ ...failure.failure, step: failedAt.step }}
-            // A failed tool call shows its own error above the card.
-            showMessage={!showsError(failedAt)}
-            saidAt={failure.saidAt}
-            agentId={failure.agentId}
+      {failure !== null &&
+        failedAt !== undefined &&
+        failure.failure.cause !== undefined && (
+          <CauseSteps
+            failure={failure}
+            step={failedAt.step}
+            callRow={!toolIsFailedCall(failure, failedAt.kind)}
             anchorRef={retryRef}
           />
-        </ChainOfThoughtStep>
-      )}
+        )}
+      {failure !== null &&
+        failedAt !== undefined &&
+        failure.failure.cause === undefined && (
+          <ChainOfThoughtStep icon={<RotateCcwIcon />}>
+            <RetryCard
+              failure={{ ...failure.failure, step: failedAt.step }}
+              // A failed tool call shows its own error above the card.
+              showMessage={!showsError(failedAt)}
+              saidAt={failure.saidAt}
+              agentId={failure.agentId}
+              anchorRef={retryRef}
+            />
+          </ChainOfThoughtStep>
+        )}
     </TurnItem>
   )
 }
