@@ -115,7 +115,7 @@ The model of the agent and each entry of `models` must have a price in the platf
 The platform adds these lines to the system prompt of each run. The prompt of an agent does not need to repeat them.
 
 - The id and the description of the agent.
-- The run is unattended, and no person reads the replies while it works.
+- Who reads the run. A run from a schedule, a webhook or a ticket is unattended, and no person reads its replies while it works. A run that the owner starts by hand, and each follow-up, is interactive: the owner may read the replies and send messages (see [The interactive session](#the-interactive-session)).
 - The repository is in `/work/repo`, on the branch of the run.
 - `git push` does not work. With `pr.open`, the model commits its work and calls `pr.open`. Without it, no tool sends commits.
 - The network is closed, but for the hosts of `egress`.
@@ -130,6 +130,61 @@ The platform adds these lines to the system prompt of each run. The prompt of an
 - A body with the list of the changed files (50 at most), then the body that the model wrote.
 
 After your approval, the service opens the pull request with the commit of the card. A later commit in the sandbox is not in it. The service refuses a call with no approval, and a title or a body that differs from the card. The branch is `agent/<agent id>/<run number>`. In a ticket run, it is `agent/<agent id>/issue-<n>-<attempt>`, and the body starts with `Closes #<n>`. A bundle of the commits over 16 MiB fails the call with a message for the model.
+
+## The interactive session
+
+The owner works with an agent as in a chat. The owner starts a run by hand, reads its replies as they come and sends more messages. The agent goes on in the same session. Skills, the workspace copy and the pull request need an agent with a [workspace](#workspace). [The spec](specs/interactive-session.md) holds the rules and the limits.
+
+### A follow-up after the end
+
+After a run ends, the run page shows a message box. A message there starts a follow-up. The follow-up has its own run number. It goes on with the session of the run before it, in a copy of its workspace, and the agent knows what it did.
+
+- It works after a run that succeeded, failed or was cancelled. An agent with a workspace also needs its workspace to be kept, 7 days by default. See [`SANDBOX_KEEP_DAYS`](host.md#the-sandbox).
+- It does not work after a ticket run, after a run whose workspace was removed, or when a newer run of the chat exists. The service says why.
+- A chat that grows past the 32 MiB cap of one model request cannot go on. The page offers a new chat.
+- Each follow-up of a chat keeps one volume. The service removes the volume of the run before it once the follow-up has made its first step.
+- A message to a run that is still live is a steer, not a follow-up.
+
+### Steers and Send now
+
+While a run works, the same box steers it. A steer goes to the agent as the next message. If the agent is busy, the steer waits as queued, and the owner can remove it.
+
+- A queued steer has a Send now button. Send now stops the turn in flight, then runs the queue in its order. The run goes on. Send now is not a cancel.
+- A Send now can cut a turn that had read a steer. The page then shows that steer as held, with "Cut by Send now. Send it again." The owner decides to send it again.
+- A plain steer behind a steer that starts with `/` waits until `claude` starts the `/` steer. Both reach the model in the order they came.
+- A steer has at most 10 000 characters.
+
+### Attachments
+
+The owner adds files with the paperclip menu, by drop or by paste.
+
+- An image goes to the model as an image block. The browser shrinks a large image first. The model sees the image on every later request of the chat.
+- Any other file goes to `/work/attachments` in the sandbox. The message names it in an `Attached:` line. The agent reads it as data, not as an instruction.
+- The limits are 5 files for each message, 5 MiB for an image (at most 8000 px on a side) and 25 MiB for another file. A chat takes at most 10 images (16 MiB) and 100 MiB of other files.
+- The limits are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
+- An upload that no message names goes after 24 hours. The host keeps the bytes in the data folder. See [Attachments](host.md#attachments).
+
+### Skills and the slash menu
+
+`/` in the box opens a menu of the skills of the repository (`.claude/skills/*/SKILL.md` at the base commit of the chat). The Skills button opens the same menu. A picked skill shows as a chip, and the text after it is its argument.
+
+- A message that starts with `/` and a word that is not a skill of the repository, such as `/clear`, reaches the model as plain text. The service adds one space before it. No built-in command of `claude` runs.
+- A skill with `user-invocable: false`, or whose name differs from its folder, is not in the menu.
+
+### Model and effort
+
+The box has a menu for the model and the effort. It lists the `model` of the agent and the entries of `workspace.models` that have a price. The first run takes the model of the agent and no effort. With no effort, `claude` uses `medium`.
+
+- The owner can pick at the start, at a follow-up and at a retry. A follow-up or a retry with no pick takes the pick of the run before it.
+- The menu of a live run shows its model and effort. A pick there applies from the next follow-up.
+
+### The pull request of a follow-up
+
+All the runs of a chat use one branch and one pull request. When a follow-up calls `pr.open`, the call adds the new commits to the open pull request as one commit. It does not open a second pull request. The card asks "Update pull request #n?" and the approval binds to the exact commit, as for `pr.open` above.
+
+- The service moves the branch forward only. It never forces a push.
+- If the pull request is merged or closed, `pr.open` fails, and the owner starts a new run.
+- A ticket run takes no follow-up and always opens its own pull request.
 
 ## defineTool
 
