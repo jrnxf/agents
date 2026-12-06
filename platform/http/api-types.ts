@@ -145,7 +145,7 @@ export type ApiWorkspace = {
     // definition). A run that reaches it fails.
     maxUsd: number
   }
-  // The days that a failed or cancelled run keeps its workspace.
+  // The days that an ended run keeps its workspace (`SANDBOX_KEEP_DAYS`).
   keepDays: number
 }
 
