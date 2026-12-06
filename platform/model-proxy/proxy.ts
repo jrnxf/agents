@@ -18,6 +18,8 @@
 // - refuses a new model request when the run is at its spend cap, and more
 //   than MAX_IN_FLIGHT requests at one time. A request that would pass the
 //   cap with the open requests of the run waits for them to end,
+// - refuses a body over MAX_BODY_BYTES with 413 `request_too_large`, as the
+//   Messages API does over its own cap,
 // - writes one record in `model_requests`, once, by a request id that it
 //   makes before the send,
 // - reads the rate limit headers of a plan-pool reply, as `claude` does, for
@@ -91,6 +93,14 @@ const PATHS = new Set(["/v1/messages", "/v1/messages/count_tokens"])
 // A request body holds the whole prompt, with images. The model API takes
 // 32 MB for a messages request.
 const MAX_BODY_BYTES = 32 * 1024 * 1024
+
+/**
+ * Why a run failed when the proxy refused a request over its body cap
+ * (interactive session spec 5.5). The next request of the session would
+ * carry the same history, so the chat cannot go on.
+ */
+export const TOO_LARGE_MESSAGE =
+  "The chat is too large for one model request (over 32 MiB). Start a new chat."
 
 // A reply that is not streamed is parsed whole for its usage.
 const MAX_PLAIN_REPLY_BYTES = 16 * 1024 * 1024
@@ -338,6 +348,11 @@ export type ModelProxyEnd = {
    */
   capRefused: boolean
   /**
+   * True when the proxy refused a request of this open for its body cap,
+   * and let no later model request through. Absent means false.
+   */
+  tooLarge?: boolean
+  /**
    * The spend of the run after its requests ended, as the last `model.spend`
    * line would give it: no request holds its worst cost now. Null when the
    * run had no open socket. The stream of the run has ended at a close, so
@@ -394,6 +409,8 @@ type Ledger = {
   unwrittenUsd: number
   /** See ModelProxyEnd. Each open starts it again. */
   capRefused: boolean
+  /** See ModelProxyEnd. Each open starts it again. */
+  tooLarge: boolean
   /** True while the socket is open. */
   open: boolean
   /** The figure of the last `model.spend` line. */
@@ -682,6 +699,22 @@ function remoteSource(roots: unknown[]): string | null {
     }
   }
   return null
+}
+
+// The body of a request, or null when it passes MAX_BODY_BYTES. A body with
+// no Content-Length is read until it passes the cap.
+async function readCapped(request: Request): Promise<ArrayBuffer | null> {
+  const declared = Number(request.headers.get("content-length") ?? 0)
+  if (declared > MAX_BODY_BYTES) return null
+  if (request.body === null) return new ArrayBuffer(0)
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of request.body) {
+    size += chunk.byteLength
+    if (size > MAX_BODY_BYTES) return null
+    chunks.push(chunk)
+  }
+  return Bun.concatArrayBuffers(chunks)
 }
 
 // The `error.type` of a JSON error body of the model API: a field, not the
@@ -1114,9 +1147,10 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           holding = true
           ledger.holders += 1
           ledger.heldUsd += usd
-          // A model request goes through, so a cap refusal before it is not
-          // the end of the run.
+          // A model request goes through, so a cap or size refusal before
+          // it is not the end of the run.
           ledger.capRefused = false
+          ledger.tooLarge = false
           report(ledger)
         }
       )
@@ -1209,7 +1243,18 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       return response
     }
 
-    const body = await request.arrayBuffer()
+    const body = await readCapped(request)
+    if (body === null) {
+      // No refusal reason fits a size, and the CHECK of the records allows
+      // no new one. The run fails with the reason at its close.
+      ledger.tooLarge = true
+      release()
+      return apiError(
+        413,
+        "request_too_large",
+        `The request is larger than the ${MAX_BODY_BYTES / 1024 ** 2} MiB cap of the model proxy.`
+      )
+    }
     let model: string | null = null
     let maxTokens = 0
     let fields: Record<string, unknown> = {}
@@ -1506,7 +1551,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const run = live.get(runId)
     if (run === undefined) {
       await settled(runId)
-      return { capRefused: false, spendUsd: null }
+      return { capRefused: false, tooLarge: false, spendUsd: null }
     }
     live.delete(runId)
     const { ledger } = run
@@ -1521,7 +1566,11 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       ledger.open = false
       forget(ledger)
     }
-    return { capRefused: ledger.capRefused, spendUsd: spendOf(ledger) }
+    return {
+      capRefused: ledger.capRefused,
+      tooLarge: ledger.tooLarge,
+      spendUsd: spendOf(ledger),
+    }
   }
 
   // The open and close calls of one run, in order. So two calls cannot
@@ -1608,6 +1657,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       unwritten: 0,
       unwrittenUsd: 0,
       capRefused: false,
+      tooLarge: false,
       open: false,
       reportedUsd: null,
       samples: new Map(),
@@ -1616,6 +1666,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     ledger.pool = input.pool
     ledger.spentUsd = usd + waitingUsd
     ledger.capRefused = false
+    ledger.tooLarge = false
     ledger.reportedUsd = null
     ledger.samples.clear()
 
@@ -1652,7 +1703,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const noIdleTimeout = { idleTimeout: 0 } as object
     run.server = Bun.serve({
       unix: socket,
-      maxRequestBodySize: MAX_BODY_BYTES,
+      // Bun answers a body over its own cap with an empty 413 before the
+      // handler runs. The handler reads the body with MAX_BODY_BYTES, so
+      // the sandbox gets the error of the Messages API. Bun reads no byte
+      // ahead of the handler: on Bun 1.4.4 a 200 MiB body that the handler
+      // stopped at 32 MiB raised the memory of the server by 8 MiB.
+      maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       ...noIdleTimeout,
       fetch: (request) => handle(run, request),
       error: (error) => {
