@@ -902,6 +902,9 @@ Added on 2026-12-06. Built on 2026-12-06, in `platform/tools/github/repo.ts`. Th
 - `github.repositories` makes one Contents: read token for each installation, with no repository list, for the README checks. It checks 8 repositories at a time, and keeps each answer until the next push to that repository. A status other than 200 or 404 gives `readme: null`. A run with no network level counts as `full`, so the list holds public repositories only.
 - The run row keeps the source run of every handoff, not only of a handoff to the agent itself. A handoff from another agent gets the line "The owner started this run from a suggestion of run #N of the agent "id". ..." A retry keeps the source run. A follow-up is a new request of the owner, so it names none.
 - The run page does not show the source run yet. Only the prompt and the run row hold it.
+- A failed README check, a failed token for it, or the time limit gives `readme: null` for that repository, and the list still goes back. A refusal of the GitHub Actions read gives the check runs of `repo.checks` with a note.
+- A handoff start must name the repository that the source run named. Else the start gets 409, as for a source run that offers no handoff.
+- Open point: a run at `limited` can list private repositories. If the owner then raises the level of its repository to `full`, the list stays in the session at the next resume or follow-up, because the level applies at the next resume (6.15). The fix belongs to the level change rules of 6.15.
 
 The sandbox holds no GitHub credential (G3), and it must keep none. A task such as "count my repositories with no README" or "why does the check of my pull request fail" needs GitHub. So the host reads GitHub for the run, with host tools. Each is a read (`effect: "read"`, `auto`).
 

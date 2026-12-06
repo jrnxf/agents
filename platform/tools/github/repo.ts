@@ -267,8 +267,3 @@ export const repoReads = [
   repo.checks,
   repo.jobLog,
 ] as const
-
-/** The names of the GitHub reads, for the prompt line of 6.10. */
-export const repoReadNames: ReadonlySet<string> = new Set(
-  repoReads.map((tool) => tool.name),
-)

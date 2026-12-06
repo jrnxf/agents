@@ -310,16 +310,24 @@ export async function readCommitChecks(
     commitRunsAnswer,
     "checks",
   )
+  // A repository with GitHub Actions off refuses this read. The check runs
+  // still go back, with a note.
+  let actionsNote: string | undefined
   const workflows = await read(
     client,
     repo,
     `actions/runs?head_sha=${commit}&per_page=${checkLimits.perPage}`,
     headRunsAnswer,
     "actions",
-  )
+  ).catch((error: unknown) => {
+    if (!(error instanceof GitHubError)) throw error
+    actionsNote = `The workflow runs of GitHub Actions could not be read: HTTP ${error.status}.`
+    return { total_count: 0, workflow_runs: [] }
+  })
   const failedRuns = failedFirst(workflows.workflow_runs.filter(failed))
   const jobsRead = failedRuns.slice(0, checkLimits.failedWorkflowRuns)
   const notes = [
+    actionsNote,
     unread(runs.check_runs.length, runs.total_count, "check runs"),
     unread(
       workflows.workflow_runs.length,

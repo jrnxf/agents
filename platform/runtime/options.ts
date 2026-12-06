@@ -21,6 +21,7 @@ import {
   fixedContainerEnv,
   isBuiltinCall,
   REPO_DIR,
+  githubReadLines,
   handoffLines,
   runKindLines,
   type HandoffSource,
@@ -189,6 +190,7 @@ export function systemPrompt(
   return [
     `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
     ...runKindLines(interactive),
+    ...githubReadLines(agent),
     ...handoffLines(agent, source),
     "Use only the tools you have. Some tools ask the owner first, so a call can wait for an answer.",
   ].join("\n")

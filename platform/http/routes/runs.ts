@@ -403,9 +403,23 @@ export function runRoutes(deps: {
       const offer = source && handoffOf(source, deps.registry)
       if (!offer || offer.agentId !== agentId) {
         throw new HttpError(
-          400,
-          "bad_request",
+          409,
+          "conflict",
           `The run ${body.handoffFrom} offers no handoff to the agent "${agentId}".`,
+        )
+      }
+      // The prompt of the new run names the source run, so the new run must
+      // work on the repository that the source run named. A refusal here is
+      // about the source run, not the task, so it is a 409: the start form
+      // shows it below the form, not at the task.
+      if (
+        offer.repository !== null &&
+        body.repository?.toLowerCase() !== offer.repository.toLowerCase()
+      ) {
+        throw new HttpError(
+          409,
+          "conflict",
+          `The run ${body.handoffFrom} offers a handoff for the repository ${offer.repository}, not for ${body.repository ?? "no repository"}.`,
         )
       }
     }
