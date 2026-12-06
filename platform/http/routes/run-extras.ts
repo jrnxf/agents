@@ -1,20 +1,24 @@
-// The fields of a run that its row does not hold: what is left of its
-// workspace (M4 8), and the start form that it offers (M4 6.14). The
-// lists and the detail of the runs fill them, with one query for a page of
-// runs. Only a failed run gets a Podman measure of its volume.
+// The fields of a run that its row does not hold (M4 8): what is left of its
+// workspace, the attachments of its first message (interactive session spec
+// 5.5), and the start form that it offers (M4 6.14). The lists and the detail
+// of the runs fill them, with one query each for a page of runs. Only a failed
+// run gets a Podman measure of its volume.
 
 import pLimit from "p-limit"
 
 import type { Registry } from "../../registry"
 
 import { overDiskLimit } from "../../controls/retry"
+import { firstMessageAttachments } from "../../db/attachments"
 import type { Db } from "../../db/pool"
-import type { RunRecord } from "../../db/runs"
+import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
 import type { ApiRun, ApiRunHandoff, ApiRunWorkspace } from "../api-types"
 import { remember } from "../../remember"
 import type { Executor } from "../../runs/executor"
+import { isTerminalState } from "../../runs/lifecycle"
+import { toApiAttachment } from "./attachments"
 import { toApiCause, toApiRun } from "./runs"
 
 // The volume of an ended run does not change, so its size is read once in
@@ -139,9 +143,16 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   }
 
   return async (runs) => {
-    const rows = await getWorkspaces(
+    const ids = runs.map((run) => run.id)
+    const rows = await getWorkspaces(db, ids)
+    const attached = await firstMessageAttachments(db, ids)
+    // The container of a run goes at its end, so only a live workspace has
+    // one to show.
+    const containers = await lastSandboxStates(
       db,
-      runs.map((run) => run.id)
+      [...rows.values()]
+        .filter((row) => row.state === "live")
+        .map((row) => row.runId)
     )
     // One wait for the whole list, so the measures that queue do not add up.
     const late = Promise.withResolvers<null>()
@@ -155,6 +166,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         return {
           ...toApiRun(run),
           handoff: handoffOf(run, registry),
+          attachments: (attached.get(run.id) ?? []).map(toApiAttachment),
           // A resume waits for sandbox memory in the state waiting.
           hold:
             run.state === "queued" || run.state === "waiting"
@@ -167,6 +179,12 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
                   state: row.state,
                   keepUntil: row.keepUntil?.toISOString() ?? null,
                   removedReason: row.removedReason,
+                  // An ended run removes its container before it keeps the
+                  // row.
+                  container:
+                    row.state === "live" && !isTerminalState(run.state)
+                      ? (containers.get(run.id) ?? null)
+                      : null,
                   copy: await copyOf(run, row, late.promise),
                 },
         }

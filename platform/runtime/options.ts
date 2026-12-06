@@ -297,7 +297,12 @@ export function buildSandboxQueryOptions(
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
-      append: sandboxPromptLines(agent, container.branch, input.interactive),
+      append: sandboxPromptLines(
+        agent,
+        container.branch,
+        input.interactive,
+        container.pullRequest ?? null
+      ),
     },
     title: agent.title(input.context),
     persistSession: true,

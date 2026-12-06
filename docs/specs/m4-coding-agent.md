@@ -658,7 +658,7 @@ What it does with each request:
 | Endpoint | It allows `POST /v1/messages` and `POST /v1/messages/count_tokens`. It refuses every other path and method |
 | Model | It allows the model of the agent definition, and the models of `workspace.models` if the definition names any, for subagents. It refuses another model. An alias such as `sonnet` maps to model ids through one table in the platform, which also holds the price of each id. An id with no price is refused |
 | Credential | It removes every credential header that comes from the sandbox, then adds the credential of the host. See "Sign-in" below |
-| Spend | It reads the token counts of each reply, also of a streamed one, and prices them with the table. It refuses a new request when the run is at its cap (`limits.maxUsd`, 6.9). It allows at most 4 requests of a run at one time. No data supports 4 |
+| Spend | It reads the token counts of each reply, also of a streamed one, and prices them with the table. It refuses a new request when the run is at its cap (`limits.maxUsd`, 6.9). Each open request holds its worst cost (its input and all of `max_tokens`) against the cap. A request that would pass the cap with the open requests waits in the proxy until one ends, then the proxy checks the cap again. After 5m it gets 429. The wait replaced an instant 429: `claude` backs off on a 429, so after Send now cut a reply, the next turn waited up to twice as long as the cut reply, and a cut reply over about 3m failed the run. It allows at most 4 requests of a run at one time. No data supports 4 |
 | Log | One record for each request, in the database: the run, the model, the tokens, the cost, the status. A refused request also writes one line into the transcript, as the egress proxy does. The line names the reason, and never holds a credential or a request body |
 | Secrets | It never returns, logs or stores the credential |
 
@@ -794,7 +794,7 @@ When it shows. All of these must hold, when the API reads the run. Else the run 
 
 The check runs at read time, not at load. A missing or broken target then hides the button and does not stop the source agent from loading.
 
-The store. The run row keeps the task and the repository (migration 0048, `runs.handoff_task` and `runs.handoff_repository`), so a run list shows the chip with no read of the run events. The task is cut to the length of a manual input. A repository that is not `owner/name` is dropped. The task text is not trusted (section 4): it can quote text from the failed check. The owner reads it in the form before the start.
+The store. The run row keeps the task and the repository (migration 0050, `runs.handoff_task` and `runs.handoff_repository`), so a run list shows the chip with no read of the run events. The task is cut to the length of a manual input. A repository that is not `owner/name` is dropped. The task text is not trusted (section 4): it can quote text from the failed check. The owner reads it in the form before the start.
 
 It works when:
 

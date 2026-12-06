@@ -436,7 +436,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     const context: ToolContext = {
       run: { id: run.id, number: run.number },
       agent: { id: agent.id },
-      toolCall: { id: call.toolUseId },
+      toolCall: { id: call.toolUseId, attempt: attemptNumber },
       store,
       ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),

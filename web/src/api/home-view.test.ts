@@ -54,6 +54,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     resultUrl: null,
     handoff: null,
     workspace: null,
+    attachments: [],
     failedStep: null,
     failureMessage: null,
     failureKind: null,

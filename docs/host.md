@@ -307,7 +307,7 @@ Back up three things, and keep the copies on another machine. A copy on the same
 
 - The database. It holds the agents' runs, transcripts, stores, budgets and phone subscriptions.
 - The env file. It holds every secret. Keep its copy encrypted, for example in a password manager.
-- The data folder (`DATA_DIR`). It holds the files of the Claude CLI and the working folder of each agent.
+- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent and the uploaded attachments.
 
 Dump the database in the custom format of `pg_dump`. The service can keep running. Run it as the `postgres` account over the local socket, so no password goes on the command line.
 
@@ -482,7 +482,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 11. Add `WEBHOOK_SECRET_CI_TRIAGE` and the two App keys to the env of the service, and deploy again.
 
-One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write, and it only creates: a blob, a tree, a commit, a new branch and a pull request. It never moves a branch that exists. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
+One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write. It creates a blob, a tree, a commit, a branch under `agent/` and a pull request. It moves only the branch of a chat, by a fast-forward from the head that the service wrote last (GraphQL `updateRefs` with `force: false`). It never deletes a branch. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
 
 ### Check the path
 
