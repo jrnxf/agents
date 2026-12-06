@@ -110,7 +110,10 @@ export function makeBareRepository(
 
 export type ServiceHarness = {
   executor: Executor
-  /** The uploads of the owner, as platform/main.ts makes them. */
+  /**
+   * The uploads of the owner, as platform/main.ts makes them, but with no
+   * free disk floor and no sweeper of old uploads.
+   */
   attachments: Attachments
   runner: Runner
   sandbox: Sandbox
