@@ -327,12 +327,21 @@ describe("the approval check of the pr.open handler", () => {
       head: "agent/coder/1",
       headCommit: recorded,
     })
-    repository.branchHead = async () => live
+    let tree = "4".repeat(40)
+    repository.branchHead = async () => ({ commit: live, tree })
     const tool = createPrOpenTool()
     const card = await tool.approval!(text, context)
     expect(card.target).toMatchObject({ mode: "update", branchHead: recorded })
+    expect(card.question).toBe("Check pull request #7?")
 
+    // The branch is at the recorded head, but its tree is not the tree of
+    // the work: the diff came from an older pushed commit.
     live = recorded
+    expect((await tool.approval!(text, context)).question).toBe(
+      "Update pull request #7?"
+    )
+
+    tree = "3".repeat(40)
     await expect(tool.approval!(text, context)).rejects.toBeInstanceOf(
       KnownResult
     )

@@ -276,8 +276,12 @@ async function prepare(
   return { repository, target: targetOf(mode, record), work }
 }
 
+// The branch on GitHub against the card: `moved` when its head is not the
+// recorded head, `same` when its tree is the tree of the work (5.8 step 2).
+type LiveBranch = { moved: boolean; same: boolean }
+
 // The question and the effect of the card for each mode (5.8 step 2).
-function cardText(target: PullRequestTarget, work: Received) {
+function cardText(target: PullRequestTarget, live: LiveBranch) {
   const where = `the branch \`${target.branch}\` of \`${target.repository}\``
   if (target.mode === "create") {
     return {
@@ -285,9 +289,9 @@ function cardText(target: PullRequestTarget, work: Received) {
       effect: `Creates 1 new branch in \`${target.repository}\` and opens 1 pull request. Nothing merges.`,
     }
   }
-  // No new work, and the branch is not at the recorded head: the handler
-  // checks the branch, and writes nothing on GitHub (step 4).
-  if (target.pullRequest !== null && work.files.length === 0) {
+  // The branch is not at the recorded head: the handler checks the branch,
+  // and writes nothing on GitHub (step 4).
+  if (target.pullRequest !== null && live.moved) {
     return {
       question: `Check pull request #${target.pullRequest}?`,
       effect: `The branch \`${target.branch}\` is not at the commit that this chat wrote last. Writes nothing on GitHub.`,
@@ -302,7 +306,7 @@ function cardText(target: PullRequestTarget, work: Received) {
   return {
     question: `Open a pull request from \`${target.branch}\`?`,
     effect:
-      work.files.length === 0
+      live.same && !live.moved
         ? `Opens 1 pull request from ${where}. Nothing merges.`
         : `Adds 1 commit to ${where} and opens 1 pull request from it. Nothing merges.`,
   }
@@ -344,10 +348,11 @@ function fileList(files: readonly ChangedFile[]): string {
 function card(
   text: { title: string; body: string },
   target: PullRequestTarget,
-  work: Received
+  work: Received,
+  live: LiveBranch
 ) {
   return {
-    ...cardText(target, work),
+    ...cardText(target, live),
     fields: [
       { label: "Repository", value: target.repository },
       { label: "Branch", value: target.branch },
@@ -377,30 +382,32 @@ export function createPrOpenTool() {
     // that the service will commit (M4 6.4, 6.7).
     approval: async (text, context) => {
       const { target, work } = await prepare(text, context)
-      // Step 2: the same tree with a pull request writes nothing, so the
-      // call needs no card. A rerun card after a crash has an approval, and
-      // its call ends the same way. A branch that is not at the recorded
-      // head gets the card, and the handler says why (step 4).
-      if (
-        target.mode === "update" &&
-        work.files.length === 0 &&
-        target.pullRequest !== null
-      ) {
-        const repository = repositoryOf(context)
+      if (target.mode === "create") {
+        return card(text, target, work, { moved: false, same: false })
+      }
+      // Step 2: the branch at the recorded head with the tree of the work
+      // and a pull request writes nothing, so the call needs no card. A
+      // rerun card after a crash has an approval, and its call ends the same
+      // way. A branch that is not at the recorded head gets the card, and the
+      // handler says why (step 4).
+      const repository = repositoryOf(context)
+      const head = await repository.branchHead()
+      const live = {
+        moved: head?.commit !== target.branchHead,
+        same: head?.tree === work.headTree,
+      }
+      if (!live.moved && live.same && target.pullRequest !== null) {
         const pull = await repository.pullRequest(target.pullRequest)
         if (pull.state !== "open") {
           throw new ToolError(
             `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`
           )
         }
-        if ((await repository.branchHead()) !== target.branchHead) {
-          return card(text, target, work)
-        }
         throw new KnownResult(
           `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`
         )
       }
-      return card(text, target, work)
+      return card(text, target, work, live)
     },
     // The write record of the call attempt and the head of the branch tell
     // the result (5.8). A result that is not known asks the owner for a
