@@ -109,6 +109,11 @@ export type PullRequestState = {
   state: "open" | "closed" | "merged"
   /** The head branch of the pull request. */
   head: string
+  /**
+   * The head commit of the pull request. GitHub keeps it at the merge of a
+   * merged pull request. Null when the answer has none.
+   */
+  headCommit: string | null
 }
 
 /**
@@ -151,6 +156,8 @@ export type ToolRepository = {
   ): Promise<Received>
   /** Reads a pull request of the repository. */
   pullRequest(number: number): Promise<PullRequestState>
+  /** The head of the branch of the chat on GitHub, or null with no branch. */
+  branchHead(): Promise<string | null>
   /**
    * The create mode: creates the branch with one commit of the work, records
    * it, and opens the pull request. It never moves a branch that exists. The

@@ -37,8 +37,14 @@ export type GitHubRecords = {
   write(call: CallAttempt): Promise<GitHubWrite | null>
   /** The write record of the branch that is not done, with this head after. */
   late(afterOid: string): Promise<GitHubWrite | null>
-  /** Marks a write done and records its head in the row, in one step. */
-  landed(write: GitHubWrite): Promise<void>
+  /**
+   * Marks a write done and records its head in the row, in one step. With
+   * `keepPushedCommit`, the row keeps its pushed commit.
+   */
+  landed(
+    write: GitHubWrite,
+    options?: { keepPushedCommit: boolean }
+  ): Promise<void>
   /** Records the number of the pull request of the chat in the row. */
   pullRequest(number: number): Promise<void>
 }
@@ -177,7 +183,7 @@ export function createRunRepository(
       html_url?: unknown
       state?: unknown
       merged?: unknown
-      head?: { ref?: unknown }
+      head?: { ref?: unknown; sha?: unknown }
     }
     if (
       typeof body.html_url !== "string" ||
@@ -197,6 +203,7 @@ export function createRunRepository(
             ? "open"
             : "closed",
       head: body.head.ref,
+      headCommit: typeof body.head.sha === "string" ? body.head.sha : null,
     }
   }
 
@@ -307,19 +314,65 @@ export function createRunRepository(
 
   // Step 9: the write is done, and the row records its head. A write of an
   // earlier run of the chat also gets its imported commit pinned under this
-  // run, so the next call can diff from it.
+  // run, so the next call can diff from it. The mirror can have lost that
+  // commit: the sweeper drops the refs of a run with its workspace. Then the
+  // row keeps its pushed commit, which this run pinned at its copy. A diff
+  // from it gives the same tree, and lists the files of the late write again.
   async function land(write: GitHubWrite) {
     if (write.runId !== runId) {
-      await mirrors.pin({
-        agentId: options.agentId,
-        repository: name,
-        runId,
-        branch,
-        baseCommit,
-        pushedCommit: write.importCommit,
-      })
+      const pinned = await mirrors
+        .pin({
+          agentId: options.agentId,
+          repository: name,
+          runId,
+          branch,
+          baseCommit,
+          pushedCommit: write.importCommit,
+        })
+        .then(
+          () => true,
+          () => false
+        )
+      if (!pinned) {
+        await records.landed(write, { keepPushedCommit: true })
+        return
+      }
     }
     await records.landed(write)
+  }
+
+  // A head of the branch that this call did not expect: a write of an earlier
+  // call of this chat that landed late, which the row now records, or a
+  // commit that this chat did not make.
+  async function unexpected(
+    head: string | null,
+    foreign: string
+  ): Promise<never> {
+    const late = head === null ? null : await records.late(head)
+    if (late !== null) {
+      await land(late)
+      throw new ToolError(
+        "An earlier update of this chat landed late. Call pr.open again."
+      )
+    }
+    throw new ToolError(foreign)
+  }
+
+  // Step 5: the pull request of the chat, which must be open and from the
+  // branch.
+  async function openOfChat(number: number): Promise<PullRequestState> {
+    const found = await pullRequest(number)
+    if (found.state !== "open") {
+      throw new ToolError(
+        `The pull request #${found.number} is ${found.state}. Start a new run for more changes.`
+      )
+    }
+    if (found.head !== branch) {
+      throw new ToolError(
+        `The pull request #${found.number} is not from the branch ${branch}. Tell the owner.`
+      )
+    }
+    return found
   }
 
   async function defaultBranch(): Promise<string> {
@@ -458,33 +511,20 @@ export function createRunRepository(
       )
     }
     if (head !== before) {
-      const late = await records.late(head)
-      if (late !== null) {
-        await land(late)
-        throw new ToolError(
-          "An earlier update of this chat landed late. Call pr.open again."
-        )
-      }
-      throw new ToolError(
+      await unexpected(
+        head,
         "The branch has a commit that this chat did not make. Tell the owner."
       )
     }
-    // Step 5: the pull request of the chat must be open, from the branch.
-    let pull: { number: number; url: string } | null = null
-    if (target.pullRequest !== null) {
-      const found = await pullRequest(target.pullRequest)
-      if (found.state !== "open") {
-        throw new ToolError(
-          `The pull request #${found.number} is ${found.state}. Start a new run for more changes.`
-        )
-      }
-      if (found.head !== branch) {
-        throw new ToolError(
-          `The pull request #${found.number} is not from the branch ${branch}. Tell the owner.`
-        )
-      }
-      pull = found
+    // Step 5. A row with no number can come from a cut after the pull
+    // request opened and before the row recorded it. The branch is the one
+    // of the chat, so its pull request in any state is the one of the chat.
+    let number = target.pullRequest
+    if (number === null) {
+      number = (await findPullRequest("all"))?.number ?? null
+      if (number !== null) await records.pullRequest(number)
     }
+    let pull = number === null ? null : await openOfChat(number)
     const same = work.files.length === 0
     // Step 6, before the first write that anyone sees: blobs, a tree and a
     // commit are objects that no ref names.
@@ -493,13 +533,25 @@ export function createRunRepository(
       : await commitOf(work, updateMessage(text), before, signal)
     // The last check of the stop. From here the writes run to their end.
     signal?.throwIfAborted()
-    if (pull === null) {
-      // A cut after the reference of the create mode: the branch has no pull
-      // request yet.
-      pull = await openFromBranch(text)
-      await records.pullRequest(pull.number)
+    // Step 5 again: the pull request can close during step 6, which sends a
+    // request for each file. The move comes right after this read.
+    if (pull !== null && commit !== null) pull = await openOfChat(pull.number)
+    if (commit === null) {
+      if (pull !== null) return { url: pull.url }
+      // A cut after the branch of the create mode: the branch holds the
+      // work, with no pull request. GitHub opens it on the head at the time
+      // of the request, so the head must still be `before` after it.
+      const opened = await openFromBranch(text)
+      await records.pullRequest(opened.number)
+      const now = await branchHead()
+      if (now !== before) {
+        await unexpected(
+          now,
+          `The pull request #${opened.number} opened, but the branch has a commit that this chat did not make. Tell the owner.`
+        )
+      }
+      return { url: opened.url }
     }
-    if (commit === null) return { url: pull.url }
     // Step 7: the write record, before the move.
     const write: GitHubWrite = {
       ...call,
@@ -528,25 +580,22 @@ export function createRunRepository(
             : `The answer of GitHub to the move of the branch ${branch} was lost, and the branch did not move. Call pr.open again.`
         )
       }
-      if (now !== null && now !== commit) {
-        // A move of an earlier call of this chat that landed after this
-        // call read the head.
-        const late = await records.late(now)
-        if (late !== null) {
-          await land(late)
-          throw new ToolError(
-            "An earlier update of this chat landed late. Call pr.open again."
-          )
-        }
-      }
       if (now !== commit) {
-        throw new ToolError(
+        await unexpected(
+          now,
           `The branch ${branch} now holds a commit that this chat did not make, so the update did not land. Tell the owner.`
         )
       }
     }
     // Step 9.
     await land(write)
+    if (pull === null) {
+      // The pull request opens after the move, so it opens on the approved
+      // commit, and a branch that changed before the move gets none.
+      const opened = await openFromBranch(text)
+      await records.pullRequest(opened.number)
+      return { url: opened.url }
+    }
     // Step 10: GitHub cannot tie the move to the state of the pull request.
     // The commit landed, so a failed read does not fail the call.
     const after = await pullRequest(pull.number).catch(() => null)
@@ -556,10 +605,20 @@ export function createRunRepository(
         note: `The commit is on the branch. The service could not read the state of the pull request #${pull.number} after the move.`,
       }
     }
-    if (after.state !== "open") {
+    if (after.state === "closed") {
       return {
         url: pull.url,
-        note: `The commit is on the branch, but the pull request #${pull.number} closed before it. Nothing merged.`,
+        note: `The commit is on the branch, but the pull request #${pull.number} is closed. Nothing merged.`,
+      }
+    }
+    if (after.state === "merged") {
+      // GitHub keeps the head of a merged pull request at its merge.
+      return {
+        url: pull.url,
+        note:
+          after.headCommit === commit
+            ? `The pull request #${pull.number} merged with this commit.`
+            : `The commit is on the branch, but the pull request #${pull.number} merged before it, so the merge does not hold it.`,
       }
     }
     return { url: pull.url }
@@ -599,13 +658,14 @@ export function createRunRepository(
       return landedResult()
     }
     if (write.beforeOid === null) {
-      // The create mode, and the branch is not its commit: the rule of M4
-      // 6.7. No branch means no write. A pull request from the branch means
-      // that the call took effect.
+      // The create mode, and the branch is not its commit. No branch means
+      // no write. A branch on another commit holds the same work from before
+      // the write records, or other work. Only the handler can tell them
+      // apart, so the owner decides on a rerun (M4 6.5).
       if (head === null) return null
-      const found = await findPullRequest("all")
-      if (found !== null) return { url: found.url }
-      throw new Error(`The branch ${branch} exists with no pull request.`)
+      throw new Error(
+        `The branch ${branch} holds the commit ${head}, which this call did not write.`
+      )
     }
     if (head === write.beforeOid) {
       throw new Error(`The branch ${branch} did not move.`)
@@ -626,6 +686,7 @@ export function createRunRepository(
     imported: (commit, from, signal) =>
       mirrors.imported(key(from), commit, signal),
     pullRequest: (number) => pullRequest(number),
+    branchHead: () => branchHead(),
     openPullRequest: (work, text, call, signal) =>
       openPullRequest(work, text, call, signal),
     updatePullRequest: (work, text, call, target, signal) =>

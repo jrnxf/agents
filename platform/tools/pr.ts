@@ -332,6 +332,30 @@ function fileList(files: readonly ChangedFile[]): string {
   return shown.join("\n")
 }
 
+// The card of a call (M4 6.4, 6.7).
+function card(
+  text: { title: string; body: string },
+  target: PullRequestTarget,
+  work: Received
+) {
+  return {
+    ...cardText(target, work),
+    fields: [
+      { label: "Repository", value: target.repository },
+      { label: "Branch", value: target.branch },
+      { label: "Title", value: text.title },
+      { label: "Commit", value: work.head.slice(0, 12) },
+      { label: "Files changed", value: String(work.files.length) },
+      { label: "Lines", value: lineCount(work.files) },
+    ],
+    body: `${fileList(work.files)}\n\n${text.body}`,
+    // The approval row keeps them, and the handler publishes only that
+    // commit, only to that target.
+    commit: work.head,
+    target,
+  }
+}
+
 export function createPrOpenTool() {
   return defineTool({
     name: NAME,
@@ -347,38 +371,28 @@ export function createPrOpenTool() {
       const { target, work } = await prepare(text, context)
       // Step 2: the same tree with a pull request writes nothing, so the
       // call needs no card. A rerun card after a crash has an approval, and
-      // its call ends the same way.
+      // its call ends the same way. A branch that is not at the recorded
+      // head gets the card, and the handler says why (step 4).
       if (
         target.mode === "update" &&
         work.files.length === 0 &&
         target.pullRequest !== null
       ) {
-        const pull = await repositoryOf(context).pullRequest(target.pullRequest)
+        const repository = repositoryOf(context)
+        const pull = await repository.pullRequest(target.pullRequest)
         if (pull.state !== "open") {
           throw new ToolError(
             `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`
           )
         }
+        if ((await repository.branchHead()) !== target.branchHead) {
+          return card(text, target, work)
+        }
         throw new KnownResult(
           `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`
         )
       }
-      return {
-        ...cardText(target, work),
-        fields: [
-          { label: "Repository", value: target.repository },
-          { label: "Branch", value: target.branch },
-          { label: "Title", value: text.title },
-          { label: "Commit", value: work.head.slice(0, 12) },
-          { label: "Files changed", value: String(work.files.length) },
-          { label: "Lines", value: lineCount(work.files) },
-        ],
-        body: `${fileList(work.files)}\n\n${text.body}`,
-        // The approval row keeps them, and the handler publishes only that
-        // commit, only to that target.
-        commit: work.head,
-        target,
-      }
+      return card(text, target, work)
     },
     // The write record of the call attempt and the head of the branch tell
     // the result (5.8). A result that is not known asks the owner for a

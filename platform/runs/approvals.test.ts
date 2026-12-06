@@ -626,6 +626,7 @@ describe("a rerun of pr.open after a crash", () => {
         },
         record: async () => record,
         pullRequest: () => Promise.reject(new Error("Not used.")),
+        branchHead: () => Promise.reject(new Error("Not used.")),
         openPullRequest: async (published) => {
           state.published.push(published.head)
           return { url: "https://github.com/example/repo/pull/1" }
