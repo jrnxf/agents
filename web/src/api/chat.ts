@@ -35,6 +35,11 @@ function resultPull(run: ApiRun): string | null {
   return pullUrl.test(run.resultUrl) ? run.resultUrl : null
 }
 
+function pullNumber(url: string | null): number | null {
+  const number = url === null ? undefined : pullUrl.exec(url)?.[1]
+  return number === undefined ? null : Number(number)
+}
+
 function linkOf(run: ApiRun): RunLink {
   return { runId: run.id, number: run.number }
 }
@@ -78,20 +83,25 @@ export function chatPullRequest(
     const url =
       prCalls(steps).findLast((call) => call.url !== null)?.url ??
       resultPull(run)
-    const number = url === null ? undefined : pullUrl.exec(url)?.[1]
-    if (url !== null && number !== undefined) {
-      found = { number: Number(number), url, branch: found?.branch ?? null }
+    const number = pullNumber(url)
+    if (url !== null && number !== null) {
+      found = { number, url, branch: found?.branch ?? null }
     }
   }
   if (found === null) return null
-  // The run that opened it is the first one that names it. A follow-up copies
-  // the record of its chat, so each later run with a `pr.open` call updated it.
-  const opener = parts.find(
-    ({ run, steps }) =>
-      prCalls(steps).length > 0 ||
-      run.pullRequest !== null ||
-      resultPull(run) !== null
-  )
+  // The run that opened it is the first one that names it, or that opened
+  // one whose URL is not known yet. A run that names another pull request did
+  // not open it. A follow-up copies the record of its chat, so each later run
+  // with a `pr.open` call updated it.
+  const { number } = found
+  const opener = parts.find(({ run, steps }) => {
+    const calls = prCalls(steps)
+    return (
+      calls.some((c) => c.url === null || pullNumber(c.url) === number) ||
+      run.pullRequest?.number === number ||
+      pullNumber(resultPull(run)) === number
+    )
+  })
   if (opener === undefined) return null
   const title =
     parts.flatMap(({ steps }) => prCalls(steps)).find((c) => c.title !== null)

@@ -103,7 +103,6 @@ export function Transcript({
   failure,
   thinking,
   registerAnchor,
-  head,
   tail,
   className,
 }: {
@@ -116,8 +115,6 @@ export function Transcript({
   thinking: boolean
   /** Receives the buttons of each item that has some, for the pinned bar. */
   registerAnchor: RegisterAnchor
-  /** What shows above the turns and scrolls with them, as the phone hero. */
-  head?: React.ReactNode
   /** What shows after the turns, as the hold of a queued run. */
   tail?: React.ReactNode
   className?: string
@@ -129,7 +126,6 @@ export function Transcript({
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label="Run transcript">
-        {head}
         {rows.map((row) => (
           <ConversationItem key={row.id} id={row.id}>
             {row.type === "marker" ? (
