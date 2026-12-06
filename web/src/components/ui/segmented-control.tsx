@@ -107,7 +107,7 @@ const observedAttributes: string[] = [
 
 const MAX_LAYOUT_ROUNDING_ERROR = 2
 
-interface ActiveItemRect {
+type ActiveItemRect = {
   height: number
   left: number
   top: number

@@ -80,7 +80,7 @@ export type ImageLabels = {
  * the service (M4 6.2). Its shape is the `SpawnedProcess` of the Agent SDK,
  * which a Node `ChildProcess` already has.
  */
-export interface AttachedProcess {
+export type AttachedProcess = {
   stdin: Writable
   stdout: Readable
   readonly killed: boolean
@@ -156,7 +156,7 @@ export type SandboxEntry = {
   createdAt: Date
 }
 
-export interface Sandbox {
+export type Sandbox = {
   /** Makes the volume and the container of a run, and starts the container. */
   create(runId: string, spec: SandboxSpec): Promise<void>
   /** Starts the container again after a wait or a reboot. */

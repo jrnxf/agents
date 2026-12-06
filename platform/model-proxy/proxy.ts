@@ -362,7 +362,7 @@ export type ModelProxyEnd = {
   spendUsd: number | null
 }
 
-export interface ModelProxy {
+export type ModelProxy = {
   /**
    * Opens the socket of a run. A run that has records already, after a
    * restart of the service, keeps its spend, so the cap still holds. An
