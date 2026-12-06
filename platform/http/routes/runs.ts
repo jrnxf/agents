@@ -145,6 +145,7 @@ export function toApiRun(run: RunRecord): ApiRun {
     resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
     // `createRunExtras` fills these for a list and for a detail.
     pullRequest: null,
+    handoff: null,
     workspace: null,
     attachments: [],
     failedStep: run.failedStep,

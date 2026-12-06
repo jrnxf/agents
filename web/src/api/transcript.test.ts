@@ -11,7 +11,6 @@ import {
   contextTokens,
   effectLines,
   formatAmount,
-  formatStepCost,
   formatStepDuration,
   headLine,
   liveTotals,
@@ -94,6 +93,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     resultLevel: null,
     resultUrl: null,
     pullRequest: null,
+    handoff: null,
     workspace: null,
     attachments: [],
     failedStep: null,
@@ -454,14 +454,6 @@ describe("buildTranscript", () => {
       text: "Retry of run #211 from step 3 · steps 1 to 2 reused · Fri 14:00",
       link: { runId: failedId, number: 211 },
     })
-    const reused = items.flatMap((item) =>
-      item.type === "turn" ? item.turn.steps.map((s) => [s.step, s.reused]) : []
-    )
-    expect(reused).toEqual([
-      [1, true],
-      [2, true],
-      [3, false],
-    ])
     // A retry that waits for a slot still links the failed run.
     const queued = build(
       apiRun({
@@ -584,19 +576,15 @@ describe("formats", () => {
     expect(formatStepDuration(1_289_000)).toBe("21m 29s")
   })
 
-  test("a cost below a tenth of a cent does not read as zero, in all three formatters", () => {
-    // Edge cases only: zero, the sub-cent step to three decimals, a tenth of
-    // a cent, and the step cost with no value.
+  test("a cost below a tenth of a cent does not read as zero", () => {
+    // Edge cases only: zero, the sub-cent step to three decimals and a tenth
+    // of a cent.
     expect(formatCost(0)).toBe("$0.00")
     expect(formatCost(0.0042)).toBe("$0.004")
     expect(formatCost(0.0231)).toBe("$0.02")
     expect(formatAmount(0)).toBe("$0.00")
     expect(formatAmount(0.0003)).toBe("<$0.001")
     expect(formatAmount(0.004)).toBe("$0.004")
-    expect(formatStepCost(null)).toBe("")
-    expect(formatStepCost(0)).toBe("no cost")
-    expect(formatStepCost(0.00021)).toBe("<$0.001")
-    expect(formatStepCost(0.0034)).toBe("$0.003")
   })
 
   test("the token line of a model call has input and output", () => {

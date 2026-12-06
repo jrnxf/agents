@@ -68,7 +68,46 @@ const coder = defineAgent({
   prompt: () => "Work.",
 })
 
-const agents: Agent[] = [echo, coder]
+// The CI triage agent hands a fix to the builder agent (M4 6.14).
+const builder = defineAgent({
+  id: "builder",
+  description: "An agent that takes a task in its start form.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual({ input: { label: "Task", required: true } })],
+  tools: [],
+  limits: { maxTurns: 3, maxMinutes: 20 },
+  workspace: {
+    repository: "example/harbor",
+    image: "sandbox-with-tools:1",
+    limits: { memoryMb: 2048, diskGb: 1 },
+  },
+  title: () => "Build",
+  prompt: () => "Build.",
+})
+
+const triage = defineAgent({
+  id: "triage",
+  description: "An agent that reads a CI failure.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manual()],
+  tools: [],
+  limits: { maxTurns: 3, maxMinutes: 20 },
+  handoff: { agent: "builder", label: "Fix it" },
+  result: z.object({
+    sentence: z.string(),
+    handoff: z
+      .object({ task: z.string(), repository: z.string().optional() })
+      .optional(),
+  }),
+  title: () => "Triage",
+  prompt: () => "Read the failure.",
+})
+
+const agents: Agent[] = [echo, coder, builder, triage]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -224,6 +263,44 @@ test("a run gives the link of its last result, and only an https one", async () 
   const urls = new Map(list.runs.map((run) => [run.id, run.resultUrl]))
   expect(urls.get(good)).toBe("https://github.com/example/harbor/pull/18")
   expect(urls.get(bad)).toBeNull()
+})
+
+// The bug: the Fix it button of a CI failure in another repository starts the
+// builder agent on its own repository, or the task of the triage run does not
+// reach the start form.
+test("a passed run offers the start form of its handoff agent only for that agent's repository", async () => {
+  const triaged = async (repository: string) => {
+    const run = await createRun(db, {
+      agentId: "triage",
+      trigger: { kind: "manual" },
+      title: "Triage",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    await storeRunResult(db, run.id, {
+      structuredOutput: {
+        sentence: "The lint step failed.",
+        handoff: { task: "  Fix the lint error in web/src.  ", repository },
+      },
+      text: null,
+      schema: triage.result,
+    })
+    await moveRun(db, run.id, "succeeded")
+    return run.id
+  }
+  const same = await triaged("Example/Harbor")
+  const other = await triaged("example/other")
+  const detail = await get<RunDetailResponse>(`/api/runs/${same}`)
+  expect(detail.run.handoff).toEqual({
+    agentId: "builder",
+    label: "Fix it",
+    repository: "example/harbor",
+    task: "Fix the lint error in web/src.",
+  })
+  const list = await get<RunListResponse>("/api/agents/triage/runs")
+  const offers = new Map(list.runs.map((run) => [run.id, run.handoff]))
+  expect(offers.get(same)?.agentId).toBe("builder")
+  expect(offers.get(other)).toBeNull()
 })
 
 // The bug: the web offers "Retry from step" for a run whose volume is gone

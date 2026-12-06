@@ -248,8 +248,6 @@ export type EgressOptions = {
   instance: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
-  /** The Envoy image. Default: ENVOY_IMAGE. */
-  image?: string
   /**
    * Fixed answers for names, as `/etc/hosts` lines of the Envoy container.
    * The probes use it to give a listed name a blocked address.
@@ -285,7 +283,6 @@ type Result = { exitCode: number; stdout: string; stderr: string }
 
 export function createEgress(options: EgressOptions): Egress {
   const binary = options.binary ?? "podman"
-  const image = options.image ?? ENVOY_IMAGE
   const instanceLabel = `${INSTANCE_LABEL}=${checkInstance(options.instance)}`
 
   async function podman(
@@ -364,11 +361,11 @@ export function createEgress(options: EgressOptions): Egress {
       const before = await readFile(configPath, "utf8").catch(() => undefined)
       if (before === config && (await running(runId))) return { socketDir }
 
-      const found = await podman(["image", "exists", image])
+      const found = await podman(["image", "exists", ENVOY_IMAGE])
       if (found.exitCode === 1) {
         throw new SandboxError(
           "no_image",
-          `The egress proxy image ${image} is not on this machine. Pull it with: podman pull ${image}`
+          `The egress proxy image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`
         )
       }
       await removeContainer(runId)
@@ -400,7 +397,7 @@ export function createEgress(options: EgressOptions): Egress {
         ),
         `--volume=${dir}:${INSIDE}`,
         "--entrypoint=envoy",
-        image,
+        ENVOY_IMAGE,
         // Envoy takes no `--flag=value` form.
         "--config-path",
         `${INSIDE}/${CONFIG}`,

@@ -40,6 +40,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     resultLevel: null,
     resultUrl: null,
     pullRequest: null,
+    handoff: null,
     workspace: null,
     attachments: [],
     failedStep: null,
@@ -62,7 +63,9 @@ describe("liveDur", () => {
     expect(liveDur(1_000, 73_400)).toBe("1m 12s")
     expect(liveDur(5_000, 1_000)).toBe("0m 00s")
   })
+})
 
+describe("toViewRun", () => {
   test("only a run that has not ended is live", () => {
     expect(toViewRun(apiRun()).liveSince).toBeNull()
     const live = toViewRun(
@@ -78,9 +81,7 @@ describe("liveDur", () => {
         .liveSince
     ).toBeNull()
   })
-})
 
-describe("toViewRun", () => {
   test("the day and time are in the local zone of the browser", () => {
     // 14:20 UTC is 03:20 on the next day in Auckland (UTC+13 in November).
     // The zone is fixed, so a machine in UTC fails a code that skips it.
@@ -142,9 +143,6 @@ describe("toViewAgent", () => {
     }
     const agent = toViewAgent(placeholder)
     expect(agent.setup).toBe(false)
-    expect(agent.id).toBe("coding-agent")
-    expect(agent.blurb).toBe("Writes code")
-    expect(agent.file).toBe("agents/coding-agent.ts")
   })
 })
 

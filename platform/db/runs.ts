@@ -37,6 +37,7 @@ import {
   type FailureKind,
   type MoveDetail,
   type RunState,
+  type StoredHandoff,
 } from "../runs/lifecycle"
 import type {
   ApprovalEvent,
@@ -82,6 +83,11 @@ export type NewRun = {
   fork?: RunFork
   /** The ticket of a ticket run. Only the claim code of the service sets it. */
   ticket?: RunTicket
+  /**
+   * The issue that the pull request of the run closes (M4 6.13). Only the
+   * issue label trigger sets it, and a retry or a follow-up keeps it.
+   */
+  issue?: number
   /** The model of the run, from the allowed list of its agent (interactive session spec 5.6). */
   model?: string
   /** The effort of the run. None: `claude` picks its default. */
@@ -133,6 +139,8 @@ export type RunRecord = {
   pool: RunPool
   groupKey: string | null
   ticket: RunTicket | null
+  /** The issue that the pull request of the run closes (M4 6.13). */
+  issue: number | null
   resultSentence: string | null
   label: string | null
   /** Null when the run picked no model: it uses the model of its agent. */
@@ -141,6 +149,8 @@ export type RunRecord = {
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
   resultLevel: ResultLevel | null
+  /** What the run gives to the start form of another agent (M4 6.14). */
+  handoff: StoredHandoff | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
@@ -228,12 +238,17 @@ function toRun(row: RunRow): RunRecord {
       row.ticketIssue === null || row.ticketAttempt === null
         ? null
         : { issue: row.ticketIssue, attempt: row.ticketAttempt },
+    issue: row.issueNumber,
     resultSentence: row.resultSentence,
     label: row.label,
     model: row.model,
     effort: row.effort as Effort | null,
     resultUrl: row.resultUrl,
     resultLevel: row.resultLevel as ResultLevel | null,
+    handoff:
+      row.handoffTask === null
+        ? null
+        : { task: row.handoffTask, repository: row.handoffRepository },
     failedStep: row.failedStep,
     failureMessage: row.failureMessage,
     failureKind: row.failureKind as FailureKind | null,
@@ -379,6 +394,7 @@ export async function createRunIn(
         groupKey: newRun.groupKey ?? null,
         ticketIssue: newRun.ticket?.issue ?? null,
         ticketAttempt: newRun.ticket?.attempt ?? null,
+        issueNumber: newRun.issue ?? null,
         model: newRun.model ?? null,
         effort: newRun.effort ?? null,
       })
@@ -567,6 +583,8 @@ export async function storeRunResult(
     label: derived.label,
     resultUrl: derived.url,
     resultLevel: derived.level,
+    handoffTask: derived.handoff?.task ?? null,
+    handoffRepository: derived.handoff?.repository ?? null,
   })
   return derived
 }

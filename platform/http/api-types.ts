@@ -70,6 +70,9 @@ export type ApiTrigger =
       // The body schema stays on the server. The UI only needs to know that
       // the webhook checks one.
       checksInput: boolean
+      // The label and the repository of an issue label trigger (M4 6.13),
+      // or null for another webhook.
+      issueLabel: { label: string; repository: string } | null
     }
   | {
       kind: "manual"
@@ -239,6 +242,11 @@ export type ApiRun = {
   // first pull request of the chat, for a run with no workspace, and for a row
   // from before migration 0043, which has no repository.
   pullRequest: ApiPullRequest | null
+  // The start form of another agent that a passed run offers, filled in
+  // (M4 6.14). Null when the agent has no handoff, the result gave none,
+  // or the target agent cannot take it. A list and a detail of runs give it.
+  // The answer of a control has null.
+  handoff: ApiRunHandoff | null
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
@@ -381,6 +389,18 @@ export type ApiPullRequest = {
   // https://github.com/<repository>/pull/<number>
   url: string
   branch: string
+}
+
+export type ApiRunHandoff = {
+  // The agent whose start form opens. The definition of the run's agent
+  // names it, never the model.
+  agentId: string
+  // The text of the button, such as "Fix it".
+  label: string
+  // The workspace repository of the target agent, or null when it has none.
+  repository: string | null
+  // The task, as the start form gets it. The owner can edit it there.
+  task: string
 }
 
 export type ApiRunWorkspace = {

@@ -13,15 +13,16 @@ export const fetchLimits = {
   timeoutMs: 15_000,
 } as const
 
-/** The fetch function. Tests inject one. The default is the global fetch. */
+/** The fetch function. The default is the global fetch. */
 export type FetchFunction = (
   url: string,
   init: { signal: AbortSignal; redirect?: "manual" }
 ) => Promise<Response>
 
 export type FetchToolOptions = {
+  /** The fetch function. The default is the global fetch. */
   fetch?: FetchFunction
-  /** Tests inject one. The default asks the system resolver. */
+  /** Returns every address of a host name. The default asks the system. */
   resolve?: Resolver
   /**
    * Host names and IP addresses that the tool may read although they are

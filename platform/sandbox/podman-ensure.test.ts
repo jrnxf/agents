@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
 import { ENVOY_IMAGE } from "./egress"
-import { ensureSandbox, type EnsureDeps } from "./podman-ensure"
+import {
+  CANDIDATE_REPOSITORY,
+  ensureSandbox,
+  type EnsureDeps,
+} from "./podman-ensure"
 import { sandboxBuildHash } from "./image-fit"
 import type { ImageLabels } from "./types"
 
@@ -13,7 +17,7 @@ const fitting: ImageLabels = {
 }
 
 // A Podman with images by tag. A build gives its tag the labels `built` and
-// exits with `buildCode`.
+// exits with `buildCode`. The owners in `live` run, with this process.
 function fakePodman(
   start: ImageLabels | undefined,
   options: {
@@ -21,6 +25,7 @@ function fakePodman(
     built?: ImageLabels
     envoy?: boolean
     custom?: Record<string, ImageLabels>
+    live?: string[]
   } = {}
 ) {
   const tags = new Map<string, ImageLabels>(
@@ -48,6 +53,12 @@ function fakePodman(
     removeTag: async (image) => {
       tags.delete(image)
     },
+    listTags: async (repository) =>
+      [...tags.keys()]
+        .filter((tag) => tag.startsWith(`${repository}:`))
+        .map((tag) => tag.slice(repository.length + 1)),
+    self: () => "1.100",
+    alive: (owner) => owner === "1.100" || (options.live ?? []).includes(owner),
     imageExists: async (image) => images.has(image),
     pull: async (image) => {
       pulls.push(image)
@@ -88,6 +99,23 @@ describe("agents sandbox ensure", () => {
     expect(await run(podman.deps)).toBe(1)
     expect(podman.tags.get(SANDBOX)).toEqual(old)
     expect([...podman.tags.keys()]).toEqual([SANDBOX])
+  })
+
+  // Bug: "a killed ensure left its temporary tag, and no later ensure
+  // removed it", so each one held an image of about 1 GB on the disk.
+  test("removes the tags of killed runs and keeps the tag of a live run", async () => {
+    const tag = (name: string) => `${CANDIDATE_REPOSITORY}:${name}`
+    const podman = fakePodman(fitting, {
+      live: ["4242.7"],
+      custom: {
+        [tag("4242.7-aa")]: fitting,
+        [tag("4242.3-cc")]: fitting,
+        [tag("999999.5-bb")]: fitting,
+        [tag("3833fbf582a4")]: fitting,
+      },
+    })
+    expect(await run(podman.deps)).toBe(0)
+    expect([...podman.tags.keys()].sort()).toEqual([SANDBOX, tag("4242.7-aa")])
   })
 
   // Bug: "each deploy rebuilds the image", which takes minutes and a
