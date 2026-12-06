@@ -5,13 +5,14 @@
 
 import { z } from "zod"
 
-import type {
-  Agent,
-  ApprovalView,
-  ApprovedCall,
-  ToolContext,
-  ToolName,
-  ToolSandbox,
+import {
+  KnownResult,
+  type Agent,
+  type ApprovalView,
+  type ApprovedCall,
+  type ToolContext,
+  type ToolName,
+  type ToolSandbox,
 } from "../define"
 import {
   listApprovals,
@@ -79,13 +80,16 @@ export type CallScope = {
 export function callContext(
   db: Db,
   agent: Agent,
-  call: { runId: string; toolUseId: string },
+  call: { runId: string; toolUseId: string; attempt?: number },
   scope: CallScope
 ): ToolContext {
   return {
     run: { id: call.runId, number: scope.runNumber },
     agent: { id: agent.id },
-    toolCall: { id: call.toolUseId },
+    toolCall: {
+      id: call.toolUseId,
+      ...(call.attempt === undefined ? {} : { attempt: call.attempt }),
+    },
     store: createAgentStore(db, agent.id),
     ...(scope.sandbox === undefined ? {} : { sandbox: scope.sandbox }),
     ...(scope.signal === undefined ? {} : { signal: scope.signal }),
@@ -129,6 +133,7 @@ export async function approvalView(
     fields: view.fields.map((field) => ({ ...field })),
     body: view.body,
     ...(view.commit === undefined ? {} : { commit: view.commit }),
+    ...(view.target === undefined ? {} : { target: view.target }),
   }
 }
 
@@ -162,6 +167,7 @@ export function newApprovals(
       fields: [...view.fields],
       body: view.body ?? null,
       commit: view.commit ?? null,
+      target: (view.target ?? null) as JsonObject | null,
       calls: (known?.calls ?? 0) + 1,
     })
   }
@@ -231,6 +237,10 @@ export function approvalDecider(
       // defers with no view, and the executor ends the stream as a stop, so
       // the owner never gets a deny that no person gave.
       if (scope.signal?.aborted) return { decision: "defer" }
+      // The call needs no card: its result is known, and it writes nothing.
+      if (error instanceof KnownResult) {
+        return { decision: "deny", reason: shortMessage(error) }
+      }
       return {
         decision: "deny",
         reason: `The approval card of ${call.toolName} could not be made, so the call did not run: ${shortMessage(error)}`,
@@ -246,6 +256,7 @@ export function approvedOf(answer: ApprovalRecord): ApprovedCall {
     toolUseId: answer.toolUseId,
     input: answer.input,
     commit: answer.commit,
+    target: answer.target,
   }
 }
 

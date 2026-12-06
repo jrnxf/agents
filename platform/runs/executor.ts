@@ -568,7 +568,7 @@ export type ExecutorDeps = {
    * when the App is installed on its repository, and `pr.open` creates its
    * branch and pull request with it. With none, no run checks it.
    */
-  github?: Pick<GitHubClient, "installed" | "create" | "request">
+  github?: Pick<GitHubClient, "installed" | "create" | "request" | "moveBranch">
   /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
   sandboxLimits?: {
     memoryTotalMb?: number

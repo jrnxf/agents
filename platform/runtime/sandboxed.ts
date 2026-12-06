@@ -65,6 +65,11 @@ export type RunContainer = {
   /** The branch of the run, for the prompt. */
   branch: string
   /**
+   * The pull request of the chat from the workspace row at the start of the
+   * stream, for the prompt (interactive session 7). Null with none.
+   */
+  pullRequest?: number | null
+  /**
    * Keeps the session id of `system:init` in the workspace row (M4 6.5).
    * The runner calls it only with an id that passed `isSessionId`.
    */
@@ -97,7 +102,8 @@ export const sandboxSessionLostMessage =
 export function sandboxPromptLines(
   agent: Agent,
   branch: string,
-  interactive = false
+  interactive = false,
+  pullRequest: number | null = null
 ): string {
   const workspace = agent.workspace
   if (workspace === undefined) {
@@ -110,6 +116,11 @@ export function sandboxPromptLines(
   return [
     `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
     ...runKindLines(interactive),
+    ...(interactive && pullRequest !== null
+      ? [
+          `The pull request #${pullRequest} of this chat uses the branch ${branch}. While it is open, pr.open adds your new commits to it as one commit. When it is merged or closed, pr.open fails, and the person starts a new run. pr.open cannot open a second pull request.`,
+        ]
+      : []),
     `The repository ${workspace.repository} is in ${REPO_DIR}, on the branch ${branch}.`,
     agent.tools.some((tool) => tool.name === "pr.open")
       ? "`git push` does not work. Commit your work, then call pr.open: it sends the commits of the run."

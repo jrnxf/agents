@@ -8,6 +8,7 @@
 // call there (M4 6.5).
 
 import {
+  KnownResult,
   ReconcileError,
   type Agent,
   type AnyTool,
@@ -107,6 +108,9 @@ async function rerunApproval(
     fields: [...view.fields],
     body: view.body ?? null,
     commit: approved === undefined ? (view.commit ?? null) : approved.commit,
+    // The target of now: a rerun binds to the branch as it is, and its
+    // handler checks it again (interactive session 5.8).
+    target: (view.target ?? null) as NewApproval["target"],
     calls: 1,
   }
 }
@@ -207,6 +211,17 @@ export async function settleInterruptedCalls(
         toAsk.push(await rerunApproval(db, agent, call, scope))
       } catch (error) {
         if (scope.signal?.aborted) return { next: "stopped" }
+        // The view found the result with no rerun: the call took effect.
+        if (error instanceof KnownResult) {
+          await settleToolCall(db, runId, call.toolUseId, {
+            state: "done",
+            source: "reconcile",
+            output: shortMessage(error),
+            isError: false,
+            error: null,
+          })
+          continue
+        }
         await fail(
           `The approval card to run ${call.toolName} again could not be made, so it is not known if the call took effect: ${shortMessage(error)}`
         )

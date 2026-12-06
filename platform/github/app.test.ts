@@ -45,6 +45,51 @@ describe("the GitHub App client", () => {
     expect(github.requests).toEqual([])
   })
 
+  // The bug: a bug of the service moves the default branch, or forces a
+  // branch back over the commits of the owner (interactive session 4.2).
+  test("moves only a branch under agent/, from one full commit id, with no force", async () => {
+    const client = createGitHubClient(app, { apiUrl: github.url })
+    const before = "1".repeat(40)
+    const after = "2".repeat(40)
+    for (const move of [
+      { branch: "main", before, after },
+      { branch: "agent/../main", before, after },
+      { branch: "agent/coder/1", before: "", after },
+      { branch: "agent/coder/1", before: "1234567", after },
+      { branch: "agent/coder/1", before, after: "HEAD" },
+    ]) {
+      await expect(client.moveBranch(repo, move)).rejects.toThrow()
+    }
+    expect(github.requests).toEqual([])
+
+    github.route("", () => Response.json({ node_id: "R_1" }))
+    const sent: unknown[] = []
+    github.graphql(({ body }) => {
+      sent.push(body)
+      return Response.json({ data: { updateRefs: { clientMutationId: null } } })
+    })
+    const move = { branch: "agent/coder/1", before, after }
+    expect(await client.moveBranch(repo, move)).toEqual({ moved: true })
+    expect(sent).toEqual([
+      {
+        query: expect.stringContaining("updateRefs") as unknown,
+        variables: {
+          input: {
+            repositoryId: "R_1",
+            refUpdates: [
+              {
+                name: "refs/heads/agent/coder/1",
+                beforeOid: before,
+                afterOid: after,
+                force: false,
+              },
+            ],
+          },
+        },
+      },
+    ])
+  })
+
   // The bug: GitHub refuses every call of a run, because the app token has a
   // bad signature or bad claims.
   test("asks GitHub with an app token that the App key signed", async () => {

@@ -20,14 +20,16 @@
 // makes it again.
 //
 // A follow-up starts on a copy of the volume of the run that it continues in
-// the same way (interactive session 5.2). A copy takes the base commit and
-// the repository of its source row, so each run of a chat works on one
-// repository. A follow-up also takes the branch of its source (branchOfCopy).
-// The first run of a chat records the repository of its agent.
+// the same way (interactive session 5.2). A copy takes the base commit, the
+// repository and the branch of its source row, so each run of a chat works on
+// one repository and one branch. It also takes the GitHub record of the run
+// that it continues or retries (5.8), so its pr.open updates the pull request
+// of the chat. The first run of a chat records the repository of its agent.
 //
 // A copy holds the clone of the failed run, so it gets no new clone. It pins
-// its base commit in the mirror under its own run id before the copy counts
-// as done: the sweeper removes the refs of the source with its volume.
+// its base commit and the pushed commit of its GitHub record in the mirror
+// under its own run id before the copy counts as done: the sweeper removes
+// the refs of the source with its volume.
 //
 // The sweeper (platform/sandbox/sweeper.ts) removes what is left.
 //
@@ -49,7 +51,6 @@
 import { resolveModel } from "../budget/prices"
 import type { Agent, ToolSandbox } from "../define"
 import { defaultImage } from "../define/agent"
-import { isFollowUpKind } from "./chain"
 import type { Db } from "../db/pool"
 import {
   getWorkspace,
@@ -63,7 +64,15 @@ import {
 import { appendServiceEvents, type RunRecord, type RunTicket } from "../db/runs"
 import type { GitHubClient } from "../github/app"
 import { hasClone, type Mirrors } from "../repo/mirror"
-import { createRunRepository } from "../repo/pull-request"
+import {
+  findLateWrite,
+  getGitHubWrite,
+  insertGitHubWrite,
+  landGitHubWrite,
+  readGitHubRecord,
+  setPullRequest,
+} from "../db/github-writes"
+import { createRunRepository, type GitHubRecords } from "../repo/pull-request"
 import {
   LIST_LIMIT_MS,
   SandboxError,
@@ -124,21 +133,16 @@ export function workspaceBranch(
 
 /**
  * The branch of a new workspace row. A chat keeps one branch (interactive
- * session 5.2), so a follow-up and a retry from the start of one take the
- * branch of their source. Until the PR update task lands, `pr.open` never
- * moves a branch that exists, so a retry from the failed step keeps its own
- * branch. The PR update task removes this rule, and a step retry then also
- * takes the branch of the chat.
+ * session 5.2), so a copy (a follow-up, a retry from the failed step, and a
+ * retry from the start of a follow-up) takes the branch of its source, and
+ * its pr.open updates the pull request of the chat (5.8).
  */
 function branchOfCopy(
   agentId: string,
-  run: Pick<RunRecord, "number" | "trigger" | "retryOf" | "continues"> & {
-    ticket?: RunTicket | null
-  },
+  run: { number: number; ticket?: RunTicket | null },
   source: RunWorkspace | null
 ): string {
-  if (source !== null && isFollowUpKind(run)) return source.branch
-  return workspaceBranch(agentId, run)
+  return source !== null ? source.branch : workspaceBranch(agentId, run)
 }
 
 /**
@@ -227,7 +231,7 @@ export type WorkspaceDeps = {
   /** With none, an agent with a workspace fails at its start. */
   mirrors?: Mirrors
   /** The GitHub App client. With none, `pr.open` has no repository. */
-  github?: Pick<GitHubClient, "create" | "request">
+  github?: Pick<GitHubClient, "create" | "request" | "moveBranch">
   now: () => Date
   log: (message: string) => void
   /** `config.sandbox.keepDays`: the days that a kept volume stays. */
@@ -260,6 +264,35 @@ type RunRef = { id: string; agentId: string }
 function describeError(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
   return text.split("\n")[0] ?? text
+}
+
+/**
+ * The GitHub record of the workspace row of a run and its write records, for
+ * pr.open (interactive session 5.8). `name` is the repository of the chat,
+ * for a row from before migration 0043.
+ */
+function githubRecords(db: Db, runId: string, name: string): GitHubRecords {
+  return {
+    async read() {
+      const record = await readGitHubRecord(db, runId)
+      if (record === null) {
+        throw new Error(`The run ${runId} has no workspace row.`)
+      }
+      return { ...record, repository: record.repository ?? name }
+    },
+    writing: (write) => insertGitHubWrite(db, write),
+    write: (call) => getGitHubWrite(db, { runId, ...call }),
+    async late(afterOid) {
+      const record = await this.read()
+      return findLateWrite(db, {
+        repository: record.repository,
+        branch: record.branch,
+        afterOid,
+      })
+    },
+    landed: (write, options) => landGitHubWrite(db, runId, write, options),
+    pullRequest: (number) => setPullRequest(db, runId, number),
+  }
 }
 
 export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
@@ -405,6 +438,17 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       if (row === null) {
         const source =
           copyFrom === undefined ? null : await getWorkspace(db, copyFrom)
+        // The GitHub record comes from the run that this run continues or
+        // retries (5.8). A retry from the start of a follow-up copies the
+        // volume of the run before it, and takes the record of the failed
+        // follow-up. That volume is kept only when the follow-up ended
+        // before its checkpoint (5.2), so with no step and no write: its
+        // pushed commit is the one of the source, whose refs the lease holds
+        // for the pin below.
+        const recorded =
+          source !== null && run.retryOf !== null && run.retryOf !== copyFrom
+            ? ((await getWorkspace(db, run.retryOf)) ?? source)
+            : source
         row = await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
@@ -424,6 +468,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ...(isSessionId(source?.sessionId)
             ? { sessionId: source.sessionId }
             : {}),
+          ...(recorded === null ? {} : { github: recorded }),
         })
       }
       const copying =
@@ -444,6 +489,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
               runId: run.id,
               branch: row.branch,
               baseCommit: row.baseCommit,
+              pushedCommit: row.pushedCommit,
             },
             signal
           )
@@ -527,15 +573,19 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         if (await checkout.clone(bound, signal)) fresh = true
       }
       if (github !== undefined && baseCommit !== null) {
+        // The repository of the chat. A row from before its record has none.
+        const name = row.repository ?? workspace.repository
         bound.repository = createRunRepository({
           github,
           mirrors,
-          // The repository of the chat. A row from before its record has none.
-          name: row.repository ?? workspace.repository,
+          records: githubRecords(db, run.id, name),
+          agentId: agent.id,
+          name,
           runId: run.id,
           branch: row.branch,
           baseCommit,
           ticket: run.ticket ?? null,
+          inherited: row.branch !== workspaceBranch(agent.id, run),
         })
       }
       if (model === undefined) {
@@ -562,6 +612,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         },
         proxyEnv: model.env,
         branch: row.branch,
+        pullRequest: row.pullRequest,
         onSession: (sessionId) => setWorkspaceSession(db, run.id, sessionId),
       }
       const current = await getWorkspace(db, run.id)

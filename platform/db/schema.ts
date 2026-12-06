@@ -87,6 +87,7 @@ export const approvals = pgTable("approvals", {
   kind: text("kind").default("call").notNull(),
   resumeAt: timestamp("resume_at", { withTimezone: true, mode: "date" }),
   commitSha: text("commit_sha"),
+  target: json("target"),
   takenBy: text("taken_by")
     .array()
     .default(sql`'{}'`)
@@ -139,6 +140,9 @@ export const workspaces = pgTable("workspaces", {
   removedReason: text("removed_reason"),
   heldBy: uuid("held_by"),
   repository: text("repository"),
+  pullRequest: integer("pull_request"),
+  branchHead: text("branch_head"),
+  pushedCommit: text("pushed_commit"),
 })
 
 export const ticketLists = pgTable("ticket_lists", {
@@ -447,6 +451,28 @@ export const toolCalls = pgTable(
     endedAt: timestamp("ended_at", { withTimezone: true, mode: "date" }),
   },
   (table) => [primaryKey({ columns: [table.runId, table.toolUseId] })]
+)
+
+/** One move of a branch on GitHub by pr.open (interactive session 6.3). */
+export const githubWrites = pgTable(
+  "github_writes",
+  {
+    runId: uuid("run_id").notNull(),
+    toolUseId: text("tool_use_id").notNull(),
+    attempt: integer("attempt").notNull(),
+    repository: text("repository").notNull(),
+    branch: text("branch").notNull(),
+    importCommit: text("import_commit").notNull(),
+    beforeOid: text("before_oid"),
+    afterOid: text("after_oid").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+    doneAt: timestamp("done_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.runId, table.toolUseId, table.attempt] }),
+  ]
 )
 
 export const attachments = pgTable("attachments", {
