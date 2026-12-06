@@ -127,6 +127,13 @@ export type StartRunInput = {
    * (interactive session 5.1). Its system prompt says that a person reads it.
    */
   interactive?: boolean
+  /**
+   * The lowest seq of the stream: one past the last event in the log of the
+   * run. The service writes events before a stream, as the `sandbox` event
+   * at the open (interactive session 5.7), and the stream must not reuse
+   * their seq. The default is 1.
+   */
+  firstSeq?: number
 }
 
 /** A new stream of a run after a defer, from the state that the last one saved. */

@@ -380,6 +380,11 @@ export type ApiRunWorkspace = {
   // went on in a copy of it. Null for a volume that is there, and for one
   // that went before the service kept the reason.
   removedReason: "keep_time" | "disk" | "follow_up" | null
+  // The container of a `live` workspace, from the last `sandbox` event of
+  // the run (interactive session 5.7). Null for a workspace that is not
+  // live, as the end of a run removes its container, and for a run with no
+  // such event.
+  container: "starting" | "running" | "stopped" | null
   // If a retry from the failed step can copy the volume (M4 6.5). `gone`: no
   // volume is left. `over_limit`: the volume is over the disk limit of the
   // agent, so its copy would fail at once. With both, only a retry from the
