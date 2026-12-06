@@ -16,7 +16,8 @@
 // - reads each reply to its end, also when the sandbox stops reading, and
 //   prices its token counts with platform/budget/prices.ts,
 // - refuses a new model request when the run is at its spend cap, and more
-//   than MAX_IN_FLIGHT requests at one time,
+//   than MAX_IN_FLIGHT requests at one time. A request that would pass the
+//   cap with the open requests of the run waits for them to end,
 // - refuses a body over MAX_BODY_BYTES with 413 `request_too_large`, as the
 //   Messages API does over its own cap,
 // - writes one record in `model_requests`, once, by a request id that it
@@ -115,6 +116,13 @@ const MAX_SOCKET_PATH_BYTES = 107
 // at this count, but the first refusal of each kind is always recorded, so
 // a refusal for the cap is never lost.
 const MAX_REFUSAL_RECORDS = 100
+
+/**
+ * The longest wait of a request for the open requests of its run to end
+ * (waitForRoom). `claude` cuts a request after 10m with no answer
+ * (API_TIMEOUT_MS), so the wait ends well before that.
+ */
+export const HOLD_WAIT_MS = 5 * 60 * 1000
 
 // The error text of the model API in a record.
 const MAX_ERROR_CHARS = 2000
@@ -283,6 +291,11 @@ export type ModelProxyOptions = {
    * when it changes. It never holds the credential.
    */
   onLine?: (runId: string, line: ServiceLineEvent) => void
+  /**
+   * The longest wait of a request for room under the spend cap of its run,
+   * before a 429. Default HOLD_WAIT_MS.
+   */
+  holdWaitMs?: number
 }
 
 export type ModelProxyRun = {
@@ -745,6 +758,7 @@ function describe(error: unknown): string {
 
 export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   const { db, credentials, log, onLine } = options
+  const holdWaitMs = options.holdWaitMs ?? HOLD_WAIT_MS
   const upstream = (options.upstream ?? UPSTREAM).replace(/\/+$/, "")
   const live = new Map<string, Live>()
   // The spend of each run with an open socket, or with a record that waits.
@@ -1146,6 +1160,59 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
   }
 
+  /**
+   * Waits until the cap of the run has room for a request of `worstUsd`
+   * next to the open requests, and checks the cap again after each reply
+   * that ends. The open replies end by themselves, as the proxy reads each
+   * one to its end. A 429 here instead made `claude` back off: after a Send
+   * now cut a reply, the next turn waited up to twice as long as the cut
+   * reply, and `claude` failed the run when the reply took longer than its
+   * 10 tries (about 3m). On "room" it calls `take` in the same step as the
+   * check, with no await between, so two requests that wake on the end of
+   * one reply cannot both pass the cap. "busy" after `holdWaitMs`, or when
+   * the proxy of the run closes. "gone" when the sandbox drops the request.
+   */
+  async function waitForRoom(
+    run: Live,
+    worstUsd: number,
+    signal: AbortSignal,
+    take: () => void
+  ): Promise<"room" | "cap" | "busy" | "full" | "gone"> {
+    const { ledger } = run
+    const cut = AbortSignal.any([signal, run.abort.signal])
+    const deadline = performance.now() + holdWaitMs
+    for (;;) {
+      if (signal.aborted) return "gone"
+      if (ledger.spentUsd >= run.maxUsd) return "cap"
+      if (
+        ledger.holders === 0 ||
+        ledger.spentUsd + ledger.heldUsd + worstUsd <= run.maxUsd
+      ) {
+        // The memory of the records that wait has a bound. A request that
+        // could add one waits until the database takes them.
+        if (queue.length >= MAX_UNWRITTEN_RECORDS) return "full"
+        take()
+        return "room"
+      }
+      const left = deadline - performance.now()
+      if (left <= 0 || cut.aborted) return "busy"
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let onCut: () => void = () => undefined
+      // run.replies holds the promise of this request too. It ends only
+      // after this wait, so only the others can make room.
+      await Promise.race([
+        ...run.replies,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, left)
+          onCut = resolve
+          cut.addEventListener("abort", onCut, { once: true })
+        }),
+      ])
+      clearTimeout(timer)
+      cut.removeEventListener("abort", onCut)
+    }
+  }
+
   async function forward(
     run: Live,
     request: Request,
@@ -1244,18 +1311,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     const messages = path === "/v1/messages"
-    if (messages && ledger.spentUsd >= run.maxUsd) {
-      return refused(
-        { reason: "cap", status: 402, type: "invalid_request_error", model },
-        `The run reached its model spend limit of ${run.maxUsd} USD.`
-      )
-    }
     // The worst cost of this request: the whole body read as input, and
     // all of max_tokens as output. The open requests hold their worst cost
     // against the cap, so parallel requests cannot pass it together. A
-    // request that would pass it with the others waits (429) for them to
-    // end. A request alone always goes, and the cap refusal (402) comes
-    // only when the spend that ended reaches the cap.
+    // request that would pass it with the others waits in the proxy for
+    // them to end (waitForRoom). A request alone always goes, and the cap
+    // refusal (402) comes only when the spend that ended reaches the cap.
     const worstUsd = messages
       ? replyCostUsd(model as string, {
           ...zeroTokens(),
@@ -1263,25 +1324,33 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           outputTokens: maxTokens,
         })
       : 0
-    if (
-      messages &&
-      ledger.holders > 0 &&
-      ledger.spentUsd + ledger.heldUsd + worstUsd > run.maxUsd
-    ) {
+    const room = messages
+      ? await waitForRoom(run, worstUsd, request.signal, () => hold(worstUsd))
+      : "room"
+    if (room === "gone") {
+      // The sandbox dropped the request while it waited: nobody reads a
+      // refusal, so none is recorded.
+      release()
+      return new Response(null, { status: 499 })
+    }
+    if (room === "cap") {
+      return refused(
+        { reason: "cap", status: 402, type: "invalid_request_error", model },
+        `The run reached its model spend limit of ${run.maxUsd} USD.`
+      )
+    }
+    if (room === "busy") {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
         "The open model requests of the run may reach its spend limit. Try again when one ends."
       )
     }
-    // The memory of the records that wait has a bound. A request that
-    // could add one waits until the database takes them.
-    if (messages && queue.length >= MAX_UNWRITTEN_RECORDS) {
+    if (room === "full") {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
         "The service cannot store the cost of model requests now. Try again later."
       )
     }
-    if (messages) hold(worstUsd)
 
     if (run.credential.header === "authorization") {
       if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
