@@ -172,6 +172,7 @@ async function openProxy(
     pool,
     models: run.models ?? ["sonnet"],
     maxUsd: run.maxUsd ?? 5,
+    network: run.network ?? "limited",
   })
   proxies.push({ proxy, runId: id })
   const socket = join(opened.socketDir, MODEL_SOCKET)
@@ -338,6 +339,7 @@ describe("the rules", () => {
       pool: "plan",
       models: ["sonnet"],
       maxUsd: usageCost / 2,
+      network: "limited",
     })
     proxies.push({ proxy: again, runId })
     const later = await fetch("http://localhost/v1/messages", {
@@ -706,6 +708,7 @@ describe("the rules", () => {
       pool: "plan",
       models: ["sonnet"],
       maxUsd: usageCost / 2,
+      network: "limited",
     })
     proxies.push({ proxy, runId })
     // The waiting record is past the cap. With no count of it, the run
@@ -779,6 +782,73 @@ describe("the rules", () => {
     await ok.text()
   })
 
+  // Bug: a run at none or limited searches the web through the model API,
+  // past its egress proxy, with the credential of the host (M4 6.11, D28).
+  test("web search reaches the model API only on a run at full", async () => {
+    const search = {
+      ...message(),
+      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 8 }],
+    }
+    for (const network of ["none", "limited"] as const) {
+      const { send } = await openProxy({ network })
+      expect((await send(search)).status).toBe(402)
+    }
+    expect(seen).toHaveLength(0)
+
+    const { send } = await openProxy({ network: "full" })
+    // Web fetch stays off (D16), and a search with no max_uses has no
+    // bound on its fee.
+    const fetchTool = await send({
+      ...message(),
+      tools: [{ type: "web_fetch_20250910", name: "web_fetch" }],
+    })
+    expect(fetchTool.status).toBe(402)
+    const unbounded = await send({
+      ...message(),
+      tools: [{ type: "web_search_20250305", name: "web_search" }],
+    })
+    expect(unbounded.status).toBe(402)
+    expect(seen).toHaveLength(0)
+    answer = streamed
+    const ok = await send(search)
+    expect(ok.status).toBe(200)
+    await ok.text()
+    expect(seen).toHaveLength(1)
+  })
+
+  // Bug: a run searches the web, and the cap and the budget count only its
+  // tokens, not the fee of each search.
+  test("a reply with web searches costs the fee of each search", async () => {
+    const { send, proxy, runId } = await openProxy({ network: "full" })
+    answer = () => {
+      const events = [
+        { type: "message_start", message: { usage } },
+        {
+          type: "message_delta",
+          usage: {
+            output_tokens: usage.output_tokens,
+            server_tool_use: { web_search_requests: 3 },
+          },
+        },
+        { type: "message_stop" },
+      ]
+      return new Response(
+        events
+          .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+          .join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    const reply = await send({
+      ...message(),
+      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 8 }],
+    })
+    await reply.text()
+    await proxy.close(runId)
+    // 10 USD for each 1,000 searches.
+    expect(await spentUsd(runId)).toBeCloseTo(usageCost + 0.03, 6)
+  })
+
   // Bug: a body with a key twice shows the rules the last value, and the
   // model API may act on the first: a dearer model or an MCP server.
   test("a body with a key twice reaches the model API only as the proxy read it", async () => {
@@ -841,6 +911,7 @@ describe("the socket", () => {
       pool: "plan",
       models: ["sonnet"],
       maxUsd: 5,
+      network: "limited",
     })
     await proxy.close(id)
     const { socketDir } = await opening

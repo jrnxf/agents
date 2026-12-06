@@ -48,6 +48,7 @@ import {
   priceOf,
   replyCostUsd,
   resolveModel,
+  WEB_SEARCH_USD,
   type ReplyTokens,
 } from "../budget/prices"
 import {
@@ -63,6 +64,7 @@ import { MODEL_API_HOST } from "../sandbox/hosts"
 import type { LiveSpend } from "../budget/rules"
 import type { Db } from "../db/pool"
 import type { RateLimitSampleEvent, ServiceLineEvent } from "../runtime/events"
+import type { NetworkLevel } from "../sandbox/network"
 
 /** The file name of the socket of the model proxy in the socket folder. */
 export const MODEL_SOCKET = "model.sock"
@@ -311,11 +313,18 @@ export type ModelProxyRun = {
   models: readonly string[]
   /** The spend cap of the run, in USD at API prices (`limits.maxUsd`). */
   maxUsd: number
+  /**
+   * The network level of this start of the run. Only `full` allows the web
+   * search server tool (M4 6.11, D28). Each open reads it again, so a resume
+   * at a lower level closes search.
+   */
+  network: NetworkLevel
 }
 
 /**
  * What the proxy of a run of `agent` allows: the model of the run, the model
- * of the agent and the models of its workspace, its pool and its spend cap.
+ * of the agent and the models of its workspace, its pool, its spend cap and
+ * its network level.
  * `model` is the stored model of the run, checked with `assertRunModel`.
  * Undefined for an agent with no workspace, which has no sandbox and no
  * proxy.
@@ -323,6 +332,7 @@ export type ModelProxyRun = {
 export function modelProxyRun(
   agent: Agent,
   model: string,
+  network: NetworkLevel,
 ): ModelProxyRun | undefined {
   const { workspace, limits } = agent
   if (workspace === undefined || limits.maxUsd === undefined) return undefined
@@ -331,6 +341,7 @@ export function modelProxyRun(
     pool: agent.pool,
     models: [...new Set([model, ...runModels(agent)])],
     maxUsd: limits.maxUsd,
+    network,
   }
 }
 
@@ -427,6 +438,8 @@ type Live = {
   /** Each allowed model id. */
   models: readonly string[]
   maxUsd: number
+  /** True on a run at `full`: the web search server tool passes. */
+  search: boolean
   /** Plan-pool replies feed the plan windows. */
   pool: Pool
   inFlight: number
@@ -513,6 +526,19 @@ class UsageMeter {
   ended = false
   /** The `error.type` of an error event of the stream, or null. */
   errorType: string | null = null
+  /** The searches of the web search server tool that the reply ran. */
+  searches = 0
+
+  /**
+   * Adds one usage object. The search count of a stream is a running total
+   * too, in `server_tool_use.web_search_requests`.
+   */
+  private take(usage: unknown): void {
+    takeUsage(this.tokens, this.writes, usage)
+    const tools = (usage as { server_tool_use?: unknown } | null | undefined)
+      ?.server_tool_use as Record<string, unknown> | null | undefined
+    this.searches = Math.max(this.searches, count(tools?.web_search_requests))
+  }
   /**
    * The bytes of output that passed: the text of the deltas of a stream, or
    * the whole of a plain reply.
@@ -550,7 +576,7 @@ class UsageMeter {
     try {
       const body = JSON.parse(this.text) as { usage?: unknown }
       if (body.usage !== undefined) {
-        takeUsage(this.tokens, this.writes, body.usage)
+        this.take(body.usage)
         this.found = true
         this.started = true
         this.ended = true
@@ -581,11 +607,11 @@ class UsageMeter {
       const type = event.error?.type
       if (typeof type === "string") this.errorType = type
     } else if (event.type === "message_start") {
-      takeUsage(this.tokens, this.writes, event.message?.usage)
+      this.take(event.message?.usage)
       this.found = true
       this.started = true
     } else if (event.type === "message_delta") {
-      takeUsage(this.tokens, this.writes, event.usage)
+      this.take(event.usage)
       this.found = true
       this.ended = true
     } else if (event.type === "content_block_delta") {
@@ -610,6 +636,28 @@ class UsageMeter {
 // its fee is not in the price table. M4 6.10 turns the web tools off.
 const CLIENT_TOOL_TYPE = /^(custom|(bash|text_editor|computer|memory)_\d{8})$/
 
+// The one server tool that a run at `full` may send (M4 6.11, D28): the
+// basic web search, which `claude` 2.1.332 sends with `max_uses: 8`. The
+// later versions run code execution on the model API to filter results,
+// and code execution stays off, so they are refused.
+const WEB_SEARCH_TOOL_TYPE = "web_search_20250305"
+
+/**
+ * The most searches that the web search tools of a request allow, from
+ * their `max_uses`. A tool with no `max_uses` gets no count: blockedFeature
+ * refuses it.
+ */
+function searchUses(body: Record<string, unknown>): number {
+  if (!Array.isArray(body.tools)) return 0
+  let uses = 0
+  for (const tool of body.tools as unknown[]) {
+    if (typeof tool !== "object" || tool === null) continue
+    const { type, max_uses } = tool as { type?: unknown; max_uses?: unknown }
+    if (type === WEB_SEARCH_TOOL_TYPE) uses += count(max_uses)
+  }
+  return uses
+}
+
 // Beta headers that reach the network from the model API, or that change
 // the price of a reply past the price table (a long context, fast mode).
 const BLOCKED_BETAS = ["context-1m", "fast-mode", "mcp-client"]
@@ -632,6 +680,7 @@ function query(url: URL): string {
 function blockedFeature(
   body: Record<string, unknown>,
   betas: readonly string[],
+  search: boolean,
 ): string | null {
   for (const field of ["mcp_servers", "container"]) {
     if (body[field] !== undefined && body[field] !== null) return field
@@ -650,8 +699,13 @@ function blockedFeature(
   if (Array.isArray(body.tools)) {
     for (const tool of body.tools as unknown[]) {
       if (typeof tool !== "object" || tool === null) continue
-      const type = (tool as { type?: unknown }).type
+      const { type, max_uses } = tool as { type?: unknown; max_uses?: unknown }
       if (type === undefined || type === null) continue
+      // The worst cost of a request holds the fee of each search it allows,
+      // so a search with no bound is refused.
+      if (search && type === WEB_SEARCH_TOOL_TYPE && count(max_uses) > 0) {
+        continue
+      }
       if (typeof type !== "string" || !CLIENT_TOOL_TYPE.test(type)) {
         return `the tool type ${JSON.stringify(type)}`
       }
@@ -1299,7 +1353,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       }
       headers.set(key, value)
     }
-    const feature = blockedFeature(fields, betas)
+    const feature = blockedFeature(fields, betas, run.search)
     if (feature !== null) {
       return refused(
         {
@@ -1313,8 +1367,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     const messages = path === "/v1/messages"
-    // The worst cost of this request: the whole body read as input, and
-    // all of max_tokens as output. The open requests hold their worst cost
+    // The worst cost of this request: the whole body read as input, all of
+    // max_tokens as output, and the fee of each search that its web search
+    // tool allows (`max_uses`). The open requests hold their worst cost
     // against the cap, so parallel requests cannot pass it together. A
     // request that would pass it with the others waits in the proxy for
     // them to end (waitForRoom). A request alone always goes, and the cap
@@ -1324,7 +1379,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           ...zeroTokens(),
           inputTokens: estimateTokens(body.byteLength),
           outputTokens: maxTokens,
-        })
+        }) +
+        searchUses(fields) * WEB_SEARCH_USD
       : 0
     const room = messages
       ? await waitForRoom(run, worstUsd, request.signal, () => hold(worstUsd))
@@ -1465,7 +1521,11 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           log(`A reply of the model API to the run ${run.runId} had no usage.`)
         }
       }
-      const costUsd = messages ? replyCostUsd(model as string, tokens) : 0
+      // The fee of each search comes on top of the tokens (M4 6.11).
+      const costUsd = messages
+        ? replyCostUsd(model as string, tokens) +
+          meter.searches * WEB_SEARCH_USD
+        : 0
       ledger.spentUsd += costUsd
       const note = estimated
         ? "The cost is an estimate, because the reply gave no final usage."
@@ -1689,6 +1749,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           : { header: "x-api-key", value },
       models,
       maxUsd: input.maxUsd,
+      search: input.network === "full",
       inFlight: 0,
       replies: new Set(),
       abort: new AbortController(),

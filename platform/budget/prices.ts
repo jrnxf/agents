@@ -108,6 +108,13 @@ export function costWeight(tokens: WeightedTokens): number {
   )
 }
 
+/**
+ * The fee of one search of the web search server tool: 10 USD for each
+ * 1,000 searches, on the web search page of the vendor docs (2026-12-06).
+ * It comes on top of the tokens, and a failed search is free.
+ */
+export const WEB_SEARCH_USD = 10 / 1000
+
 /** The token counts of one reply of the model API. */
 export type ReplyTokens = WeightedTokens
 

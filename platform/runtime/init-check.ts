@@ -5,19 +5,24 @@
 
 import { toSdkName, type Agent } from "../define"
 import { structuredOutputTool } from "./policy"
-import { BUILTIN_INIT_NAMES } from "./sandboxed"
+import { builtinInitNames } from "./sandboxed"
+
+import type { NetworkLevel } from "../sandbox/network"
 
 export type InitCheck =
   | { ok: true }
   | { ok: false; missing: string[]; extra: string[]; message: string }
 
 /**
- * With `builtins`, the child runs in the sandbox, and its built-in tools
- * are on too (M4 6.3).
+ * With `builtins`, the network level of the run, the child runs in the
+ * sandbox, and the built-in tools of that level are on too (M4 6.3).
  */
-export function expectedSdkTools(agent: Agent, builtins = false): string[] {
+export function expectedSdkTools(
+  agent: Agent,
+  builtins?: NetworkLevel,
+): string[] {
   const names = agent.tools.map((tool) => toSdkName(tool.name))
-  if (builtins) names.push(...BUILTIN_INIT_NAMES)
+  if (builtins !== undefined) names.push(...builtinInitNames(builtins))
   if (agent.result) names.push(structuredOutputTool)
   return [...new Set(names)].toSorted()
 }
@@ -25,7 +30,7 @@ export function expectedSdkTools(agent: Agent, builtins = false): string[] {
 export function checkInitTools(
   agent: Agent,
   tools: readonly string[],
-  builtins = false,
+  builtins?: NetworkLevel,
 ): InitCheck {
   const expected = new Set(expectedSdkTools(agent, builtins))
   const actual = new Set(tools)

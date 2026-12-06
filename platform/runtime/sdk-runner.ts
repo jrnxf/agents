@@ -569,7 +569,7 @@ function launch(
       hooks: policyHooks(agent, {
         gate,
         decide,
-        builtins: container !== undefined,
+        builtins: container?.network,
       }),
     }
     options = {
@@ -660,11 +660,7 @@ function launch(
       for await (const message of run) {
         if (message.type === "system" && message.subtype === "init") {
           sessionId = message.session_id
-          const check = checkInitTools(
-            agent,
-            message.tools,
-            container !== undefined,
-          )
+          const check = checkInitTools(agent, message.tools, container?.network)
           if (container !== undefined && !isSessionId(message.session_id)) {
             // The id comes from the sandbox, and a resume passes it to a
             // command (M4 6.5).
