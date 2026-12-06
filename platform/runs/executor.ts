@@ -1344,12 +1344,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         const ids = outcome.undeliveredSteers
           .map((steer) => steer.id)
           .filter((id) => !read.has(id))
+        // Before the release, so a failed release cannot keep the files,
+        // and before the end or the pause of the workspace, so the container
+        // still runs. A failed delete goes to the log and never throws.
+        await Promise.all(
+          ids.map((id) => deps.attachments?.removeSteerFiles(run.id, id))
+        )
         await releaseAttachments(db, run.id, ids)
-        // Before the end or the pause of the workspace, so the container
-        // still runs. A failed delete goes to the log.
-        for (const id of ids) {
-          await deps.attachments?.removeSteerFiles(run.id, id)
-        }
       }
     }
     if ((capFails || sizeFails) && outcome.status === "failed") {
