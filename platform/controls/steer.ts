@@ -29,6 +29,7 @@ export type SteerFailure =
   | "removed"
   | "dropped"
   | "in_flight"
+  | "files_gone"
 
 export class SteerError extends Error {
   readonly reason: SteerFailure
@@ -72,8 +73,9 @@ export type Steerer = {
    * session spec 5.3). A held steer goes to the queue again with no
    * interrupt. Throws SteerError: not_found for an unknown run or steer,
    * not_live for a run that takes no message, read, removed or dropped for
-   * a steer that is no longer queued, and in_flight while another Send now
-   * waits for its interrupt result.
+   * a steer that is no longer queued, in_flight while another Send now
+   * waits for its interrupt result, and files_gone for a held steer with
+   * images only whose files left the store.
    */
   sendNow(runId: string, steerId: string): Promise<void>
   /** The notes for the coming answer of a waiting run, in order. */
@@ -258,10 +260,20 @@ export function createSteerer(deps: {
           const imageIds = held.refs
             .filter((ref) => ref.kind === "image")
             .map((ref) => ref.id)
+          const imagesOnly = held.text === "" && held.lines.length === 0
           const images =
-            held.text === "" && held.lines.length === 0 && service !== undefined
+            imagesOnly && service !== undefined
               ? await service.images(imageIds)
               : []
+          // With its files gone, the push would be an empty message, and
+          // the model API would fail the turn. So nothing goes, and the
+          // steer stays held.
+          if (imagesOnly && images.length === 0) {
+            throw new SteerError(
+              "files_gone",
+              "The images of this message are gone, so it cannot go again."
+            )
+          }
           answer = await executor.sendNow(runId, steerId, {
             text: held.text,
             lines: held.lines,
