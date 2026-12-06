@@ -60,7 +60,7 @@ export function createDb(
     query: async <Row extends QueryResultRow>(
       text: string,
       values?: unknown[]
-      // eslint-disable-next-line agents/no-raw-sql -- the db.query helper
+      // oxlint-disable-next-line agents/no-raw-sql -- the db.query helper
     ) => (await pool.query<Row>(text, values)).rows,
     close: async () => {
       await pool.end()

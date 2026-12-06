@@ -1,6 +1,6 @@
 // The sandbox of a run as one rootless Podman container (M4 6.1, 6.2). This
 // is the only module that starts the container of a run (the lint rule in
-// eslint.config.js). egress.ts starts the proxy of the run.
+// .oxlintrc.json). egress.ts starts the proxy of the run.
 //
 // The container has no network, no capability, no new privileges, a
 // read-only image, one volume at /work and a tmpfs at /tmp. It runs as uid
