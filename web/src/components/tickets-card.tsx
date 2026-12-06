@@ -1341,6 +1341,7 @@ export function TicketsBoundary({
   return (
     <CatchBoundary
       getResetKey={() => "tickets"}
+      // oxlint-disable-next-line react/no-unstable-nested-components -- it shows only after an error, and it needs the props of this card
       errorComponent={({ error, reset }) => (
         <section data-section="tickets" className={className}>
           <SectionLabel>Tickets</SectionLabel>

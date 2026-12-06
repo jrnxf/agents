@@ -168,6 +168,7 @@ export function MessageAttachment({
         delay={150}
         render={
           <div
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the keyboard opens the tooltip from here
             tabIndex={0}
             className={cn(
               "group/att relative overflow-hidden rounded-xl border bg-card outline-none focus-visible:ring-3 focus-visible:ring-ring/50",

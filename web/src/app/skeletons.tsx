@@ -78,6 +78,7 @@ export function TicketsSkeleton({ className }: { className?: string }) {
 export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
+      {/* oxlint-disable-next-line react/purity -- the skeleton shows the day of this render */}
       <PageHeader title="Home" sub={nowLabel(new Date())} />
       <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
         <SectionLabel>Now</SectionLabel>
@@ -264,6 +265,7 @@ export function ScheduleSkeleton() {
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
+      {/* oxlint-disable-next-line react/purity -- the skeleton shows the day of this render */}
       <PageHeader title="Schedule" sub={nowLabel(new Date())} />
       <div className="@container/schedule min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
         <SectionLabel>Up next</SectionLabel>

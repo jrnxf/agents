@@ -596,6 +596,7 @@ export function MachineScreen() {
       {/* The cards have no control, so the pane takes the focus itself. Then
           the arrow keys scroll it. */}
       <div
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll region, see above
         tabIndex={0}
         role="region"
         aria-label="Host metrics"

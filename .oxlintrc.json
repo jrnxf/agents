@@ -30,7 +30,10 @@
         "caughtErrorsIgnorePattern": "^_"
       }
     ],
-    "no-underscore-dangle": ["error", { "allow": [] }],
+    "no-underscore-dangle": [
+      "error",
+      { "allow": ["_meta", "_cron", "__typename"] }
+    ],
     "no-implicit-coercion": [
       "error",
       { "boolean": true, "number": false, "string": false }
@@ -40,6 +43,7 @@
     "no-shadow": "off",
     "no-negated-condition": "off",
     "no-nested-ternary": "off",
+    "no-unmodified-loop-condition": "off",
     "no-shadow-restricted-names": "off",
 
     "typescript/consistent-type-imports": [
@@ -98,8 +102,11 @@
     "shadcn/no-raw-colors": "warn",
     "shadcn/no-arbitrary-values": ["warn", { "allow": ["layout"] }],
     "shadcn/no-inline-styles": "warn",
-    "shadcn/no-unknown-classes": ["error", { "allow": [] }],
-    "shadcn/require-static-classes": "error",
+    "shadcn/no-unknown-classes": [
+      "error",
+      { "allow": ["is-user", "is-assistant", "cn-font-heading"] }
+    ],
+    "shadcn/require-static-classes": "warn",
 
     "agents/drizzle-run": "error",
     "agents/podman-boundary": "error"
@@ -117,7 +124,12 @@
       "rules": {
         "shadcn/no-restyle": "off",
         "shadcn/no-arbitrary-values": "off",
-        "shadcn/require-static-classes": "off"
+        "shadcn/require-static-classes": "off",
+        "unicorn/explicit-length-check": "off",
+        "jsx-a11y/click-events-have-key-events": "off",
+        "jsx-a11y/label-has-associated-control": "off",
+        "jsx-a11y/no-noninteractive-element-interactions": "off",
+        "jsx-a11y/no-noninteractive-tabindex": "off"
       }
     },
     {

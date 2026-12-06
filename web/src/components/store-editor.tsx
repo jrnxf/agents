@@ -121,7 +121,7 @@ export function StoreRows({
   React.useEffect(() => {
     if (initialKey !== undefined) onKeyUsed?.()
     // The key is used once, at the first render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above
   }, [])
 
   React.useEffect(() => {
@@ -868,6 +868,7 @@ function KeyEditor({
   }
 
   return (
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- a key shortcut for the fields inside
     <div
       ref={rootRef}
       id={id}
@@ -1223,7 +1224,7 @@ function ListEditor({
     if (focusItem === null) return
     inputs.current.get(focusItem)?.focus()
     onFocused()
-  }, [focusItem, onFocused])
+  }, [focusItem, onFocused, inputs])
 
   function move(from: number, to: number) {
     if (to < 0 || to >= items.length) return

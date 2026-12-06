@@ -230,6 +230,7 @@ function SkillList({
           </p>
         )}
         {skills.map((skill, i) => (
+          // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- the text field keeps the focus and its keys pick (aria-activedescendant)
           <div
             key={skill.name}
             id={optionId(skill)}

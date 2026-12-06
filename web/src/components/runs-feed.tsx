@@ -325,7 +325,13 @@ function EntryText({
   more?: React.ReactNode[]
 }) {
   const under = [
-    ...(n === undefined ? [] : [<span className="font-mono">#{n}</span>]),
+    ...(n === undefined
+      ? []
+      : [
+          <span key="n" className="font-mono">
+            #{n}
+          </span>,
+        ]),
     ...(more ?? []),
   ]
   return (
@@ -487,7 +493,9 @@ function RunRow({
             aside={aside}
             n={run.n}
             {...(agentColumn ? { agent: run.agent } : {})}
-            more={started ? [<Duration run={run} />, run.cost] : []}
+            more={
+              started ? [<Duration key="duration" run={run} />, run.cost] : []
+            }
           />
         </Link>
         <HandoffChip run={run} />
@@ -769,6 +777,7 @@ export function FeedPanel<Page extends FeedPage>({
 } & Pick<RunsFeedProps, "agentColumn" | "empty" | "controls" | "className">) {
   const [filter, setFilter] = React.useState<ApiFeedFilter>("all")
   const shown = React.useDeferredValue(filter)
+  // oxlint-disable-next-line react/hooks -- each parent gives one hook that calls the same hooks on each render
   const feed = useFeed(shown)
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = feed
   const { pages } = feed.data
