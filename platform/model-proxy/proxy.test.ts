@@ -796,18 +796,20 @@ describe("the rules", () => {
     expect(seen).toHaveLength(0)
 
     const { send } = await openProxy({ network: "full" })
-    // Web fetch stays off (D16), and a search with no max_uses has no
-    // bound on its fee.
+    // Web fetch stays off (D16). A search with no max_uses, or a huge one,
+    // would hold a worst cost with no bound against the cap and the budget.
     const fetchTool = await send({
       ...message(),
       tools: [{ type: "web_fetch_20250910", name: "web_fetch" }],
     })
     expect(fetchTool.status).toBe(402)
-    const unbounded = await send({
-      ...message(),
-      tools: [{ type: "web_search_20250305", name: "web_search" }],
-    })
-    expect(unbounded.status).toBe(402)
+    for (const tool of [
+      { type: "web_search_20250305", name: "web_search" },
+      { type: "web_search_20250305", name: "web_search", max_uses: 1e9 },
+    ]) {
+      const unbounded = await send({ ...message(), tools: [tool] })
+      expect(unbounded.status).toBe(402)
+    }
     expect(seen).toHaveLength(0)
     answer = streamed
     const ok = await send(search)
