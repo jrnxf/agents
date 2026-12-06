@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
+
+import { createGitHubClient } from "../../github/app"
+import {
+  createToolCaller,
+  memoryLedger,
+  prepareCall,
+} from "../../runtime/ledger"
+import {
+  createRepoChecksTool,
+  createRepoJobLogTool,
+  createRepoPullRequestTool,
+  createRepositoriesTool,
+} from "./repo"
+import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
+
+import type { AnyTool, ToolRepository, ToolSandbox } from "../../define"
+import type { NetworkLevel } from "../../sandbox/network"
+
+const keys = generateKeyPairSync("rsa", { modulusLength: 2048 })
+const app = { appId: 123456, privateKey: keys.privateKey }
+const runRepo = "example-owner/widget-shop"
+const otherRepo = "example-owner/secret-plans"
+const sha = "a".repeat(40)
+
+let github: FakeGitHub
+
+beforeEach(() => {
+  github = startFakeGitHub({
+    installed: [runRepo, otherRepo],
+    facts: {
+      [runRepo]: { pushedAt: "2026-12-05T10:00:00Z" },
+      [otherRepo]: { private: true, pushedAt: "2026-12-06T10:00:00Z" },
+    },
+  })
+})
+
+afterEach(() => github.stop())
+
+// The sandbox of a run on `runRepo`, at a network level. The reads use only
+// its repository name and its level.
+function sandboxOf(network: NetworkLevel): ToolSandbox {
+  return {
+    commandSec: 60,
+    exec: () => Promise.reject(new Error("no command in this test")),
+    status: () => Promise.reject(new Error("no command in this test")),
+    readFile: () => Promise.resolve(undefined),
+    writeFile: () => Promise.resolve(),
+    repository: { name: runRepo } as ToolRepository,
+    network,
+  }
+}
+
+async function call(
+  tool: AnyTool,
+  input: Record<string, unknown>,
+  network: NetworkLevel = "limited",
+) {
+  const prepared = prepareCall({ policy: {} }, tool, "call-1", input)
+  if ("error" in prepared) throw new Error(prepared.error)
+  const caller = createToolCaller({
+    ledger: memoryLedger(),
+    run: { id: "run-1" },
+    agent: { id: "builder" },
+    sandbox: sandboxOf(network),
+  })
+  return caller(prepared.call)
+}
+
+// The repositories that the reads of the call reached on GitHub.
+function reachedRepos(): Set<string> {
+  return new Set(
+    github.requests
+      .map((request) => /^\/repos\/([^/]+\/[^/]+)\//.exec(request.path)?.[1])
+      .filter((repo) => repo !== undefined && !repo.endsWith("/installation"))
+      .map((repo) => repo!),
+  )
+}
+
+// Bug: a text in a CI log or an issue tells the model to pass another
+// repository, and a repo.* read follows it, so a run on one repository reads
+// a private one that the owner did not pick (M4 6.16, D27).
+test.each([
+  ["repo.pull_request", { number: 7 }],
+  ["repo.checks", { pullRequest: 7 }],
+  ["repo.job_log", { jobId: 99 }],
+] as const)(
+  "%s reads only the repository of the run, whatever the input names",
+  async (name, input) => {
+    github.route("pulls/:number", () =>
+      Response.json({
+        number: 7,
+        title: "Add a cart",
+        state: "open",
+        user: { login: "someone" },
+        body: "",
+        head: { ref: "agent/cart", sha },
+        base: { ref: "main", sha: "b".repeat(40) },
+      }),
+    )
+    github.route("commits/:sha/check-runs", () =>
+      Response.json({ total_count: 0, check_runs: [] }),
+    )
+    github.route("actions/runs", () =>
+      Response.json({ total_count: 0, workflow_runs: [] }),
+    )
+    github.route("actions/jobs/:id/logs", () => new Response("all tests pass"))
+    const client = createGitHubClient(app, { apiUrl: github.url })
+    const tools: Record<string, AnyTool> = {
+      "repo.pull_request": createRepoPullRequestTool({ client: () => client }),
+      "repo.checks": createRepoChecksTool({ client: () => client }),
+      "repo.job_log": createRepoJobLogTool({ client: () => client }),
+    }
+
+    const { isError } = await call(tools[name]!, {
+      ...input,
+      repo: otherRepo,
+    })
+
+    expect(isError).toBe(false)
+    expect(reachedRepos()).toEqual(new Set([runRepo]))
+  },
+)
+
+// Bug: on a run at the network level full, the sandbox can send any text to
+// any public host, so a list with the names and descriptions of private
+// repositories leaks them (M4 6.16, D27).
+test("github.repositories lists public repositories only on a run at full", async () => {
+  github.route("readme", () => Response.json({ name: "README.md" }))
+  const client = createGitHubClient(app, { apiUrl: github.url })
+  const tool = createRepositoriesTool({ lister: () => client })
+
+  const full = await call(tool, {}, "full")
+  const limited = await call(tool, {}, "limited")
+
+  const names = (text: string) =>
+    (JSON.parse(text) as { repositories: { name: string }[] }).repositories.map(
+      (repository) => repository.name,
+    )
+  expect(full.isError).toBe(false)
+  expect(names(full.text)).toEqual([runRepo])
+  expect(names(limited.text)).toEqual([otherRepo, runRepo])
+  // No README check of the private repository at full either.
+  expect(
+    github.requests.filter((request) =>
+      request.path.startsWith(`/repos/${otherRepo}/readme`),
+    ),
+  ).toHaveLength(1)
+})

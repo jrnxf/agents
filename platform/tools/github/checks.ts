@@ -31,6 +31,11 @@ export const checkLimits = {
   historyCommits: 30,
   /** The entries of one page of a list. The suite reads one page of each. */
   perPage: 100,
+  /**
+   * The failed workflow runs of one head commit whose jobs `repo.checks`
+   * reads. Each is one request.
+   */
+  failedWorkflowRuns: 10,
 } as const
 
 export type CheckToolOptions = {
@@ -64,6 +69,40 @@ const checkRunsAnswer = z.object({
           summary: z.string().nullish(),
         })
         .nullish(),
+    }),
+  ),
+})
+
+// The check runs of one commit, with their app and state.
+const commitRunsAnswer = z.object({
+  total_count: z.number(),
+  check_runs: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      status: z.string().nullish(),
+      conclusion: z.string().nullish(),
+      details_url: z.string().nullish(),
+      app: z.object({ slug: z.string().nullish() }).nullish(),
+      output: z
+        .object({
+          title: z.string().nullish(),
+          summary: z.string().nullish(),
+        })
+        .nullish(),
+    }),
+  ),
+})
+
+const headRunsAnswer = z.object({
+  total_count: z.number(),
+  workflow_runs: z.array(
+    z.object({
+      id: z.number(),
+      workflow_id: z.number(),
+      name: z.string().nullish(),
+      status: z.string().nullish(),
+      conclusion: z.string().nullish(),
     }),
   ),
 })
@@ -225,17 +264,24 @@ async function workflowRunOf(
   )
   const run = workflow_runs[0]
   if (!run) return null
-  const { jobs, total_count } = await read(
-    client,
-    repo,
-    `actions/runs/${run.id}/jobs?per_page=${checkLimits.perPage}`,
-    jobsAnswer,
-    "actions",
-  )
   return {
     id: run.id,
     workflowId: run.workflow_id,
     name: run.name ?? null,
+    ...(await failedJobsOf(client, repo, run.id)),
+  }
+}
+
+// The failed jobs of one workflow run, with their ids and failed steps.
+async function failedJobsOf(client: GitHubReader, repo: string, runId: number) {
+  const { jobs, total_count } = await read(
+    client,
+    repo,
+    `actions/runs/${runId}/jobs?per_page=${checkLimits.perPage}`,
+    jobsAnswer,
+    "actions",
+  )
+  return {
     note: unread(jobs.length, total_count, "jobs"),
     failedJobs: failedFirst(jobs.filter(failed)).map((job) => ({
       id: job.id,
@@ -243,6 +289,74 @@ async function workflowRunOf(
       failedSteps: (job.steps ?? []).filter(failed).map((step) => step.name),
     })),
   }
+}
+
+/**
+ * The checks of one head commit, as `repo.checks` gives them (M4 6.16): the
+ * failed workflow runs of GitHub Actions with their failed jobs and job ids,
+ * then every check run, the failed ones first. The result is cut as the
+ * result of `github.suite` is.
+ */
+export async function readCommitChecks(
+  client: GitHubReader,
+  repo: string,
+  sha: string,
+): Promise<string> {
+  const commit = encodeURIComponent(sha)
+  const runs = await read(
+    client,
+    repo,
+    `commits/${commit}/check-runs?per_page=${checkLimits.perPage}`,
+    commitRunsAnswer,
+    "checks",
+  )
+  const workflows = await read(
+    client,
+    repo,
+    `actions/runs?head_sha=${commit}&per_page=${checkLimits.perPage}`,
+    headRunsAnswer,
+    "actions",
+  )
+  const failedRuns = failedFirst(workflows.workflow_runs.filter(failed))
+  const jobsRead = failedRuns.slice(0, checkLimits.failedWorkflowRuns)
+  const notes = [
+    unread(runs.check_runs.length, runs.total_count, "check runs"),
+    unread(
+      workflows.workflow_runs.length,
+      workflows.total_count,
+      "workflow runs",
+    ),
+    failedRuns.length > jobsRead.length
+      ? `The tool read the jobs of ${jobsRead.length} of ${failedRuns.length} failed workflow runs.`
+      : undefined,
+  ].filter((note) => note !== undefined)
+  const failedWorkflowRuns = []
+  for (const run of jobsRead) {
+    failedWorkflowRuns.push({
+      id: run.id,
+      workflowId: run.workflow_id,
+      name: run.name ?? null,
+      conclusion: run.conclusion ?? null,
+      ...(await failedJobsOf(client, repo, run.id)),
+    })
+  }
+  // The failed parts come first, so a cut result keeps what the diagnosis
+  // needs.
+  return resultText({
+    headSha: sha,
+    note: notes.join(" ") || undefined,
+    failedWorkflowRuns,
+    checkRuns: failedFirst(runs.check_runs).map((run) => ({
+      id: run.id,
+      name: run.name,
+      app: run.app?.slug ?? null,
+      status: run.status ?? null,
+      conclusion: run.conclusion ?? null,
+      title: shortText(run.output?.title),
+      summary: shortText(run.output?.summary),
+      detailsUrl: run.details_url ?? null,
+    })),
+  })
 }
 
 // The completed runs of one workflow on a branch, newest first. The branch

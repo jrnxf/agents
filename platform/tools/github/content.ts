@@ -256,6 +256,54 @@ function fitLog(log: string, cut: boolean, what: string) {
   })
 }
 
+/**
+ * The log of one job as `github.job_log` and `repo.job_log` give it: its end,
+ * or the lines that hold `find`, cut to the size of one result.
+ */
+export async function readJobLog(
+  client: GitHubReader,
+  repo: string,
+  jobId: number,
+  find: string | undefined,
+) {
+  const response = await client.request(
+    repo,
+    `actions/jobs/${encodeURIComponent(jobId)}/logs`,
+    { permission: "actions" },
+  )
+  if (!response.ok) {
+    await response.body?.cancel()
+    if (response.status !== 404 && response.status !== 410) {
+      throw refusal(response.status, `the log of job ${jobId}`)
+    }
+    return {
+      log: null,
+      reason: `GitHub has no log for job ${jobId} (HTTP ${response.status}). GitHub removes old logs, a job has no log before it ends, and the job id can be wrong.`,
+    }
+  }
+  const reader = createLogReader(find)
+  const decoder = new TextDecoder()
+  const body = response.body?.getReader()
+  while (body) {
+    const { done, value } = await body.read()
+    if (done) break
+    reader.write(decoder.decode(value, { stream: true }))
+  }
+  reader.write(decoder.decode())
+  const { text, cut, found } = reader.finish()
+  if (!found) {
+    return {
+      note: `No line of the log holds "${find}". The match is exact, also in upper and lower case.`,
+      log: "",
+    }
+  }
+  return fitLog(
+    text,
+    cut,
+    find === undefined ? "the log" : "the lines that match",
+  )
+}
+
 export function createJobLogTool(options: GitHubContentToolOptions = {}) {
   const getClient = clientOf(options)
 
@@ -278,44 +326,8 @@ export function createJobLogTool(options: GitHubContentToolOptions = {}) {
     }),
     // Errors go back to the model, which can go on without the log.
     returnErrors: true,
-    handler: async ({ repo, jobId, find }) => {
-      const response = await getClient().request(
-        repo,
-        `actions/jobs/${encodeURIComponent(jobId)}/logs`,
-        { permission: "actions" },
-      )
-      if (!response.ok) {
-        await response.body?.cancel()
-        if (response.status !== 404 && response.status !== 410) {
-          throw refusal(response.status, `the log of job ${jobId}`)
-        }
-        return {
-          log: null,
-          reason: `GitHub has no log for job ${jobId} (HTTP ${response.status}). GitHub removes old logs, a job has no log before it ends, and the job id can be wrong.`,
-        }
-      }
-      const reader = createLogReader(find)
-      const decoder = new TextDecoder()
-      const body = response.body?.getReader()
-      while (body) {
-        const { done, value } = await body.read()
-        if (done) break
-        reader.write(decoder.decode(value, { stream: true }))
-      }
-      reader.write(decoder.decode())
-      const { text, cut, found } = reader.finish()
-      if (!found) {
-        return {
-          note: `No line of the log holds "${find}". The match is exact, also in upper and lower case.`,
-          log: "",
-        }
-      }
-      return fitLog(
-        text,
-        cut,
-        find === undefined ? "the log" : "the lines that match",
-      )
-    },
+    handler: ({ repo, jobId, find }) =>
+      readJobLog(getClient(), repo, jobId, find),
   })
 }
 

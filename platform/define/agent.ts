@@ -58,9 +58,10 @@ export type AgentResult = {
 export type ResultHandoff = { task: string; repository?: string }
 
 /**
- * A button on a passed run that opens the start form of another agent, filled
- * in from `result.handoff` (M4 6.14). The definition names the agent, so
- * the model can never pick which agent the button opens.
+ * A button on a passed run that opens the start form of an agent, filled
+ * in from `result.handoff` (M4 6.14). It can be the agent itself (M4 6.16).
+ * The definition names the agent, so the model can never pick which agent
+ * the button opens.
  */
 export type HandoffDefinition = {
   /** The id of the agent whose start form opens. */
@@ -419,9 +420,8 @@ function resolveHandoff(
   ) {
     fail(id, "handoff.agent", "it must be the id of an agent")
   }
-  if (handoff.agent === id) {
-    fail(id, "handoff.agent", "it must name another agent")
-  }
+  // A handoff may name the agent itself (M4 6.16): every handoff waits for a
+  // tap of the owner, and it starts a new chat, so it cannot loop.
   assertText(id, "handoff.label", handoff.label)
   const label = handoff.label.trim()
   if (label.length > handoffLabelLimit) {

@@ -3,6 +3,7 @@ import { assertToolName, type ToolName } from "./names"
 import type { z } from "zod"
 
 import type { Json } from "../runtime/events"
+import type { NetworkLevel } from "../sandbox/network"
 import type { CommandStatus, ExecLimits } from "../sandbox/types"
 
 export type ToolEffect = "read" | "write"
@@ -35,6 +36,12 @@ export type ToolSandbox = {
   writeFile: (path: string, bytes: Uint8Array) => Promise<void>
   /** The repository of the run. Absent in a test with a sandbox alone. */
   repository?: ToolRepository
+  /**
+   * The network level of this start of the sandbox (M4 6.15). A tool that
+   * gives private data reads it: on `full`, the sandbox has a way out.
+   * Absent in a test with a sandbox alone.
+   */
+  network?: NetworkLevel
 }
 
 /** A file that a branch changed, from the diff of the service in the mirror. */

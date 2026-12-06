@@ -127,6 +127,18 @@ export type GitHubClient = {
    * another answer than a list.
    */
   repositories: (signal?: AbortSignal) => Promise<GitHubRepository[]>
+  /**
+   * Each repository that the App reaches, archived ones too, with the facts
+   * of the `github.repositories` tool (M4 6.16): newest push first. With
+   * `publicOnly`, a private repository is left out before any other call.
+   * The README check reads each repository with a token that has Contents:
+   * read, and keeps only its status: 200 is yes, 404 is no, any other
+   * answer is null. No text of a README leaves this client.
+   */
+  repositoryFacts: (options: {
+    publicOnly: boolean
+    signal?: AbortSignal
+  }) => Promise<GitHubRepositoryFacts[]>
 }
 
 /** A repository that the App reaches. */
@@ -138,6 +150,21 @@ export type GitHubRepository = {
   /** ISO time of the last push, or null for an empty repository. */
   pushedAt: string | null
 }
+
+/** A repository with the facts of the `github.repositories` tool. */
+export type GitHubRepositoryFacts = GitHubRepository & {
+  /** The main language that GitHub names, or null. */
+  language: string | null
+  archived: boolean
+  fork: boolean
+  /** True with a README on the default branch. Null when GitHub did not say. */
+  readme: boolean | null
+}
+
+// The README checks of one call that run at one time. No data supports 8: it
+// keeps a list of about 50 repositories to a few seconds, well under the
+// secondary rate limit of GitHub (100 concurrent requests).
+const README_CHECKS = 8
 
 // The size of a page of a list call. GitHub allows 100 at most.
 const PAGE = 100
@@ -436,6 +463,105 @@ export function createGitHubClient(
     return sendWith((await installationToken(repo, access, signal)).token)
   }
 
+  // A token of one installation for a list call, with no repository named.
+  async function installationListToken(
+    id: number,
+    permissions: Record<string, "read">,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const created = await fetch(
+      `${apiUrl}/app/installations/${id}/access_tokens`,
+      {
+        method: "POST",
+        headers: headers(appToken(app, now())),
+        body: JSON.stringify({ permissions }),
+        redirect: "manual",
+        signal,
+      },
+    )
+    const token = await field(created, "token")
+    if (!created.ok || typeof token !== "string") {
+      throw new GitHubError(
+        created.status,
+        `GitHub answered ${created.status} to the token request of the repository list.`,
+      )
+    }
+    return token
+  }
+
+  // The README answers, by repository and last push (M4 6.16).
+  const readmes = new Map<string, boolean>()
+
+  // Each repository of each installation, archived ones too, newest push
+  // first, each one once.
+  async function listRepositories(
+    signal?: AbortSignal,
+  ): Promise<(ListedRepository & { installation: number })[]> {
+    const limit = AbortSignal.timeout(timeLimitMs)
+    const both = signal ? AbortSignal.any([signal, limit]) : limit
+    // Each page of a list, until a short one.
+    async function pages<T>(
+      url: (page: number) => string,
+      credential: string,
+      items: (body: unknown) => T[] | null,
+    ): Promise<T[]> {
+      const all: T[] = []
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const response = await fetch(url(page), {
+          headers: headers(credential),
+          redirect: "manual",
+          signal: both,
+        })
+        const body: unknown = await response.json().catch(() => null)
+        const found = response.ok ? items(body) : null
+        if (found === null) {
+          throw new GitHubError(
+            response.status,
+            `GitHub answered ${response.status} to the repository list.`,
+          )
+        }
+        all.push(...found)
+        if (found.length < PAGE) break
+      }
+      return all
+    }
+    const ids = await pages(
+      (page) => `${apiUrl}/app/installations?per_page=${PAGE}&page=${page}`,
+      appToken(app, now()),
+      (body) =>
+        Array.isArray(body)
+          ? body.flatMap((item: { id?: unknown }) =>
+              typeof item.id === "number" ? [item.id] : [],
+            )
+          : null,
+    )
+    const found: (ListedRepository & { installation: number })[] = []
+    for (const id of ids) {
+      // Metadata: read and no repository: the token sees the names and
+      // nothing of the content.
+      const token = await installationListToken(id, { metadata: "read" }, both)
+      const listed = await pages(
+        (page) =>
+          `${apiUrl}/installation/repositories?per_page=${PAGE}&page=${page}`,
+        token,
+        (body) => {
+          const list = (body as { repositories?: unknown } | null)?.repositories
+          return Array.isArray(list) ? list.flatMap(toRepository) : null
+        },
+      )
+      found.push(...listed.map((one) => ({ ...one, installation: id })))
+    }
+    const seen = new Set<string>()
+    return found
+      .filter((repository) => {
+        const key = repository.fullName.toLowerCase()
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      .toSorted((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""))
+  }
+
   return {
     async request(repo, path, init = {}) {
       // Contents: read lets the token create a commit comment, so this check is
@@ -564,101 +690,81 @@ export function createGitHubClient(
     },
 
     async repositories(signal) {
-      const limit = AbortSignal.timeout(timeLimitMs)
-      const both = signal ? AbortSignal.any([signal, limit]) : limit
-      // Each page of a list, until a short one.
-      async function pages<T>(
-        url: (page: number) => string,
-        credential: string,
-        items: (body: unknown) => T[] | null,
-      ): Promise<T[]> {
-        const all: T[] = []
-        for (let page = 1; page <= MAX_PAGES; page++) {
-          const response = await fetch(url(page), {
-            headers: headers(credential),
-            redirect: "manual",
-            signal: both,
-          })
-          const body: unknown = await response.json().catch(() => null)
-          const found = response.ok ? items(body) : null
-          if (found === null) {
-            throw new GitHubError(
-              response.status,
-              `GitHub answered ${response.status} to the repository list.`,
-            )
-          }
-          all.push(...found)
-          if (found.length < PAGE) break
-        }
-        return all
-      }
-      const ids = await pages(
-        (page) => `${apiUrl}/app/installations?per_page=${PAGE}&page=${page}`,
-        appToken(app, now()),
-        (body) =>
-          Array.isArray(body)
-            ? body.flatMap((item: { id?: unknown }) =>
-                typeof item.id === "number" ? [item.id] : [],
-              )
-            : null,
-      )
-      const found: (GitHubRepository & { archived: boolean })[] = []
-      for (const id of ids) {
-        // Metadata: read and no repository: the token sees the names and
-        // nothing of the content.
-        const created = await fetch(
-          `${apiUrl}/app/installations/${id}/access_tokens`,
-          {
-            method: "POST",
-            headers: headers(appToken(app, now())),
-            body: JSON.stringify({ permissions: { metadata: "read" } }),
-            redirect: "manual",
-            signal: both,
-          },
-        )
-        const token = await field(created, "token")
-        if (!created.ok || typeof token !== "string") {
-          throw new GitHubError(
-            created.status,
-            `GitHub answered ${created.status} to the token request of the repository list.`,
-          )
-        }
-        found.push(
-          ...(await pages(
-            (page) =>
-              `${apiUrl}/installation/repositories?per_page=${PAGE}&page=${page}`,
-            token,
-            (body) => {
-              const list = (body as { repositories?: unknown } | null)
-                ?.repositories
-              return Array.isArray(list) ? list.flatMap(toRepository) : null
-            },
-          )),
-        )
-      }
-      const seen = new Set<string>()
-      return found
-        .filter((repository) => {
-          const key = repository.fullName.toLowerCase()
-          if (repository.archived || seen.has(key)) return false
-          seen.add(key)
-          return true
-        })
+      const all = await listRepositories(signal)
+      return all
+        .filter((repository) => !repository.archived)
         .map((repository) => ({
           fullName: repository.fullName,
           private: repository.private,
           description: repository.description,
           pushedAt: repository.pushedAt,
         }))
-        .toSorted((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""))
+    },
+
+    async repositoryFacts({ publicOnly, signal }) {
+      const limit = AbortSignal.timeout(timeLimitMs)
+      const both = signal ? AbortSignal.any([signal, limit]) : limit
+      const found = (await listRepositories(both)).filter(
+        (repository) => !publicOnly || !repository.private,
+      )
+      const facts: GitHubRepositoryFacts[] = found.map((repository) => ({
+        fullName: repository.fullName,
+        private: repository.private,
+        description: repository.description,
+        pushedAt: repository.pushedAt,
+        language: repository.language,
+        archived: repository.archived,
+        fork: repository.fork,
+        readme: null,
+      }))
+      // One token with Contents: read for each installation, made only when
+      // a repository of it is checked.
+      const readmeTokens = new Map<number, Promise<string>>()
+      const readmeToken = (id: number) => {
+        let token = readmeTokens.get(id)
+        if (token === undefined) {
+          token = installationListToken(id, { contents: "read" }, both)
+          readmeTokens.set(id, token)
+        }
+        return token
+      }
+      let next = 0
+      const check = async () => {
+        while (next < found.length) {
+          const index = next++
+          const repository = found[index]!
+          const key = `${repository.fullName.toLowerCase()} ${repository.pushedAt ?? ""}`
+          let readme: boolean | null | undefined = readmes.get(key)
+          if (readme === undefined) {
+            const answer = await fetch(
+              `${apiUrl}/repos/${repository.fullName}/readme`,
+              {
+                headers: headers(await readmeToken(repository.installation)),
+                redirect: "manual",
+                signal: both,
+              },
+            )
+            await answer.body?.cancel()
+            readme =
+              answer.status === 200
+                ? true
+                : answer.status === 404
+                  ? false
+                  : null
+            // A push can add or remove the README, and it moves pushedAt.
+            if (readme !== null) readmes.set(key, readme)
+          }
+          facts[index]!.readme = readme
+        }
+      }
+      await Promise.all(Array.from({ length: README_CHECKS }, check))
+      return facts
     },
   }
 }
 
 // One repository of a list answer, or none for an item of another shape.
-function toRepository(
-  item: unknown,
-): (GitHubRepository & { archived: boolean })[] {
+function toRepository(item: unknown): ListedRepository[] {
   const value = item as Record<string, unknown> | null
   const fullName = value?.full_name
   if (typeof fullName !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(fullName)) {
@@ -672,8 +778,17 @@ function toRepository(
         typeof value?.description === "string" ? value.description : null,
       pushedAt: typeof value?.pushed_at === "string" ? value.pushed_at : null,
       archived: value?.archived === true,
+      fork: value?.fork === true,
+      language: typeof value?.language === "string" ? value.language : null,
     },
   ]
+}
+
+// A repository of a list answer, with the facts that only the tool gives.
+type ListedRepository = GitHubRepository & {
+  archived: boolean
+  fork: boolean
+  language: string | null
 }
 
 /** The read permissions of a token, such as `{ issues: "read" }`. */

@@ -11,21 +11,39 @@ import { createGitHubClient, type GitHubClient } from "../../github/app"
  */
 export type GitHubReader = Pick<GitHubClient, "request">
 
+/** What `github.repositories` may do with the App: list the repositories. */
+export type GitHubLister = Pick<GitHubClient, "repositoryFacts">
+
+let client: GitHubClient | null | undefined
 let reader: GitHubReader | undefined
+let lister: GitHubLister | undefined
+
+// The client of the settings, or null when the App is not set up. The first
+// call makes it, so the settings are read and the key is parsed one time.
+function settingsClient(): GitHubClient | null {
+  if (client === undefined) {
+    const app = loadConfig(process.env).githubApp
+    client = app ? createGitHubClient(app) : null
+  }
+  return client
+}
 
 /**
  * The reads of the GitHub App of the settings, or undefined when the App is not
- * set up. All default tools use them, because the token cache is inside. The
- * first call makes the client, so the settings are read and the key is parsed
- * one time.
+ * set up. All default tools use them, because the token cache is inside.
  */
 export function configClient(): GitHubReader | undefined {
-  if (!reader) {
-    const app = loadConfig(process.env).githubApp
-    // Not the client itself: a type does not hold a caller that casts.
-    reader = app && { request: createGitHubClient(app).request }
-  }
+  const found = settingsClient()
+  // Not the client itself: a type does not hold a caller that casts.
+  if (!reader && found) reader = { request: found.request }
   return reader
+}
+
+/** The repository list of the GitHub App of the settings, as `configClient`. */
+export function configLister(): GitHubLister | undefined {
+  const found = settingsClient()
+  if (!lister && found) lister = { repositoryFacts: found.repositoryFacts }
+  return lister
 }
 
 /**
