@@ -501,6 +501,7 @@ function RunViewInner({
             cards={cards}
             failure={failure}
             thinking={thinking}
+            active={live}
             registerAnchor={register}
             tail={
               state === "queued" && run.hold !== null && <HoldBlock run={run} />

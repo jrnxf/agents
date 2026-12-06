@@ -102,6 +102,7 @@ export function Transcript({
   cards,
   failure,
   thinking,
+  active,
   registerAnchor,
   tail,
   className,
@@ -113,6 +114,8 @@ export function Transcript({
   failure: FailureContext | null
   /** True while the model works on its next turn. */
   thinking: boolean
+  /** The run of this page is live: running, or waiting for an answer. */
+  active: boolean
   /** Receives the buttons of each item that has some, for the pinned bar. */
   registerAnchor: RegisterAnchor
   /** What shows after the turns, as the hold of a queued run. */
@@ -120,9 +123,14 @@ export function Transcript({
   className?: string
 }) {
   const rows = rowsOf(items)
-  const last = rows.at(-1)
-  // The next turn joins the reply before it, or starts a reply of its own.
-  const thinkingAlone = thinking && last?.type !== "reply"
+  // The next turn joins the last reply of this run, even when the pull
+  // request card of the run sits after it. A message of the owner after
+  // that reply starts a new one.
+  const at = rows.findLastIndex(
+    (row) => (row.type === "reply" && !row.past) || row.type === "user"
+  )
+  const last = rows[at]?.type === "reply" ? rows[at] : undefined
+  const thinkingAlone = thinking && last === undefined
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label="Run transcript">
@@ -150,6 +158,7 @@ export function Transcript({
                   cards={NO_CARDS}
                   failure={null}
                   thinking={false}
+                  active={false}
                   registerAnchor={NO_ANCHOR}
                 />
               </CallSheetProvider>
@@ -159,6 +168,7 @@ export function Transcript({
                 cards={cards}
                 failure={failure}
                 thinking={thinking && row === last}
+                active={active}
                 registerAnchor={registerAnchor}
               />
             )}
