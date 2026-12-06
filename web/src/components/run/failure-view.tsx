@@ -463,8 +463,10 @@ export function CauseSteps({
 }
 
 /**
- * A run with a typed cause that failed before its first step: the failed
- * call in a timeline of its own, then the fix card.
+ * A run with a typed cause whose failure no turn holds: the failed call in a
+ * timeline of its own, then the fix card. A run that failed before its first
+ * step has no failed step. A failed step that no turn shows, such as a step
+ * of a subagent, keeps its number, so the retry can go on from it.
  */
 export function StartFailure({
   failure,
@@ -473,15 +475,18 @@ export function StartFailure({
   failure: FailureContext
   anchorRef?: AnchorRef
 }) {
+  const { step } = failure.failure
   return (
     <Message from="assistant" data-slot="agent-message">
       <ChainOfThought defaultOpen>
-        <ChainOfThoughtHeader>Did not start</ChainOfThoughtHeader>
+        <ChainOfThoughtHeader>
+          {step === null ? "Did not start" : `Failed at step ${step}`}
+        </ChainOfThoughtHeader>
         <ChainOfThoughtContent>
           <ChainOfThoughtSteps>
             <CauseSteps
               failure={failure}
-              step={null}
+              step={step}
               callRow
               anchorRef={anchorRef}
             />

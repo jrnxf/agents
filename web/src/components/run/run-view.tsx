@@ -450,14 +450,16 @@ function RunViewInner({
             : fv.short),
       }
     } else if (failed?.type === "failure") {
+      // The failed step can be one that no turn shows, such as a step of a
+      // subagent: the fix card then offers the retry from it.
+      const cv = failure && causeOf(failure, failure.failure.step, now)
       pinned = {
         kind: "failed",
-        from: "start",
+        from: cv?.retry?.from ?? "start",
         itemId: failed.id,
         anchorId: failed.id,
-        stepNumber: null,
-        title:
-          (failure && causeOf(failure, null, now)?.title) ?? "The run failed",
+        stepNumber: failure?.failure.step ?? null,
+        title: cv?.title ?? "The run failed",
         detail: failed.message,
       }
     }
@@ -517,7 +519,9 @@ function RunViewInner({
                 />
               </div>
             }
-            tail={state === "queued" && <HoldBlock run={run} />}
+            tail={
+              state === "queued" && run.hold !== null && <HoldBlock run={run} />
+            }
             className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
           />
           {docked && <PhoneDock run={run} start={start} link={link} />}

@@ -172,6 +172,27 @@ const STATUS: Record<string, string> = {
   refused: "The service refused the start.",
 }
 
+// The status that the model API gives each error type (its errors page). An
+// error event inside a stream comes after the status 200 of the reply, so the
+// words take the status of its type, as failureClass of the service does.
+const STATUS_OF_ERROR_TYPE: Record<string, number> = {
+  authentication_error: 401,
+  billing_error: 402,
+  permission_error: 403,
+  rate_limit_error: 429,
+  api_error: 500,
+  timeout_error: 504,
+  overloaded_error: 529,
+}
+
+/** The status that the words name: the status of the error type, for a 200. */
+function statusOf(cause: ApiFailureCause): ApiFailureCause["status"] {
+  const { status, errorType } = cause
+  if (cause.layer !== "model_api" || typeof status !== "number") return status
+  if (status >= 400 || errorType === null) return status
+  return STATUS_OF_ERROR_TYPE[errorType] ?? status
+}
+
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -397,7 +418,8 @@ function credentialOf(
 function callOf(
   cause: ApiFailureCause,
   request: ApiFailedRequest | null,
-  queued: boolean
+  queued: boolean,
+  step: number | null
 ): { name: string; target: string | null } {
   switch (cause.layer) {
     case "model_api":
@@ -416,7 +438,8 @@ function callOf(
                 .join(" · "),
       }
     case "sandbox":
-      return { name: "Sandbox start", target: null }
+      // A failure at a step is the disk or the process, not the start.
+      return { name: step === null ? "Sandbox start" : "Sandbox", target: null }
     case "budget":
       return {
         name: queued ? "Queued" : "Budget check",
@@ -449,11 +472,17 @@ export function causeView(input: CauseInput): CauseView {
     !queued && layer.fromStep && step !== null && step > 1 && input.stepCopyOk
   const from = fromStep ? `step ${step}` : "the start"
   const kept = fromStep ? ` Steps 1 to ${step - 1} are kept.` : ""
-  const call = callOf(cause, request, queued)
-  const statusText =
-    cause.status === null ? "" : (STATUS[String(cause.status)] ?? "")
-  const got =
-    typeof cause.status === "number" ? `got ${cause.status}` : "failed"
+  const call = callOf(cause, request, queued, step)
+  const status = statusOf(cause)
+  // An error event in a stream of status 200 names its error type.
+  const shownStatus =
+    status !== cause.status && cause.errorType !== null
+      ? cause.errorType
+      : status === null
+        ? null
+        : String(status)
+  const statusText = status === null ? "" : (STATUS[String(status)] ?? "")
+  const got = typeof cause.status === "number" ? `got ${shownStatus}` : "failed"
   const at = step === null ? "before step 1" : `at step ${step}`
   const subject = call.target ? `${call.name} (${call.target})` : call.name
 
@@ -596,7 +625,7 @@ export function causeView(input: CauseInput): CauseView {
     layerLabel: layer.label,
     callName: call.name,
     callTarget: call.target,
-    statusLabel: cause.status === null ? null : String(cause.status),
+    statusLabel: shownStatus,
     title,
     say: say.replace(/\s+/g, " ").trim(),
     fix,
