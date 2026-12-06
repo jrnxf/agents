@@ -87,12 +87,12 @@ function splitAt(text: string, start: number): number {
 }
 
 // A title or a link (an OSC code) that has no end in this text.
-// eslint-disable-next-line no-control-regex
+// oxlint-disable-next-line no-control-regex
 const openOsc = /\x1b\][^\x07\x1b]*$/
 
 // Where such a code ends: after its bell or its string end, or before the next
 // escape, which breaks it off.
-// eslint-disable-next-line no-control-regex
+// oxlint-disable-next-line no-control-regex
 const oscEnd = /\x07|\x1b\\|(?=\x1b)/
 
 // Removes the control codes of a line that comes in pieces. A title or a link

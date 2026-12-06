@@ -311,7 +311,7 @@ export function mirrorTree(dataDir: string, commit: string): string {
  * nothing, so the rule of M4 6.2 does not apply.
  */
 export function probePodman(args: string[]) {
-  // eslint-disable-next-line no-restricted-syntax -- a read, see above
+  // oxlint-disable-next-line agents/podman-boundary -- a read, see above
   return spawnSync("podman", args, { cwd: "/" })
 }
 

@@ -317,14 +317,14 @@ export async function inTransaction<T>(
   // BEGIN, COMMIT and ROLLBACK wrap the Drizzle queries of `work`. Drizzle's
   // own transaction() would hand `work` a builder, not this pool client.
   try {
-    // eslint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
     await client.query("BEGIN")
     const result = await work(client)
-    // eslint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
     await client.query("COMMIT")
     return result
   } catch (error) {
-    // eslint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
     await client.query("ROLLBACK").catch(() => undefined)
     throw error
   } finally {

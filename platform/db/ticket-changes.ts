@@ -76,7 +76,7 @@ export function listenTicketChanges(
     try {
       await next.connect()
       // LISTEN takes a name, not a parameter, and must run on this client.
-      // eslint-disable-next-line agents/no-raw-sql -- no Drizzle form
+      // oxlint-disable-next-line agents/no-raw-sql -- no Drizzle form
       await next.query(`LISTEN ${CHANNEL}`)
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error)
