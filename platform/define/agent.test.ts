@@ -259,6 +259,7 @@ describe("defineAgent workspace", () => {
       repository: "example/project",
       image: "agents-sandbox:2",
       egress: [],
+      maxNetwork: "limited",
       models: [],
       limits: {
         memoryMb: 4096,

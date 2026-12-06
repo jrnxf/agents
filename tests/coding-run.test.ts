@@ -115,8 +115,8 @@ beforeAll(async () => {
     // The egress proxy of each run, with no process: no command here
     // reaches the network.
     egress: {
-      start: async (runId, hosts) =>
-        hosts.length === 0 ? undefined : { socketDir: join(root, runId) },
+      start: async (runId, network) =>
+        network.level === "none" ? undefined : { socketDir: join(root, runId) },
       stop: async () => {},
       remove: async () => {},
       log: async () => [],

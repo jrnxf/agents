@@ -175,11 +175,13 @@ export function createSkillLists(deps: {
       if (run === null) {
         throw new SkillListError("not_found", `No run with id "${runId}".`)
       }
-      const repository = repositoryOf(
-        registry.getAgent(run.agentId),
-        run.agentId,
-      )
-      const commit = (await getWorkspace(db, runId))?.baseCommit ?? null
+      // The repository of the run, not of its agent (M4 6.15).
+      const row = await getWorkspace(db, runId)
+      const repository =
+        row?.repository ??
+        run.repository ??
+        repositoryOf(registry.getAgent(run.agentId), run.agentId)
+      const commit = row?.baseCommit ?? null
       if (commit === null) {
         throw new SkillListError("no_commit", "The run has no base commit yet.")
       }
@@ -195,8 +197,12 @@ export function createSkillLists(deps: {
     async open(runId, agent) {
       live.delete(runId)
       unread.delete(runId)
-      const repository = agent.workspace?.repository
-      if (repository === undefined || mirrors === undefined) return none
+      if (agent.workspace === undefined || mirrors === undefined) return none
+      // The open of the workspace wrote the repository of the run.
+      const repository =
+        (await getWorkspace(db, runId))?.repository ??
+        agent.workspace.repository
+      if (repository === undefined) return none
       try {
         const list = await readRun(runId, repository, OPEN_WAIT_MS)
         live.set(runId, list)

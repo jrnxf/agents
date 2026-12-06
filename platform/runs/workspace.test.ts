@@ -17,6 +17,7 @@ import { createCanceller } from "../controls/cancel"
 import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { setRepositoryNetwork } from "../db/repository-networks"
 import { getRun } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
 import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
@@ -24,9 +25,11 @@ import {
   createFakeSandbox,
   SandboxError,
   type Egress,
+  type EgressNetwork,
   type FakeScript,
   type Sandbox,
 } from "../sandbox"
+import { LIMITED_HOSTS } from "../sandbox/network"
 import { createExecutor, type Executor } from "./executor"
 import {
   defineAgent,
@@ -158,7 +161,16 @@ const linker = defineAgent({
   result: z.object({ sentence: z.string().min(1), url: z.string() }),
 })
 
-const agents: Agent[] = [reader, asker, failer, disker, plain, linker]
+// An agent whose file allows any level (M4 6.15).
+const opener = defineAgent({
+  ...base,
+  id: "ws-opener",
+  workspace: { ...workspace, maxNetwork: "full" },
+  tools: [readNote],
+  limits: { maxTurns: 4 },
+})
+
+const agents: Agent[] = [reader, asker, failer, disker, plain, linker, opener]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -170,6 +182,7 @@ const registry: Registry = {
 const recordings = (agent: Agent) => {
   switch (agent.id) {
     case "ws-reader":
+    case "ws-opener":
       return { start: "echo-read" }
     case "ws-linker":
       return { start: "forged-link" }
@@ -216,11 +229,13 @@ function spySandbox(script?: FakeScript) {
 
 // An egress that starts no proxy, with a log of each call.
 function spyEgress() {
-  const calls: (Call & { hosts?: readonly string[] })[] = []
+  const calls: (Call & { network?: EgressNetwork })[] = []
   const egress: Egress = {
-    async start(runId, hosts) {
-      calls.push({ method: "start", runId, hosts })
-      return hosts.length === 0 ? undefined : { socketDir: `/proxy/${runId}` }
+    async start(runId, network) {
+      calls.push({ method: "start", runId, network })
+      return network.level === "none"
+        ? undefined
+        : { socketDir: `/proxy/${runId}` }
     },
     async stop(runId) {
       calls.push({ method: "stop", runId })
@@ -320,7 +335,14 @@ describe("the workspace of a run", () => {
     expect(methods(calls, run.id)).toEqual(["create", "removeContainer"])
     // The proxy starts before the sandbox and goes after it.
     expect(egressCalls.filter(own(run.id))).toEqual([
-      { method: "start", runId: run.id, hosts: ["registry.npmjs.org"] },
+      {
+        method: "start",
+        runId: run.id,
+        network: {
+          level: "limited",
+          hosts: [...LIMITED_HOSTS],
+        },
+      },
       { method: "remove", runId: run.id },
     ])
     expect((await fake.list()).map((entry) => entry.kind)).toEqual(["volume"])
@@ -445,6 +467,39 @@ async function approveToEnd(executor: Executor, runId: string) {
   )
   await executor.idle()
 }
+
+describe("the network level of a run", () => {
+  // Bug: "one tap on a repository opens the web to an agent whose file
+  // allows no more" (M4 6.15, D26), or "a repository set to none still
+  // reaches the package registries".
+  test("is the lower of the level of its repository and the cap of its agent", async () => {
+    const { executor, egressCalls } = setup()
+    const levelOf = async (agentId: string) => {
+      const run = await finished(executor, agentId)
+      expect(run.state).toBe("succeeded")
+      const start = egressCalls.find(
+        (call) => call.runId === run.id && call.method === "start",
+      )
+      expect((await getWorkspace(db, run.id))?.network).toBe(
+        start?.network?.level,
+      )
+      return start?.network?.level
+    }
+    try {
+      expect(await levelOf("ws-reader")).toBe("limited")
+      expect(await levelOf("ws-opener")).toBe("limited")
+      // GitHub names are not case-sensitive.
+      await setRepositoryNetwork(db, "Example/Repo", "full")
+      expect(await levelOf("ws-reader")).toBe("limited")
+      expect(await levelOf("ws-opener")).toBe("full")
+      await setRepositoryNetwork(db, "example/repo", "none")
+      expect(await levelOf("ws-reader")).toBe("none")
+      expect(await levelOf("ws-opener")).toBe("none")
+    } finally {
+      await setRepositoryNetwork(db, "example/repo", "limited")
+    }
+  })
+})
 
 describe("the result link of a run with a workspace", () => {
   // Bug: the model writes its result in the sandbox, and a link in it that

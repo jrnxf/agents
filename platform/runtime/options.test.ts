@@ -411,6 +411,8 @@ describe("buildSandboxQueryOptions", () => {
         },
         proxyEnv: {},
         branch: "agents/sandbox-coder/1",
+        repository: "example/project",
+        network: "limited",
       },
     })
     const server = options.mcpServers?.pr
