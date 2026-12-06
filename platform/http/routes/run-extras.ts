@@ -57,10 +57,9 @@ export function handoffOf(
   const target = registry.getAgent(offer.agent)
   if (target === undefined) return null
   if ((registry.missingEnv?.(target.id) ?? []).length > 0) return null
-  const takesText = target.triggers.some(
-    (trigger) => trigger.kind === "manual" && trigger.input !== undefined
-  )
-  if (!takesText) return null
+  // The start route reads the first manual trigger, so the check does too.
+  const manual = target.triggers.find((trigger) => trigger.kind === "manual")
+  if (manual?.kind !== "manual" || manual.input === undefined) return null
   const repository = target.workspace?.repository ?? null
   if (
     repository !== null &&

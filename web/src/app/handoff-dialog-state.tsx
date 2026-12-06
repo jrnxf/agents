@@ -10,6 +10,8 @@ export type HandoffOffer = {
 
 export type HandoffDialogApi = {
   offer: HandoffOffer | null
+  /** Counts the opens, so each open gets a new form. */
+  opened: number
   open: (offer: HandoffOffer) => void
   close: () => void
 }
@@ -21,10 +23,17 @@ export function HandoffDialogProvider({
 }: {
   children: React.ReactNode
 }) {
-  const [offer, setOffer] = React.useState<HandoffOffer | null>(null)
+  const [state, setState] = React.useState<{
+    offer: HandoffOffer | null
+    opened: number
+  }>({ offer: null, opened: 0 })
   const api = React.useMemo<HandoffDialogApi>(
-    () => ({ offer, open: setOffer, close: () => setOffer(null) }),
-    [offer]
+    () => ({
+      ...state,
+      open: (offer) => setState((last) => ({ offer, opened: last.opened + 1 })),
+      close: () => setState((last) => ({ ...last, offer: null })),
+    }),
+    [state]
   )
   return (
     <HandoffDialogContext.Provider value={api}>
