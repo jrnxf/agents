@@ -149,7 +149,12 @@ async function newRun(pool: "plan" | "api" = "plan") {
 
 async function openProxy(
   run: Partial<ModelProxyRun> & { pool?: "plan" | "api" } = {},
-  extra: { logs?: string[]; lines?: ServiceLineEvent[]; db?: Db } = {}
+  extra: {
+    logs?: string[]
+    lines?: ServiceLineEvent[]
+    db?: Db
+    holdWaitMs?: number
+  } = {}
 ) {
   const pool = run.pool ?? "plan"
   const { id, agentId } = await newRun(pool)
@@ -160,6 +165,7 @@ async function openProxy(
     upstream: upstream.url.origin,
     log: (line) => extra.logs?.push(line),
     onLine: (_, line) => extra.lines?.push(line),
+    holdWaitMs: extra.holdWaitMs,
   })
   const opened = await proxy.open(id, {
     agentId,
@@ -176,6 +182,7 @@ async function openProxy(
       path?: string
       method?: string
       headers?: Record<string, string>
+      signal?: AbortSignal
     } = {}
   ) =>
     fetch(`http://localhost${init.path ?? "/v1/messages?beta=true"}`, {
@@ -189,6 +196,7 @@ async function openProxy(
         }),
         ...init.headers,
       },
+      signal: init.signal,
       ...(init.method === "GET"
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
@@ -479,7 +487,10 @@ describe("the rules", () => {
 
   // Bug: parallel requests all pass the cap check before the first reply
   // ends, so the run spends the cap several times over.
-  test("an open request holds its worst cost against the cap", async () => {
+  // Bug: after Send now cut a reply, the next request got 429 until the cut
+  // reply ended. `claude` backed off, so the next turn waited up to twice as
+  // long as the cut reply, and the run failed after 10 tries.
+  test("a request waits for a cut reply that holds the cap, then goes", async () => {
     // Each request alone fits the cap, two together do not.
     const big = { ...message(), max_tokens: 64_000 }
     const worst = replyCostUsd("claude-sonnet-5-5", {
@@ -498,20 +509,58 @@ describe("the rules", () => {
       await held
       return streamed()
     }
+    const cut = new AbortController()
+    const first = send(big, { signal: cut.signal }).catch(() => null)
+    while (seen.length === 0) await Bun.sleep(5)
+    cut.abort()
+    await first
+    const second = send(big)
+    await Bun.sleep(100)
+    // The cut reply still holds its worst cost: the second request waits,
+    // and the weekly budget sees the open request too (M4 6.11).
+    expect(seen).toHaveLength(1)
+    expect(proxy.pending.agent(agentId)).toBeGreaterThanOrEqual(worst)
+    expect(proxy.pending.pool("plan")).toBeGreaterThanOrEqual(worst)
+    answer = streamed
+    release()
+    const next = await second
+    expect(next.status).toBe(200)
+    await next.text()
+    expect(seen).toHaveLength(2)
+    // At the end the run row holds the cost, and nothing is counted twice.
+    await proxy.close(runId)
+    expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost * 2, 6)
+    expect(proxy.pending.agent(agentId)).toBe(0)
+  })
+
+  // Bug: a request that waits for room under the cap never gets an answer,
+  // so `claude` hangs until its own 10m timeout.
+  test("a request that waits past the hold wait gets 429", async () => {
+    const big = { ...message(), max_tokens: 64_000 }
+    const worst = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 0,
+      outputTokens: 64_000,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    const { send } = await openProxy(
+      { maxUsd: worst * 1.5 },
+      { holdWaitMs: 50 }
+    )
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    answer = async () => {
+      await held
+      return streamed()
+    }
     const first = send(big)
     while (seen.length === 0) await Bun.sleep(5)
     const second = await send(big)
     expect(second.status).toBe(429)
-    // The weekly budget sees the open request too (M4 6.11).
-    expect(proxy.pending.agent(agentId)).toBeGreaterThanOrEqual(worst)
-    expect(proxy.pending.pool("plan")).toBeGreaterThanOrEqual(worst)
+    expect(seen).toHaveLength(1)
     release()
     await (await first).text()
-    expect(seen).toHaveLength(1)
-    // At the end the run row holds the cost, and nothing is counted twice.
-    await proxy.close(runId)
-    expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost, 6)
-    expect(proxy.pending.agent(agentId)).toBe(0)
   })
 
   // Bug: a database error at the write of a record loses the cost of the
