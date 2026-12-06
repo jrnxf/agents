@@ -26,8 +26,8 @@ function RunPageBody({ runId }: { runId: string }) {
   const agents = useSuspenseAgents()
   const { view, connection } = useRunStream(runId)
   // The earlier runs of the chat show above this run (interactive session
-  // 5.1). Each one has ended, so its row does not change. An earlier run that fails to load is left out: it never holds
-  // the page of this run.
+  // 5.1). Each one has ended, so its row does not change. An earlier run that
+  // fails to load is left out: it never holds the page of this run.
   const earlierIds = earlierRuns(run.data.chain, runId)
   const earlierRows = useQueries({
     // No retry: a failed earlier run is left out at once.
