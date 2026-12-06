@@ -17,6 +17,7 @@ import type {
   AnswerApprovalRequest,
   ApiFeedFilter,
   AnswerApprovalResponse,
+  BudgetOverrideResponse,
   MachineResponse,
   ScheduleControlResponse,
   UnskipRequest,
@@ -459,6 +460,23 @@ export function useCancelRun(runId: string) {
       ),
     // A failed cancel (409: the run ended first) still changes the lists. It
     // names no agent, so the lists of every agent refresh.
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
+  })
+}
+
+/**
+ * "Start past the limit" (docs/specs/run-failure.md 4.3): a queued run that
+ * a budget limit holds passes that limit, once. A 409 means that no budget
+ * limit holds the run now, so a failure refreshes too.
+ */
+export function useBudgetOverride(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      api.post<BudgetOverrideResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/budget-override`
+      ),
     onSettled: (data) =>
       runChanged(client, { runId, agentId: data?.run.agentId }),
   })

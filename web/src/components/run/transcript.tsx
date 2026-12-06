@@ -10,6 +10,7 @@ import { Shimmer } from "@/components/ai/shimmer"
 import { AgentMessage, type ReplyTurn } from "./agent-message"
 import { MarkerRow } from "./markers"
 import { useAnchorRef } from "./pinned-bar"
+import { StartFailure } from "./failure-view"
 import { RetryCard, type FailureContext } from "./retry-card"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
@@ -64,6 +65,9 @@ function FailureRow({
 }) {
   // The buttons of the card report here, for the pinned bar.
   const anchorRef = useAnchorRef(registerAnchor, id)
+  if (failure?.failure.cause !== undefined) {
+    return <StartFailure failure={failure} anchorRef={anchorRef} />
+  }
   return (
     <RetryCard
       failure={{
@@ -91,6 +95,7 @@ export function Transcript({
   thinking,
   registerAnchor,
   head,
+  tail,
   className,
 }: {
   items: TranscriptItem[]
@@ -104,6 +109,8 @@ export function Transcript({
   registerAnchor: RegisterAnchor
   /** What shows above the turns and scrolls with them, as the phone hero. */
   head?: React.ReactNode
+  /** What shows after the turns, as the hold of a queued run. */
+  tail?: React.ReactNode
   className?: string
 }) {
   const rows = rowsOf(items)
@@ -138,6 +145,7 @@ export function Transcript({
             )}
           </ConversationItem>
         ))}
+        {tail && <ConversationItem id="tail">{tail}</ConversationItem>}
         {thinkingAlone && (
           <ConversationItem id="thinking">
             <Message from="assistant">
