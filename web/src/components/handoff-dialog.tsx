@@ -23,9 +23,9 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 
 /**
- * The button of a passed run that opens the start form of another agent,
- * filled in (M4 6.14). It shows nothing outside the shell, such as on
- * the phone approval screen.
+ * The button of a passed run that opens the start form of an agent, filled
+ * in (M4 6.14). The agent can be the agent of the run (6.16). It shows
+ * nothing outside the shell, such as on the phone approval screen.
  */
 export function HandoffButton({
   offer,

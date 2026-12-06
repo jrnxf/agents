@@ -489,8 +489,13 @@ export function createGitHubClient(
     return token
   }
 
-  // The README answers, by repository and last push (M4 6.16).
-  const readmes = new Map<string, boolean>()
+  // The README answer of each repository, by its lowercase name, with the
+  // last push that it holds for (M4 6.16). A push can add or remove the
+  // README, and it moves pushedAt, so a new push replaces the entry.
+  const readmes = new Map<
+    string,
+    { pushedAt: string | null; readme: boolean }
+  >()
 
   // Each repository of each installation, archived ones too, newest push
   // first, each one once.
@@ -733,9 +738,14 @@ export function createGitHubClient(
         while (next < found.length) {
           const index = next++
           const repository = found[index]!
-          const key = `${repository.fullName.toLowerCase()} ${repository.pushedAt ?? ""}`
-          let readme: boolean | null | undefined = readmes.get(key)
-          if (readme === undefined) {
+          const key = repository.fullName.toLowerCase()
+          const cached = readmes.get(key)
+          if (cached !== undefined && cached.pushedAt === repository.pushedAt) {
+            facts[index]!.readme = cached.readme
+            continue
+          }
+          let readme: boolean | null
+          try {
             const answer = await fetch(
               `${apiUrl}/repos/${repository.fullName}/readme`,
               {
@@ -751,8 +761,15 @@ export function createGitHubClient(
                 : answer.status === 404
                   ? false
                   : null
-            // A push can add or remove the README, and it moves pushedAt.
-            if (readme !== null) readmes.set(key, readme)
+          } catch (error) {
+            // The caller gave up, so the call ends. A failed check of one
+            // repository, its token or the time limit gives null, and the
+            // list still goes back.
+            if (signal?.aborted) throw error
+            readme = null
+          }
+          if (readme !== null) {
+            readmes.set(key, { pushedAt: repository.pushedAt, readme })
           }
           facts[index]!.readme = readme
         }
