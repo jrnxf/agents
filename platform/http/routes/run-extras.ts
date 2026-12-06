@@ -1,6 +1,7 @@
-// The field of a run that its row does not hold (M4 8): what is left of its
-// workspace. The lists and the detail of the runs fill it, with one query for
-// a page of runs. Only a failed run gets a Podman measure of its volume.
+// The fields of a run that its row does not hold: what is left of its
+// workspace (M4 8), and the start form that it offers (M4 6.14). The
+// lists and the detail of the runs fill them, with one query for a page of
+// runs. Only a failed run gets a Podman measure of its volume.
 
 import pLimit from "p-limit"
 
@@ -11,7 +12,7 @@ import type { Db } from "../../db/pool"
 import type { RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
-import type { ApiRun, ApiRunWorkspace } from "../api-types"
+import type { ApiRun, ApiRunHandoff, ApiRunWorkspace } from "../api-types"
 import { remember } from "../../remember"
 import type { Executor } from "../../runs/executor"
 import { toApiCause, toApiRun } from "./runs"
@@ -27,7 +28,7 @@ const MEASURES_AT_ONCE = 4
 const LIST_WAIT_MS = 5_000
 
 export type RunExtrasDeps = {
-  registry: Pick<Registry, "getAgent">
+  registry: Pick<Registry, "getAgent" | "missingEnv">
   db: Db
   /** The hold of a queued or waiting run. With none, a run has no hold. */
   executor?: Pick<Executor, "hold">
@@ -37,7 +38,45 @@ export type RunExtrasDeps = {
   listWaitMs?: number
 }
 
-/** Turns run rows into API runs with their workspace. */
+/**
+ * The start form that a passed run offers, filled in (M4 6.14), or null.
+ * The definition of the run's agent names the target, so the model can only
+ * give the task and the repository. The form shows only when the target can
+ * take the run now: it is a loaded agent, it is not broken, its manual
+ * trigger takes text, and a target with a workspace works on the repository
+ * that the result names. The registry is read at each load, so an agent file
+ * that changes moves the button with it.
+ */
+export function handoffOf(
+  run: RunRecord,
+  registry: Pick<Registry, "getAgent" | "missingEnv">
+): ApiRunHandoff | null {
+  if (run.state !== "succeeded" || run.handoff === null) return null
+  const offer = registry.getAgent(run.agentId)?.handoff
+  if (offer === undefined) return null
+  const target = registry.getAgent(offer.agent)
+  if (target === undefined) return null
+  if ((registry.missingEnv?.(target.id) ?? []).length > 0) return null
+  const takesText = target.triggers.some(
+    (trigger) => trigger.kind === "manual" && trigger.input !== undefined
+  )
+  if (!takesText) return null
+  const repository = target.workspace?.repository ?? null
+  if (
+    repository !== null &&
+    run.handoff.repository?.toLowerCase() !== repository.toLowerCase()
+  ) {
+    return null
+  }
+  return {
+    agentId: target.id,
+    label: offer.label,
+    repository,
+    task: run.handoff.task,
+  }
+}
+
+/** Turns run rows into API runs with their workspace and their hand-off. */
 export type RunExtras = (runs: readonly RunRecord[]) => Promise<ApiRun[]>
 
 export function createRunExtras(deps: RunExtrasDeps): RunExtras {
@@ -116,6 +155,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
+          handoff: handoffOf(run, registry),
           // A resume waits for sandbox memory in the state waiting.
           hold:
             run.state === "queued" || run.state === "waiting"

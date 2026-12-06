@@ -34,6 +34,30 @@ export type AgentResult = {
   level?: ResultLevel
   notify?: boolean
   url?: string
+  /**
+   * The start form of another agent that the run offers, filled in. Only an
+   * agent with `handoff` in its definition shows it (M4 6.14).
+   */
+  handoff?: ResultHandoff
+}
+
+/**
+ * What a run gives to the start form of the agent in `handoff`: the task, and
+ * the repository it is about. The form shows only when the repository is the
+ * workspace repository of that agent.
+ */
+export type ResultHandoff = { task: string; repository?: string }
+
+/**
+ * A button on a passed run that opens the start form of another agent, filled
+ * in from `result.handoff` (M4 6.14). The definition names the agent, so
+ * the model can never pick which agent the button opens.
+ */
+export type HandoffDefinition = {
+  /** The id of the agent whose start form opens. */
+  agent: string
+  /** The text of the button, such as "Fix it". */
+  label: string
 }
 
 /** What the title of a run gets. It is made before the run has a number. */
@@ -123,18 +147,20 @@ type AgentShape = {
   title: (context: TitleContext) => string
   prompt: (context: PromptContext) => string
   result?: z.ZodType<AgentResult>
+  handoff?: HandoffDefinition
 }
 
 export type AgentDefinition = AgentShape &
   ({ pool: "plan"; budget: PlanBudget } | { pool: "api"; budget: ApiBudget })
 
 export type Agent = Readonly<
-  Omit<AgentShape, "limits" | "policy" | "workspace"> & {
+  Omit<AgentShape, "limits" | "policy" | "workspace" | "handoff"> & {
     kind: "agent"
     /** `maxUsd` is set for an agent with a workspace only. */
     limits: Readonly<{ maxTurns: number; maxMinutes: number; maxUsd?: number }>
     policy: Readonly<Record<ToolName, PolicyRule>>
     workspace?: Workspace
+    handoff?: Readonly<HandoffDefinition>
   } & (
       { pool: "plan"; budget: PlanBudget } | { pool: "api"; budget: ApiBudget }
     )
@@ -349,6 +375,51 @@ function assertResult(id: string, result: z.ZodType<AgentResult>): void {
   }
 }
 
+// The longest button text. A phone shows the button next to Run again.
+const handoffLabelLimit = 24
+
+function resolveHandoff(
+  id: string,
+  handoff: HandoffDefinition,
+  definition: AgentDefinition
+): Readonly<HandoffDefinition> {
+  if (
+    typeof handoff.agent !== "string" ||
+    !agentIdPattern.test(handoff.agent)
+  ) {
+    fail(id, "handoff.agent", "it must be the id of an agent")
+  }
+  if (handoff.agent === id) {
+    fail(id, "handoff.agent", "it must name another agent")
+  }
+  assertText(id, "handoff.label", handoff.label)
+  const label = handoff.label.trim()
+  if (label.length > handoffLabelLimit) {
+    fail(
+      id,
+      "handoff.label",
+      `it must be ${handoffLabelLimit} characters or fewer`
+    )
+  }
+  // The button reads its task from `result.handoff`. With no such field, it
+  // never shows.
+  const properties = definition.result
+    ? resultJsonSchema(definition.result).properties
+    : undefined
+  if (
+    typeof properties !== "object" ||
+    properties === null ||
+    !("handoff" in properties)
+  ) {
+    fail(
+      id,
+      "result",
+      "the handoff button reads its task from result.handoff, so the result schema needs a handoff field"
+    )
+  }
+  return Object.freeze({ agent: handoff.agent, label })
+}
+
 export function defineAgent(definition: AgentDefinition): Agent {
   const { id } = definition
   assertId(id)
@@ -469,6 +540,8 @@ export function defineAgent(definition: AgentDefinition): Agent {
   }
 
   if (definition.result) assertResult(id, definition.result)
+  const handoff =
+    definition.handoff && resolveHandoff(id, definition.handoff, definition)
 
   const policy = resolvePolicy(definition)
   // Copy before freezing, so the caller's own arrays and objects stay as they
@@ -484,6 +557,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
       ...(workspace && { maxUsd: maxUsd ?? defaultMaxUsd }),
     }),
     ...(workspace && { workspace }),
+    ...(handoff && { handoff }),
     budget: Object.freeze({ ...definition.budget }),
     policy: Object.freeze(policy),
   }) as Agent
