@@ -98,6 +98,7 @@ function steerHttpError(error: SteerError): HttpError {
     case "removed":
     case "dropped":
     case "in_flight":
+    case "files_gone":
       return new HttpError(409, "conflict", error.message)
   }
 }
@@ -111,6 +112,7 @@ function sendNowHttpError(error: SteerError): HttpError {
     case "removed":
     case "dropped":
     case "in_flight":
+    case "files_gone":
       return new HttpError(409, error.reason, error.message)
     case "bad_request":
     case "not_found":
