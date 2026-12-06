@@ -160,7 +160,9 @@ const labelAgent = defineAgent({
   model: "claude-haiku-5-5",
   pool: "api",
   budget: { usdPerMonth: 5, atBudget: "queue" },
-  triggers: [issueLabel({ label: "coding-agent", repository: "acme/shop" })],
+  triggers: [
+    issueLabel({ label: "ready-for-builder", repository: "acme/shop" }),
+  ],
   workspace: { repository: "acme/shop" },
   tools: [],
   limits: { maxTurns: 3 },
@@ -661,7 +663,7 @@ describe("an issue label", () => {
   test("the owner's label starts a run with the issue text, the issue number and the group key of the issue", async () => {
     const body = JSON.stringify({
       action: "labeled",
-      label: { name: "coding-agent" },
+      label: { name: "ready-for-builder" },
       issue: { number: 7, title: "Fix the total", body: "Tax.", state: "open" },
       repository: { full_name: "acme/shop" },
       sender: { login: "owner" },

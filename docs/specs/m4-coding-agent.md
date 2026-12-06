@@ -715,12 +715,12 @@ The home folder of `claude` (`/work/.home`) and its config folder (`/work/.claud
 
 ### 6.13 The issue label trigger
 
-Added on 2026-12-05, after M2 gave the platform its public webhook path. The owner adds a label to an open issue, and a run of the coding agent starts with the issue as its task. The pull request of the run closes the issue when the owner merges it.
+Added on 2026-12-05, after M2 gave the platform its public webhook path. The owner adds a label to an open issue, and a run of the coding agent starts with the issue as its task. The pull request of the run closes the issue when the owner merges it. On 2026-12-06 the owner picked the label `ready-for-builder`, after `ready-for-agent` of the ticket loop, and renamed the agent `builder-agent`.
 
 ```ts
 triggers: [
   manual({ input: { label: "Task", required: true } }),
-  issueLabel({ label: "coding-agent", repository: "jrnxf/agents" }),
+  issueLabel({ label: "ready-for-builder", repository: "jrnxf/agents" }),
 ],
 ```
 

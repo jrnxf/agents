@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test"
 
 import { issueLabel } from "./triggers"
 
-const trigger = issueLabel({ label: "coding-agent", repository: "acme/shop" })
+const trigger = issueLabel({
+  label: "ready-for-builder",
+  repository: "acme/shop",
+})
 
 function labeled(over: {
   label?: string
@@ -13,7 +16,7 @@ function labeled(over: {
 }) {
   return {
     action: over.action ?? "labeled",
-    label: { name: over.label ?? "coding-agent" },
+    label: { name: over.label ?? "ready-for-builder" },
     issue: {
       number: 7,
       title: "Fix the cart total ",
@@ -41,7 +44,9 @@ describe("issueLabel", () => {
   // Bug: the owner labels an issue and no run starts, or the run gets the
   // whole event as its task and cannot close the issue.
   test("the owner's label on an open issue of the repository gives the issue text, the issue and its group key", () => {
-    expect(select(labeled({ label: "Coding-Agent", sender: "Owner" }))).toEqual(
+    expect(
+      select(labeled({ label: "Ready-For-Builder", sender: "Owner" }))
+    ).toEqual(
       expect.objectContaining({
         input: "Fix the cart total\n\nIt adds the tax two times.",
         groupKey: "issue:acme/shop#7",
