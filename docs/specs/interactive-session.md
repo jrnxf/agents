@@ -662,7 +662,7 @@ The system prompt is set on each query, so a follow-up gets the lines of its own
 | Body of a request | 26 MiB for the upload route, which needs a `Content-Length`. 68 KiB for the set route of the agent store, as today. 64 KiB for every other route, the new ones too | `maxRequestBodySize`, and the cap of each route | 25 MiB for a file and a margin for the headers. The store cap holds a 64 KiB value and its JSON (3.3) |
 | Skills of a repository | 100, 64 KiB for each file, 4 KiB of front matter | The mirror | No data. The caps keep a hostile repository from making the host parse a large file |
 
-The composer checks the same limits before an upload and names the limit in its message. The service checks them again. The composer is not the border.
+The composer checks the same limits before an upload and names the limit in its message. It counts a chat limit only over the runs that the screen shows. The service checks every limit again over the whole chat. The composer is not the border. The composer reads the numbers from `platform/attachments/limits.ts`, so the two never disagree.
 
 ## 9. Test plan
 
