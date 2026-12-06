@@ -560,9 +560,10 @@ export type ExecutorDeps = {
   mirrors?: Mirrors
   /**
    * The uploads of the owner (interactive session spec 5.5), for the first
-   * message of each stream. With none, a stream carries no attachment.
+   * message of each stream, and for the files of a steer that drops. With
+   * none, a stream carries no attachment.
    */
-  attachments?: Pick<Attachments, "forStream">
+  attachments?: Pick<Attachments, "forStream" | "removeSteerFiles">
   /**
    * The skill lists of the runs, for the slash rule (interactive session spec
    * 5.4). The routes share them. Default: lists from `mirrors`.
@@ -1315,8 +1316,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       !sizeFails
     if (outcome.undeliveredSteers.length > 0) {
       // A note keeps the attachments of its steer for the resume, and a
-      // dropped steer gives them back (spec 5.5). A steer that Send now
-      // pushed again does neither: the session holds its first message.
+      // dropped steer gives them back and deletes its files (spec 5.5). A
+      // steer that Send now pushed again does neither: the session holds its
+      // first message.
       const asNotes = outcome.status === "deferred" || staysRunning || pauses
       const read = await readSteerIds(
         db,
@@ -1343,6 +1345,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           .map((steer) => steer.id)
           .filter((id) => !read.has(id))
         await releaseAttachments(db, run.id, ids)
+        // Before the end or the pause of the workspace, so the container
+        // still runs. A failed delete goes to the log.
+        for (const id of ids) {
+          await deps.attachments?.removeSteerFiles(run.id, id)
+        }
       }
     }
     if ((capFails || sizeFails) && outcome.status === "failed") {

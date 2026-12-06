@@ -565,6 +565,64 @@ describe("the file of a steer", () => {
     }
     await reachState(run.id, "succeeded")
   }, 20_000)
+
+  test("leaves the sandbox when the steer drops, and the upload can go again", async () => {
+    // Bug: the run ends before the model reads a steer, and its file stays in
+    // /work/attachments, where a follow-up on a copy of the volume reads it.
+    const started = await postJson("/api/runs", {
+      agentId: filer.id,
+      input: "plan",
+    })
+    expect(started.status).toBe(201)
+    const { run } = (await started.json()) as RunResponse
+    await sandbox.create(run.id, {
+      image: "agents-sandbox:test",
+      limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    })
+    // The deltas of the last text come after the last model call, so no
+    // model call reads the steer.
+    await waitFor(
+      () =>
+        events.some((e) => e.runId === run.id && e.event.type === "text.delta"),
+      "the last model call"
+    )
+    const file = await upload(new TextEncoder().encode("private\n"), "b.txt")
+    const steered = await steer(run.id, "Read this.", [file.id])
+    expect(steered.status).toBe(200)
+    const { id } = (await steered.json()) as SteerRunResponse
+    const path = "/work/attachments/b.txt"
+    expect(await sandbox.readFile(run.id, path)).toBeDefined()
+
+    await reachState(run.id, "succeeded")
+    const stored = await readEventsAfter(db, run.id, 0)
+    expect(stored.at(-1)).toMatchObject({ type: "steer.drop", id })
+    expect(await sandbox.readFile(run.id, path)).toBeUndefined()
+    expect((await getAttachment(db, file.id))?.runId).toBeNull()
+
+    // The upload is unsent again, so a steer of another run writes it again.
+    const other = await postJson("/api/runs", {
+      agentId: filer.id,
+      input: "plan",
+    })
+    const next = ((await other.json()) as RunResponse).run
+    await sandbox.create(next.id, {
+      image: "agents-sandbox:test",
+      limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    })
+    await waitFor(
+      () =>
+        events.some(
+          (e) => e.runId === next.id && e.event.type === "tool.input"
+        ),
+      "the tool call of the next run"
+    )
+    expect((await steer(next.id, "Read this.", [file.id])).status).toBe(200)
+    expect((await getAttachment(db, file.id))?.runId).toBe(next.id)
+    expect(await sandbox.readFile(next.id, path)).toEqual(
+      new TextEncoder().encode("private\n")
+    )
+    await reachState(next.id, "succeeded")
+  }, 20_000)
 })
 
 describe("a follow-up", () => {
