@@ -208,8 +208,8 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 | Setting | Default | What it does |
 |---|---|---|
 | `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. A run whose agent needs more than this fails at its start. |
-| `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of an ended run stays, so a retry or a follow-up can copy it. A run that waits for disk makes the service remove kept volumes before this time (see `SANDBOX_MIN_FREE_DISK_GB`). |
-| `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run with a workspace needs. The run also waits while Podman does not answer the read in 5 s. While a run waits, the service removes kept volumes until this much disk is free: those of succeeded runs first, the oldest keep time first. 0 turns the check off, and then a kept volume goes only at its keep time. |
+| `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of an ended run stays, so a retry or a follow-up can copy it. It holds for a succeeded, a failed and a cancelled run. The value is a whole number from 1 to 3650. The sweeper removes the volume after that time. A follow-up of such a run then fails with "the workspace is gone". A run that waits for disk, and each hourly sweep, can remove kept volumes before this time (see `SANDBOX_MIN_FREE_DISK_GB`). |
+| `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run with a workspace needs. The run also waits while Podman does not answer the read in 5 s. When the free disk is lower, the service removes kept volumes until this much is free, at once when a run waits and again at each hourly sweep: those of succeeded runs first, then those of failed and cancelled runs, the oldest keep time first in each. It never removes the volume of a live run, or one that a follow-up is copying. 0 turns the check off, and then a kept volume goes only at its keep time. The upload store reads the same value for the disk of the data folder (see [Attachments](#attachments)). |
 | `SANDBOX_INSTANCE` | `db-` and a hash of the host, port and name of the database | The value of the label `agents.instance` on each container, volume and egress proxy of this service. |
 
 The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. They must run the same version of `@jrnxf/agents`: both use the one tag `agents-sandbox:2`, and each version refuses an image built from other build files. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
@@ -231,6 +231,35 @@ The suite is in this repository, not in the package. To run it on a host in that
      -E HOME=/srv/agents -E PATH=/usr/local/bin:/usr/bin:/bin \
      bun run test:sandbox
    ```
+
+## Attachments
+
+The owner can attach images and other files to the messages of a run. The service keeps the bytes in the data folder, under `attachments/<id>`. A table in the database describes each file. There is no setting for the store.
+
+| Item | Value |
+|---|---|
+| Place | `DATA_DIR/attachments/<id>`. An upload in flight is in `DATA_DIR/attachments/tmp` until its row is written |
+| One image | 5 MiB, at most 8000 px on a side. PNG, JPEG, GIF or WebP, read from the first bytes |
+| One other file | 25 MiB |
+| One message | 5 files |
+| One chat | 10 images, 16 MiB of images and 100 MiB of other files, over all its runs |
+| Uploads that no message names yet | 1 GiB in all |
+| Upload request | 26 MiB at most, with a `Content-Length`. Every other route reads at most 64 KiB of body, or 68 KiB for the agent store |
+
+The values are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
+
+- An upload fails with 507 when the unsent uploads would pass 1 GiB, or when the disk of the data folder would fall under `SANDBOX_MIN_FREE_DISK_GB`. At 0, the second check is off.
+- The model proxy refuses a request over 32 MiB. A chat with many images can reach it. Its run then fails with a reason, and the owner starts a new chat.
+
+The sweep runs at the start of the service and then each hour. It removes:
+
+- An upload that no message named, 24 hours after its upload. A file that a removed or dropped message gave back counts from that time.
+- A sent file when no run of its chat is live and no workspace of the chat is kept. So an attachment lives as long as the kept volume of its chat, and `SANDBOX_KEEP_DAYS` is its keep time. For an agent with no workspace, a sent file goes `SANDBOX_KEEP_DAYS` after the last run of the chat ended.
+- A file that no row names, and the temporary file of an upload that was cut. A crash between the write of the bytes and the row leaves such a file.
+
+The page then shows the name of a removed file with "removed". The sweep writes a log line when it removes a file with no row, and when it fails.
+
+The files are part of the data folder, so the backup of the data folder holds them (see [Backups](#backups)). A file that is gone from the folder gives a 404 when the page asks for it.
 
 ## How the service stops
 
