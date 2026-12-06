@@ -5,7 +5,7 @@ import type { Registry } from "../../registry"
 
 import { AttachmentError, type Attachments } from "../../attachments/service"
 import type { AttachmentRecord } from "../../db/attachments"
-import { listChain } from "../../db/chains"
+import { chainTip, listChain } from "../../db/chains"
 import {
   listAllMissedSlots,
   listMissedSlots,
@@ -517,6 +517,7 @@ export function runRoutes(deps: {
             ...entry,
             createdAt: entry.createdAt.toISOString(),
           })),
+          tip: await chainTip(deps.db, found.run.chain),
           failedRequest:
             found.run.failureCause?.requestId == null
               ? null

@@ -528,6 +528,9 @@ export type RunDetailResponse = {
   steps: ApiStep[]
   retries: ApiRetryLink[]
   chain: ApiChainRun[]
+  // The run of the chain that takes the next follow-up. It skips a later run
+  // that ended with no step of its own, as the follow-up route does.
+  tip: string | null
   // The record of run.failureCause.requestId, or null.
   failedRequest: ApiFailedRequest | null
 }

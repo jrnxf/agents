@@ -102,7 +102,7 @@ function RunPageBody({ runId }: { runId: string }) {
         view={view}
         agentModel={agent?.kind === "agent" ? agent.model : null}
         connection={connection}
-        chat={{ chain: run.data.chain, earlier }}
+        chat={{ chain: run.data.chain, tip: run.data.tip, earlier }}
       />
     </div>
   )

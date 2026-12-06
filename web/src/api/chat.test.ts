@@ -158,6 +158,7 @@ test("the runs of a chat become one transcript in order, with a marker at each f
   ])
   const items = chatTranscript({
     chain,
+    tip: "run-6",
     runId: "run-6",
     parts: chatParts(
       earlier,
