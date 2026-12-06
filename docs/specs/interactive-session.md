@@ -583,8 +583,8 @@ CREATE INDEX attachments_unsent_idx ON attachments (unsent_since)
 
 ```sql
 -- Up Migration
--- The model and the effort of a run. Null on a run from before this
--- migration: it ran on the model of its agent, with no effort.
+-- The model and the effort of a run. A null model: the run picked none and
+-- uses the model of its agent. A null effort: the run sends none.
 ALTER TABLE runs
   ADD COLUMN model text,
   ADD COLUMN effort text
