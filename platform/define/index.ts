@@ -7,6 +7,8 @@ export {
   type AgentDefinition,
   type AgentEntry,
   type AgentResult,
+  type HandoffDefinition,
+  type ResultHandoff,
   type ResultLevel,
   type ApiBudget,
   type AtBudget,
