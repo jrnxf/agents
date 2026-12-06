@@ -1147,10 +1147,12 @@ describe("SdkRunner", () => {
     )
   })
 
-  // Bug: "a plain steer after a /skill steer with an image waits for a
-  // steer that `claude` takes at once". The CLI reads only the last block of
-  // a message for the `/`, and the image block goes after a `/` text.
-  test("a steer after a / steer with an image reaches the CLI at once", async () => {
+  // Bug: "a /skill steer with an image does not start the skill". `claude`
+  // 2.1.332 takes a message as a skill call only when its last block is a
+  // `/` text, so the image block must go before the text
+  // (tests/live/skills.live.ts). The steer after it then waits, as after a
+  // `/` steer with no image.
+  test("a / steer with an image goes with its text last, and the steer after it waits for its start", async () => {
     const claude = fake([
       { type: "wait_user" },
       { type: "fixture", file: "text.jsonl", to: 2 },
@@ -1197,9 +1199,14 @@ describe("SdkRunner", () => {
     expect(order).toEqual([
       "Read the note groceries.",
       "/marker Say the word.",
-      "Also the sea.",
       "the next model call",
+      "Also the sea.",
     ])
+    const slash = claude.log().filter((entry) => entry.kind === "user")[1]
+    const blocks = (
+      slash?.message as { message: { content: { type: string }[] } }
+    ).message.content.map((block) => block.type)
+    expect(blocks).toEqual(["image", "text"])
   })
 
   // Bug: "a run never ends when `claude` starts no turn for a queued /
