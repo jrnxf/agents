@@ -120,6 +120,8 @@ const agent = (id: string, memoryMb: number | null, asks = false) =>
       : {
           workspace: {
             repository: "example/repo",
+            // The test has no egress proxy.
+            maxNetwork: "none",
             limits: { memoryMb, diskGb: 1 },
           },
         }),

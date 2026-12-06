@@ -1,6 +1,7 @@
 // A fake GitHub for tests. It listens on 127.0.0.1 with a free port. It answers
-// the two calls that make an installation token, the routes that a test adds
-// below /repos/{owner}/{repo}/, and POST /graphql. A second port stands for
+// the two calls that make an installation token, the list of installations
+// and of their repositories, the routes that a test adds below
+// /repos/{owner}/{repo}/, and POST /graphql. A second port stands for
 // the other host that GitHub redirects a log download to.
 //
 // A file `fake-github-*.ts` adds its endpoints like this:
@@ -79,9 +80,15 @@ export function startFakeGitHub(
   options: {
     /** The repositories (`owner/name`) where the App is installed. */
     installed?: readonly string[]
+    /** What the repository list says of an installed repository. */
+    facts?: Record<
+      string,
+      { archived?: boolean; pushedAt?: string; private?: boolean }
+    >
   } = {},
 ): FakeGitHub {
   const installed = [...(options.installed ?? [])]
+  const facts = options.facts ?? {}
   const requests: RecordedRequest[] = []
   const routes: { path: string; handle: FakeRoute; method: string }[] = []
   const downloads: (() => Response)[] = []
@@ -113,6 +120,14 @@ export function startFakeGitHub(
     async fetch(request) {
       const { url, body } = await record("api", request)
 
+      // One installation for each installed repository.
+      if (url.pathname === "/app/installations" && request.method === "GET") {
+        const page = Number(url.searchParams.get("page") ?? "1")
+        return Response.json(
+          page === 1 ? installed.map((_, index) => ({ id: index + 1 })) : [],
+        )
+      }
+
       const create = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(
         url.pathname,
       )
@@ -122,12 +137,17 @@ export function startFakeGitHub(
         if (first === undefined) return notFound()
         const owner = first.split("/")[0]!
         const { repositories, permissions = {} } = JSON.parse(body) as {
-          repositories: string[]
+          repositories?: string[]
           permissions?: Record<string, string>
         }
         const token = `fake-installation-token-${++made}`
+        // A token that names no repository reaches each one of its
+        // installation.
         tokens.set(token, {
-          repos: repositories.map((name) => `${owner}/${name}`),
+          repos:
+            repositories === undefined
+              ? [first]
+              : repositories.map((name) => `${owner}/${name}`),
           permissions,
         })
         return Response.json({ token }, { status: 201 })
@@ -150,6 +170,27 @@ export function startFakeGitHub(
             permissions: reached.permissions,
           }) ?? notFound()
         )
+      }
+
+      if (
+        url.pathname === "/installation/repositories" &&
+        request.method === "GET"
+      ) {
+        if (!reached) {
+          return Response.json({ message: "Bad credentials" }, { status: 401 })
+        }
+        const page = Number(url.searchParams.get("page") ?? "1")
+        const repositories = (page === 1 ? reached.repos : []).map((repo) => ({
+          full_name: repo,
+          private: facts[repo]?.private ?? false,
+          description: null,
+          pushed_at: facts[repo]?.pushedAt ?? null,
+          archived: facts[repo]?.archived ?? false,
+        }))
+        return Response.json({
+          total_count: reached.repos.length,
+          repositories,
+        })
       }
 
       const [, root, owner, name, ...rest] = url.pathname.split("/")

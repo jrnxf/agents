@@ -57,6 +57,7 @@ import type {
   NoteEvent,
   RunCancelEvent,
   SandboxEvent,
+  SandboxNetworkEvent,
   StepKind,
   StepEndEvent,
   StepStatus,
@@ -94,6 +95,11 @@ export type NewRun = {
    * issue label trigger sets it, and a retry or a follow-up keeps it.
    */
   issue?: number
+  /**
+   * The repository of a run of an agent with a workspace (M4 6.15), as
+   * `owner/name`. The first open of the run copies it to the workspace row.
+   */
+  repository?: string
   /** The model of the run, from the allowed list of its agent (interactive session spec 5.6). */
   model?: string
   /** The effort of the run. None: `claude` picks its default. */
@@ -147,6 +153,12 @@ export type RunRecord = {
   ticket: RunTicket | null
   /** The issue that the pull request of the run closes (M4 6.13). */
   issue: number | null
+  /**
+   * The repository that the run asked for at its start (M4 6.15). Null for
+   * an agent with no workspace, and for a run from before migration 0051.
+   * The workspace row holds the repository that the run works on.
+   */
+  repository: string | null
   resultSentence: string | null
   label: string | null
   /** Null when the run picked no model: it uses the model of its agent. */
@@ -245,6 +257,7 @@ function toRun(row: RunRow): RunRecord {
         ? null
         : { issue: row.ticketIssue, attempt: row.ticketAttempt },
     issue: row.issueNumber,
+    repository: row.repository,
     resultSentence: row.resultSentence,
     label: row.label,
     model: row.model,
@@ -401,6 +414,7 @@ export async function createRunIn(
         ticketIssue: newRun.ticket?.issue ?? null,
         ticketAttempt: newRun.ticket?.attempt ?? null,
         issueNumber: newRun.issue ?? null,
+        repository: newRun.repository ?? null,
         model: newRun.model ?? null,
         effort: newRun.effort ?? null,
       })
@@ -1156,6 +1170,7 @@ export type ServiceEventBody =
   | ApprovalUpdateEvent
   | ModelSpendEvent
   | SandboxEvent
+  | SandboxNetworkEvent
   | StepEndEvent
 
 /**

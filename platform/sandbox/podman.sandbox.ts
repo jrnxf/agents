@@ -61,6 +61,7 @@ import {
   type Egress,
   type EgressLogLine,
 } from "./egress"
+import { egressNetwork } from "./network"
 import { createPodmanSandbox } from "./podman"
 import { sweep } from "./sweeper"
 import {
@@ -609,12 +610,11 @@ describe("the egress of the Podman sandbox seen from inside (30)", () => {
         data() {},
       },
     })
-    const way = await egress.start(runId, [
-      "registry.npmjs.org",
-      "localhost",
-      "private.test",
-      "mapped.test",
-    ])
+    // Level `limited`: the platform list and the egress list of an agent.
+    const way = await egress.start(
+      runId,
+      egressNetwork("limited", ["localhost", "private.test", "mapped.test"]),
+    )
     await sandbox.create(runId, { ...spec, egress: way })
   }, TIMEOUT_MS)
 
@@ -651,6 +651,7 @@ done`,
     async () => {
       const before = (await egress.log(runId)).length
       const tries = [
+        "crates.io:443",
         "example.com:443",
         "registry.npmjs.org:8443",
         "localhost:443",
@@ -671,6 +672,7 @@ done`,
         state: "ended",
         exitCode: 0,
         output: [
+          "crates.io:443 HTTP/1.1 200 OK",
           "example.com:443 HTTP/1.1 404 Not Found",
           "registry.npmjs.org:8443 HTTP/1.1 404 Not Found",
           "localhost:443 HTTP/1.1 503 Service Unavailable",
@@ -694,6 +696,7 @@ done`,
           line.details,
         ]),
       ).toEqual([
+        ["CONNECT", "crates.io:443", 200, expect.any(String)],
         ["CONNECT", "example.com:443", 404, "route_not_found"],
         ["CONNECT", "registry.npmjs.org:8443", 404, "route_not_found"],
         ["CONNECT", "localhost:443", 503, denied],
@@ -701,7 +704,7 @@ done`,
         ["CONNECT", "mapped.test:443", 503, denied],
         ["CONNECT", "registry.npmjs.org:443", 200, expect.any(String)],
       ])
-      for (const line of lines.slice(0, -1)) expect(line.upstream).toBeNull()
+      for (const line of lines.slice(1, -1)) expect(line.upstream).toBeNull()
       const upstream = lines.at(-1)!.upstream!
       expect(
         isBlockedAddress(upstream.slice(0, upstream.lastIndexOf(":"))),
@@ -711,19 +714,105 @@ done`,
   )
 })
 
-// A run whose agent lost its list must not keep the way out of its last start.
+// Level `full` (M4 6.15): any host name on port 443, and one probe for each
+// rule that still holds. An address in a request skips DNS, so the address
+// filter would never see it. The model API passes the model proxy, which
+// holds the spend cap.
+describe("the egress of the Podman sandbox at level full", () => {
+  const runId = testRunId()
+  let dir = ""
+  let egress: Egress
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "m4-egress-full-"))
+    egress = createEgress({
+      dir,
+      instance,
+      addHosts: { "private.test": "10.0.0.1" },
+    })
+    const way = await egress.start(runId, { level: "full" })
+    await sandbox.create(runId, { ...spec, egress: way })
+  }, TIMEOUT_MS)
+
+  afterAll(async () => {
+    await sandbox.remove(runId)
+    await egress.remove(runId)
+    await rm(dir, { recursive: true, force: true })
+  }, TIMEOUT_MS)
+
+  test(
+    "the proxy carries any host name on port 443, and refuses an IP address, a private address, the model API and another port",
+    async () => {
+      const before = (await egress.log(runId)).length
+      const tries = [
+        "example.com:443",
+        "1.1.1.1:443",
+        "[2606:4700:4700::1111]:443",
+        "private.test:443",
+        "api.anthropic.com:443",
+        "API.Anthropic.COM:443",
+        "example.com:8443",
+      ]
+      await sandbox.writeFile(
+        runId,
+        "probe.ts",
+        new TextEncoder().encode(EGRESS_PROBE),
+      )
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `bun /work/probe.ts ${tries.join(" ")}`,
+      )
+      expect(status).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        output: [
+          "example.com:443 HTTP/1.1 200 OK",
+          "1.1.1.1:443 HTTP/1.1 404 Not Found",
+          "[2606:4700:4700::1111]:443 HTTP/1.1 404 Not Found",
+          "private.test:443 HTTP/1.1 503 Service Unavailable",
+          "api.anthropic.com:443 HTTP/1.1 403 Forbidden",
+          "API.Anthropic.COM:443 HTTP/1.1 403 Forbidden",
+          "example.com:8443 HTTP/1.1 404 Not Found",
+          "fetch 200",
+          "",
+        ].join("\n"),
+      })
+
+      const lines = await until("a log line for each try", async () => {
+        const all = (await egress.log(runId)).slice(before)
+        return all.length >= tries.length + 1 ? all : null
+      })
+      expect(
+        lines.map((line: EgressLogLine) => [line.authority, line.code]),
+      ).toEqual([
+        ["example.com:443", 200],
+        ["1.1.1.1:443", 404],
+        ["[2606:4700:4700::1111]:443", 404],
+        ["private.test:443", 503],
+        ["api.anthropic.com:443", 403],
+        ["API.Anthropic.COM:443", 403],
+        ["example.com:8443", 404],
+        ["registry.npmjs.org:443", 200],
+      ])
+    },
+    TIMEOUT_MS,
+  )
+})
+
+// A run at level none must not keep the way out of its last start.
 test(
-  "an egress start with an empty list stops the proxy of the run and removes its socket",
+  "an egress start at level none stops the proxy of the run and removes its socket",
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "m4-egress-"))
     const egress = createEgress({ dir, instance })
     const runId = testRunId()
     try {
-      const way = await egress.start(runId, ["registry.npmjs.org"])
+      const way = await egress.start(runId, egressNetwork("limited", []))
       const socket = join(way!.socketDir, EGRESS_SOCKET)
       expect((await stat(socket)).isSocket()).toBe(true)
 
-      expect(await egress.start(runId, [])).toBeUndefined()
+      expect(await egress.start(runId, { level: "none" })).toBeUndefined()
       const proxy = Bun.spawnSync([
         "podman",
         "container",
@@ -772,9 +861,12 @@ test.skipIf(!postgresPrograms)(
     const runId = testRunId()
     const otherId = testRunId()
     try {
-      const way = await ownEgress.start(runId, ["registry.npmjs.org"])
+      const way = await ownEgress.start(runId, egressNetwork("limited", []))
       await own.create(runId, { ...spec, egress: way })
-      const otherWay = await otherEgress.start(otherId, ["registry.npmjs.org"])
+      const otherWay = await otherEgress.start(
+        otherId,
+        egressNetwork("limited", []),
+      )
       await other.create(otherId, { ...spec, egress: otherWay })
       expect(await ownEgress.list()).toEqual([runId])
       const logs: string[] = []

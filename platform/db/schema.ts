@@ -143,6 +143,15 @@ export const workspaces = pgTable("workspaces", {
   pullRequest: integer("pull_request"),
   branchHead: text("branch_head"),
   pushedCommit: text("pushed_commit"),
+  network: text("network"),
+})
+
+export const repositoryNetworks = pgTable("repository_networks", {
+  repository: text("repository").primaryKey(),
+  level: text("level").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
 })
 
 export const ticketLists = pgTable("ticket_lists", {
@@ -229,6 +238,7 @@ export const runs = pgTable("runs", {
   resultLevel: text("result_level"),
   handoffTask: text("handoff_task"),
   handoffRepository: text("handoff_repository"),
+  repository: text("repository"),
   model: text("model"),
   effort: text("effort"),
   continues: uuid("continues"),

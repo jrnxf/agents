@@ -75,11 +75,20 @@ export class FollowUpError extends Error {
 type Agents = Pick<Registry, "getAgent">
 
 /**
- * The repository of the agent of a run now, or undefined for an agent with
- * no workspace or an agent that is gone.
+ * Whether the agent of a run can work on a repository now: its fixed
+ * repository, or any one for an agent with no fixed repository (M4 6.15).
+ * False for an agent with no workspace or an agent that is gone.
  */
-function repositoryOf(registry: Agents, run: RunRecord): string | undefined {
-  return registry.getAgent(run.agentId)?.workspace?.repository
+function worksOn(
+  registry: Agents,
+  run: RunRecord,
+  repository: string,
+): boolean {
+  const workspace = registry.getAgent(run.agentId)?.workspace
+  if (workspace === undefined) return false
+  return (
+    workspace.repository === undefined || workspace.repository === repository
+  )
 }
 
 /**
@@ -147,10 +156,7 @@ export function checkRepository(
   next = "Start a new run.",
 ): void {
   if (row === null) return
-  if (
-    row.repository === null ||
-    row.repository !== repositoryOf(registry, run)
-  ) {
+  if (row.repository === null || !worksOn(registry, run, row.repository)) {
     throw new ChatRefusedError(
       "repository_changed",
       `The agent works on another repository now than this chat, or the chat is from before the service recorded its repository. ${next}`,
@@ -222,7 +228,7 @@ export async function checkFollowUpIn(
   const row = await lockWorkspaceIn(client, source.id)
   // A run with no row and an agent with a workspace failed before its
   // workspace opened, or ran before the agent had one.
-  const needsRow = repositoryOf(registry, source) !== undefined
+  const needsRow = registry.getAgent(source.agentId)?.workspace !== undefined
   if (!copyable(row) || (row === null && needsRow)) throw workspaceGone()
   checkRepository(registry, source, row)
   if (source.sessionId === null) {
@@ -286,6 +292,7 @@ export async function submitFollowUp(
       ...run,
       groupKey: source.groupKey ?? undefined,
       ...(source.issue === null ? {} : { issue: source.issue }),
+      ...(source.repository === null ? {} : { repository: source.repository }),
       continues: source.id,
       chain: source.chain,
       ...(fork === null ? {} : { fork }),

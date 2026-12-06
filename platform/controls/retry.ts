@@ -268,6 +268,9 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           input: failed.input,
           groupKey: failed.groupKey ?? undefined,
           ...(failed.issue === null ? {} : { issue: failed.issue }),
+          ...(failed.repository === null
+            ? {}
+            : { repository: failed.repository }),
           retryOf: failed.id,
           fork,
           ...(model === null ? {} : { model }),
