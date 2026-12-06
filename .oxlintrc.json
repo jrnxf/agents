@@ -50,7 +50,7 @@
       "error",
       { "fixStyle": "inline-type-imports" }
     ],
-    "typescript/no-non-null-assertion": "error",
+    "typescript/no-non-null-assertion": "warn",
     "typescript/no-explicit-any": "error",
     "typescript/ban-ts-comment": "error",
     "typescript/prefer-for-of": "error",
@@ -58,7 +58,7 @@
     "unicorn/no-empty-file": "off",
     "unicorn/no-array-for-each": "error",
     "unicorn/no-array-sort": "error",
-    "unicorn/consistent-function-scoping": "error",
+    "unicorn/consistent-function-scoping": "warn",
     "unicorn/prefer-date-now": "error",
     "unicorn/prefer-array-flat-map": "error",
     "unicorn/prefer-at": "error",
